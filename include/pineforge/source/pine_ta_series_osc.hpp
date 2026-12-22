@@ -49,12 +49,9 @@
 //   answers it.
 // * SeriesCog: one position per call, na included, as ta::COG keeps them; an
 //   na inside the window makes the answer na.
-// * SeriesCmo, SeriesMfi: one position per call, na included. The answer sums
-//   the last `length` bar-to-bar moves (ta::CMO) or money flows (ta::MFI) and
-//   is na until `length` earlier calls exist. A move out of an na source
-//   counts as zero, as in the two classes. SeriesMfi has one value before
-//   that, PineMfi's first value: the call that completes the site's first
-//   `length` calls counts the first call's flow on both sides.
+// * SeriesCmo: rises count bars, falls count present changes. SeriesMfi
+//   counts present prices. Both take changes against the previous call,
+//   even if that call had no price.
 // * SeriesStoch, SeriesWpr: the highest high and the lowest low of the last
 //   `length` bars come from SeriesWindowExtreme, the series-length rule of
 //   ta.highest and ta.lowest, where ta::Stoch and ta::WPR read ta::Highest
@@ -375,28 +372,14 @@ private:
     series_osc_detail::History history_;
 };
 
-// ta.mfi(series, length) with a series length. The inputs are the two
-// ta::MFI takes, in its order: the source, then the bar's volume. Each call
-// has a money flow `source * volume`, positive when the source is above the
-// previous call's source by more than the comparison band, negative when it
-// is below by more than the band, zero otherwise and after an na source.
-// The answer is 100 - 100 / (1 + positive sum / negative sum) over the last
-// `length` flows, summed oldest first, 100 on a zero negative sum, and na
-// until `length` earlier calls exist, with one exception: the call that
-// completes the site's first `length` calls has the first value of PineMfi
-// (pine_ta_length.hpp), the Pine call's fixed-length type. The first call
-// has no call before it and counts its flow on both sides; the other calls
-// count by direction as above; each side is summed oldest first. An na sum
-// answers na and a zero negative sum 100. One call later the window no
-// longer holds the first call, and the answer is ta::MFI's. With a length
-// that changes, every call that finds exactly `length` calls recorded, its
-// own included, is such a call.
+// Classify each flow before dropping missing prices from the window.
+// The first price and the first price after a gap count on both sides.
 class SeriesMfi {
 public:
     SeriesMfi() : SeriesMfi(WindowCacheScope::current()) {}
     explicit SeriesMfi(WindowCacheCapacity cache)
-        : sources_(cache, series_osc_detail::history_slots(max_lookback_, 1)),
-          volumes_(cache, series_osc_detail::history_slots(max_lookback_, 1)) {}
+        : upper_(cache, series_osc_detail::history_slots(max_lookback_, 0)),
+          lower_(cache, series_osc_detail::history_slots(max_lookback_, 0)) {}
     double compute(double source, double volume, double length) {
         return update(source, volume, length, false);
     }
@@ -404,62 +387,46 @@ public:
         return update(source, volume, length, true);
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        sources_.observe_owned_storage(out);
-        volumes_.observe_owned_storage(out);
+        upper_.observe_owned_storage(out);
+        lower_.observe_owned_storage(out);
     }
 
 private:
     double update(double source, double volume, double length, bool replace) {
         const std::uint64_t n = series_osc_detail::checked_length(length, "mfi", max_lookback_);
-        if (replace) {
-            sources_.undo();
-            volumes_.undo();
+        if (replace && calls_ != 0) {
+            upper_.undo();
+            lower_.undo();
+        } else {
+            saved_prev_ = prev_;
+            if (calls_ < std::numeric_limits<std::uint64_t>::max()) ++calls_;
         }
-        sources_.push(source);
-        volumes_.push(volume);
-        if (sources_.size() < n) return na<double>();
-        const auto count = static_cast<std::size_t>(n);
-        if (sources_.size() == count) return first_value(count);
-        double pos_sum = 0, neg_sum = 0;
-        double previous = sources_.newest(count);
-        for (std::size_t back = count; back > 0; --back) {
-            const double src = sources_.newest(back - 1);
-            double pos = 0, neg = 0;
-            if (!is_na(previous)) {
-                const double flow = src * volumes_.newest(back - 1);
-                if (float_band_gt(src, previous)) pos = flow;
-                else if (float_band_lt(src, previous)) neg = flow;
-            }
-            pos_sum += pos;
-            neg_sum += neg;
-            previous = src;
+        if (is_na(source)) {
+            prev_ = na<double>();
+            upper_.skip();
+            lower_.skip();
+        } else {
+            prev_ = source;
+            const double flow = source * volume;
+            upper_.push(float_band_le(source, saved_prev_) ? 0.0 : flow);
+            lower_.push(float_band_ge(source, saved_prev_) ? 0.0 : flow);
         }
-        if (neg_sum == 0) return 100.0;
-        return 100.0 - 100.0 / (1.0 + pos_sum / neg_sum);
-    }
-
-    // The call that completes the first `count` calls, which are all the
-    // calls recorded (a lookback cap keeps one more than its longest
-    // length): PineMfi's first value, statement for statement.
-    double first_value(std::size_t count) const {
-        double previous = sources_.newest(count - 1);
-        double upper = previous * volumes_.newest(count - 1);
-        double lower = upper;
-        for (std::size_t back = count - 1; back > 0; --back) {
-            const double src = sources_.newest(back - 1);
-            const double flow = src * volumes_.newest(back - 1);
-            if (float_band_gt(src, previous)) upper += flow;
-            else if (float_band_lt(src, previous)) lower += flow;
-            previous = src;
+        if (upper_.size() < n) return na<double>();
+        double upper = 0, lower = 0;
+        for (auto back = static_cast<std::size_t>(n); back > 0; --back) {
+            upper += upper_.newest(back - 1);
+            lower += lower_.newest(back - 1);
         }
-        if (is_na(upper) || is_na(lower)) return na<double>();
+        // PineMfi propagates a missing volume on its first complete window.
+        if (calls_ == n && (std::isnan(upper) || std::isnan(lower))) return na<double>();
         if (lower == 0) return 100.0;
         return 100.0 - 100.0 / (1.0 + upper / lower);
     }
 
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
-    series_osc_detail::History sources_;
-    series_osc_detail::History volumes_;
+    series_osc_detail::History upper_, lower_;
+    double prev_ = na<double>(), saved_prev_ = na<double>();
+    std::uint64_t calls_ = 0;
 };
 
 // ta.mom(source, length) with a series length: `source - source[length]`,
@@ -520,43 +487,44 @@ private:
     series_osc_detail::History history_;
 };
 
-// ta.cmo(series, length) with a series length. Each call has an upward move
-// (the source's rise over the previous call's source) and a downward move
-// (its fall, or minus a zero or na difference, as ta::CMO stores it); both
-// are zero after an na source. The answer is 100 * (up - down) / (up + down)
-// over the last `length` moves, summed oldest first, na on a zero total and
-// na until `length` earlier calls exist.
+// ta.cmo(series, length) needs two histories: the last `length` bars
+// for rises, and the last `length` present changes for falls.
 class SeriesCmo {
 public:
     SeriesCmo() : SeriesCmo(WindowCacheScope::current()) {}
     explicit SeriesCmo(WindowCacheCapacity cache)
-        : history_(cache, series_osc_detail::history_slots(max_lookback_, 1)) {}
+        : rises_(cache, series_osc_detail::history_slots(max_lookback_, 0)),
+          falls_(cache, series_osc_detail::history_slots(max_lookback_, 0)) {}
     double compute(double source, double length) { return update(source, length, false); }
     double recompute(double source, double length) { return update(source, length, true); }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        history_.observe_owned_storage(out);
+        rises_.observe_owned_storage(out);
+        falls_.observe_owned_storage(out);
     }
 
 private:
     double update(double source, double length, bool replace) {
         const std::uint64_t n = series_osc_detail::checked_length(length, "cmo", max_lookback_);
-        if (replace) history_.undo();
-        history_.push(source);
-        if (history_.size() <= n) return na<double>();
-        const auto count = static_cast<std::size_t>(n);
+        if (replace) {
+            rises_.undo();
+            falls_.undo();
+        } else {
+            saved_prev_ = prev_;
+        }
+        prev_ = source;
+        if (is_na(source) || is_na(saved_prev_)) {
+            rises_.push(0.0);
+            falls_.skip();
+        } else {
+            const double diff = source - saved_prev_;
+            rises_.push(diff > 0 ? diff : 0.0);
+            falls_.push(diff > 0 ? 0.0 : -diff);
+        }
+        if (falls_.size() < n) return na<double>();
         double up_sum = 0, down_sum = 0;
-        double previous = history_.newest(count);
-        for (std::size_t back = count; back > 0; --back) {
-            const double src = history_.newest(back - 1);
-            double up = 0, down = 0;
-            if (!is_na(previous)) {
-                const double diff = src - previous;
-                if (diff > 0) up = diff;
-                else down = -diff;
-            }
-            up_sum += up;
-            down_sum += down;
-            previous = src;
+        for (auto back = static_cast<std::size_t>(n); back > 0; --back) {
+            up_sum += rises_.newest(back - 1);
+            down_sum += falls_.newest(back - 1);
         }
         const double denom = up_sum + down_sum;
         if (denom == 0) return na<double>();
@@ -564,7 +532,8 @@ private:
     }
 
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
-    series_osc_detail::History history_;
+    series_osc_detail::History rises_, falls_;
+    double prev_ = na<double>(), saved_prev_ = na<double>();
 };
 
 // ta.cog(source, length) with a series length, over the last `length` calls:

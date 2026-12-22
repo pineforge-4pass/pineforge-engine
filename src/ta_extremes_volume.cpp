@@ -370,9 +370,7 @@ Cum::Cum() : sum_(0.0), saved_sum_(0.0) {}
 
 double Cum::compute(double src) {
     saved_sum_ = sum_;
-    if (is_na(src)) {
-        return sum_;
-    }
+    if (is_na(src)) return na<double>();
     sum_ += src;
     return sum_;
 }
@@ -690,7 +688,8 @@ double III::compute(double high, double low, double close, double volume) {
 // before. A bar no day on file holds keys on session_day_index plus the
 // session's trading-date shift (one constant per session, so those bars keep
 // their boundaries), which is the identical integer division for tz="UTC" + no
-// session. `anchor_day_` is initialised lazily on the first non-NA bar.
+// session. Even a missing price belongs to its day: it makes the weighted
+// sums missing until the next day starts.
 void VWAP::roll_anchor(int64_t day) {
     if (anchor_day_ == std::numeric_limits<int64_t>::min()) {
         anchor_day_ = day;
@@ -702,16 +701,23 @@ void VWAP::roll_anchor(int64_t day) {
     }
 }
 
+namespace {
+void add_vwap_sample(double src, double volume, double& pv, double& pv_sq, double& weight) {
+    if (is_na(src)) src = na<double>();
+    pv += src * volume;
+    pv_sq += src * src * volume;
+    weight += volume;
+}
+}  // namespace
+
 double VWAP::compute(double src, double volume, int64_t timestamp_ms) {
     saved_cum_pv_ = cum_pv_;
     saved_cum_vol_ = cum_vol_;
     saved_cum_pv_sq_ = cum_pv_sq_;
     saved_anchor_day_ = anchor_day_;
-    if (is_na(src) || is_na(volume)) return na<double>();
+    if (is_na(volume)) return na<double>();
     roll_anchor(internal::TradingCalendarScope::input_date(timestamp_ms).value_or(timestamp_ms / kMsPerDay - (timestamp_ms % kMsPerDay < 0)));
-    cum_pv_ += src * volume;
-    cum_pv_sq_ += src * src * volume;
-    cum_vol_ += volume;
+    add_vwap_sample(src, volume, cum_pv_, cum_pv_sq_, cum_vol_);
     if (cum_vol_ == 0.0) return na<double>();
     return cum_pv_ / cum_vol_;
 }
@@ -722,24 +728,21 @@ double VWAP::compute(double src, double volume, int64_t timestamp_ms,
     saved_cum_vol_ = cum_vol_;
     saved_cum_pv_sq_ = cum_pv_sq_;
     saved_anchor_day_ = anchor_day_;
-    if (is_na(src) || is_na(volume)) return na<double>();
+    if (is_na(volume)) return na<double>();
     // A bar no day on file holds counts its session day on the trading-date
     // count: the session's shift is one constant, so its own boundaries stay.
     const auto trading_date = internal::TradingCalendarScope::held_in_force(timestamp_ms, tz, session);
     roll_anchor(trading_date ? *trading_date
                              : session_day_index(timestamp_ms, tz, session)
                                    + internal::session_trading_date_shift_days(session));
-    cum_pv_ += src * volume;
-    cum_pv_sq_ += src * src * volume;
-    cum_vol_ += volume;
+    add_vwap_sample(src, volume, cum_pv_, cum_pv_sq_, cum_vol_);
     if (cum_vol_ == 0.0) return na<double>();
     return cum_pv_ / cum_vol_;
 }
 
 namespace {
-VWAPBandsResult vwap_bands(double src, double volume, double mean,
-                           double sum_sq, double weight, double stdev_mult) {
-    if (is_na(src) || is_na(volume) || weight == 0.0) return {mean, mean, mean};
+VWAPBandsResult vwap_bands(double mean, double sum_sq, double weight, double stdev_mult) {
+    if (std::isnan(mean)) return {mean, mean, mean};
     double variance = sum_sq / weight - mean * mean;
     if (variance < 0.0) variance = 0.0;  // guard against floating-point underflow
     double stdev = std::sqrt(variance);
@@ -751,12 +754,12 @@ VWAPBandsResult vwap_bands(double src, double volume, double mean,
 VWAPBandsResult VWAP::compute_bands(double src, double volume, int64_t timestamp_ms, double stdev_mult,
                                     const std::string& tz, const std::string& session) {
     const double mean = compute(src, volume, timestamp_ms, tz, session);
-    return vwap_bands(src, volume, mean, cum_pv_sq_, cum_vol_, stdev_mult);
+    return vwap_bands(mean, cum_pv_sq_, cum_vol_, stdev_mult);
 }
 
 VWAPBandsResult VWAP::compute_bands(double src, double volume, int64_t timestamp_ms, double stdev_mult) {
     const double mean = compute(src, volume, timestamp_ms);
-    return vwap_bands(src, volume, mean, cum_pv_sq_, cum_vol_, stdev_mult);
+    return vwap_bands(mean, cum_pv_sq_, cum_vol_, stdev_mult);
 }
 
 // --- Anchored VWAP ---
@@ -776,10 +779,8 @@ bool AnchoredVWAP::accumulate(double src, double volume, bool anchor) {
         cum_pv_sq_ = 0.0;
         started_ = true;
     }
-    if (!started_ || is_na(src) || is_na(volume)) return false;
-    cum_pv_ += src * volume;
-    cum_pv_sq_ += src * src * volume;
-    cum_vol_ += volume;
+    if (!started_ || is_na(volume)) return false;
+    add_vwap_sample(src, volume, cum_pv_, cum_pv_sq_, cum_vol_);
     return cum_vol_ != 0.0;
 }
 
@@ -791,7 +792,7 @@ double AnchoredVWAP::compute(double src, double volume, bool anchor) {
 VWAPBandsResult AnchoredVWAP::compute_bands(double src, double volume, bool anchor,
                                             double stdev_mult) {
     const double mean = compute(src, volume, anchor);
-    return vwap_bands(src, volume, mean, cum_pv_sq_, cum_vol_, stdev_mult);
+    return vwap_bands(mean, cum_pv_sq_, cum_vol_, stdev_mult);
 }
 
 // --- Mode ---

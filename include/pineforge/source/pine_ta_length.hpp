@@ -866,26 +866,13 @@ private:
 // on every bar from its first value (observed on a synthetic script, length
 // 5). On the first bar of a series the change is na, so neither comparison
 // holds and BOTH sums take that bar's source * volume; the first value is on
-// bar length - 1. ta::MFI counts transitions instead: its first slot is zero
-// on both sides and its first value is on bar `length`, when that slot has
-// left the window. From that bar on the two windows hold the same flows, so
-// the length-th call is the only one that differs, and the adapter answers
-// that call itself: the first call's source * volume on both sides, then the
-// flows of calls 2 .. length classified as ta::MFI classifies them (the
-// absolute comparison band of <pineforge/ta_compare_band.hpp>; no flow on an
-// na source or on the call after one), each side summed oldest first. A lower
-// sum of zero answers 100, as in ta::MFI; an na sum (an na source or volume
-// on the first call, an na volume on a later flow) answers na. Every other
-// call is ta::MFI's own answer, so an na source after the first call, a flat
-// window and a zero volume keep that class's values: TradingView's values for
-// those are not pinned here. Calls are counted as ta::MFI counts them, one
-// per compute(), an na source included. recompute() replaces the last call.
-// A length below 1 never reaches the adapter's own call. The members are the
-// ones generated code uses on ta::MFI: the length constructor, compute,
-// recompute and observe_owned_storage.
+// bar length - 1 when every source is present. Only this first window can
+// finish before ta::MFI is ready. A gap delays it, so ta::MFI then answers
+// from the first full window onward. A missing source adds no flow, and the
+// next price counts on both sides just like the first.
 class PineMfi {
     struct Warmup {
-        long long calls = 0;             // compute() calls taken, at most the length
+        long long calls = 0;             // the length marks the end of warmup
         double prev_src = na<double>();  // the source of the call before
         double upper = 0.0;              // the first flow, then the rising flows
         double lower = 0.0;              // the first flow, then the falling flows
@@ -898,6 +885,11 @@ class PineMfi {
 
     double step(double kernel, double src, double vol) {
         if (warmup_.calls >= length_) return kernel;
+        if (is_na(src)) {
+            // The first window can no longer finish on bar length - 1.
+            warmup_.calls = length_;
+            return kernel;
+        }
         ++warmup_.calls;
         const double flow = src * vol;
         if (warmup_.calls == 1) {
@@ -910,7 +902,8 @@ class PineMfi {
         }
         warmup_.prev_src = src;
         if (warmup_.calls < length_) return kernel;
-        if (is_na(warmup_.upper) || is_na(warmup_.lower)) return na<double>();
+        // A missing volume can make a sum NaN; a large flow can be infinite.
+        if (std::isnan(warmup_.upper) || std::isnan(warmup_.lower)) return na<double>();
         if (warmup_.lower == 0) return 100.0;
         return 100.0 - 100.0 / (1.0 + warmup_.upper / warmup_.lower);
     }
@@ -980,7 +973,7 @@ public:
 class PineRsi {
     ta::RMA rise_;
     ta::RMA fall_;
-    double prev_src_ = na<double>();        // the last source that is not na
+    double prev_src_ = na<double>();        // the previous bar, including a gap
     double saved_prev_src_ = na<double>();  // that source before the last call
 
 public:
@@ -989,13 +982,9 @@ public:
         saved_prev_src_ = prev_src_;
         rise_.save();
         fall_.save();
-        if (is_na(src)) return na<double>();
-        if (is_na(prev_src_)) {
-            prev_src_ = src;
-            return na<double>();
-        }
-        const double change = src - prev_src_;
         prev_src_ = src;
+        if (is_na(src) || is_na(saved_prev_src_)) return na<double>();
+        const double change = src - saved_prev_src_;
         const double rise = rise_.compute(change > 0.0 ? change : 0.0);
         const double fall = fall_.compute(change < 0.0 ? -change : 0.0);
         if (is_na(rise) || is_na(fall)) return na<double>();

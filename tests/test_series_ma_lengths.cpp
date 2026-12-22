@@ -495,7 +495,7 @@ void vwap_bands_constant(const Tape& tape) {
         const double source = tape.source[static_cast<std::size_t>(bar)];
         const double volume = tape.volume[static_cast<std::size_t>(bar)];
         const std::int64_t stamp = time_of(bar);
-        const bool anchor = bar == 0 || bar == 7;
+        const bool anchor = bar == 0 || bar == 7 || bar == 31;
         if (replaced_bar(tape, bar)) {
             const double earlier = earlier_value(tape, bar);
             day_site.compute(earlier, volume, stamp, mult);
@@ -539,7 +539,7 @@ void vwap_bands_constant(const Tape& tape) {
 
 // ta.vwap bands, check 2: a multiplier that changes on every bar scales the
 // deviation of its own bar. The sums are written out here; they restart on
-// bar 7, where the day changes and the anchor is raised.
+// bars 7 and 31, where the day changes and the anchor is raised.
 void vwap_bands_changing(const Tape& tape) {
     SeriesVwapBands day_site, anchor_site;
     double price_volume = 0.0;
@@ -550,14 +550,15 @@ void vwap_bands_changing(const Tape& tape) {
         const double source = tape.source[static_cast<std::size_t>(bar)];
         const double volume = tape.volume[static_cast<std::size_t>(bar)];
         const double mult = 0.5 + 0.25 * (bar % 4);
-        const bool anchor = bar == 0 || bar == 7;
+        const bool anchor = bar == 0 || bar == 7 || bar == 31;
         Values expected{na<double>(), na<double>(), na<double>()};
-        if (!std::isnan(source) && !std::isnan(volume)) {
-            if (bar == 7) {
-                price_volume = 0.0;
-                square_volume = 0.0;
-                total_volume = 0.0;
-            }
+        if (anchor) {
+            price_volume = 0.0;
+            square_volume = 0.0;
+            total_volume = 0.0;
+        }
+        // A missing price enters both moments; only missing volume skips a bar.
+        if (!std::isnan(volume)) {
             price_volume += source * volume;
             square_volume += source * source * volume;
             total_volume += volume;
@@ -808,8 +809,15 @@ int main() {
         changing_length(subject, tape, true);
     }
     band_multiplier_sign_change();
-    vwap_bands_constant(tape);
-    vwap_bands_changing(tape);
+    // Prices on bars 3 and 13 are missing. Continue through a fresh day
+    // so the comparisons include numeric bands after both gaps.
+    Tape vwap = tape;
+    for (int i = 0; i < 12; ++i) {
+        vwap.source.push_back(25.0 + i);
+        vwap.volume.push_back(100.0);
+    }
+    vwap_bands_constant(vwap);
+    vwap_bands_changing(vwap);
     length_stops();
     refused_call_records_nothing();
     limited_history(tape);

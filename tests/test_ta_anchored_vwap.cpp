@@ -14,9 +14,8 @@
  *     added/subtracted."
  * The band arithmetic is the one ta::VWAP already has (the volume-weighted
  * variance sum(src*src*vol)/sum(vol) - vwap*vwap, floored at 0), pinned by
- * the vwap-bands corpus probes; the na rule is ta::VWAP's too (an na source
- * or volume answers na and does not enter the sums), and an anchor on such a
- * bar still resets them.
+ * the vwap-bands corpus probes. A missing price makes both weighted sums
+ * missing until the next anchor. A missing volume skips just that bar.
  *
  * Witness: every value is compared bit for bit against an independent naive
  * recomputation -- for each bar, the sums re-added from the last anchored
@@ -116,7 +115,8 @@ static ta::VWAPBandsResult reference(const Feed& f, const std::vector<char>& anc
     if (is_na(f.src[t]) || is_na(f.vol[t])) return none; // na bar
     double pv = 0.0, pvv = 0.0, v = 0.0;
     for (int k = start; k <= t; ++k) {
-        if (is_na(f.src[k]) || is_na(f.vol[k])) continue;
+        if (is_na(f.vol[k])) continue;
+        if (is_na(f.src[k])) return none;
         const double x = f.src[k];
         const double w = f.vol[k];
         const double xw = x * w;
@@ -225,7 +225,7 @@ static void test_anchor_patterns() {
 static void test_na_and_zero_volume_anchor_bars() {
     std::printf("test_na_and_zero_volume_anchor_bars\n");
     // Hand-built: the anchor lands on an na-source bar, an na-volume bar and
-    // a zero-volume bar; each resets the sums and contributes nothing.
+    // a zero-volume bar. Only the missing source affects the next bar.
     Feed f;
     const double src[] = {10, 11, na<double>(), 13, 14, 15, 16, 17, 18};
     const double vol[] = {1, 2, 3, 4, na<double>(), 6, 0, 8, 9};
@@ -240,13 +240,14 @@ static void test_na_and_zero_volume_anchor_bars() {
     std::vector<double> got;
     for (int t = 0; t < 9; ++t) got.push_back(v.compute(f.src[t], f.vol[t], anchor[t] != 0));
     // bar 0: before the first anchor; bar 1: 11; bar 2: anchored na source ->
-    // na and empty sums; bar 3: 13 alone; bar 4: anchored na volume -> na;
+    // na until the next anchor; bar 4: anchored na volume -> na;
     // bar 5: 15 alone; bar 6: anchored zero volume -> 0/0 = na; bar 7: 17
     // (the zero-volume bar weighs nothing); bar 8: (17*8 + 18*9) / 17.
     CHECK(is_na(got[0]), "bar 0 %.17g", got[0]);
     CHECK(same(got[1], 11.0), "bar 1 %.17g", got[1]);
     CHECK(is_na(got[2]), "bar 2 %.17g", got[2]);
-    CHECK(same(got[3], 13.0), "bar 3 %.17g", got[3]);
+    // expectation corrected: 13 -> na, because the anchor bar has no price.
+    CHECK(is_na(got[3]), "bar 3 %.17g", got[3]);
     CHECK(is_na(got[4]), "bar 4 %.17g", got[4]);
     CHECK(same(got[5], 15.0), "bar 5 %.17g", got[5]);
     CHECK(is_na(got[6]), "bar 6 %.17g", got[6]);

@@ -55,25 +55,18 @@ double RSI::compute(double src) {
     rma_up.save();
     rma_down.save();
 
-    if (is_na(src)) {
-        return na<double>();
-    }
+    // A gap breaks both adjacent changes, but leaves the averages intact.
+    prev_src = src;
+    if (is_na(src)) return na<double>();
+    detail::advance_observation_count(bar_count);
+    if (is_na(saved_prev_src_)) return na<double>();
 
-    if (bar_count == 0) {
-        prev_src = src;
-        bar_count = 1;
-        return na<double>();
-    }
-
-    double change = src - prev_src;
+    double change = src - saved_prev_src_;
     double up = std::max(change, 0.0);
     double down = std::max(-change, 0.0);
 
     double rma_up_val = rma_up.compute(up);
     double rma_down_val = rma_down.compute(down);
-
-    prev_src = src;
-    detail::advance_observation_count(bar_count);
 
     if (is_na(rma_up_val) || is_na(rma_down_val)) {
         return na<double>();
@@ -449,21 +442,19 @@ MFI::MFI(int length)
 double MFI::compute(double src, double vol) {
     saved_prev_src_ = prev_src_;
     saved_bar_count_ = bar_count_;
-    save_leaving(pos_buffer_, saved_pos_buffer_);
-    save_leaving(neg_buffer_, saved_neg_buffer_);
+    prev_src_ = is_na(src) ? na<double>() : src;
     detail::advance_observation_count(bar_count_);
-    double pos = 0, neg = 0;
-    if (!is_na(prev_src_)) {
-        double mf = src * vol;
-        // Equal-decimal source values can differ by binary64 residue. MFI
-        // classifies direction with the absolute comparison band as well.
-        if (float_band_gt(src, prev_src_)) pos = mf;
-        else if (float_band_lt(src, prev_src_)) neg = mf;
+    if (!is_na(src)) {
+        save_leaving(pos_buffer_, saved_pos_buffer_);
+        save_leaving(neg_buffer_, saved_neg_buffer_);
+        // With no previous price neither comparison excludes the flow.
+        const double flow = src * vol;
+        pos_buffer_.push_front(float_band_le(src, saved_prev_src_) ? 0.0 : flow);
+        neg_buffer_.push_front(float_band_ge(src, saved_prev_src_) ? 0.0 : flow);
     }
-    prev_src_ = src;
-    pos_buffer_.push_front(pos);
-    neg_buffer_.push_front(neg);
-    if (saved_bar_count_ < length_) return na<double>();
+    // The native call requires a preceding bar as well as a full window.
+    if (saved_bar_count_ < length_ || pos_buffer_.size() < pos_buffer_.capacity())
+        return na<double>();
 #ifdef PINEFORGE_READ_COUNTERS
     const detail::read_counters::Scan scan("mfi.sum");
 #endif
@@ -499,18 +490,18 @@ double CMO::compute(double src) {
     saved_prev_src_ = prev_src_;
     saved_bar_count_ = bar_count_;
     save_leaving(up_buffer_, saved_up_buffer_);
-    save_leaving(down_buffer_, saved_down_buffer_);
     detail::advance_observation_count(bar_count_);
-    double up = 0, down = 0;
-    if (!is_na(prev_src_)) {
-        double diff = src - prev_src_;
+    // A missing change contributes zero to rises but takes no place in falls.
+    double up = 0;
+    if (!is_na(src) && !is_na(prev_src_)) {
+        const double diff = src - prev_src_;
         if (diff > 0) up = diff;
-        else down = -diff;
+        save_leaving(down_buffer_, saved_down_buffer_);
+        down_buffer_.push_front(diff > 0 ? 0.0 : -diff);
     }
     prev_src_ = src;
     up_buffer_.push_front(up);
-    down_buffer_.push_front(down);
-    if (saved_bar_count_ < length_) return na<double>();
+    if (static_cast<int>(down_buffer_.size()) < length_) return na<double>();
     double up_sum = 0, down_sum = 0;
     auto up_value = up_buffer_.oldest(), down_value = down_buffer_.oldest();
     for (std::size_t i = up_buffer_.size(); i > 0; --i, ++up_value, ++down_value) {
@@ -706,19 +697,22 @@ double RCI::recompute(double src) {
 
 // --- MFI ---
 double MFI::recompute(double src, double vol) {
+    if (!is_na(prev_src_)) {
+        undo_sample(pos_buffer_, saved_pos_buffer_);
+        undo_sample(neg_buffer_, saved_neg_buffer_);
+    }
     prev_src_ = saved_prev_src_;
     bar_count_ = saved_bar_count_;
-    undo_sample(pos_buffer_, saved_pos_buffer_);
-    undo_sample(neg_buffer_, saved_neg_buffer_);
     return compute(src, vol);
 }
 
 // --- CMO ---
 double CMO::recompute(double src) {
+    undo_sample(up_buffer_, saved_up_buffer_);
+    if (!is_na(prev_src_) && !is_na(saved_prev_src_))
+        undo_sample(down_buffer_, saved_down_buffer_);
     prev_src_ = saved_prev_src_;
     bar_count_ = saved_bar_count_;
-    undo_sample(up_buffer_, saved_up_buffer_);
-    undo_sample(down_buffer_, saved_down_buffer_);
     return compute(src);
 }
 

@@ -5,8 +5,8 @@
 //   mfi   = 100 - 100 / (1 + upper / lower)
 // on every bar from its first value (observed on a synthetic script). On the
 // first bar the change is na, so both sums take that bar's source * volume,
-// and the first value is on bar length - 1. ta::MFI starts one bar later and
-// never counts the first bar. All bars below are invented. Every expected
+// and the first value needs length present sources. On a complete series
+// ta::MFI starts one bar later. All bars below are invented. Every expected
 // value is the definition's last line applied to two sums that are written
 // out beside it, never a second money-flow loop.
 
@@ -203,6 +203,11 @@ void test_other_calls_are_the_fixed_length_class() {
             const double fixed_value = fixed.compute(sequence[bar].src, sequence[bar].vol);
             if (bar != length - 1) {
                 check_same(value, fixed_value, "every other call is the fixed-length class", bar);
+                if (length == 5 && bar == 5) {
+                    // Five flows: 30 and 13 on both sides, 24 up, 44 and 18 down.
+                    check_value(value, definition(30 + 24 + 13, 30 + 44 + 13 + 18),
+                                "the fifth present source completes the window", bar);
+                }
                 continue;
             }
             check_na(fixed_value, "the fixed-length class has no value on bar length - 1", bar);
@@ -213,12 +218,8 @@ void test_other_calls_are_the_fixed_length_class() {
                 check_value(value, definition(30.0 + 24.0, 30.0 + 44.0),
                             "length 3 starts on bar 2", bar);
             } else {
-                // Bar 3 has no source. The adapter keeps ta::MFI's treatment
-                // of it: no flow on that bar or on the bar after it, and only
-                // the first call counts on both sides. This row is the
-                // adapter's rule, not a TradingView observation.
-                check_value(value, definition(30.0 + 24.0, 30.0 + 44.0),
-                            "a missing source later is not a second first bar", bar);
+                // expectation corrected: 100*54/128 -> na, because bar 3 has no flow.
+                check_na(value, "four flows do not fill a window of five", bar);
             }
         }
     }

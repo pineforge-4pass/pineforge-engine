@@ -1975,10 +1975,10 @@ public:
 // VWAP's -- running sums of src * volume, src * src * volume and volume, the
 // bands mean +/- stdev_mult * sqrt(max(0, sum(src*src*volume) / sum(volume) -
 // mean * mean)) -- so an anchor raised on the bars where VWAP's session day
-// changes, and on the first bar, reproduces VWAP bit for bit. An na src or
-// volume answers na and adds nothing; an anchor on such a bar still resets the
-// sums. A zero summed volume answers na. recompute() re-runs the current bar
-// from the state its first compute() found, anchor included.
+// changes, and on the first bar, reproduces VWAP bit for bit. A missing price
+// makes the weighted sums missing until the next anchor. Missing volume skips
+// the bar after any reset. A zero summed volume answers na. recompute()
+// re-runs the current bar from the state its first compute() found, anchor included.
 class AnchoredVWAP {
     double cum_pv_ = 0.0;
     double cum_vol_ = 0.0;

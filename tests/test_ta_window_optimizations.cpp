@@ -437,21 +437,19 @@ struct RefMFI {
         saved_neg_ = neg_;
         ++bar_count_;
 
-        double positive = 0.0;
-        double negative = 0.0;
-        if (!is_na(prev_)) {
-            const double money_flow = src * volume;
-            if (ref_band_gt(src, prev_)) positive = money_flow;
-            else if (ref_band_lt(src, prev_)) negative = money_flow;
+        // A missing source takes no place. Without a preceding price,
+        // neither direction can exclude the flow.
+        if (!is_na(src)) {
+            const double flow = src * volume;
+            pos_.push_back(is_na(prev_) || ref_band_gt(src, prev_) ? flow : 0.0);
+            neg_.push_back(is_na(prev_) || ref_band_lt(src, prev_) ? flow : 0.0);
+            if (static_cast<int>(pos_.size()) > length_) {
+                pos_.pop_front();
+                neg_.pop_front();
+            }
         }
         prev_ = src;
-        pos_.push_back(positive);
-        neg_.push_back(negative);
-        if (static_cast<int>(pos_.size()) > length_) {
-            pos_.pop_front();
-            neg_.pop_front();
-        }
-        if (bar_count_ < length_ + 1) return na<double>();
+        if (bar_count_ <= length_ || static_cast<int>(pos_.size()) < length_) return na<double>();
 
         double pos_sum = 0.0;
         double neg_sum = 0.0;
@@ -486,26 +484,19 @@ struct RefCMO {
 
     double compute(double src) {
         saved_prev_ = prev_;
-        saved_bar_count_ = bar_count_;
         saved_up_ = up_;
         saved_down_ = down_;
-        ++bar_count_;
 
-        double up_value = 0.0;
-        double down_value = 0.0;
-        if (!is_na(prev_)) {
-            const double difference = src - prev_;
-            if (difference > 0.0) up_value = difference;
-            else down_value = -difference;
+        // The rise sum counts bars; the fall sum counts adjacent pairs.
+        const double difference = src - prev_;
+        up_.push_back(difference > 0.0 ? difference : 0.0);
+        if (static_cast<int>(up_.size()) > length_) up_.pop_front();
+        if (!std::isnan(difference)) {
+            down_.push_back(std::max(-difference, 0.0));
+            if (static_cast<int>(down_.size()) > length_) down_.pop_front();
         }
         prev_ = src;
-        up_.push_back(up_value);
-        down_.push_back(down_value);
-        if (static_cast<int>(up_.size()) > length_) {
-            up_.pop_front();
-            down_.pop_front();
-        }
-        if (bar_count_ < length_ + 1) return na<double>();
+        if (static_cast<int>(down_.size()) < length_) return na<double>();
 
         double up_sum = 0.0;
         double down_sum = 0.0;
@@ -518,7 +509,6 @@ struct RefCMO {
 
     double recompute(double src) {
         prev_ = saved_prev_;
-        bar_count_ = saved_bar_count_;
         up_ = saved_up_;
         down_ = saved_down_;
         return compute(src);
@@ -528,11 +518,9 @@ struct RefCMO {
     std::deque<double> up_;
     std::deque<double> down_;
     double prev_ = na<double>();
-    int bar_count_ = 0;
     std::deque<double> saved_up_;
     std::deque<double> saved_down_;
     double saved_prev_ = na<double>();
-    int saved_bar_count_ = 0;
 };
 
 // A plain list of the window's values, oldest first, and the list before the

@@ -201,19 +201,18 @@ double direct_cog(const std::vector<double>& s, std::size_t i, std::size_t n) {
 
 double direct_cmo(const std::vector<double>& s, std::size_t i, std::size_t n) {
     if (i < n) return NA;
-    double up_sum = 0;
-    double down_sum = 0;
-    for (std::size_t j = i + 1 - n; j <= i; ++j) {
-        double up = 0;
-        double down = 0;
-        if (!std::isnan(s[j - 1])) {
-            const double diff = s[j] - s[j - 1];
-            if (diff > 0) up = diff;
-            else down = -diff;
-        }
-        up_sum += up;
-        down_sum += down;
+    // Find the last n adjacent pairs, even when they span more than n bars.
+    std::vector<double> changes;
+    for (std::size_t j = i; j > 0 && changes.size() < n; --j) {
+        const double change = s[j] - s[j - 1];
+        if (!std::isnan(change)) changes.push_back(change);
     }
+    if (changes.size() < n) return NA;
+    double up_sum = 0, down_sum = 0;
+    for (std::size_t j = i + 1 - n; j <= i; ++j)
+        if (s[j] > s[j - 1]) up_sum += s[j] - s[j - 1];
+    for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+        if (*it < 0) down_sum -= *it;
     const double denom = up_sum + down_sum;
     if (denom == 0) return NA;
     return 100.0 * (up_sum - down_sum) / denom;
@@ -221,35 +220,21 @@ double direct_cmo(const std::vector<double>& s, std::size_t i, std::size_t n) {
 
 double direct_mfi(const std::vector<double>& s, const std::vector<double>& v, std::size_t i,
                   std::size_t n) {
-    if (i + 1 < n) return NA;
-    if (i + 1 == n) {
-        // The first value: bar 0 has no bar before it and counts on both
-        // sides, bars 1 .. i count by direction, and an na sum is na.
-        double upper = s[0] * v[0];
-        double lower = upper;
-        for (std::size_t j = 1; j <= i; ++j) {
-            const double flow = s[j] * v[j];
-            if (pineforge::float_band_gt(s[j], s[j - 1])) upper += flow;
-            else if (pineforge::float_band_lt(s[j], s[j - 1])) lower += flow;
-        }
-        if (std::isnan(upper) || std::isnan(lower)) return NA;
-        // Recorded on TradingView (TA reading).
-        if (lower == 0) return 100.0;
-        return 100.0 - 100.0 / (1.0 + upper / lower);
-    }
+    // Select the last n present sources, but compare each with its own
+    // preceding bar. Without one, neither comparison excludes its flow.
+    std::vector<std::size_t> bars;
+    for (std::size_t j = i + 1; j > 0 && bars.size() < n; --j)
+        if (!std::isnan(s[j - 1])) bars.push_back(j - 1);
+    if (bars.size() < n) return NA;
     double pos_sum = 0;
     double neg_sum = 0;
-    for (std::size_t j = i + 1 - n; j <= i; ++j) {
-        double pos = 0;
-        double neg = 0;
-        if (!std::isnan(s[j - 1])) {
-            const double flow = s[j] * v[j];
-            if (pineforge::float_band_gt(s[j], s[j - 1])) pos = flow;
-            else if (pineforge::float_band_lt(s[j], s[j - 1])) neg = flow;
-        }
-        pos_sum += pos;
-        neg_sum += neg;
+    for (auto it = bars.rbegin(); it != bars.rend(); ++it) {
+        const auto j = *it;
+        const double previous = j == 0 ? NA : s[j - 1];
+        if (!pineforge::float_band_le(s[j], previous)) pos_sum += s[j] * v[j];
+        if (!pineforge::float_band_ge(s[j], previous)) neg_sum += s[j] * v[j];
     }
+    if (i + 1 == n && (std::isnan(pos_sum) || std::isnan(neg_sum))) return NA;
     // Recorded on TradingView (TA reading).
     if (neg_sum == 0) return 100.0;
     return 100.0 - 100.0 / (1.0 + pos_sum / neg_sum);
@@ -1215,12 +1200,19 @@ int main() {
 #endif
 
     // Target 1 on the case the Pine-layer types of ta.mfi and ta.cci exist
-    // for. The na tape has one first value per length (5). The tape whose
+    // for. A gap before the eighth source delays the length-8 answer for
+    // both classes. The tape whose
     // first flow is 0 has the two first values of 100; its three longer
     // lengths have an na first value, as ta::MFI has. The flat tape has
     // twelve windows of three values of 0.1 (length 3: bars 2 to 7, 11, 13
     // to 15, 22 and 23).
-    pine_type_rows<Mfi>(with_na, "na-tape", 5);
+    // expectation corrected: 5 -> 4, because only lengths 1, 2, 3 and 5
+    // fill before the first gap. Check the delayed length-8 row directly.
+    pine_type_rows<Mfi>(with_na, "na-tape", 4);
+    Mfi::Series eight;
+    for (std::size_t i = 0; i <= 8; ++i)
+        check("mfi", "eighth present flow", i, 8, Mfi::series(eight, with_na, i, 8, false),
+              Mfi::direct(with_na, i, 8));
     pine_type_rows<Mfi>(zero_first_flow, "zero-first-flow", 2);
     pine_type_rows<Cci>(flat_window, "flat-window", 12);
     constant_length<Mfi>(zero_first_flow, "constant-zero-first-flow");

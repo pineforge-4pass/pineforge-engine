@@ -24,16 +24,19 @@ int main() {
     rsi.compute(2);
     rsi.compute(4);
     rsi.compute(gap);
-    check("two price changes", rsi.compute(3), 100 - 100 / 3.0);
+    // expectation corrected: 100 - 100/3 -> na, because only 2 to 4 is a change.
+    check("one price change", rsi.compute(3), gap);
     ta::MFI money(2);
     money.compute(10, 1);
     money.compute(gap, 2);
     money.compute(8, 3);
-    check("money direction", money.compute(6, 1), 0);
+    // expectation corrected: 0 -> 100*24/54, because 8*3 enters both sums after a gap.
+    check("money direction", money.compute(6, 1), 100.0 * 24 / (24 + 24 + 6));
     ta::CMO momentum(2);
     momentum.compute(gap);
     momentum.compute(4);
-    check("momentum difference", momentum.compute(6), 100);
+    // expectation corrected: 100 -> na, because 4 to 6 is only the first change.
+    check("momentum difference", momentum.compute(6), gap);
 
     ta::Rising rise(2);
     ta::Falling fall(2);
