@@ -342,8 +342,7 @@ private:
 // (<pineforge/source/pine_ta_cci.hpp>), the Pine call's fixed-length type:
 // identical values such as three of 0.1 leave a deviation of one rounding
 // step, on which the quotient would read about -66.67. The deviation tested
-// here is the one ta::Dev gives PineCci: the same window, summed in the same
-// order.
+// here is the one PineCci tests: the same window, summed in the same order.
 class SeriesCci {
 public:
     SeriesCci() : SeriesCci(WindowCacheScope::current()) {}

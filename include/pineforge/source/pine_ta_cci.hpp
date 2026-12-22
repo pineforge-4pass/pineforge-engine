@@ -18,10 +18,9 @@
 // zero and answers 0. Outside the band every value is ta::CCI's own, bit for
 // bit, and na stays na.
 //
-// The deviation is read from a ta::Dev that receives the same calls: ta::Dev
-// and ta::CCI keep the same window (the last `length` values that are not na)
-// and use the same arithmetic in the same order, so ta::Dev's value is the
-// deviation ta::CCI divides by.
+// The deviation is the one ta::CCI divided by. It is ta::Dev's value of the
+// same calls: both keep the same window (the last `length` values that are not
+// na) and use the same arithmetic in the same order.
 //
 // Not reproduced: TradingView's ta.cci carries state from earlier bars. After
 // a history of much larger values the same three values of 0.1 read -50
@@ -40,24 +39,17 @@ namespace source {
 
 class PineCci {
     ta::CCI cci_;
-    ta::Dev dev_;
 
-    static double flat_as_zero(double value, double deviation) {
-        return float_band_eq(deviation, 0.0) ? 0.0 : value;
+    double flat_as_zero(double value) const {
+        return float_band_eq(cci_.mean_deviation(), 0.0) ? 0.0 : value;
     }
 
 public:
-    explicit PineCci(int length) : cci_(length), dev_(length) {}
-    double compute(double src) {
-        const double deviation = dev_.compute(src);
-        return flat_as_zero(cci_.compute(src), deviation);
-    }
-    double recompute(double src) {
-        const double deviation = dev_.recompute(src);
-        return flat_as_zero(cci_.recompute(src), deviation);
-    }
+    explicit PineCci(int length) : cci_(length) {}
+    double compute(double src) { return flat_as_zero(cci_.compute(src)); }
+    double recompute(double src) { return flat_as_zero(cci_.recompute(src)); }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        ::pineforge::observe_owned_members(out, cci_, dev_);
+        ::pineforge::observe_owned_members(out, cci_);
     }
 };
 

@@ -73,6 +73,7 @@ const std::array<double, 18> kSeries = {
 
 constexpr int kSeededBars = 4096;
 constexpr int kGapPeriod = 13;
+constexpr double kLinregOffset = 2.0;
 
 std::array<double, kSeededBars> seeded_series() {
     // xorshift32, seed 0x6d2b79f5, shifts (13, 17, 5), unsigned wraparound.
@@ -534,9 +535,296 @@ struct RefCMO {
     int saved_bar_count_ = 0;
 };
 
+// A plain list of the window's values, oldest first, and the list before the
+// running bar. A bar that is played again starts from that one.
+template <class Body>
+struct RefWalk {
+    std::size_t length;
+    bool keeps_missing;
+    Body body; // body(values, src), once the window is full
+    std::deque<double> values, before;
+
+    double play(double src) {
+        before = values;
+        if (is_na(src) && !keeps_missing) return na<double>();
+        values.push_back(src);
+        if (values.size() > length) values.pop_front();
+        return values.size() < length ? na<double>() : body(values, src);
+    }
+    double compute(double src) { return play(src); }
+    double recompute(double src) {
+        values = before;
+        return play(src);
+    }
+};
+
+template <class Body>
+RefWalk<Body> ref_walk(int length, bool keeps_missing, Body body) {
+    return {static_cast<std::size_t>(length), keeps_missing, body, {}, {}};
+}
+
+double ref_wma(const std::deque<double>& values, double) {
+    double weighted_sum = 0.0;
+    double weight_total = 0.0;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const double weight = static_cast<double>(i + 1);
+        weighted_sum += values[i] * weight;
+        weight_total += weight;
+    }
+    return weighted_sum / weight_total;
+}
+
+double ref_cog(const std::deque<double>& values, double) {
+    const std::size_t n = values.size();
+    double num = 0.0;
+    double den = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        num += values[n - 1 - i] * static_cast<double>(i + 1);
+        den += values[i];
+    }
+    return den == 0.0 ? na<double>() : -num / den;
+}
+
+double ref_linreg(const std::deque<double>& values, double) {
+    const int n = static_cast<int>(values.size());
+    double sum_x = 0.0, sum_y = 0.0, sum_xy = 0.0, sum_x2 = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const double y = values[i];
+        if (is_na(y)) return na<double>();
+        const double x = i;
+        sum_x += x;
+        sum_y += y;
+        sum_xy += x * y;
+        sum_x2 += x * x;
+    }
+    const double denom = n * sum_x2 - sum_x * sum_x;
+    if (denom == 0.0) return sum_y / n;
+    const double slope = (n * sum_xy - sum_x * sum_y) / denom;
+    const double intercept = (sum_y - slope * sum_x) / n;
+    return intercept + slope * (n - 1 - kLinregOffset);
+}
+
+// The second source of a correlation, made from the first.
+double partner(double src) { return is_na(src) ? src : src * src / 7.0 - src; }
+
+double ref_correlation(const std::deque<double>& values, double) {
+    const int n = static_cast<int>(values.size());
+    double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    for (int i = 0; i < n; ++i) {
+        const double x = values[i], y = partner(x);
+        sx += x;
+        sy += y;
+        sxx += x * x;
+        syy += y * y;
+        sxy += x * y;
+    }
+    const double den = std::sqrt((n * sxx - sx * sx) * (n * syy - sy * sy));
+    if (den == 0) return 0.0;
+    return (n * sxy - sx * sy) / den;
+}
+
+double ref_mean_deviation(const std::deque<double>& values, double) {
+    double sum = 0.0;
+    for (double value : values) sum += value;
+    const double mean = sum / static_cast<double>(values.size());
+    double deviations = 0.0;
+    for (double value : values) deviations += std::abs(value - mean);
+    return deviations / static_cast<double>(values.size());
+}
+
+template <bool High>
+double ref_pivot(const std::deque<double>& values, double) {
+    const double pivot = values[values.size() / 2];
+    const auto better = [](double a, double b) { return High ? a > b : a < b; };
+    if (is_na(pivot)) return na<double>();
+    for (std::size_t i = 0; i < values.size() / 2; ++i)
+        if (!is_na(values[i]) && better(values[i], pivot)) return na<double>();
+    for (std::size_t i = values.size() / 2 + 1; i < values.size(); ++i)
+        if (is_na(values[i]) || !better(pivot, values[i])) return na<double>();
+    return pivot;
+}
+
 // --------------------------------------------------------------------------
 // Differential rows.
 // --------------------------------------------------------------------------
+
+// Values whose sums round, equal ones and zeros of both signs. Missing ones
+// stand in the first third only, so that every window is once free of them.
+std::vector<double> rounding_series(int count) {
+    std::vector<double> series;
+    const auto small = seeded_series();
+    std::uint32_t state = 0x2545f491u;
+    for (int i = 0; i < count; ++i) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        double value = (static_cast<double>(state >> 8) - 8388608.0) / 3e4;
+        if (state % 4 == 0) value = small[i % kSeededBars];
+        if (is_na(value) && i > count / 3) value = 0.5;
+        series.push_back(value);
+    }
+    return series;
+}
+
+// Both take the same bars. Most bars are played again, up to three times and
+// each time with another value; a missing one may stand first, last or between.
+template <class Actual, class Reference>
+void check_played_again(const char* name, int length, Actual actual, Reference reference) {
+    const int bars = 3 * length + 60;
+    const auto series = rounding_series(4 * bars);
+    int numbers = 0;
+    for (int bar = 0; bar < bars; ++bar) {
+        for (int again = 0; again <= bar % 4; ++again) {
+            const double src = series[4 * bar + again];
+            const double expected = again ? reference.recompute(src) : reference.compute(src);
+            check_value(again ? actual.recompute(src) : actual.compute(src), expected,
+                        name, length, bar);
+            if (!is_na(expected)) ++numbers;
+        }
+    }
+    check_true(numbers > 0, name);
+}
+
+// An indicator with one source, whatever its own arguments and result are.
+template <class Object, class Call>
+struct OneSource {
+    Object object;
+    Call call;
+    double compute(double src) { return call(object, src, false); }
+    double recompute(double src) { return call(object, src, true); }
+};
+template <class Object, class Call>
+OneSource<Object, Call> one_source(Object object, Call call) { return {object, call}; }
+
+void test_walks() {
+    for (int length : {1, 2, 5, 21, 50, 333}) {
+        check_played_again("WMA replayed", length, ta::WMA(length),
+                           ref_walk(length, false, ref_wma));
+        check_played_again("COG replayed", length, ta::COG(length),
+                           ref_walk(length, true, ref_cog));
+        check_played_again("Linreg replayed", length,
+            one_source(ta::Linreg(length), [](ta::Linreg& f, double src, bool again) {
+                return again ? f.recompute(src, kLinregOffset) : f.compute(src, kLinregOffset);
+            }), ref_walk(length, true, ref_linreg));
+        check_played_again("Correlation replayed", length,
+            one_source(ta::Correlation(length), [](ta::Correlation& f, double src, bool again) {
+                return again ? f.recompute(src, partner(src)) : f.compute(src, partner(src));
+            }), ref_walk(length, true, ref_correlation));
+        check_played_again("CCI deviation replayed", length,
+            one_source(ta::CCI(length), [](ta::CCI& f, double src, bool again) {
+                again ? f.recompute(src) : f.compute(src);
+                return f.mean_deviation();
+            }), ref_walk(length, false, ref_mean_deviation));
+        check_played_again("Median replayed", length, ta::Median(length),
+            ref_walk(length, false, [](const std::deque<double>& values, double) {
+                std::vector<double> sorted(values.begin(), values.end());
+                std::sort(sorted.begin(), sorted.end());
+                const auto n = sorted.size();
+                return n % 2 == 1 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0;
+            }));
+        check_played_again("ALMA replayed", length, ta::ALMA(length, 0.73, 5.0, false),
+                           RefALMA(length, 0.73, 5.0, false));
+        check_played_again("PercentRank replayed", length, ta::PercentRank(length),
+            ref_walk(length + 1, true, [](const std::deque<double>& values, double src) {
+                int count = 0;
+                for (std::size_t i = 0; i + 1 < values.size(); ++i)
+                    count += values[i] <= src || ref_band_eq(values[i], src);
+                return static_cast<double>(count) / static_cast<double>(values.size() - 1) * 100.0;
+            }));
+        check_played_again("CMO replayed", length, ta::CMO(length), RefCMO(length));
+        check_played_again("MFI replayed", length,
+            one_source(ta::MFI(length), [](ta::MFI& f, double src, bool again) {
+                return again ? f.recompute(src, partner(src)) : f.compute(src, partner(src));
+            }),
+            one_source(RefMFI(length), [](RefMFI& f, double src, bool again) {
+                return again ? f.recompute(src, partner(src)) : f.compute(src, partner(src));
+            }));
+    }
+    for (int side : {1, 2, 7}) {
+        check_played_again("PivotHigh replayed", side, ta::PivotHigh(side, side),
+                           ref_walk(2 * side + 1, true, ref_pivot<true>));
+        check_played_again("PivotLow replayed", side, ta::PivotLow(side, side),
+                           ref_walk(2 * side + 1, true, ref_pivot<false>));
+    }
+}
+
+// The bands keep one sum of the source; before, ta.sma kept a second one.
+void test_bands_middle() {
+    for (int length : {1, 5, 21, 333}) {
+        ta::BB bands(length, 2.5);
+        ta::SMA average(length);
+        ta::StdDev deviation(length);
+        const auto series = rounding_series(4 * (3 * length + 60));
+        for (int bar = 0; bar < 3 * length + 60; ++bar) {
+            for (int again = 0; again <= bar % 4; ++again) {
+                const double src = series[4 * bar + again];
+                const auto actual = again ? bands.recompute(src) : bands.compute(src);
+                const double middle = again ? average.recompute(src) : average.compute(src);
+                const double sd = again ? deviation.recompute(src) : deviation.compute(src);
+                check_value(actual.middle, middle, "BB middle", length, bar);
+                check_value(actual.upper, middle + 2.5 * sd, "BB upper", length, bar);
+                check_value(actual.lower, middle - 2.5 * sd, "BB lower", length, bar);
+            }
+        }
+    }
+}
+
+// Newest first, as many as may be asked for; a missing value is kept too.
+void test_value_when() {
+    for (int greatest : {0, 1, 4}) {
+        ta::ValueWhen actual(greatest);
+        std::deque<double> held, before;
+        const std::size_t kept = greatest < 1 ? 1 : greatest + 1;
+        const auto series = rounding_series(4 * 400);
+        for (int bar = 0; bar < 400; ++bar) {
+            for (int again = 0; again <= bar % 4; ++again) {
+                const double src = series[4 * bar + again];
+                const bool on = (bar * 7 + again * 3) % 5 < 2;
+                const int asked = (bar + again) % (greatest + 2);
+                if (again) held = before;
+                before = held;
+                if (on) {
+                    held.push_front(src);
+                    if (held.size() > kept) held.pop_back();
+                }
+                const double expected = asked < static_cast<int>(held.size()) ? held[asked] : na<double>();
+                check_value(again ? actual.recompute(on, src, asked) : actual.compute(on, src, asked),
+                            expected, "ValueWhen replayed", greatest, bar);
+            }
+        }
+    }
+}
+
+// The median sorts its window once, when it is first full, however long it is.
+void test_median_sorts() {
+    for (int length : {14, 500}) {
+        ta::Median median(length);
+        for (int bar = 0; bar < 3000; ++bar) {
+            median.compute(1.0 + (bar * 7919) % 1009);
+            if (bar % 3 == 0) median.recompute(1.0 + (bar * 104729) % 1013);
+        }
+        check_true(median.sorts() == 1, "Median sorts once");
+    }
+}
+
+// Positions come one after the other, jump ahead, come back and may be
+// negative; the slot is always the position modulo the size.
+void test_ring_lap() {
+    std::uint32_t state = 0x9e3779b9u;
+    for (long long size : {1, 2, 7, 1024}) {
+        detail::RingLap lap;
+        long long position = -3 * size;
+        for (int step = 0; step < 20000; ++step) {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            position += state % 16 ? 1 : static_cast<long long>(state >> 8) % (4 * size) - size;
+            const auto slot = lap.slot(position, static_cast<std::size_t>(size));
+            const auto expected = ((position % size) + size) % size;
+            check_true(static_cast<long long>(slot) == expected, "ring lap slot");
+        }
+    }
+}
 
 void test_rci() {
     for (int length : kLengths) {
@@ -998,6 +1286,11 @@ int main() {
     test_percentile_infinity_eviction();
     test_mfi_cmo();
     test_recompute_paths();
+    test_walks();
+    test_bands_middle();
+    test_value_when();
+    test_median_sorts();
+    test_ring_lap();
     test_allocations();
 
     std::printf("test_ta_window_optimizations: checks=%d failures=%d\n",

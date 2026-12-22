@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <string>
 #include <utility>
@@ -141,9 +142,8 @@ ExtremeRing::Result ExtremeRing::update(double src, bool advance, bool want_max)
         origin = 0;
     }
 
-    const long long K = static_cast<long long>(length_) + 1;
-    const std::size_t cur = ring_slot(bar, K);
-    values_.write(cur, src);
+    const auto K = values_.size(); // length + 1
+    values_.write(lap_.slot(bar, K), src);
     has_written_ = true;
     // The cached extremum {cval_, cbar_} is maintained on every call, warmup
     // included (r5g8: bar 13 answers bar 4's 9.00 cached while still na).
@@ -167,8 +167,10 @@ ExtremeRing::Result ExtremeRing::update(double src, bool advance, bool want_max)
         // offsets can tell).
         double best = na<double>();
         int best_k = 0;
+        auto next = lap_.slot(bar - (length_ - 1), K);
         for (int k = length_ - 1; k >= 0; --k) {
-            const std::size_t i = ring_slot(bar - k, K);
+            const std::size_t i = next;
+            if (++next == K) next = 0;
             // Never written reads as 0 -- pinned 2026-09-04 on BINANCE:BTCUSDT
             // 1D (`if bar_index % 13 == 5: v = ta.lowest(low, 10)`: every call
             // answers 0 while the window holds never-written slots; the same
@@ -292,11 +294,13 @@ double confirmed_pivot(const detail::TaSamples& window, int left, int right, Bet
     if (is_na(pivot)) return na<double>();
 
     // Missing values in the left warmup do not compete with the pivot.
-    for (std::size_t i = 0; i < at; ++i) {
-        if (!is_na(window[i]) && better(window[i], pivot)) return na<double>();
+    auto value = window.begin();
+    for (std::size_t i = 0; i < at; ++i, ++value) {
+        if (!is_na(*value) && better(*value, pivot)) return na<double>();
     }
-    for (std::size_t i = at + 1; i < total; ++i) {
-        if (is_na(window[i]) || !better(pivot, window[i])) return na<double>();
+    ++value; // the pivot itself
+    for (std::size_t i = at + 1; i < total; ++i, ++value) {
+        if (is_na(*value) || !better(pivot, *value)) return na<double>();
     }
     return pivot;
 }
@@ -422,9 +426,58 @@ Median::Median(int length)
     : length_(length),
       scratch_(length > 0 ? static_cast<std::size_t>(length) : 0, detail::ta_share(2, 1)) {}
 
-double Median::calculate() {
+namespace {
+
+// Ascending values: `leaving`, one of them, goes and `entering` takes the
+// place its size gives it. Only what stands between the two moves.
+void exchange(double* values, std::size_t count, double leaving, double entering) {
+    const auto below = [=](double value) {
+        return static_cast<std::size_t>(std::lower_bound(values, values + count, value) - values);
+    };
+    auto from = below(leaving);
+    // Of zeros with both signs the one with this sign goes.
+    while (std::signbit(values[from]) != std::signbit(leaving)) ++from;
+    auto to = below(entering);
+    if (to > from) {
+        --to;
+        std::memmove(values + from, values + from + 1, (to - from) * sizeof(double));
+    } else {
+        std::memmove(values + to + 1, values + to, (from - to) * sizeof(double));
+    }
+    values[to] = entering;
+}
+
+bool zeros_of_both_signs(const double* values, std::size_t count) {
+    const double* const end = values + count;
+    const double* zero = std::lower_bound(values, end, 0.0);
+    const bool negative = zero != end && std::signbit(*zero);
+    for (; zero != end && *zero == 0.0; ++zero) {
+        if (std::signbit(*zero) != negative) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+double Median::middle() const {
+    const auto n = buffer_.size();
+    if (n % 2 == 1) {
+        return scratch_[n / 2];
+    }
+    return (scratch_[n / 2 - 1] + scratch_[n / 2]) / 2.0;
+}
+
+// The bar put `entering` into the full window, where `leaving` was before.
+double Median::calculate(double leaving, double entering) {
     const int n = static_cast<int>(buffer_.size());
     if (n <= 0) return na<double>();
+
+    if (double* const held = ordered_ ? scratch_.flat() : nullptr) {
+        exchange(held, n, leaving, entering);
+        const double value = middle();
+        // Which of two zeros stands in the middle, only the sort below says.
+        if (value != 0.0 || !zeros_of_both_signs(held, n)) return value;
+    }
 
 #ifdef PINEFORGE_READ_COUNTERS
     detail::read_counters::Scan scan("median.copy");
@@ -435,13 +488,12 @@ double Median::calculate() {
     scan.phase("median.sort");
 #endif
     scratch_.sort(std::less<double>{});
+    ++sorts_;
+    ordered_ = true;
 #ifdef PINEFORGE_READ_COUNTERS
     scan.phase("median.select");
 #endif
-    if (n % 2 == 1) {
-        return scratch_[n / 2];
-    }
-    return (scratch_[n / 2 - 1] + scratch_[n / 2]) / 2.0;
+    return middle();
 }
 
 double Median::compute(double src) {
@@ -449,7 +501,7 @@ double Median::compute(double src) {
         return na<double>();
     }
 
-    return calculate();
+    return calculate(bar_.evicted(), src);
 }
 
 // --- HighestBars ---
@@ -868,6 +920,15 @@ double AllTimeMin::recompute(double src) {
 
 // --- Median ---
 double Median::recompute(double src) {
+    if (ordered_ && bar_.pushed()) {
+        if (!is_na(src)) {
+            // The window stays full: this bar's value alone changes.
+            const double replaced = buffer_.back();
+            buffer_.replace_back(src);
+            return calculate(replaced, src);
+        }
+        ordered_ = false;
+    }
     bar_.undo(buffer_);
     return compute(src);
 }
@@ -1005,13 +1066,6 @@ namespace pineforge::detail {
 ExtremeCallWindow::ExtremeCallWindow(std::size_t keep, WindowCacheCapacity cache)
     : keep_(keep), values_(ta_share(2, 0, cache)), bars_(ta_share(2, 1, cache)) {}
 
-std::size_t ExtremeCallWindow::slot(long long position) const {
-    const auto size = static_cast<long long>(values_.size());
-    long long offset = position % size;
-    if (offset < 0) offset += size;
-    return static_cast<std::size_t>(offset);
-}
-
 void ExtremeCallWindow::store(long long position, double value, long long bar) {
     const auto size = values_.size();
     if (static_cast<std::uint64_t>(position) >= size && (!keep_ || size <= keep_)) {
@@ -1021,6 +1075,7 @@ void ExtremeCallWindow::store(long long position, double value, long long bar) {
         auto bars = bars_.grown(grown, 0);
         values_ = std::move(values);
         bars_ = std::move(bars);
+        lap_ = {};
     }
     const auto i = slot(position);
     values_.write(i, value);
@@ -1059,8 +1114,10 @@ ExtremeCallWindow::Result ExtremeCallWindow::sample(double src, long long length
         // was written by this site.
         double best = na<double>();
         long long best_at = call;
+        auto at = slot(call - length + 1);
         for (long long i = call - length + 1; i <= call; ++i) {
-            const double v = values_.read(slot(i));
+            const double v = values_.read(at);
+            if (++at == values_.size()) at = 0;
             // On a tie, replace the earlier extreme with this one.
             if (is_na(best) || (want_max ? v >= best : v <= best)) {
                 best = v;
@@ -1124,13 +1181,6 @@ WindowCacheStats ExtremeCallWindow::cache_stats() const {
 SeriesCallWindow::SeriesCallWindow(std::size_t keep, WindowCacheCapacity cache)
     : keep_(keep), values_(ta_share(2, 0, cache)), bars_(ta_share(2, 1, cache)) {}
 
-std::size_t SeriesCallWindow::slot(long long position) const {
-    const auto size = static_cast<long long>(values_.size());
-    long long offset = position % size;
-    if (offset < 0) offset += size;
-    return static_cast<std::size_t>(offset);
-}
-
 void SeriesCallWindow::store(long long position, double value, long long bar) {
     const auto size = values_.size();
     if (static_cast<std::uint64_t>(position) >= size && (!keep_ || size <= keep_)) {
@@ -1140,6 +1190,7 @@ void SeriesCallWindow::store(long long position, double value, long long bar) {
         auto bars = bars_.grown(grown, 0);
         values_ = std::move(values);
         bars_ = std::move(bars);
+        lap_ = {};
     }
     const auto i = slot(position);
     values_.write(i, value);
@@ -1179,11 +1230,19 @@ SeriesCallWindow::Result SeriesCallWindow::sample(double src, long long length, 
             state_.value = v;
         }
     };
+    const auto walk = [&](long long from, long long to) {
+        if (from >= to) return;
+        auto at = slot(from);
+        for (auto i = from; i < to; ++i) {
+            consider(i, values_.read(at));
+            if (++at == values_.size()) at = 0;
+        }
+    };
     if (state_.value_at < first) {
         state_.value_at = -1;
-        for (auto i = first; i < state_.count; ++i) consider(i, values_.read(slot(i)));
+        walk(first, state_.count);
     } else {
-        for (auto i = first; i < state_.first; ++i) consider(i, values_.read(slot(i)));
+        walk(first, state_.first);
         // A present input competes with the retained values after a gap.
         if (present) consider(state_.count - 1, src);
     }

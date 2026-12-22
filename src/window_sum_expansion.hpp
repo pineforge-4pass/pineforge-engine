@@ -74,9 +74,11 @@ inline void add_window_value(double& sum, double& correction, double value) noex
     correction += error;
     sum = next;
     // The correction can itself take the total out of range. Keep its
-    // residue without folding the rounded total back into either term.
+    // residue without folding the rounded total back into either term. In
+    // range the residue is zero, and the next addition need not wait for it.
     const double total = sum + correction;
-    correction += total - total;
+    const double residue = total - total;
+    if (residue != 0.0) correction += residue;
 }
 
 }  // namespace pineforge::detail

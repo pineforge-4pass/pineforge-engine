@@ -342,9 +342,10 @@ double WMA::weighted_mean() const {
     // accumulation order — parity is ULP-sensitive (WMA feeds HMA).
     double weighted_sum = 0.0;
     double weight_total = 0.0;
-    for (int i = 0; i < length_; i++) {
+    auto value = buffer_.oldest();
+    for (int i = 0; i < length_; ++i, ++value) {
         double weight = i + 1;
-        weighted_sum += buffer_[static_cast<std::size_t>(length_ - 1 - i)] * weight;
+        weighted_sum += *value * weight;
         weight_total += weight;
     }
     return weighted_sum / weight_total;
@@ -488,22 +489,24 @@ ALMA::ALMA(int length, double offset, double sigma, bool floor)
     for (int i = 0; i < length_; i++) {
         // Keep this expression in the same order as the former per-call
         // calculation; only its lifetime changes.
-        weights_.write(i, std::exp(-((i - m) * (i - m)) / (2.0 * s * s)));
+        const double weight = std::exp(-((i - m) * (i - m)) / (2.0 * s * s));
+        weights_.write(i, weight);
+        norm_ += weight;
     }
+}
+
+double ALMA::weighted_mean() const {
+    if ((int)buffer_.size() < length_) return na<double>();
+    double sum = 0;
+    auto value = buffer_.begin();
+    for (int i = 0; i < length_; ++i, ++value) sum += *value * weights_[i];
+    return sum / norm_;
 }
 
 double ALMA::compute(double src) {
     buffer_.push_back(src);
     if ((int)buffer_.size() > length_) buffer_.pop_front();
-    int sz = (int)buffer_.size();
-    if (sz < length_) return na<double>();
-    double norm = 0, sum = 0;
-    for (int i = 0; i < length_; i++) {
-        double w = weights_[i];
-        norm += w;
-        sum += buffer_[i] * w;
-    }
-    return sum / norm;
+    return weighted_mean();
 }
 
 // ============================================================================
@@ -647,17 +650,7 @@ double VWMA::recompute(double src, double vol) {
 double ALMA::recompute(double src) {
     if (buffer_.empty()) return compute(src);
     buffer_.replace_back(src);
-
-    int sz = (int)buffer_.size();
-    if (sz < length_) return na<double>();
-
-    double norm = 0, sum = 0;
-    for (int i = 0; i < length_; i++) {
-        double w = weights_[i];
-        norm += w;
-        sum += buffer_[i] * w;
-    }
-    return sum / norm;
+    return weighted_mean();
 }
 
 // --- SWMA ---

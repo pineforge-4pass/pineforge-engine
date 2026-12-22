@@ -28,10 +28,22 @@ namespace {
 double linreg_value(const detail::TaSamples&, int, double);
 double correlation_value(const detail::TaSamples&, const detail::TaSamples&, int);
 
-// The tolerant `<=` (ta_compare_band.hpp): the band that used to live
-// here is the engine-wide constant now that ta.dmi decides on it too.
-bool percentrank_less_equal(double lhs, double rhs) {
-    return float_band_le(lhs, rhs);
+// The share of the earlier values that are at most the newest one, by the
+// tolerant `<=` of ta_compare_band.hpp. Both halves of float_band_le are
+// always asked, so that no jump hangs on a price; a difference that is
+// infinite or missing lies outside the band by itself.
+double percent_rank(const detail::TaSamples& window, int length) {
+    if (static_cast<long long>(window.size()) < static_cast<long long>(length) + 1) {
+        return na<double>();
+    }
+    const double current = window.back();
+    int count = 0;
+    auto value = window.begin();
+    for (std::size_t i = 0; i + 1 < window.size(); ++i, ++value) {
+        const double held = *value;
+        count += (held <= current) | (std::fabs(held - current) <= kFloatCompareBand);
+    }
+    return ((double)count / (double)length) * 100.0;
 }
 
 }  // namespace
@@ -59,8 +71,9 @@ double linreg_value(const detail::TaSamples& buffer_, int length_, double offset
     }
 
     double sum_x = 0.0, sum_y = 0.0, sum_xy = 0.0, sum_x2 = 0.0;
-    for (int i = 0; i < N; i++) {
-        double y = buffer_[i];
+    auto value = buffer_.begin();
+    for (int i = 0; i < N; ++i, ++value) {
+        double y = *value;
         if (is_na(y)) {
             return na<double>();
         }
@@ -103,19 +116,7 @@ double PercentRank::compute(double src) {
         return na<double>();
     }
     detail::append_window_sample(buffer_, src, static_cast<std::size_t>(length_) + 1);
-
-    if (static_cast<long long>(buffer_.size()) < static_cast<long long>(length_) + 1) {
-        return na<double>();
-    }
-
-    double current = buffer_.back();
-    int count = 0;
-    for (std::size_t i = 0; i + 1 < buffer_.size(); ++i) {
-        if (percentrank_less_equal(buffer_[i], current)) {
-            count++;
-        }
-    }
-    return ((double)count / (double)length_) * 100.0;
+    return percent_rank(buffer_, length_);
 }
 
 // ============================================================================
@@ -148,10 +149,15 @@ ValueWhen::ValueWhen(int max_occurrence)
     : max_occurrence_(std::max(1LL, static_cast<long long>(max_occurrence) + 1)) {}
 
 double ValueWhen::compute(bool condition, double source, int occurrence) {
-    saved_values_ = values_;
+    pushed_ = condition;
+    evicted_ = false;
     if (condition) {
         values_.push_front(source);
-        if (static_cast<long long>(values_.size()) > max_occurrence_) values_.pop_back();
+        if (static_cast<long long>(values_.size()) > max_occurrence_) {
+            evicted_ = true;
+            evicted_value_ = values_.back();
+            values_.pop_back();
+        }
     }
     // Occurrences count from 0 back in time: a negative one does not exist.
     if (occurrence >= 0 && static_cast<std::size_t>(occurrence) < values_.size())
@@ -178,8 +184,9 @@ double correlation_value(const detail::TaSamples& x_buffer_, const detail::TaSam
     int n = (int)x_buffer_.size();
     if (n < length_) return na<double>();
     double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
-    for (int i = 0; i < n; i++) {
-        const double x = x_buffer_[i], y = y_buffer_[i];
+    auto x_value = x_buffer_.begin(), y_value = y_buffer_.begin();
+    for (int i = 0; i < n; ++i, ++x_value, ++y_value) {
+        const double x = *x_value, y = *y_value;
         sx += x; sy += y;
         sxx += x * x;
         syy += y * y;
@@ -375,17 +382,7 @@ double Linreg::recompute(double src, double offset) {
 double PercentRank::recompute(double src) {
     if (buffer_.empty()) return compute(src);
     buffer_.replace_back(src);
-
-    if (static_cast<long long>(buffer_.size()) < static_cast<long long>(length_) + 1) return na<double>();
-
-    double current = buffer_.back();
-    int count = 0;
-    for (std::size_t i = 0; i + 1 < buffer_.size(); ++i) {
-        if (percentrank_less_equal(buffer_[i], current)) count++;
-    }
-    // Denominator is LENGTH, not the non-na count — same TV rule as compute()
-    // (Lab finding 315); an na current value or all-na lookback counts none.
-    return ((double)count / (double)length_) * 100.0;
+    return percent_rank(buffer_, length_);
 }
 
 // --- BarsSince ---
@@ -397,7 +394,9 @@ double BarsSince::recompute(bool condition) {
 
 // --- ValueWhen ---
 double ValueWhen::recompute(bool condition, double source, int occurrence) {
-    values_ = saved_values_;
+    // Take back what this bar's compute() did, then run the bar again.
+    if (pushed_) values_.pop_front();
+    if (evicted_) values_.push_back(evicted_value_);
     return compute(condition, source, occurrence);
 }
 

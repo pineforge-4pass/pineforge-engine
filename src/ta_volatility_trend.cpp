@@ -145,6 +145,10 @@ double StdDev::biased_value() const {
     return std::sqrt(var > 0.0 ? var : 0.0);
 }
 
+double StdDev::mean() const {
+    return biased_ && length_ > 0 && sum_x_.seeded() ? sum_x_.sum() / length_ : na<double>();
+}
+
 double StdDev::held_stdev() const {
     const auto& buffer = *buffer_;
     double sum = 0.0;
@@ -175,7 +179,8 @@ double StdDev::compute(double src) {
             const double square = src * src;
             // Keep the ordinary sum below overflow even with rounding.
             // An individually nonfinite product still enters it as before.
-            const bool large = std::isfinite(square) &&
+            // No int length brings the limit below 2^990.
+            const bool large = square > 0x1p990 && std::isfinite(square) &&
                                square > (std::numeric_limits<double>::max() / 2) / length_;
             sum_xx_.push(large ? 0.0 : square);
 
@@ -532,17 +537,15 @@ double SAR::compute(double high, double low, double close) {
 
 // --- BB (Bollinger Bands) ---
 
-BB::BB(int length, double mult)
-    : mult_(mult), sma_(length), stdev_(length) {}
+BB::BB(int length, double mult) : mult_(mult), stdev_(length) {}
 
-BBResult BB::compute(double src) {
+BBResult BB::bands(double sd) const {
     BBResult result;
     result.middle = na<double>();
     result.upper = na<double>();
     result.lower = na<double>();
 
-    double mid = sma_.compute(src);
-    double sd = stdev_.compute(src);
+    const double mid = stdev_.mean();
 
     if (is_na(mid) || is_na(sd)) {
         return result;
@@ -553,6 +556,8 @@ BBResult BB::compute(double src) {
     result.lower = mid - mult_ * sd;
     return result;
 }
+
+BBResult BB::compute(double src) { return bands(stdev_.compute(src)); }
 
 // --- KC (Keltner Channels) ---
 
@@ -819,22 +824,7 @@ double SAR::recompute(double high, double low, double close) {
 }
 
 // --- BB ---
-BBResult BB::recompute(double src) {
-    BBResult result;
-    result.middle = na<double>();
-    result.upper = na<double>();
-    result.lower = na<double>();
-
-    double mid = sma_.recompute(src);
-    double sd = stdev_.recompute(src);
-
-    if (is_na(mid) || is_na(sd)) return result;
-
-    result.middle = mid;
-    result.upper = mid + mult_ * sd;
-    result.lower = mid - mult_ * sd;
-    return result;
-}
+BBResult BB::recompute(double src) { return bands(stdev_.recompute(src)); }
 
 // --- KC ---
 KCResult KC::recompute(double src, double high, double low, double close) {

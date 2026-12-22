@@ -31,6 +31,22 @@ ExtremeIntegerResult<I> extreme_number(I src) noexcept {
     return is_na(src) ? na<double>() : static_cast<double>(src);
 }
 
+// Position modulo size. Positions come one after the other, so the division
+// is made once a lap of the ring and not at each of them.
+class RingLap {
+    long long start_ = 0; // the position that lies in slot 0
+
+public:
+    std::size_t slot(long long position, std::size_t size) noexcept {
+        const auto ahead = static_cast<std::uint64_t>(position - start_);
+        if (ahead < size) return static_cast<std::size_t>(ahead);
+        auto rest = position % static_cast<long long>(size);
+        if (rest < 0) rest += static_cast<long long>(size);
+        start_ = position - rest;
+        return static_cast<std::size_t>(rest);
+    }
+};
+
 // Store every sample in call order and remember the chart bar of each one.
 class ExtremeCallWindow {
 public:
@@ -58,8 +74,9 @@ private:
     State state_, before_;
     long long current_bar_ = -1;
     bool has_bar_ = false;
+    RingLap lap_;
     void store(long long position, double value, long long bar);
-    std::size_t slot(long long position) const;
+    std::size_t slot(long long position) { return lap_.slot(position, values_.size()); }
 };
 
 // The present-sample store of the series-length windows (source layer): the
@@ -96,8 +113,9 @@ private:
     State state_, before_;
     long long current_bar_ = -1;
     bool has_bar_ = false;
+    RingLap lap_;
     void store(long long position, double value, long long bar);
-    std::size_t slot(long long position) const;
+    std::size_t slot(long long position) { return lap_.slot(position, values_.size()); }
 };
 
 template <bool Maximum, bool Offset>
@@ -316,6 +334,7 @@ private:
     int length_;
     // Unwritten slots read zero; writing na stores that poison explicitly.
     ::pineforge::detail::WindowValues<double> values_;
+    ::pineforge::detail::RingLap lap_;
     long long own_bar_ = -1;   // cadence when no context is installed
     bool has_written_ = false;
     // TradingView's cached extremum with an implied bar (bar_context() docs):
@@ -763,6 +782,9 @@ public:
     explicit StdDev(int length, bool biased = true);
     double compute(double src);
     double recompute(double src);
+    // ta.sma of the same source and length: the biased deviation keeps
+    // exactly that sum. na before the window is full, and when unbiased.
+    double mean() const;
 
 private:
     double held_stdev() const;
@@ -875,8 +897,9 @@ struct BBResult {
 
 class BB {
     double mult_;
-    SMA sma_;
-    StdDev stdev_;
+    StdDev stdev_; // and its mean, the middle band
+
+    BBResult bands(double sd) const;
 
 public:
     BB(int length, double mult);
@@ -884,7 +907,7 @@ public:
     BBResult recompute(double src);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, sma_, stdev_);
+        observe_owned_members(out, stdev_);
     }
 };
 
@@ -1168,11 +1191,14 @@ class CCI {
     int length_;
     detail::TaSamples buffer_;
     ValidWindowBar bar_;
+    double mean_deviation_ = na<double>();
 
 public:
     explicit CCI(int length);
     double compute(double src);
     double recompute(double src);
+    // ta.dev of the same calls: what the last value was divided by.
+    double mean_deviation() const { return mean_deviation_; }
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         observe_owned_members(out, buffer_);
@@ -1280,15 +1306,22 @@ class Median {
 #endif
     int length_;
     detail::TaSamples buffer_{detail::ta_share(2, 0)};
+    // The window in ascending order once `ordered_`. In one block it is kept
+    // from bar to bar, elsewhere each bar sorts it anew.
     detail::TaSlots<double> scratch_;
     ValidWindowBar bar_;
+    bool ordered_ = false;
+    std::uint64_t sorts_ = 0;
 
-    double calculate();
+    double middle() const;
+    double calculate(double leaving, double entering);
 
 public:
     explicit Median(int length);
     double compute(double src);
     double recompute(double src);
+    // How often the whole window was sorted.
+    std::uint64_t sorts() const { return sorts_; }
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         observe_owned_members(out, buffer_, scratch_);
@@ -1344,6 +1377,9 @@ class ALMA {
     bool floor_;
     detail::TaSamples buffer_{detail::ta_share(2, 0)};
     detail::TaSlots<double> weights_{0, detail::ta_share(2, 1)};
+    double norm_ = 0.0; // the weights added up in their order
+
+    double weighted_mean() const;
 
 public:
     ALMA(int length, double offset = 0.85, double sigma = 6.0, bool floor = false);
@@ -1543,7 +1579,9 @@ class ValueWhen {
     OwnedDeque<double> values_;
     long long max_occurrence_; // occurrences kept: max_occurrence + 1, at least 1
 
-    OwnedDeque<double> saved_values_;
+    // What the current bar did to values_, for recompute().
+    double evicted_value_ = 0.0;
+    bool pushed_ = false, evicted_ = false;
 
 public:
     explicit ValueWhen(int max_occurrence = 1);
@@ -1551,7 +1589,7 @@ public:
     double recompute(bool condition, double source, int occurrence);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, values_, saved_values_);
+        observe_owned_members(out, values_);
     }
 };
 

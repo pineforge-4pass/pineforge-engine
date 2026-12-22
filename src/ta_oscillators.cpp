@@ -316,6 +316,7 @@ double Falling::compute(double src) {
 CCI::CCI(int length) : length_(length) {}
 
 double CCI::compute(double src) {
+    mean_deviation_ = na<double>();
     if (!bar_.push(buffer_, src, length_) || (int)buffer_.size() < length_) {
         return na<double>();
     }
@@ -333,6 +334,7 @@ double CCI::compute(double src) {
         md_sum += std::abs(v - mean);
     }
     double mean_dev = md_sum / length_;
+    mean_deviation_ = mean_dev;
 
     if (mean_dev == 0.0) {
         return 0.0;
@@ -466,9 +468,10 @@ double MFI::compute(double src, double vol) {
     const detail::read_counters::Scan scan("mfi.sum");
 #endif
     double pos_sum = 0, neg_sum = 0;
-    for (std::size_t i = pos_buffer_.size(); i > 0; --i) {
-        pos_sum += pos_buffer_[i - 1];
-        neg_sum += neg_buffer_[i - 1];
+    auto pos_value = pos_buffer_.oldest(), neg_value = neg_buffer_.oldest();
+    for (std::size_t i = pos_buffer_.size(); i > 0; --i, ++pos_value, ++neg_value) {
+        pos_sum += *pos_value;
+        neg_sum += *neg_value;
     }
     // Zero negative flow gives 100 even when positive flow is also zero.
     if (neg_sum == 0) return 100.0;
@@ -509,9 +512,10 @@ double CMO::compute(double src) {
     down_buffer_.push_front(down);
     if (saved_bar_count_ < length_) return na<double>();
     double up_sum = 0, down_sum = 0;
-    for (std::size_t i = up_buffer_.size(); i > 0; --i) {
-        up_sum += up_buffer_[i - 1];
-        down_sum += down_buffer_[i - 1];
+    auto up_value = up_buffer_.oldest(), down_value = down_buffer_.oldest();
+    for (std::size_t i = up_buffer_.size(); i > 0; --i, ++up_value, ++down_value) {
+        up_sum += *up_value;
+        down_sum += *down_value;
     }
     double denom = up_sum + down_sum;
     // Degenerate window (no price movement at all): TradingView does NOT guard
@@ -584,16 +588,18 @@ double WPR::compute(double close, double high, double low) {
 
 COG::COG(int length) : length_(length) {}
 
-double COG::compute(double src) {
-    detail::append_window_sample(buffer_, src, ta_window_capacity(length_));
-    if ((int)buffer_.size() < length_) return na<double>();
+namespace {
+
+double center_of_gravity(const detail::TaSamples& window, int length) {
+    if ((int)window.size() < length) return na<double>();
     // Weight the newest value by one and the oldest by the length.
     // Sum the denominator in the opposite order to preserve rounding.
     double num = 0, den = 0;
-    int n = (int)buffer_.size();
-    for (int i = 0; i < n; i++) {
-        num += buffer_[n - 1 - i] * (i + 1);
-        den += buffer_[i];
+    int n = (int)window.size();
+    auto newest = window.end(), oldest = window.begin();
+    for (int i = 0; i < n; ++i, ++oldest) {
+        num += *--newest * (i + 1);
+        den += *oldest;
     }
     // Degenerate denominator: the window sum is exactly 0. Structurally
     // unreachable for positive prices, so the oracle's zero-sum construction
@@ -602,6 +608,13 @@ double COG::compute(double src) {
     // invented — note it is not even the formula's limit, which diverges.
     if (den == 0) return na<double>();
     return -num / den;
+}
+
+}  // namespace
+
+double COG::compute(double src) {
+    detail::append_window_sample(buffer_, src, ta_window_capacity(length_));
+    return center_of_gravity(buffer_, length_);
 }
 
 // --- RSI ---
@@ -733,20 +746,7 @@ double WPR::recompute(double close, double high, double low) {
 double COG::recompute(double src) {
     if (buffer_.empty()) return compute(src);
     buffer_.replace_back(src);
-    if ((int)buffer_.size() < length_) return na<double>();
-    // Mirror of compute(): see that function's comment for the
-    // newest-to-oldest weighting rationale.
-    double num = 0, den = 0;
-    int n = (int)buffer_.size();
-    for (int i = 0; i < n; i++) {
-        num += buffer_[n - 1 - i] * (i + 1);
-        den += buffer_[i];
-    }
-    // Mirror of compute()'s degenerate arm — see that function for the oracle
-    // citation. Kept in lock-step deliberately: this is an independent copy of
-    // the guard, not a delegation.
-    if (den == 0) return na<double>();
-    return -num / den;
+    return center_of_gravity(buffer_, length_);
 }
 
 } // namespace ta

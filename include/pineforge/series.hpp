@@ -711,6 +711,14 @@ public:
     }
 
     std::size_t size() const { return size_; }
+    // All places in one block, for a loop that asks once where they lie. Null
+    // when they lie elsewhere or when each read has to be told to an observer.
+    const T* flat() const noexcept {
+#ifdef PINEFORGE_READ_COUNTERS
+        if (read_counters::observer) return nullptr;
+#endif
+        return flat_;
+    }
     WindowCacheCapacity cache_capacity() const { return capacity_; }
     ReadThroughCachePolicy read_cache_policy() const noexcept {
         const auto bytes = sizeof(T) * kChunk;
@@ -1251,6 +1259,27 @@ public:
         if (idx >= capacity_) idx -= capacity_;
         return buffer_.read(idx);
     }
+
+    // Oldest first. Where the values lie is asked once, not at each of them.
+    class Oldest {
+        const DynamicRingBuffer* ring_;
+        const T* values_;
+        std::size_t slots_, left_, slot_;
+
+    public:
+        explicit Oldest(const DynamicRingBuffer& ring)
+            : ring_(&ring), values_(ring.buffer_.flat()), slots_(ring.capacity_),
+              left_(ring.size_), slot_(ring.head_ + left_ - 1) {
+            if (slot_ >= slots_) slot_ -= slots_;
+        }
+        T operator*() const { return values_ ? values_[slot_] : (*ring_)[left_ - 1]; }
+        Oldest& operator++() {
+            --left_;
+            slot_ = slot_ ? slot_ - 1 : slots_ - 1;
+            return *this;
+        }
+    };
+    Oldest oldest() const { return Oldest(*this); }
 
     std::size_t size() const { return size_; }
     std::size_t capacity() const { return capacity_; }
