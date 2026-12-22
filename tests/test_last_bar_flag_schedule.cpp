@@ -85,11 +85,17 @@ public:
         Stamp open;
         std::string flags;
     };
+    // The calculations that read the chart's flags: all, none, all but the first
+    // of each bar, or those of every third bar.
+    enum Reads { Every, None, Later, Third };
     std::vector<Look> chart, request;
     std::string asks;  // the timeframe to request of symbol B
+    bool asks_itself = false;  // requests the chart's own symbol and timeframe
     bool every_trade = false;
+    Reads reads = Every;
     Stamp reads_from = 0;  // the first chart bar whose flags the script reads
     int worked_out = 0;    // chart bars whose flags were worked out, read or not
+    std::vector<Stamp> buys;  // the bars at whose close it buys, to sell after the fill
 
     std::string flags() const {
         std::string digits;
@@ -103,12 +109,21 @@ private:
     void configure_security_evaluators() override {
         security_eval_states_.clear();
         if (!asks.empty()) register_security_eval(0, "B", asks, input_tf_, false, false, false);
+        if (asks_itself) register_security_eval(0, input_tf_, input_tf_, false);
     }
     void evaluate_security(int, const Bar& bar, bool) override { request.push_back({bar.timestamp, flags()}); }
     void on_source_bar(const Bar& bar) override {
-        if (bar.timestamp >= reads_from) chart.push_back({bar.timestamp, flags()});
+        calculation_ = bar.timestamp == open_ ? calculation_ + 1 : 1;
+        open_ = bar.timestamp;
+        const bool read = reads == Every || (reads == Later && calculation_ > 1)
+            || (reads == Third && pine_bar_index() % 3 == 0);
+        if (read && open_ >= reads_from) chart.push_back({open_, flags()});
         worked_out += !chart_flags_.unread;
+        if (live_position_size() > 0) strategy_close("A");
+        else if (std::find(buys.begin(), buys.end(), open_) != buys.end()) strategy_entry("A", true);
     }
+    Stamp open_ = 0;
+    int calculation_ = 0;  // of this bar, counted from 1
 };
 }  // namespace
 
@@ -632,6 +647,17 @@ bool who_asks() {
     });
 }
 
+// Hands over all bars of 15 minutes at once, or the first `known` and the others live.
+bool feed(Reader& host, const std::vector<Bar>& bars, std::size_t known, Run run) {
+    host.every_trade = run == Trades;
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session(one.front());
+    if (!host.set_syminfo_string("session_kind", plain.front())) return false;
+    if (run != Batch) return stream(host, bars, known, "15", bars.back().timestamp + 15 * minute);
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    return host.last_run_status() == 0;
+}
+
 // The flags of a bar are worked out when the script first reads one, and once.
 // An early bar makes the chart an extended one, read or not. The run's final bar
 // keeps its flags after the run.
@@ -661,15 +687,7 @@ bool worked_out_when_read() {
                 bars.push_back({100, 100, 100, 100, 1, open});
             Reader host;
             host.reads_from = row.reads_from;
-            host.set_syminfo_timezone("UTC");
-            host.set_syminfo_session(one.front());
-            bool ran = host.set_syminfo_string("session_kind", plain.front());
-            if (live) {
-                ran = ran && stream(host, bars, known, "15", final_bar + 15 * minute);
-            } else if (ran) {
-                host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-                ran = host.last_run_status() == 0;
-            }
+            const bool ran = feed(host, bars, known, live ? Live : Batch);
             const auto during = host.chart.empty() ? row.final_bar : host.chart.back().flags;
             const auto after = host.flags();
             if (ran && host.worked_out == row.worked_out && during == row.final_bar && after == row.final_bar)
@@ -677,6 +695,96 @@ bool worked_out_when_read() {
             std::cerr << "FAIL " << row.name << (live ? " [live]" : " [batch]") << ": expected " << row.worked_out
                       << " bars worked out and the final bar " << row.final_bar << ", got " << host.worked_out
                       << " and " << during << ", after the run " << after << ", '" << host.last_error() << "'\n";
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// A flag does not depend on when the script reads it. Each case reads at some of
+// its calculations only, and gets there what a script gets that reads at all of
+// them. A request of the chart's own symbol runs before the chart's new bar, so it
+// reads the bar before.
+bool read_late() {
+    struct Case {
+        const char* name;
+        Reader::Reads reads;
+        Run run;
+        int least;  // readings of each of these bars
+        std::vector<Want> want;
+    };
+    // 16 bars on the 2nd and on the 4th. The 3rd has 8 and stops early: 09:45 + 0:15 =
+    // 10:00 lies inside the hours, so only a run that knows the bar after it learns the
+    // end. A run that gets its live bars whole refuses such a gap; its 3rd has 16 too.
+    const auto bars_of = [](Run run) {
+        std::vector<Bar> bars;
+        for (const auto& piece : {Piece{2, 800, 1145}, Piece{3, 800, run == Live ? 1145 : 945}, Piece{4, 800, 1145}})
+            for (Stamp open = at(piece.date, piece.from); open <= at(piece.date, piece.to); open += 15 * minute)
+                bars.push_back({100, 101, 99, 100, 1, open});
+        return bars;
+    };
+    // The bars 0, 3, 6 and so on. The 2nd ends with bar 15 and the 4th begins with bar
+    // 24. On the 3rd the first bar read is bar 18, and it is not the first of its day.
+    const std::vector<Want> thirds{{2, 1145, "0101"}, {3, 830, "0000"}, {4, 800, "1010"}};
+    // With 16 bars on the 3rd the 4th begins with bar 32, and bar 33 is the first one read.
+    const std::vector<Want> live_thirds{{2, 1145, "0101"}, {3, 830, "0000"}, {4, 815, "0000"}};
+    bool ok = true;
+    for (const auto& row : {
+             // On the 4th at 08:00 the request reads the last bar of the 3rd.
+             Case{"in a request alone", Reader::None, Batch, 1, {{4, 800, "0101"}}},
+             Case{"in a request alone", Reader::None, Live, 1, {{4, 800, "0101"}}},
+             // The script buys at the open and sells at once. The bar has a calculation
+             // after each of the two fills and one at its close.
+             Case{"after a bar's second fill", Reader::Later, Batch, 2, {{3, 800, "1010"}, {3, 945, "0101"}}},
+             Case{"at a bar's second trade", Reader::Later, Trades, 2, {{3, 800, "1010"}, {3, 945, "0000"}}},
+             Case{"at every third bar", Reader::Third, Batch, 1, thirds},
+             Case{"at every third bar", Reader::Third, Live, 1, live_thirds}}) {
+        const bool in_request = row.reads == Reader::None;
+        const auto bars = bars_of(row.run);
+        Reader every, late;
+        late.reads = row.reads;
+        bool ran = true;
+        for (auto* host : {&every, &late}) {
+            host->asks_itself = in_request;
+            if (row.reads == Reader::Later && row.run == Batch) {
+                source::PineStrategyConfig config;
+                config.calc_on_order_fills = true;
+                host->configure_pine_strategy(config);
+                host->buys = {at(2, 1145), at(3, 930)};
+            }
+            ran = feed(*host, bars, 16, row.run) && host->last_error().empty() && ran;
+        }
+        const auto say = [&](const char* what) -> std::ostream& {
+            return std::cerr << what << " read " << row.name << " [" << name_of(row.run) << "]: ";
+        };
+        if (!ran) {
+            say("NOT COMPARED") << "expected two runs without an error, got '" << every.last_error() << "' and '"
+                                << late.last_error() << "'\n";
+            ok = false;
+            continue;
+        }
+        const auto& looks = in_request ? late.request : late.chart;
+        const auto wanted = [&](Stamp open) {
+            std::string flags;
+            for (const auto& look : in_request ? every.request : every.chart)
+                if (look.open == open) flags = look.flags;
+            return flags;
+        };
+        for (const auto& look : looks) {
+            if (look.flags == wanted(look.open)) continue;
+            const auto minutes = (look.open - at(1, 0)) / minute;
+            say("FAIL") << minutes / 1440 + 1 << " January, " << minutes / 60 % 24 * 100 + minutes % 60
+                        << ": expected " << wanted(look.open) << " as with every calculation read, got "
+                        << look.flags << '\n';
+            ok = false;
+        }
+        for (const auto& want : row.want) {
+            const auto open = at(want.date, want.clock);
+            const auto seen = std::count_if(looks.begin(), looks.end(),
+                                            [&](const auto& look) { return look.open == open; });
+            if (seen >= row.least && wanted(open) == want.flags) continue;
+            say("FAIL") << want.date << " January, " << want.clock << ": expected " << want.flags << " in "
+                        << row.least << " or more readings, got " << wanted(open) << " in " << seen << '\n';
             ok = false;
         }
     }
@@ -695,5 +803,6 @@ int main() {
     ok &= hours_of_single_dates();
     ok &= who_asks();
     ok &= worked_out_when_read();
+    ok &= read_late();
     return ok ? 0 : 1;
 }
