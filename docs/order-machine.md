@@ -708,14 +708,14 @@ The look after a lot does not yet count that lot's new result and fee.
 They count from the next look, even within the same fill.
 Entry fees paid earlier stay paid.
 
-The shortfall is `r(r(held units × signed price × point value × conversion rate × margin fraction) − equity)`, so even negative equity can cover a negative requirement.
-Do not round equity. Let k be the price in ticks. Use the position's margin rate as a fraction:
+The shortfall is the money missing in the first line below, so even negative equity can cover a negative requirement.
+Do not round equity. Do not round the difference either. Let k be the price in ticks:
 
-- `unit cost = ((k × tick) × point value) × margin rate`.
-- For a positive unit cost, a positive shortfall asks for `4 × floor(shortfall / unit cost / step)` steps. Floor first, then multiply.
-- If the floor is zero, ask for one whole unit, not one step.
+- `missing = r(held units × (k × tick) × point value × conversion rate × margin fraction) − equity`.
+- `short = r(missing × 100 / margin percent)`. A margin declared as a fraction divides by the fraction, without the 100.
+- At a positive price, a positive `missing` asks for `4 × floor(short / ((k × tick) × point value × conversion rate) / step)` steps. Floor first, then multiply. If the floor is zero, ask for one whole unit, not one step.
 
-The unit cost above fixes the grouping of the divisor. The rules do not fix how the margin requirement's product is grouped at an exact half.
+Multiply and divide in the order written. The rules do not fix how the margin requirement's product is grouped at an exact half.
 
 For a short at full margin, a call at the high requires equity there to fall below the rounded requirement.
 Equality gives no call. Use the unrounded equity from the account, not its printed value.
@@ -912,7 +912,7 @@ If results differ, use the rule in the last column. Each row gives the expected 
 | Margin and forced closes | When making a margin order, put all exits to sleep and reset the book. Finding a shortfall alone does neither. | 21c |
 | Margin and forced closes | Under ANY play each lot's market exit into the book. | 7, 21c |
 | Margin and forced closes | Test the FIFO price against the ceiling from the sending look, even in an extra round at a trail start. | 2b, 21e |
-| Margin and forced closes | For the divisor, multiply the tick price by the point value, then by the margin rate. | 21b |
+| Margin and forced closes | Divide the missing money by the margin percent and round that amount. Then divide by the tick price times the point value. | 21b |
 | Margin and forced closes | A daily-loss close replaces a waiting or simultaneous margin call. It survives a cancel of everything. | 8, 22 |
 | Margin and forced closes | Under ANY give a new lot its own market exit while the margin call still covers it. | 16, 21 |
 | Orders from calculations | Fix: refuse a change of side under a pending id with `RE10028`. | 5 |

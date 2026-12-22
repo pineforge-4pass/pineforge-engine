@@ -61,9 +61,28 @@ struct Terms {
     std::optional<double> maintenance_long = {}, maintenance_short = {};
     double call_multiple = 4.0; // Multiply after cutting the shortfall to whole steps.
 
+    // A margin as declared: a percent and 100, or a share and 1. The size of a
+    // call divides by this number and not by the share rounded from it.
+    // Without a declaration the share is the number.
+    struct Declared { double number, unit; };
+    std::optional<Declared> declared_long = {}, declared_short = {};
+
+    // Both shares follow from the declared numbers.
+    Terms& declare_margins(double longs, double shorts, double unit) {
+        declared_long = Declared{longs, unit};
+        declared_short = Declared{shorts, unit};
+        long_margin = longs / unit;
+        short_margin = shorts / unit;
+        return *this;
+    }
+
     double maintenance(Steps position) const {
         return position > 0 ? maintenance_long.value_or(long_margin)
                             : maintenance_short.value_or(short_margin);
+    }
+
+    Declared declared(Steps position) const {
+        return (position > 0 ? declared_long : declared_short).value_or(Declared{maintenance(position), 1});
     }
 
     // Apply the point value to the position at the tick price.

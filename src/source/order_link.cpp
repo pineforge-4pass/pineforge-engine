@@ -225,8 +225,8 @@ pine::orders::Settings OrderLink::Run::call_settings(const PineStrategyConfig& c
 
 void OrderLink::Run::configure_calls(const PineStrategyConfig& config) noexcept {
     settings = call_settings(config);
-    terms.long_margin = settings.margin_long / 100;
-    terms.short_margin = settings.margin_short / 100;
+    // A margin call divides by the percent itself, everything else uses its share.
+    terms.declare_margins(settings.margin_long, settings.margin_short, 100);
     market.slippage = settings.slippage * market.tick;
     machine.set_slippage(market.slippage);
     account.set_slippage(market.slippage);
@@ -249,10 +249,10 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
       market(pricing.market),
       settings(order_settings(host, config, market, host.syminfo_.pointvalue,
                               host.qty_step_ == 0 ? order_action::SizeStep{} : market.step)),
-      terms{config.initial_capital, settings.point_value,
-            settings.margin_long / 100, settings.margin_short / 100,
-            fee_kind(config.commission_type), config.commission_value,
-            !settings.close_by_id},
+      terms(order_machine::Terms{config.initial_capital, settings.point_value, 1, 1,
+                                 fee_kind(config.commission_type), config.commission_value,
+                                 !settings.close_by_id}
+                .declare_margins(settings.margin_long, settings.margin_short, 100)),
       account(market, terms),
       // A stopped call keeps its claim.
       // Ask again when a new lot or a moving trail makes an order.

@@ -666,13 +666,17 @@
 // did (measured on TradingView with owned scripts, 2026-12-22). The digest folds that place.
 // Commands are unchanged in every run and closed trade counts in all but one: chains seed 1885124, 58 trades -> 57.
 // There two exits meet at one price and now fill in the other order: the same lots, price, units and profit.
+// expectation corrected (#1698, kTranscriptDigests, 8 of 108 values), harvested with PINEFORGE_V19E_HARVEST on this tree.
+// The size of a margin call now divides the missing money, without rounding it first, by the declared margin
+// (recorded on TradingView), so a call can sell another number of units. Trade and command counts are unchanged
+// in every run. No TradingView side: this table is the engine's own transcript.
 constexpr std::uint64_t kTranscriptDigests[] = {
     4403367629851607221ull,  // reversals seed 104729, 89 trades, 384 commands
     8209834301885131574ull,  // reversals seed 209458, 34 trades, 109 commands, error: Error on bar 75: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
     1574029842799900515ull,  // reversals seed 314187, 16 trades, 63 commands, error: Error on bar 28: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
     4023489670325249605ull,  // reversals seed 418916, 56 trades, 212 commands, error: Error on bar 182: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
     13428910483852218537ull,  // reversals seed 523645, 104 trades, 418 commands
-    6462672199453205463ull,  // reversals seed 628374, 138 trades, 412 commands
+    3832082828928046794ull,  // reversals seed 628374, 138 trades, 412 commands
     4158413255363476823ull,  // reversals seed 733103, 139 trades, 379 commands
     12755886244359035753ull,  // reversals seed 837832, 91 trades, 395 commands
     10186219386724771806ull,  // reversals seed 942561, 4 trades, 18 commands, error: Error on bar 10: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
@@ -681,25 +685,25 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     7538731139655349988ull,  // reversals seed 1256748, 101 trades, 399 commands
     3699806594418744962ull,  // reversals seed 1361477, 97 trades, 407 commands
     12193772413215972217ull,  // reversals seed 1466206, 145 trades, 380 commands
-    10608494133385755986ull,  // reversals seed 1570935, 59 trades, 184 commands, error: Error on bar 148: The 'strategy.order' call already generated an order with the 'o' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    8716869981122956391ull,  // reversals seed 1570935, 59 trades, 184 commands, error: Error on bar 148: The 'strategy.order' call already generated an order with the 'o' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
     1945633157981092485ull,  // reversals seed 1675664, 107 trades, 408 commands
     7939383406730019451ull,  // reversals seed 1780393, 151 trades, 590 commands
     7250891699296359877ull,  // reversals seed 1885122, 120 trades, 382 commands
     14035798514193134969ull,  // reversals seed 1989851, 153 trades, 401 commands
     16923769943638725372ull,  // reversals seed 2094580, 95 trades, 370 commands
-    16894630135487876121ull,  // reversals seed 2199309, 48 trades, 185 commands, error: Error on bar 162: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    7829429923314758039ull,  // reversals seed 2199309, 48 trades, 185 commands, error: Error on bar 162: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
     13281622731114303920ull,  // reversals seed 2304038, 152 trades, 414 commands
     6348631557495275673ull,  // reversals seed 2408767, 82 trades, 246 commands, error: Error on bar 194: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
     5955454018248529943ull,  // reversals seed 2513496, 102 trades, 399 commands
     6499325713765653ull,  // reversals seed 2618225, 112 trades, 412 commands
     13907969654471859907ull,  // reversals seed 2722954, 25 trades, 90 commands, error: Error on bar 74: The 'strategy.order' call already generated an order with the 'o' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
-    7500897422642817463ull,  // reversals seed 2827683, 101 trades, 385 commands
+    6549609094043167175ull,  // reversals seed 2827683, 101 trades, 385 commands
     2204182065349527443ull,  // reversals seed 2932412, 92 trades, 366 commands
     15496261344883238366ull,  // reversals seed 3037141, 37 trades, 141 commands, error: Error on bar 118: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
-    8037778405185201500ull,  // reversals seed 3141870, 78 trades, 350 commands
+    14351810705122448569ull,  // reversals seed 3141870, 78 trades, 350 commands
     3413200340276878310ull,  // reversals seed 3246599, 101 trades, 305 commands, error: Error on bar 208: The 'strategy.order' call already generated an order with the 'o' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
     17496964729535930566ull,  // reversals seed 3351328, 22 trades, 120 commands, error: Error on bar 103: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
-    4011267750881257196ull,  // reversals seed 3456057, 91 trades, 375 commands
+    14505047556318276586ull,  // reversals seed 3456057, 91 trades, 375 commands
     10477119727221125519ull,  // reversals seed 3560786, 38 trades, 93 commands, error: Error on bar 79: The 'strategy.order' call already generated an order with the 'o' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
     13662496420400587713ull,  // reversals seed 3665515, 131 trades, 392 commands
     18283322644746910303ull,  // reversals seed 3770244, 77 trades, 385 commands
@@ -753,13 +757,13 @@ constexpr std::uint64_t kTranscriptDigests[] = {
     11592195492718410352ull,  // chains seed 1256750, 9 trades, 41 commands, error: Error on bar 36: The 'strategy.order' call already generated an order with the 'R1' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
     2587056415557733166ull,  // chains seed 1361479, 29 trades, 126 commands, error: Error on bar 133: The 'strategy.order' call already generated an order with the 'R2' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
     7253898015348739839ull,  // chains seed 1466208, 27 trades, 168 commands, error: Error on bar 128: The 'strategy.order' call already generated an order with the 'R2' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
-    10901255053014988908ull,  // chains seed 1570937, 65 trades, 357 commands
+    11650131795410383920ull,  // chains seed 1570937, 65 trades, 357 commands
     8343775340861383104ull,  // chains seed 1675666, 63 trades, 322 commands
     15290159953963444891ull,  // chains seed 1780395, 11 trades, 63 commands, error: Error on bar 41: The 'strategy.order' call already generated an order with the 'R2' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
     6581746946377160307ull,  // chains seed 1885124, 57 trades, 250 commands, error: Error on bar 226: The 'strategy.order' call already generated an order with the 'R1' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
     15144479148027009288ull,  // chains seed 1989853, 20 trades, 104 commands, error: Error on bar 97: The 'strategy.order' call already generated an order with the 'R2' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
     3373879336695916282ull,  // chains seed 2094582, 21 trades, 184 commands, error: Error on bar 180: The 'strategy.order' call already generated an order with the 'R1' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
-    7239488916045346093ull,  // chains seed 2199311, 41 trades, 316 commands
+    1647306168559428215ull,  // chains seed 2199311, 41 trades, 316 commands
     4304234216190902391ull,  // chains seed 2304040, 62 trades, 344 commands, error: Error on bar 315: The 'strategy.order' call already generated an order with the 'R1' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
     13278414472502983839ull,  // chains seed 2408769, 57 trades, 299 commands, error: Error on bar 274: The 'strategy.order' call already generated an order with the 'R2' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
     3355382143827839833ull,  // chains seed 2513498, 43 trades, 334 commands
