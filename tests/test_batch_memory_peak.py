@@ -62,7 +62,10 @@ def compare_peaks(command, work):
         f"NOT COMPARED: {len(wanted['trades'])} trades of the sizes {sizes}")
     print("peaks in bytes:", peaks)
     above = {limit: peak - peaks[None] for limit, peak in peaks.items()}
-    assert max(above.values()) <= 1_000_000, f"bytes above the run without a limit: {above}"
+    # A limit makes no run larger; 256 KiB are left for the system's rough count of pages.
+    # expectation corrected: 1,000,000 -> 256 KiB, because a list on disk that grows is no
+    # longer in memory twice.
+    assert max(above.values()) <= 256 * 1024, f"bytes above the run without a limit: {above}"
 
 
 def compare_times(command, work):

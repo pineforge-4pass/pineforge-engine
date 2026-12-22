@@ -15,6 +15,8 @@ struct PineMemoryPlan {
                       ::pineforge::detail::MemoryParts& parts);
 
 private:
+    // Bytes of one row in the lists of past callers, which lie on disk.
+    static std::uint64_t past_caller_row() noexcept;
     static void positions_and_orders(const PineStrategyHost& host,
                                      const ::pineforge::detail::MemoryRun& run,
                                      std::optional<std::uint64_t> longest_label,

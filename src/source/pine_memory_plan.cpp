@@ -203,8 +203,11 @@ MemorySites memory_sites(const BacktestEngine& host) {
 void PineMemoryPlan::count(const void* owner, const MemoryRun& run, MemoryParts& parts) {
     const auto& host = *static_cast<const PineStrategyHost*>(owner);
     const auto sites = memory_sites(host);
+    // Three lists of past callers keep up to 256 rows each in memory, and the one that
+    // grows as many again. A read can bring 64 KiB before and after them along.
     parts.fixed = plus(parts.fixed, sizeof(PineStrategyHost), sizeof(OrderLink::Run),
                        detail::PositionTailSpill::kPageBytes,
+                       times(3 + 1, plus(times(256, past_caller_row()), 2 * 64 * 1024)),
                        native_calendar::kept_calendar_bytes(kSessionChars, sites.session_texts_made));
     if (sites.session_texts_made) parts.open |= OpenPlace::session_texts;
     parts.pattern_bytes = sites.longest_pattern;

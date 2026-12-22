@@ -2838,12 +2838,11 @@ struct source::PineStrategyHost::BarCallers::Retired {
                 const auto capacity = std::max<std::size_t>(8, 2 * used);
                 ::pineforge::detail::ScratchArray<Span> more(capacity, 8 * sizeof(Span),
                     host.report_scratch_directory(), host.scratch_io_policy_for_run());
-                if (used) std::copy_n(spans.data(), used, more.data());
-                more.discard_pages();
-                spans = std::move(more);
+                for (std::size_t i = 0; i < used; i += 256, more.discard_pages(), spans.discard_pages())
+                    std::copy_n(spans.data() + i, std::min<std::size_t>(256, used - i), more.data() + i);
+                spans = std::move(more); // moved in steps: never two whole lists in memory
             }
-            spans[used] = Span{};
-            spans[used++].append(row);
+            (spans[used++] = Span{}).append(row);
             if (used % 256 == 0) spans.discard_pages();
         }
         template<class Less>
@@ -2948,6 +2947,7 @@ struct source::PineStrategyHost::BarCallers::Retired {
         read = row;
     }
 };
+std::uint64_t source::PineMemoryPlan::past_caller_row() noexcept { return sizeof(PineStrategyHost::BarCallers::Retired::Span); }
 
 std::uint64_t source::PineStrategyHost::request_caller_id(
         const RequestCallerKey& key) {
