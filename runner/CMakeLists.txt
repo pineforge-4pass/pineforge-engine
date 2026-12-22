@@ -23,12 +23,12 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_options(pineforge-run PRIVATE "-Wl,--exclude-libs,ALL")
     endif()
-    if(PINEFORGE_BUILD_TESTS AND NOT PINEFORGE_LIVE_TSAN)  # plain Python loads these strategies; it cannot load one built for ThreadSanitizer
+    if(PINEFORGE_BUILD_TESTS)
         add_executable(test_batch_scan EXCLUDE_FROM_ALL batch_scan_test.cpp batch_scan.cpp batch_json.cpp)
         target_include_directories(test_batch_scan PRIVATE ${PROJECT_SOURCE_DIR}/src)
         target_link_libraries(test_batch_scan PRIVATE PineForge::pineforge)
         # Reuse the existing module without the auxiliary setter.
-        if(TARGET run_json_stdout_strategy)
+        if(TARGET run_json_stdout_strategy AND NOT PINEFORGE_LIVE_TSAN)  # Python loads the two modules below; it cannot load one built for ThreadSanitizer
             add_library(batch_aux_security_strategy MODULE
                 ${PROJECT_SOURCE_DIR}/tests/batch_aux_security_strategy.cpp)
             target_link_libraries(batch_aux_security_strategy PRIVATE PineForge::pineforge)
