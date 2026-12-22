@@ -1471,7 +1471,7 @@ typedef enum pf_fill_qty_partition_e {
  *      one has covered the 1 held, so @p qty of the second is 1.
  *    - A market `strategy.order` that sells 1 instead only closes: @p qty is 0
  *      and @p close_only is 1.
- *    - Where `strategy.risk.allow_entry_in` bars shorts, the entry trades only
+ *    - Where the script allows no entry short, the entry trades only
  *      the 1 it covers, with the same answer.
  *
  *  Two more:
