@@ -5664,18 +5664,13 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
         return pineforge::tf_change(prev_ms, curr_ms, tf, tz, session);
     }
     if (period->unit() == Unit::Week) {
-        // Count from the first Monday of the week key's year. Days before
-        // January's first Monday still belong to December's final group.
+        // Counted from the year's first Monday.
         // Recorded on TradingView (clock reading).
-        const std::int64_t width = 7LL * period->count();
-        const auto group = [&](std::int64_t ms) {
-            const auto monday = internal::session_period_key(ms, tz, session, CalendarPeriod::WEEK);
-            const auto year = native_calendar::native_civil_date(monday).year;
-            const auto january = native_calendar::native_civil_days(year, 1, 1);
-            const auto first_monday = january + (monday - january) % 7;
-            return monday - (monday - first_monday) % width;
+        const auto first = [&](std::int64_t ms) {
+            return internal::week_period(
+                internal::session_period_key(ms, tz, session, CalendarPeriod::WEEK), period->count()).first;
         };
-        return group(prev_ms) != group(curr_ms);
+        return first(prev_ms) != first(curr_ms);
     }
     const int days = period->count();
     const auto build_partition = [&] {
