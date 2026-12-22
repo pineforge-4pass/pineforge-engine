@@ -482,6 +482,8 @@ struct OrderReadback {
     internal::RowPrefix<Earlier> receipts;
     std::size_t retired_receipts = 0;
     static constexpr std::size_t block_rows = 4096 / sizeof(Earlier);
+    // Without a limit too, no more of them stay in memory than events of the journal.
+    static constexpr std::size_t most_rows = 2048;
 
     std::size_t size() const noexcept { return receipts.disk_rows() + earlier.size(); }
     void clear() noexcept {
@@ -490,7 +492,7 @@ struct OrderReadback {
         retired_receipts = 0;
     }
     void remember(Earlier row, std::size_t bytes, const std::string& directory, ScratchIoPolicy io) {
-        const auto limit = bytes / sizeof(Earlier);
+        const auto limit = std::min(bytes / sizeof(Earlier), most_rows);
         if (earlier.size() == limit) {
             if (!limit) {
                 receipts.append(&row, 1, directory, io);
@@ -4745,6 +4747,9 @@ void NativeExecutionConsumer::retire_journal() noexcept {
     if (windows) {
         auto& reader = windows->order_reader;
         if (reader.acknowledged) reader.retired = *reader.acknowledged;
+        // Nothing more can go before the next acknowledgement. The walk below would
+        // read all rows since the last one again, at every bar.
+        if (through <= requests_.retired_through()) return;
         // A moved receipt and the commands it passed share one journal span.
         // Keep that span until the last of those commands has been read.
         try {

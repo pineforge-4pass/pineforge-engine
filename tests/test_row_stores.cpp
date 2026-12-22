@@ -274,6 +274,17 @@ Transcript record(Limit limit, NativeEventRetention mode) {
             "receipt crossing cursor");
     return result;
 }
+
+// Without a limit too, no more of these rows stay in memory than events of the journal.
+void bounded_without_limit() {
+    constexpr int n = 2500;
+    Orders host({}, NativeEventRetention::Window);
+    const auto bars = tape(n);
+    require(host.stream_begin(bars.data(), n, "1", "1") && host.placed == n,
+            "incomplete long order run");
+    const auto rows = Consumer::bound(host).placement_row_counts();
+    require(rows.first == n && rows.second <= 2048, "placements kept in memory without a limit");
+}
 }
 
 int main() try {
@@ -293,6 +304,7 @@ int main() try {
         for (auto limit : {small, std::size_t{0}})
             require(record(limit, mode) == plain, "order or journal readback");
     }
+    bounded_without_limit();
     return 0;
 } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';
