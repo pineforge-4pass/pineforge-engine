@@ -4526,6 +4526,12 @@ void source::PineStrategyHost::SessionFlags::update(
         return later != opening && later[-1].timestamp == ms
             && (later == bars.end() || !day->holds(later->timestamp) || pre(later->timestamp));
     };
+    // The key of the daily limits names the session of an instant.
+    const auto& text = extra_day ? extra_day->literal() : session;
+    const auto day_key = [&](std::int64_t ms) {
+        return compat::pine::IntradayCap::session_day_key(ms, text, tz,
+            chart && !extra_day ? &clock.flag_day : nullptr);
+    };
 
     if (!regular) {
         const bool early = pre(stamp);
@@ -4534,9 +4540,11 @@ void source::PineStrategyHost::SessionFlags::update(
         const auto in_chart_day = [&](std::int64_t ms) {
             return (pineforge::session_in_market(session, tz, ms) || pre(ms) || post(ms)) && same_date(ms);
         };
-        first_regular = false;
         last_regular = closing_print(stamp);
-        first = (early || post(stamp)) && !last_regular && !(before && in_chart_day(*before));
+        // The print also opens its session when no other bar of it came.
+        first_regular = last_regular && !(before && day_key(*before) == day_key(stamp));
+        first = first_regular
+            || ((early || post(stamp)) && !last_regular && !(before && in_chart_day(*before)));
         // Only the bar that reaches the end of the late trading ends its day.
         last = last_regular || (late(stamp) && !late(stamp + step));
         return;
@@ -4565,12 +4573,6 @@ void source::PineStrategyHost::SessionFlags::update(
     const bool learns = !has_comma(schedule)
         && (!host.lists_trading_days() || (!listed_end && (filed || extra_day)));
 
-    // The key of the daily limits names the session of an instant.
-    const auto& text = extra_day ? extra_day->literal() : session;
-    const auto day_key = [&](std::int64_t ms) {
-        return compat::pine::IntradayCap::session_day_key(ms, text, tz,
-            chart && !extra_day ? &clock.flag_day : nullptr);
-    };
     // The first instant from `ms` on at which the hours trade.
     const auto next_trade = [&](std::int64_t ms) {
         const auto slot = cell_at(ms);
@@ -4622,7 +4624,11 @@ void source::PineStrategyHost::SessionFlags::update(
     first = first_regular && !(before && pre(*before) && same_date(*before));
     last = last_regular = ends(learns);
     if (!last) return;
-    const auto after = next();
+    // After a comma the print at the close and the late trading belong to the
+    // last session of the day.
+    const auto day = native_calendar::session_day_at(*hours, at);
+    const bool more = day && !day->spans.empty() && day_key(day->spans.back().first) != day_key(at);
+    const auto after = more ? std::nullopt : next();
     // A bar behind the listed end is a late one, also where the usual hours end.
     if (cut_before(stamp + 1) || (after && closing_print(*after))) {
         last = last_regular = false;
@@ -4630,7 +4636,7 @@ void source::PineStrategyHost::SessionFlags::update(
     }
     // No stop of the data ends the whole day of an extended chart. On any other
     // chart the next bar can still be its first late one.
-    const auto usual_close = extended_close();
+    const auto usual_close = more ? std::nullopt : extended_close();
     last = usual_close ? ends(false) && !late(std::max(end, *usual_close)) : !(after && late(*after));
 }
 

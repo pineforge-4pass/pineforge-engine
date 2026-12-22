@@ -88,7 +88,7 @@ configuration**, not one-shot: it stays in effect until a caller passes
    a list it is on the last regular bar of every day, also with early and late bars.
    After a comma a window is a session of its own and ends on schedule, also without
    a list. In a historical run a separate print at the scheduled close takes both
-   flags from the bar before it, unless the chart has early or late bars.
+   flags from the bar before it in its session, unless the chart has early or late bars.
 
    A chart has early and late bars when the host sets its `session_kind` to
    `extended`, or once the run has shown one of them; a print at the close is

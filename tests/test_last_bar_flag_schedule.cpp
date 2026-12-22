@@ -427,6 +427,12 @@ bool print_at_the_close() {
     return check_all({
         {"the print", Recorded, one, {}, prints, {{2, 1200, "0101"}, {3, 1200, "0101", Chart}}},
         {"the bar before the print", Recorded, one, {}, prints, {{2, 1145, "0000"}, {3, 1145, "0000"}}},
+        // The first bar that came is the first one, also when it is the print. On a
+        // chart with early and late bars the bar at 12:00 is a late one instead.
+        {"the print as the only bar of its day", Rule, one, {},
+         {{1, 800, 1200}, {2, 1200, 1200}, {3, 800, 1200}}, {{2, 1200, "1111"}}},
+        {"the same bar on a chart with early and late bars", Rule, one, {},
+         {{1, 800, 1200}, {2, 1200, 1200}, {3, 800, 1200}}, {{2, 1200, "1000"}}, {Batch}, named},
         // A live run does not know that a print will come.
         {"live, the bar before the print", Release, one, {},
          {{1, 800, 1200}, {2, 800, 1200}}, {{2, 1145, "0101"}}, {Live}},
@@ -473,6 +479,15 @@ bool hours_with_a_break() {
         {"a comma, the bars of both sessions", Recorded, comma, {}, full,
          {{3, 800, "1010"}, {2, 845, "0101"}, {2, 1000, "1010"}, {2, 1145, "0101"}}},
         {"a comma, the data stop inside a session", Rule, comma, none_or_another, inside, {{2, 1015, "0000"}}},
+        // The late trading and the print at the close belong to the second session.
+        // The first one ends at 09:00, whatever comes behind it.
+        {"a comma, a chart with early and late bars", Rule, comma, {},
+         {{2, 400, 845}, {2, 1000, 1945}, {3, 400, 845}},
+         {{2, 845, "0101"}, {2, 1000, "1010"}, {2, 1145, "0001"}}, {Batch}, either},
+        {"a comma, a second session with only the print", Rule, comma, {},
+         {{2, 800, 845}, {2, 1200, 1200}, {3, 800, 845}}, {{2, 845, "0101"}, {2, 1200, "1111"}}},
+        {"a comma, only a late bar after the first session", Rule, comma, {},
+         {{2, 800, 845}, {2, 1300, 1300}, {3, 800, 845}}, {{2, 845, "0101"}}, {Batch}, either},
     });
 }
 
