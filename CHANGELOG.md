@@ -591,6 +591,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: `current_sub_bar_count` is the number of input bars that really made the bar.
 - Changed: a run setting that switches historical lookahead off wins over the setting of a single request; in 1.16.0 the request won.
 - Fixed: native 4-hour bars count from the open of the night session, for example 18:00; 1.16.0 began one hour early.
+- Fixed: the last bar of a day ends where the next day begins, also when the chart's period does not fit into the day, such as `7` or `300` on a market that never closes. In 1.16.0 an order that a C++ strategy placed on that bar filled one bar late, and a live run on trades, of a converted script too, counted the next day's first trades into it. The native calendar functions name the next day's open as the end of such a bar.
 - Fixed: while closed trades are sent out one by one, the notice can read the close cause of the row just sent; 1.16.0 gave -1.
 - Fixed: native calendar functions give the right last close of a month for a symbol that trades only on Saturdays, keep weekly input valid until the first open that can trade, and read the time zone data once per call.
 - Changed: with hours that name no days, the next opening that a native program reads at the last bar of a week is now that of the next session, Sunday or Monday, and no longer that of a Saturday session.

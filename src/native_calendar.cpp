@@ -1289,7 +1289,7 @@ std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const Sessi
     }
     const int64_t cell_open = marked ? std::max(open, start) : open;
     const int64_t cell_end = marked && point < close && raw_end >= close ? extended
-        : marked ? std::min(raw_end, restart) : raw_end;
+        : std::min(raw_end, restart);
     const auto traded = overlap_end(day.spans, cell_open, cell_end);
     return PeriodCore{cell_open, first_overlap_open(cell_open, cell_end, day.spans),
                       traded == close && cell_end == extended ? extended : traded, cell_end};

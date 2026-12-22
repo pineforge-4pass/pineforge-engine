@@ -591,7 +591,8 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar, 
 // clipped to the 09:30 stamp. A comma starts a new grid at its window's open.
 // On "1800-1700" the grid and stamp both start at 17:00. The closed hour is then
 // part of the upcoming stamp day, while eligible trading still starts at 18:00.
-// Fixed buckets with a lead end no later than the next stamp.
+// The grid starts again with every session day, so fixed buckets end no later
+// than the next one's origin, and with a lead no later than its stamp.
 //
 // A timestamp in a declared closed gap still belongs to the period whose
 // [open, next period open) covers it; last_traded_close may then precede it.

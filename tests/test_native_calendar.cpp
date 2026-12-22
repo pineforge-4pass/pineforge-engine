@@ -615,6 +615,15 @@ static void test_consecutive_continuity() {
     auto nmon = must_iv(cal, d, kNyNov3Midnight);
     CHECK_EQ(nsat.last_traded_close_ms, nsun.open_ms);
     CHECK_EQ(nsun.last_traded_close_ms, nmon.open_ms);
+    // Neither 23 nor 25 hours are a whole number of these cells. The day's last
+    // one ends at the "nominal open of the next interval", the next midnight.
+    for (const char* period : {"240", "45", "7"}) {
+        const auto tf = must_tf(period);
+        for (const int64_t midnight : {kNyMar10Midnight, kNyNov3Midnight}) {
+            CHECK_EQ(must_iv(cal, tf, midnight - 1).next_period_open_ms, midnight);
+            CHECK_EQ(must_iv(cal, tf, midnight).open_ms, midnight);
+        }
+    }
 }
 
 static void test_fixed_1m_across_dst() {
@@ -625,6 +634,23 @@ static void test_fixed_1m_across_dst() {
     CHECK_EQ(iv.open_ms, kNyMar9_0159);
     CHECK_EQ(iv.last_traded_close_ms, kNyMar9_0300);
     CHECK_EQ(iv.last_traded_close_ms - iv.open_ms, 60000);
+}
+
+// A day's last bar can be shorter than the others. On a market that never closes
+// it ends with the day. Behind a close its place in the grid keeps its width.
+static void test_short_last_bar() {
+    std::printf("test_short_last_bar\n");
+    constexpr int64_t minute = 60000;
+    const auto five_minutes = must_iv(must_cal("24x7", "UTC"), must_tf("7"), kUtcJun10_0000 - minute);
+    CHECK_EQ(five_minutes.open_ms, kUtcJun10_0000 - 5 * minute);
+    CHECK_EQ(five_minutes.last_traded_close_ms, kUtcJun10_0000);
+    CHECK_EQ(five_minutes.next_period_open_ms, kUtcJun10_0000);
+    CHECK_EQ(five_minutes.next_input_open_ms, kUtcJun10_0000);
+    const auto half_hour = must_iv(must_cal("0930-1600", "America/New_York"), must_tf("45"),
+                                   kNyJun10_1600 - minute);
+    CHECK_EQ(half_hour.open_ms, kNyJun10_1600 - 30 * minute);
+    CHECK_EQ(half_hour.last_traded_close_ms, kNyJun10_1600);
+    CHECK_EQ(half_hour.next_period_open_ms, kNyJun10_1600 + 15 * minute);
 }
 
 static void test_stable_anchors() {
@@ -1577,6 +1603,7 @@ int main() {
     test_call_order_independence();
     test_consecutive_continuity();
     test_fixed_1m_across_dst();
+    test_short_last_bar();
     test_stable_anchors();
     test_fixed_clip_and_lunch();
     test_codex_audit_regressions();
