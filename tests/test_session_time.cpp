@@ -87,7 +87,7 @@ static void test_time_session_ny_outside() {
 
 static void test_time_weekday_filter_mon_fri_only() {
     std::printf("test_time_weekday_filter_mon_fri_only\n");
-    // Saturday 2026-04-12 — session hours in NY but :23456 excludes Sat/Sun
+    // Sunday 2026-04-12 — session hours in NY but :23456 excludes Sat/Sun
     int64_t bar_sat = 1776009600000LL;  // 2026-04-12 16:00 UTC
     int64_t t = pine_time(bar_sat, "60", "0800-1600:23456", "America/New_York", "60");
     CHECK(is_na(t));

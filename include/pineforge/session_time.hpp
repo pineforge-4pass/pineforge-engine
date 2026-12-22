@@ -119,7 +119,7 @@ int64_t timeframe_time_close(int64_t bar_ms,
 // window's open, the last cut at its close (time("240", "1800-1700") on
 // OANDA:XAUUSD opens at 18:00 ET, time(timeframe.period, "0930-1600") on
 // BINANCE:BTCUSDT 60 at 09:30), na outside every window.
-// With sym_tz="UTC" and an empty / "24x7" sym_session these equal the five-argument forms exactly.
+// For D/W/M with a `tz` and no session the five-argument forms read that zone, these the symbol's clock.
 // "2D" reads a single day here: only a run counts periods of several (PineStrategyHost::pine_time).
 //
 // Feature macro: generated code tests this to decide whether the trailing
