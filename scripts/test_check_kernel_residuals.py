@@ -410,6 +410,29 @@ class SanitizerAndDebugBuildTests(unittest.TestCase):
         findings, _ = evaluate_table(strings + ["map.size() == map.capacity()"], nm)
         self.assertEqual([f.kind for f in findings], ["unruled"])
 
+    def test_bytes_of_the_constant_before_a_ruled_text_are_not_part_of_it(self) -> None:
+        """A Debug build printed `=matrix.inv`: the last byte of a number in
+        .rodata and the ruled text after it."""
+        self.assertIn("matrix.inv", RULED.phrases)
+        self.assertIn("strategy_set_syminfo_type", RULED.identifiers)
+        strings, nm = table_archive()
+        for line in ("=matrix.inv", "?=matrix.inv", "%12345-=matrix.inv", "=strategy_set_syminfo_type"):
+            with self.subTest(line=line):
+                findings, _ = evaluate_table(strings + [line], nm)
+                self.assertEqual(findings, [], [str(f) for f in findings])
+
+    def test_a_pine_word_behind_such_bytes_is_still_found(self) -> None:
+        strings, nm = table_archive()
+        for line in ("=matrix.bogus", "=timeframe.change", "=color.rgb wants four numbers",
+                     "=matrix.inv failed", "matrix.inv=", "see matrix.inv", "a=matrix.inv",
+                     "= matrix.inv", "%12345-==matrix.inv"):
+            with self.subTest(line=line):
+                findings, _ = evaluate_table(strings + [line], nm)
+                self.assertEqual([(f.kind, f.token) for f in findings], [("unruled", line)])
+        # The rule is for archive strings alone. A program's own literal is read as written.
+        findings, _ = evaluate_table(strings, nm, source_literals=(["=matrix.inv"], ["src/probe.cpp:1"]))
+        self.assertIn(("unruled", "=matrix.inv"), [(f.kind, f.token) for f in findings])
+
 
 class RuledTableTests(unittest.TestCase):
     def test_the_adr_table_rules_every_family_the_audit_named(self) -> None:
