@@ -2250,7 +2250,9 @@ and the input's `on_native_bar` follows it.
   there is a bucket of its own, dated by the close. With the hours
   `0930-1600` and bars of 30 minutes, the `"60"` bucket of 15:30 comes on the
   bar of 15:30 and the bar of 16:00 is the next bucket; with `"240"` the bars
-  of 16:00, 16:30 and 17:00 are one bucket.
+  of 16:00, 16:30 and 17:00 are one bucket. No early end cuts short what lies
+  behind the close: where the bars of the date stop at 20:00, the `"240"`
+  bucket of 17:30 comes with the next input bar, also on a Friday.
 - `lookahead = true` (`barmerge.lookahead_on`): the completed bucket's final
   OHLCV is delivered at its **first** contributing input bar, and
   `native_series_bar` answers with it from then on.

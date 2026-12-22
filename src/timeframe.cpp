@@ -1942,9 +1942,12 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
             const auto end = input_bucket.completion_end_ms;
             const auto close = session_window_close_ms(
                 input_bar.timestamp, atz, asess, target_seconds * 1000, end, next_input_ms);
+            // No early end cuts short what lies behind the close. A run on live
+            // bars, too, knows it complete with the next input only.
+            const bool behind = s.agg && s.agg->hours_end_bars() && ms >= input_bucket.grid_end_ms;
             return reaches_close(input_bar.timestamp, input_seconds * 1000,
                                  clip_intraday_end(input_bar.timestamp, end, close))
-                || (has_later_input && (!s.agg || s.agg->early_close_completes())
+                || (has_later_input && !behind && (!s.agg || s.agg->early_close_completes())
                     && crosses_boundary(input_bar.timestamp, *next_input_ms,
                                         CalendarPeriod::DAY, atz, asess));
         };

@@ -338,6 +338,11 @@ static void test_rth_60_and_45_complete_at_1545() {
 // so; hours joined by U are newer and go by the same words. The bar that opens
 // at the close was in none of its bars; it is no trade of the hours, so what is
 // left of that cell of the grid is a bar of its own.
+//
+// Behind the close no early end cuts a bar short. The one that holds the last
+// bar of a date, 19:30, comes with the next input, on a Friday as on a Thursday
+// and in a batch as in a stream: "for a bucket only a later input reveals as
+// complete (a hole over its last slot), the next period's first input bar".
 static void test_the_hours_end_the_bar_they_cut() {
     std::printf("test_the_hours_end_the_bar_they_cut\n");
     struct Series final : NativeStrategyHost {
@@ -369,9 +374,9 @@ static void test_the_hours_end_the_bar_they_cut() {
         std::vector<std::pair<int, int>> want;
     } rows[] = {
         {"0930-1600", "60", false, {{23, 23}, {24, 24}}},
-        {"0930-1600", "240", false, {{19, 23}, {24, 26}}},
+        {"0930-1600", "240", false, {{19, 23}, {24, 26}, {27, 31}}},
         {"0930-1600:23456", "60", true, {{23, 23}, {24, 24}}},
-        {"0930-1600:23456", "240", true, {{19, 23}, {24, 26}}},
+        {"0930-1600:23456", "240", true, {{19, 23}, {24, 26}, {27, 31}}},
         // A break that outlasts the cell ends a bar as the close does.
         {"0900-1130,1230-1500", "60", false, {{14, 14}, {15, 15}}},
         {"0900-1130U1230-1500", "60", false, {{14, 14}, {15, 15}}},
@@ -410,16 +415,20 @@ static void test_the_hours_end_the_bar_they_cut() {
 
         std::vector<std::pair<int, int>> want;
         for (int date = 0; date < 4; ++date)
-            for (const auto& [first, last] : row.want) want.push_back({date * a_date + first, date * a_date + last});
+            for (const auto& [first, last] : row.want)
+                if (date < 3 || last < a_date - 1)  // else no input follows it
+                    want.push_back({date * a_date + first, date * a_date + last});
         std::size_t seen = 0;
         for (const auto& told : host.told) {
             const int first = static_cast<int>(told.bar.open) - 100;
             const int last = static_cast<int>(told.bar.close) - 100;
             if (first % a_date < row.want.front().first || first % a_date > row.want.back().first) continue;
+            const bool late = last % a_date == a_date - 1;
             const bool same = seen < want.size() && want[seen] == std::pair{first, last}
                 && told.bar.volume == last - first + 1
                 && told.bar.timestamp == bars[static_cast<std::size_t>(first)].timestamp
-                && told.at == bars[static_cast<std::size_t>(last)].timestamp && told.confirmed;
+                && told.at == bars[static_cast<std::size_t>(late ? last + 1 : last)].timestamp
+                && told.confirmed == !late;
             CHECK(same);
             if (!same) std::printf("        bars %d to %d\n", first, last);
             ++seen;
