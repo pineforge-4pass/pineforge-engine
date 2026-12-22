@@ -32,7 +32,7 @@
 #include "pine_value_admit_risk.hpp"
 #include "pine_command_scratch_production.hpp"
 #include "exit_scratch_versions_production.hpp"
-
+#include "pine_memory_plan.hpp"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -301,7 +301,7 @@ source::PineStrategyHost::PineStrategyHost(compat::pine::CapAttachment cap)
             if (host.settings_in_use()) return &detail::timeframe_change_state(host)->next;
             host.restore_host_limits();
             return nullptr;
-        }
+        }, &PineMemoryPlan::count
     };
     NativeExecutionConsumer::bound(*this).set_host_cleanup(
         this, hooks, [](void* owner) noexcept {

@@ -591,7 +591,7 @@ private:
     bool have_held_ = false;
     mutable MetricsMonthlyResultV1 monthly_result_;
 };
-static_assert(sizeof(Fold) <= report_sink::kScratchWindowBytes + 4096,
+static_assert(sizeof(Fold) <= report_sink::kScratchBlockBytes,
               "streaming-ratio state is one bounded scratch batch plus scalars");
 } // namespace streaming_v1
 

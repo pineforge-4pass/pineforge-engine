@@ -10363,7 +10363,7 @@ class MemoryPlanC(ctypes.Structure):
         ("store_minimum_bytes", "store_bytes", "fixed_bytes", "feed_bytes", "request_bytes",
          "position_bytes", "order_bytes", "script_bytes")] + [
         ("open_places", ctypes.c_uint32), ("reserved0", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint64 * 6)]
+        ("list_bytes", ctypes.c_uint64), ("reserved", ctypes.c_uint64 * 5)]
 
 
 class _MemoryPlanned(Exception):
@@ -10413,7 +10413,7 @@ class _ProcessMemory:
         plan = _engine_memory_plan(lib, state, self.question)
         # The engine's copies of the chart symbol's feeds are already part of bars.
         own = (plan.fixed_bytes + plan.request_bytes + plan.position_bytes + plan.order_bytes
-               + plan.script_bytes + max(0, plan.feed_bytes - self.copied))
+               + plan.script_bytes + plan.list_bytes + max(0, plan.feed_bytes - self.copied))
         self.engine = max(self.engine, own)
         self.store_minimum = max(self.store_minimum, plan.store_minimum_bytes)
         self.store_bytes = plan.store_bytes

@@ -38,7 +38,7 @@
 #include "row_store.hpp"
 namespace pineforge::report { struct LiveReportPatch; }
 namespace pineforge::detail { struct NativeHistoryRegistryStats; struct StagedLot; struct LotTotals; }
-namespace pineforge::detail { struct MapStoreHolder; }
+namespace pineforge::detail { struct MapStoreHolder; struct MemoryRun; struct MemoryParts; }
 
 namespace pineforge::detail {
 class MemoryPlan {
@@ -50,14 +50,14 @@ public:
     CacheDefaults::DeskWindows desk;
     ScriptCachePolicy script;
     std::size_t pages = CacheDefaults::default_spill_bytes;
-    std::size_t rows = StoreMemory::row_shares * 64 * 1024;
+    std::size_t rows = StoreMemory::row_shares * 64 * 1024, total = 0;
 };
 
 // The host keeps its independent C++ settings across descriptor resets.
-class PendingWindows : public CacheDefaults::LinkWindows {
-public:
+struct PendingWindows : CacheDefaults::LinkWindows {
     std::unique_ptr<MemoryPlan> plan;
     CacheDefaults::NativeWindows independent;
+    std::array<bool, 64> named{}; // the kinds of the cache descriptor in force
 };
 } // namespace pineforge::detail
 #define PINEFORGE_HAS_DEPENDENCY_SCRATCH_V1 1
@@ -362,16 +362,16 @@ public:
         return cache_policy_preparing_ ? attempt_->cache : cache_policy_run_;
     }
     void set_cache_policy_config(const CacheDefaults& policy,
-                                 std::unique_ptr<detail::MemoryPlan> plan = {}) noexcept {
+                                 std::unique_ptr<detail::MemoryPlan> plan = {},
+                                 const std::array<bool, 64>& named = {}) noexcept {
         auto& native = requests_.instance_->configured;
         if (link_config_->plan) native = link_config_->independent;
-        if (plan) {
-            link_config_->independent = native;
-            native = plan->native;
-        }
+        if (plan) link_config_->independent = std::exchange(native, plan->native);
         link_config_->plan = std::move(plan);
+        link_config_->named = named;
         cache_policy_config_ = policy;
     }
+
     const TradeCachePolicy& trade_cache_policy_for_run() const noexcept {
         return cache_policy_preparing_ ? attempt_->trade : trade_cache_run_;
     }
@@ -2945,10 +2945,16 @@ public:
     struct InputHooks {
         void (*release)(void*) noexcept;
         SettingEdits* (*settings)(void*);
+        void (*memory)(const void*, const detail::MemoryRun&, detail::MemoryParts&);
     };
     SettingEdits* pending_settings() {
         return input_hooks_ ? input_hooks_->settings(host_cleanup_owner_) : nullptr;
     }
+    // The smallest total for the stores, and the total that is set or the sum
+    // of the sizes in force.
+    std::pair<std::size_t, std::size_t> store_sizes() const;
+    // What the next run holds outside its stores (memory_plan.cpp).
+    detail::MemoryParts memory_parts(const BacktestEngine& engine, const detail::MemoryRun& run) const;
 private:
     const InputHooks* input_hooks_ = nullptr;
 

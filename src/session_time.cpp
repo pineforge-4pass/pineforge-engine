@@ -4,6 +4,7 @@
 #include <pineforge/na.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/timeframe.hpp>
+#include "memory_plan.hpp"
 #include "native_calendar_memo.hpp"
 #include "timezone.hpp"
 #include <algorithm>
@@ -799,6 +800,7 @@ struct ArgCache {
         DaySwitch day_switch;
         std::unique_ptr<Occurrences> occurrences;
     };
+    static constexpr std::size_t kEntries = 32;
     static constexpr int kDays = 64;
     static constexpr auto list_bytes = CacheDefaults::calendar_argument_bytes / 4 / kDays;
     std::string session;
@@ -817,7 +819,6 @@ ArgCache& arg_cache(const std::string& text, const std::string& tz, int64_t ms) 
     // Share a selected schedule by its literal. With no matching weekday,
     // keep the full argument as the key: the empty literal means all day.
     const auto& session = calendar && calendar->day_mask() ? calendar->literal() : text;
-    constexpr std::size_t kEntries = 32;
     thread_local std::vector<std::unique_ptr<ArgCache>> entries;
     thread_local uint64_t clock = 0;
     for (auto& entry : entries) {
@@ -826,7 +827,7 @@ ArgCache& arg_cache(const std::string& text, const std::string& tz, int64_t ms) 
             return *entry;
         }
     }
-    if (entries.size() < kEntries) {
+    if (entries.size() < ArgCache::kEntries) {
         entries.push_back(std::make_unique<ArgCache>());
     } else {
         auto oldest = std::min_element(entries.begin(), entries.end(),
@@ -2418,6 +2419,13 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
     while (!listed(last)) --last;
     return TradingPeriod{start_date, open_on(start_date),
                          arg_day_bar(hours_at(last), last, false).close_ms, open_on(next_date)};
+}
+
+std::uint64_t detail::session_argument_bytes() noexcept {
+    // The rows of the lists lie in a store; the list objects do not.
+    constexpr auto days = ArgCache::kDays * (2 * sizeof(DayWindows) + sizeof(Occurrences));
+    return growing_slots(ArgCache::kEntries) * sizeof(std::unique_ptr<ArgCache>)
+        + ArgCache::kEntries * (sizeof(ArgCache) + days);
 }
 
 } // namespace pineforge

@@ -129,7 +129,7 @@ SpillCurve::SpillCurve(const ScratchCurveRegion& region)
 SpillCurve::SpillCurve(const ScratchCurveReader& reader)
     : state_(std::make_unique<State>(reader)) {}
 
-SpillCurve::~SpillCurve() = default;
+SpillCurve::~SpillCurve() { static_assert(sizeof(State) <= report_sink::kScratchBlockBytes); }
 
 std::int64_t SpillCurve::size() const {
     return state_->reader.point_count;

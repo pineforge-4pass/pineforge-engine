@@ -182,6 +182,7 @@ private:
     friend class PineStrategyHost;
     friend class PineExecutionAdapter;
     friend class PendingIntentView;
+    friend struct PineMemoryPlan;
 
     bool pending_order(int index, StandingOrder& row) const;
     PineExitLevels definition_prices(const StandingOrder& row) const;

@@ -2,13 +2,11 @@
 #include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/order_action.hpp>
 #include <pineforge/run_failure.hpp>
-#include "str_utils_internal.hpp"
 #include "timezone.hpp"
 #include <charconv>
 #include <cmath>
 #include <ctime>
 #include <new>
-#include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -926,46 +924,6 @@ void visit_str_format_time(long long timestamp_ms, std::string_view format,
                            const std::string& timezone_in, const TextVisitor& emit,
                            std::size_t window) {
     format_time_to(timestamp_ms, format, timezone_in, {emit, text_window(window)});
-}
-
-// ---------- str.match ----------
-
-namespace {
-
-[[noreturn]] void throw_invalid_regex_pattern() {
-    pine_string_stop("invalid_regex_pattern",
-                     (run_error_bar_prefix()
-                      + "Invalid regex pattern in the 'str.match' function.").c_str());
-}
-
-[[noreturn]] void throw_regex_resource_limit() {
-    pine_string_stop("regex_resource_limit",
-                     (run_error_bar_prefix()
-                      + "A regular expression exceeds the limits of the engine's regular-expression library.")
-                         .c_str());
-}
-
-} // namespace
-
-std::string str_match(const std::string& source,
-                           const std::string& regex_pattern) {
-    try {
-        std::regex re(regex_pattern);
-        std::smatch match;
-        if (std::regex_search(source, match, re)) {
-            // Return first capture group if exists, else full match
-            if (match.size() > 1) {
-                return match[1].str();
-            }
-            return match[0].str();
-        }
-    } catch (const std::regex_error& error) {
-        if (detail::classify_regex_error(error.code()) == detail::RegexOutcome::resource_limit) {
-            throw_regex_resource_limit();
-        }
-        throw_invalid_regex_pattern();
-    }
-    return "";
 }
 
 // ---------- str.split ----------

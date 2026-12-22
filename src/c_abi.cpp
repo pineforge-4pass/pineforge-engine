@@ -48,7 +48,7 @@
  *     strategy_report_sink_summary_v1, strategy_set_cache_policy_v1, strategy_set_scratch_io_policy_v1,
  *     pf_report_scratch_arena_stats, pf_report_cache_stats,
  *     strategy_require_report_scratch_arena_v1,
- *     strategy_report_sink_diagnostics_v1,
+ *     strategy_report_sink_diagnostics_v1, strategy_memory_plan_v1,
  *     pf_run_abort_install_sigterm_v1, pf_run_abort_requested_v1,
  *     pf_run_abort_restore_sigterm_v1 — the
  *     authoritative list is EXPECTED_RUNTIME in scripts/check_c_abi_runtime.py (CI). Other
@@ -1792,5 +1792,21 @@ PF_API int pf_ta_lookback_limit_set_checked(
                                              "TA lookback limit must not be negative");
         pineforge::detail::exchange_ta_lookback_limit(maximum ? *maximum : 0);
     });
+}
+} // extern "C"
+
+// The bytes a run needs, read before it. memory_plan.cpp owns every check.
+#include <pineforge/memory_plan.h>
+
+namespace pineforge { inline namespace engine_script_run_v23 {
+int native_memory_plan_v1(const BacktestEngine*, const pf_memory_plan_input_v1*,
+                          pf_memory_plan_v1*) noexcept;
+} }
+
+extern "C" {
+PF_API int strategy_memory_plan_v1(pf_strategy_t strategy, const pf_memory_plan_input_v1* input,
+                                   pf_memory_plan_v1* plan) {
+    return pineforge::native_memory_plan_v1(
+        static_cast<pineforge::BacktestEngine*>(strategy), input, plan);
 }
 } // extern "C"

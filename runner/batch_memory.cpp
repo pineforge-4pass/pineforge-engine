@@ -189,7 +189,7 @@ void ProcessMemory::add(const EngineMemory& engine) {
     const auto& p = *engine.plan;
     if (!plan_) stores_ = p.store_bytes;
     engine_ = std::max(engine_, sum({p.fixed_bytes, p.feed_bytes, p.request_bytes,
-                                     p.position_bytes, p.order_bytes, p.script_bytes}));
+                                     p.position_bytes, p.order_bytes, p.script_bytes, p.list_bytes}));
     smallest_stores_ = std::max(smallest_stores_, p.store_minimum_bytes);
     plan_ = p;
 }
@@ -222,7 +222,8 @@ Value ProcessMemory::document() const {
     if (plan_)
         doc["engine_parts"] = object({{"fixed",plan_->fixed_bytes},{"feeds",plan_->feed_bytes},
             {"requests",plan_->request_bytes},{"position",plan_->position_bytes},{"orders",plan_->order_bytes},
-            {"script",plan_->script_bytes},{"smallest_stores",plan_->store_minimum_bytes},
+            {"script",plan_->script_bytes},{"lists",plan_->list_bytes},
+            {"smallest_stores",plan_->store_minimum_bytes},
             {"open_places",plan_->open_places}});
     return doc;
 }

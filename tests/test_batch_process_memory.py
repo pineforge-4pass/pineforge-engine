@@ -206,6 +206,10 @@ def run(case, runner, module, missing, work):
         assert document["engine"] is not None, "NOT COMPARED: the engine counted nothing"
         assert document["minimum_bytes"] == sum(document[part] for part in PARTS) \
             + document["engine_parts"]["smallest_stores"], document
+        # A list of 100,000 numbers with twice the room, and its old block while it grows.
+        lists = plan(command, {"TEST_LISTS": "1"})
+        assert lists["engine_parts"]["lists"] == 3 * 800_000, lists
+        assert lists["engine"] - document["engine"] == 3 * 800_000, lists
     elif case == "plan_refused":
         for extra in (["--profile", "jailed"], ["--bench"], ["--report-replay"], ["--metrics-only=auto"],
                       ["--capabilities-json"], ["--validate-window-only"]):

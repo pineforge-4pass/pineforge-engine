@@ -563,7 +563,7 @@ struct LineWriter::State {
 
 LineWriter::LineWriter(const pf_report_sink_v1& sink) : state_(std::make_unique<State>(sink)) {}
 LineWriter::LineWriter(const pf_report_sink_fd_v1& sink) : state_(std::make_unique<State>(sink)) {}
-LineWriter::~LineWriter() = default;
+LineWriter::~LineWriter() { static_assert(sizeof(State) <= kWriterBytes); }
 
 void LineWriter::begin_companion(std::string_view header_text) {
     auto& state = *state_;

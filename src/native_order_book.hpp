@@ -78,6 +78,10 @@ uint64_t book_key_value(const std::string& key) {
 // can reuse its own retired bytes, but walks still pay to skip dead entries
 // until a rebuild. A small ring keeps copies of the last rows read.
 struct WorkingRequestCore::BookSpill {
+    static_assert(ResidentRows::book == kBookMax
+        && ResidentRows::events == JournalStore::kMaxResident
+        && ResidentRows::decoded == JournalStore::kChunk
+            * std::tuple_size<decltype(JournalStore::cache)>::value);
     static constexpr std::size_t kSide = 8;
     using Transfer = std::array<unsigned char, 4096>;
     std::size_t transfer_bytes;

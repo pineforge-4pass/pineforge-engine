@@ -93,6 +93,19 @@ PF_API int strategy_get_effective_settings(pf_strategy_t, char* json, std::size_
     });
 }
 
+// The document about the lists of a script, when the test asks for it: one list of numbers.
+PF_API std::uint32_t strategy_memory_sites_api_version() { return given("TEST_LISTS").empty() ? 0 : 1; }
+
+PF_API int strategy_memory_sites_receipt(pf_strategy_t, char* json, std::size_t capacity,
+                                         std::size_t* required, char* error, std::size_t size) {
+    return settings::boundary(error, size, [&] {
+        settings::receipt(R"({"version":1,"recalculates":false,"lists_in_objects":false,)"
+                          R"("longest_label":null,"longest_pattern":null,"session_texts_made":true,)"
+                          R"("lists":[{"bytes":8,"text":false,"var":true,"history":0}]})",
+                          json, capacity, required);
+    });
+}
+
 PF_API void strategy_set_input(pf_strategy_t, const char*, const char*) {}
 PF_API void strategy_set_override(pf_strategy_t, const char*, const char*) {}
 PF_API int strategy_set_input_checked(pf_strategy_t, const char*, const char*, char*, std::size_t) {

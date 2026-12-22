@@ -1087,7 +1087,7 @@ private:
     friend void PineSecurityEvalState::apply_heikin_ashi(Bar&, bool);
     friend struct ReportSinkEquityTestAccess;
     friend struct RequestTextTestAccess;
-
+    friend struct PineMemoryPlan;
     enum class SlotWrite : std::uint8_t { Append, Rewrite };
 
     struct RequestDeliveryFrame {

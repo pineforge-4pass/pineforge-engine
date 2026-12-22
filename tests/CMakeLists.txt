@@ -9501,6 +9501,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE
     set_target_properties(run_json_process_memory_strategy PROPERTIES PREFIX "" SUFFIX ".so")
 endif()
 # --- lane run-json-process-memory end ---
+# --- lane memory-plan begin ---
+# The search runs on a thread with a painted stack; a lane file may not link.
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
+    target_link_libraries(test_str_match_stack PRIVATE Threads::Threads)
+endif()
+# --- lane memory-plan end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

@@ -25,33 +25,29 @@ CacheCapacity CacheDefaults::platform_command_pages() noexcept {
 inline namespace engine_script_run_v23 {
 
 namespace {
-// Split only after descriptor validation. An explicit zero is a reservation
-// of zero, not a request for a default. Retired kinds have no storage.
-std::unique_ptr<detail::MemoryPlan> distribute_memory(
-        const pf_cache_policy_v1* descriptor, CacheDefaults& c) {
-    if (!descriptor) return {};
-    std::array<bool, PF_CACHE_KIND_TOTAL_MEMORY + 1> named{};
-    std::size_t total = 0;
-    for (std::size_t i = 0; i < descriptor->entry_count; ++i) {
-        const auto& entry = descriptor->entries[i];
-        named[entry.kind] = true;
-        if (entry.kind == PF_CACHE_KIND_TOTAL_MEMORY) total = entry.capacity_bytes;
-    }
-    if (!named[PF_CACHE_KIND_TOTAL_MEMORY]) return {};
+// The stores that share one total: the size of each and its smallest share.
+// The split below and the plan before a run read this one table.
+struct StoreTable {
+    using Field = std::pair<std::size_t*, std::size_t>;
+    StoreTable(detail::MemoryPlan& plan, CacheDefaults& c, const std::array<bool, 64>& named);
+    StoreTable(const StoreTable&) = delete; // the fields point at the arguments and at callers
 
+    std::array<Field, detail::StoreMemory::count> fields{};
+    std::size_t callers = 0, weight = 0;
+    std::size_t minimum = 2 * TradeLedger::kResidentRows * TradeLedger::kRecordBytes;
+    std::size_t sum = minimum; // every size together
+    bool overflow = false;
+};
+
+StoreTable::StoreTable(
+        detail::MemoryPlan& plan, CacheDefaults& c, const std::array<bool, 64>& named) {
     using detail::Store;
-    auto plan = std::make_unique<detail::MemoryPlan>();
-    auto& n = plan->native;
-    auto& l = plan->link;
-    auto& t = plan->trade;
-    // The original numeric default includes the shared page pool.
-    if (!named[PF_CACHE_KIND_TA_HISTORY_PAGES])
-        c.ta_history_pages.capacity_bytes = CacheDefaults::default_history_owner_bytes;
+    auto& n = plan.native;
+    auto& l = plan.link;
+    auto& t = plan.trade;
     if (!c.ledger_rows.automatic()) c.ledger_cache_max_bytes = c.ledger_rows.capacity_bytes;
     constexpr auto caller_bytes = detail::StoreMemory::caller_bytes;
-    auto callers = n.caller_window_runs * caller_bytes;
-    using Field = std::pair<std::size_t*, std::size_t>;
-    std::array<Field, detail::StoreMemory::count> fields{};
+    callers = n.caller_window_runs * caller_bytes;
     const auto add = [&](Store store, std::size_t& bytes, std::size_t floor = 0) {
         fields[static_cast<unsigned>(store)] = {&bytes, floor};
     };
@@ -78,7 +74,7 @@ std::unique_ptr<detail::MemoryPlan> distribute_memory(
     add(Store::fill, t.fill_bar_pages.capacity_bytes);
     add(Store::opening, t.opening_pages.capacity_bytes);
     add(Store::report, t.report_trade_pages.capacity_bytes);
-    add(Store::desk, plan->desk.desk_owned_bytes);
+    add(Store::desk, plan.desk.desk_owned_bytes);
     add(Store::events, n.event_cache_bytes, detail::StoreMemory::journal_minimum);
     add(Store::match, n.match_cache_bytes);
     add(Store::order, n.order_cache_bytes);
@@ -107,27 +103,52 @@ std::unique_ptr<detail::MemoryPlan> distribute_memory(
     add(Store::intent, l.intent_window_bytes);
     add(Store::partitions, l.partition_cache_bytes);
     add(Store::owners, l.owner_window_bytes);
-    add(Store::script, plan->script.resident_bytes, detail::script_store_minimum);
-    add(Store::pages, plan->pages, detail::ScratchRun::page_bytes + 32);
-    add(Store::rows, plan->rows);
+    add(Store::script, plan.script.resident_bytes, detail::script_store_minimum);
+    add(Store::pages, plan.pages, detail::ScratchRun::page_bytes + 32);
+    add(Store::rows, plan.rows);
 
-    std::size_t minimum = 2 * TradeLedger::kResidentRows * TradeLedger::kRecordBytes;
-    plan->limits[static_cast<unsigned>(Store::descriptors)] = minimum;
-    std::size_t weight = 0;
+    plan.limits[static_cast<unsigned>(Store::descriptors)] = minimum;
+    constexpr auto most = std::numeric_limits<std::size_t>::max();
     for (std::size_t i = 0; i < fields.size(); ++i) {
         auto& [value, floor] = fields[i];
         if (!value) continue;
+        sum = *value > most - sum ? most : sum + *value;
         // Descriptor keys 6..10 are retired; the other store keys follow
         // declaration order on either side of that gap.
         const auto key = i < static_cast<unsigned>(Store::position) ? i + 1 : i + 6;
         if (key <= PF_CACHE_KIND_PROJECTION_EXIT_PAGES && named[key]) {
-            floor = plan->limits[i] = *value;
+            floor = plan.limits[i] = *value;
             value = nullptr;
         } else weight += *value;
-        if (floor > std::numeric_limits<std::size_t>::max() - minimum)
-            detail::reject_cache_policy("value_above_maximum", "combined cache sizes overflow");
-        minimum += floor;
+        if (floor > most - minimum) overflow = true;
+        else minimum += floor;
     }
+}
+
+// Split only after descriptor validation. An explicit zero is a reservation
+// of zero, not a request for a default. Retired kinds have no storage.
+std::unique_ptr<detail::MemoryPlan> distribute_memory(
+        const pf_cache_policy_v1* descriptor, CacheDefaults& c, std::array<bool, 64>& named) {
+    if (!descriptor) return {};
+    std::size_t total = 0;
+    for (std::size_t i = 0; i < descriptor->entry_count; ++i) {
+        const auto& entry = descriptor->entries[i];
+        named[entry.kind] = true;
+        if (entry.kind == PF_CACHE_KIND_TOTAL_MEMORY) total = entry.capacity_bytes;
+    }
+    if (!named[PF_CACHE_KIND_TOTAL_MEMORY]) return {};
+
+    using detail::Store;
+    auto plan = std::make_unique<detail::MemoryPlan>();
+    plan->total = total;
+    // The original numeric default includes the shared page pool.
+    if (!named[PF_CACHE_KIND_TA_HISTORY_PAGES])
+        c.ta_history_pages.capacity_bytes = CacheDefaults::default_history_owner_bytes;
+    StoreTable table(*plan, c, named);
+    const auto& fields = table.fields;
+    const auto minimum = table.minimum, weight = table.weight;
+    if (table.overflow)
+        detail::reject_cache_policy("value_above_maximum", "combined cache sizes overflow");
     if (total < minimum)
         throw coded<std::invalid_argument>(RunFailureCode::setting_rejected,
             {{"input", "cache_policy"}, {"reason", "value_below_minimum"},
@@ -142,7 +163,7 @@ std::unique_ptr<detail::MemoryPlan> distribute_memory(
         plan->limits[i] = *value = std::min<std::uint64_t>(std::max<std::uint64_t>(original, floor),
             floor + remaining / weight * original + remaining % weight * original / weight);
     }
-    n.caller_window_runs = callers / caller_bytes;
+    plan->native.caller_window_runs = table.callers / detail::StoreMemory::caller_bytes;
     plan->limits[static_cast<unsigned>(Store::journal)] = detail::StoreMemory::journal_minimum;
     plan->limits[static_cast<unsigned>(Store::events)] -= detail::StoreMemory::journal_minimum;
     return plan;
@@ -255,8 +276,9 @@ int BacktestEngine::set_cache_policy_v1(const pf_cache_policy_v1* descriptor) {
         {PF_CACHE_KIND_PROJECTION_EXIT_PAGES, &CacheDefaults::projection_exit_pages},
     }};
     auto next = detail::copy_cache_policy_v1(descriptor, fields);
-    auto plan = distribute_memory(descriptor, next);
-    as_native_consumer(execution_consumer()).set_cache_policy_config(next, std::move(plan));
+    std::array<bool, 64> named{};
+    auto plan = distribute_memory(descriptor, next, named);
+    as_native_consumer(execution_consumer()).set_cache_policy_config(next, std::move(plan), named);
     return 0;
 }
 
@@ -569,6 +591,19 @@ double BacktestEngine::initial_capital() const {
         }
     }
     return initial_capital_;
+}
+
+std::pair<std::size_t, std::size_t> NativeExecutionConsumer::store_sizes() const {
+    detail::MemoryPlan sizes;
+    sizes.trade = trade_cache_config_;
+    sizes.native = requests_.instance_->configured;
+    sizes.link = *link_config_;
+    sizes.script = detail::script_cache_slot()->policy;
+    sizes.pages = 0; // without a total the history size also pays for the shared pages
+    auto policy = cache_policy_config_;
+    const StoreTable table(sizes, policy, link_config_->named);
+    const auto& plan = link_config_->plan;
+    return {table.minimum, plan ? plan->total : table.sum};
 }
 
 }  // inline namespace engine_script_run_v23

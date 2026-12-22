@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+// feed_bytes is what the installed feeds of other symbols hold on the heap:
+// never less, and at most one percent more.
+#define PINEFORGE_TEST_ALLOCATION_BYTES
+#include "global_allocation_replacement.hpp"
+
+#include <pineforge/memory_plan.h>
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace pineforge;
+namespace heap = global_allocation;
+
+constexpr int kRows = 2000;
+
+struct Host final : source::PineStrategyHost {
+    void on_source_bar(const Bar&) override {}
+};
+
+struct Feed {
+    std::vector<pf_bar_t> bars;
+    std::vector<std::int64_t> closes;
+    std::vector<double> values;
+    Feed() {
+        for (int i = 0; i < kRows; ++i) {
+            const std::int64_t open = 1704067200000LL + i * 60000LL;
+            bars.push_back({100, 101, 99, 100, 1, open});
+            closes.push_back(open + 60000);
+            values.push_back(i);
+        }
+    }
+};
+
+void require(bool ok, const std::string& message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+void install(BacktestEngine& host, const Feed& feed, int symbols, bool copied, bool columns) {
+    for (int i = 0; i < symbols; ++i) {
+        const auto key = "EXCHANGE:SYMBOL" + std::to_string(i) + "QUOT.P";
+        const int installed = copied
+            ? strategy_set_symbol_feed(&host, key.c_str(), "1", feed.bars.data(),
+                                       feed.closes.data(), kRows)
+            : strategy_set_symbol_feed_borrowed_v1(&host, key.c_str(), "1", feed.bars.data(),
+                                                   feed.closes.data(), kRows);
+        require(installed == 0, "NOT COMPARED feed refused: " + host.last_error());
+        if (!columns) continue;
+        for (const char* name : {"payload", "a column with a longer name"})
+            require(strategy_set_symbol_feed_column(&host, key.c_str(), "1", name,
+                                                    feed.values.data(), kRows) == 0,
+                    "NOT COMPARED column refused: " + host.last_error());
+    }
+}
+
+std::uint64_t feed_bytes(BacktestEngine& host) {
+    pf_memory_plan_input_v1 input{};
+    input.struct_size = sizeof input;
+    input.version = 1;
+    input.chart_bars = kRows;
+    input.input_tf = input.script_tf = "1";
+    pf_memory_plan_v1 plan{};
+    plan.struct_size = sizeof plan;
+    plan.version = 1;
+    require(strategy_memory_plan_v1(&host, &input, &plan) == 0, "NOT COMPARED plan refused");
+    return plan.feed_bytes;
+}
+
+bool row(const Feed& feed, int symbols, bool copied, bool columns) {
+    Host host;
+    require(feed_bytes(host) == 0, "a host without feeds holds feed bytes");
+    heap::live_bytes = 0;
+    heap::recording = true;
+    install(host, feed, symbols, copied, columns);
+    heap::recording = false;
+    const std::uint64_t held = heap::live_bytes, counted = feed_bytes(host);
+    std::cout << "symbols=" << symbols << (copied ? " copied" : " lent") << " columns=" << columns
+              << " counted=" << counted << " used=" << held << " counted/used="
+              << (held ? static_cast<double>(counted) / static_cast<double>(held) : 1) << '\n';
+    if (counted >= held && counted <= held + held / 100) return true;
+    std::cerr << "FAIL feed_bytes=" << counted << " expected " << held << " to "
+              << held + held / 100 << '\n';
+    return false;
+}
+} // namespace
+
+int main() try {
+    const Feed feed;
+    // The first install of a process also fills tables that every host shares.
+    for (const bool copied : {false, true}) {
+        Host first;
+        install(first, feed, 1, copied, true);
+    }
+    bool ok = true;
+    for (const bool copied : {false, true})
+        for (const bool columns : {false, true})
+            for (const int symbols : {0, 1, 2, 5, 10})
+                ok &= row(feed, symbols, copied, columns);
+    return ok ? 0 : 1;
+} catch (const std::exception& error) {
+    heap::recording = false;
+    std::cerr << "FAIL " << error.what() << '\n';
+    return 1;
+}

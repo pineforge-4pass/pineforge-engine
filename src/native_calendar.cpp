@@ -2,6 +2,7 @@
 #include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/run_failure.hpp>
 
+#include "memory_plan.hpp"
 #include "native_calendar_memo.hpp"
 #include "runtime_ambient.hpp"
 #include "session_grid_policy.hpp"
@@ -2766,6 +2767,9 @@ constexpr int64_t kCertifiedOffsetSeconds = 14 * 3600;
 // More than glibc's week-long probe plus a step.
 constexpr int64_t kCertifiedSpacingSeconds = 8 * kSecondsPerDay;
 constexpr int64_t kCertifiedReachSeconds = 22 * kSecondsPerDay;
+// The most clock changes a memo keeps of its zone. A zone whose file lists
+// more is read the exact way, with the same answers.
+constexpr std::size_t kMostZoneChanges = 512;
 // RFC 8536's bounds on a local time type's UT offset.
 constexpr int64_t kTzifOffsetMin = -89999;
 constexpr int64_t kTzifOffsetMax = 93599;
@@ -2903,7 +2907,7 @@ void zone_load(const SessionCalendar& cal, MemoState& m) {
     if (!tz_read_resource(*path, bytes)) return;
     std::vector<std::int64_t> at;
     bool constant_tail = false;
-    if (!parse_tzif(bytes, at, constant_tail)) return;
+    if (!parse_tzif(bytes, at, constant_tail) || at.size() > kMostZoneChanges) return;
     m.zone_covered_until = constant_tail ? std::numeric_limits<std::int64_t>::max()
         : (at.empty() ? std::numeric_limits<std::int64_t>::min() : at.back());
     m.zone_readings.assign(at.size(), MemoState::ZoneReading{});
@@ -3088,6 +3092,28 @@ SessionDayMemo::State& SessionDayMemo::bind(const SessionCalendar& calendar) {
     state_ = std::move(fresh);
     calendar_ = &calendar;
     return *state_;
+}
+
+// A window takes nine characters and a separator, and the text with the most
+// windows needs the most room: every window takes three spans of every day
+// that a memo keeps. One set of such a text is made here and read. The texts
+// that stand in the script fit in one round.
+std::uint64_t kept_calendar_bytes(std::size_t length, bool made) {
+    std::string text = "0000-0001";
+    while (text.size() + 10 <= length) text += ",0000-0001";
+    IntervalDays set;
+    set.calendar = *parse_session(text, "UTC");
+    (void)set.memo.state(set.calendar);
+    const auto spans = set.memo.retained_span_capacity() + session_day_span_bound(set.calendar);
+    const std::uint64_t one = sizeof(IntervalDays) + sizeof(MemoState) + spans * sizeof(EpochSpan)
+        + kMostZoneChanges * (sizeof(std::int64_t) + sizeof(MemoState::ZoneReading))
+        + set.calendar.part_capacity_bytes()
+        + set.calendar.windows().capacity() * sizeof(SessionWindow)
+        + 3 * (length + 1); // the text, the name of its zone and the zones' directory
+    // Two rounds, and the set that joins before an old round goes.
+    const std::uint64_t sets = made ? 2 * kIntervalDaySets + 1 : kIntervalDaySets;
+    return sets * one
+        + pineforge::detail::growing_slots(sets) * sizeof(std::unique_ptr<IntervalDays>);
 }
 
 namespace {

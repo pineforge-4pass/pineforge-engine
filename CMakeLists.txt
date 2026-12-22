@@ -90,7 +90,7 @@ endif()
 # The TradingView/Pine source-adapter layer. Nothing in the kernel list below
 # includes a src/source or src/compat/pine header, so these TUs are appended
 # only when PINEFORGE_BUILD_SOURCE_LAYER is ON.
-set(PINEFORGE_SOURCE_LAYER_SOURCES
+set(PINEFORGE_SOURCE_LAYER_SOURCES src/source/pine_memory_plan.cpp
     src/compat/pine/exit_activation.cpp
     src/compat/pine/market_admission.cpp
     src/source/magnifier_intrabars.cpp
@@ -144,7 +144,7 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/order_machine.cpp
     src/order_run.cpp
     src/order_money.cpp
-
+    src/memory_plan.cpp
     src/native_journal_codec.cpp
     src/engine_consumer.cpp
     src/market_driver.cpp
@@ -156,7 +156,7 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/math.cpp
     src/matrix.cpp
     src/session_time.cpp
-    src/str_utils.cpp
+    src/str_utils.cpp src/str_match.cpp
     src/ta_extremes_volume.cpp
     src/ta_misc.cpp
     src/ta_moving_averages.cpp

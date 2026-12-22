@@ -34,7 +34,7 @@ SMALLEST = 437_888  # the number docs/pages/memory-management.md gives for the s
 CHART = 5  # rows of the chart that sinks.invoke and jailed.invoke write
 ENGINE = {"store_minimum_bytes": SMALLEST, "store_bytes": 50_000_000, "fixed_bytes": 1_000_000,
           "feed_bytes": 0, "request_bytes": 20_000, "position_bytes": 3_000, "order_bytes": 400,
-          "script_bytes": 5}
+          "script_bytes": 5, "list_bytes": 600_000}
 PARTS = ["program", "bars", "reading", "engine", "arena", "report", "outputs", "spare"]
 KEYS = PARTS + ["stores", "minimum_bytes", "total_bytes", "open"]
 # The fixed pieces of the report files and one 1 MiB piece on its way out, three times.
@@ -139,7 +139,8 @@ def test_the_plan_names_every_part_and_runs_nothing(tmp_path, monkeypatch):
     size = (tmp_path / "chart.csv").stat().st_size
     assert (plan["program"], plan["bars"]) == (PROGRAM, CHART * 48)
     assert plan["reading"] == run_json._reading_bytes("chart", size, CHART)
-    assert plan["engine"] == 1_023_405
+    # expectation corrected: 1_023_405 -> 1_623_405, because the engine's sum has the script's lists now
+    assert plan["engine"] == 1_623_405
     assert (plan["arena"], plan["outputs"], plan["open"]) == (0, 0, {})
     assert plan["report"] == REPORT + EQUITY
     assert plan["spare"] == 2 * MIB + sum(plan[name] for name in PARTS[:-1]) // 50
@@ -168,7 +169,8 @@ def test_the_engine_is_asked_twice_and_the_larger_answer_counts(tmp_path, monkey
     plan, _ = plan_of(tmp_path, monkeypatch, "--input-tf", "1", "--script-tf", "5",
                       "--bar-magnifier", "true", "--magnifier-samples", "7", library=library)
     assert library.strategy_memory_plan_v1.questions == [(CHART, b"1", b"5", 1, 7)] * 2
-    assert (plan["engine"], plan["stores"]) == (5_023_405, 60_000_000)
+    # expectation corrected: 5_023_405 -> 5_623_405, because the engine's sum has the script's lists now
+    assert (plan["engine"], plan["stores"]) == (5_623_405, 60_000_000)
     assert plan["minimum_bytes"] >= plan["program"] + plan["engine"] + 600_000
     assert list(plan["open"]) == ["engine"] and "0x5" in plan["open"]["engine"]
 
@@ -545,3 +547,4 @@ def test_the_c_layout_matches_the_header():
     assert run_json.MemoryPlanInputC.bar_magnifier.offset == 32
     assert ctypes.sizeof(run_json.MemoryPlanC) == 128
     assert run_json.MemoryPlanC.open_places.offset == 72
+    assert run_json.MemoryPlanC.list_bytes.offset == 80
