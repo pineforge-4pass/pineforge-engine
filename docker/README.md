@@ -192,7 +192,7 @@ is authoritative.
 | `--aux-security-feed`, `--aux-security-input-tf` | Nonempty `PINEFORGE_AUX_SECURITY_FEED`, `PINEFORGE_AUX_SECURITY_INPUT_TF`, in that order; both or neither |
 | `--symbol-feeds` | Nonempty `PINEFORGE_SYMBOL_FEEDS` |
 | `--max-symbol-feeds` | `PINEFORGE_MAX_SYMBOL_FEEDS` is set, including empty or `0` |
-| `--tv-compat`, `--max-inventory-bytes` | Compatibility flag when `PINEFORGE_TV_COMPAT` is `1`, `true`, `yes` or `on`; then the inventory value when `PINEFORGE_MAX_INVENTORY_BYTES` is set, including empty or `0`. Neither flag is forwarded on the compile-guard branch; the runner reads those settings from the inherited environment when the flags are absent |
+| `--tv-compat`, `--max-inventory-bytes` | Compatibility flag when `PINEFORGE_TV_COMPAT` is exactly `1`, `true`, `yes` or `on`; then the inventory value when `PINEFORGE_MAX_INVENTORY_BYTES` is set, including empty or `0`. Neither flag is forwarded on the compile-guard branch; the runner reads those settings from the inherited environment when the flags are absent |
 | `--report-sink-fd`, `--run-id` | Corresponding `PINEFORGE_REPORT_SINK_FD`, `PINEFORGE_RUN_ID` is set; empty strings are retained |
 | `--bench`, `--warmup`, `--repeats` | `PINEFORGE_BENCH` is `1`, `true`, `yes` or `on`; warmup/repeats use `PINEFORGE_WARMUP`/`PINEFORGE_REPEATS`, with unset or empty values defaulting to `3`/`20` |
 | `--report-policy`, window arguments | Nonempty `PINEFORGE_REPORT_POLICY`, followed by each nonempty `PINEFORGE_WINDOW_START_MS`, `PINEFORGE_WINDOW_END_MS`, `PINEFORGE_PREROLL_BARS`, `PINEFORGE_FED_START_MS` as `--window-start-ms`, `--window-end-ms`, `--preroll-bars`, `--fed-start-ms` |

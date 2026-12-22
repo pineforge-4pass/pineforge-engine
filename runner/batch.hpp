@@ -164,6 +164,7 @@ struct Bars {
     std::shared_ptr<void> rows, closes;
     string digest, raw_digest;
     int count = 0;
+    int dropped = 0; // rows of the file that the run does not get
     std::size_t offset = 0;
     pf_bar_t* data() {
         auto* p = static_cast<pf_bar_t*>(rows.get());

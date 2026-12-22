@@ -411,8 +411,9 @@ Value Rows::summary(const pf_report_t& r) const {
     return object({{"total_trades",closed},{"wins",wins},{"losses",losses},
         {"win_rate_pct",round4(closed ? double(wins)/closed*100.0 : 0.0)},
         {"net_pnl",reported(r.net_profit)},{"avg_trade",reported(closed ? r.net_profit/closed : 0.0)},
-        {"best_trade",reported(best)},{"worst_trade",reported(worst)},{"max_drawdown",reported(drawdown)},
-        {"bars_processed",r.input_bars_processed}});
+        // Without a closed trade there is no best and no worst one.
+        {"best_trade",closed ? reported(best) : Value{}},{"worst_trade",closed ? reported(worst) : Value{}},
+        {"max_drawdown",reported(drawdown)},{"bars_processed",r.input_bars_processed}});
 }
 
 Report assemble(const Options& o, const Inputs& inputs, const Run& run, double elapsed,
@@ -453,6 +454,11 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
     if (o.metrics.empty()) doc["elapsed_seconds"] = round4(elapsed);
     doc["summary"] = rows.summary(run.report);
     doc["diagnostics"] = diagnostics(o,run,rows,samples,directory);
+    // The window's own block already counts the chart rows cut before it.
+    if (const int dropped = inputs.aux_security.dropped) {
+        doc["diagnostics"]["dropped_input_rows"] = dropped;
+        doc["diagnostics"]["dropped_input_rows_reason"] = "after_window_end";
+    }
     if (outputs) outputs->finish();
     auto fp = fingerprint(o,inputs,run,applied);
     if (o.selected) check_window(inputs.window,applied,fp,rows);

@@ -364,7 +364,13 @@ def assert_failure(result, code, args, *, serialization=False, phase_fd=True, mo
 @pytest.mark.parametrize("bad", BAD_VALUES)
 def test_trade_leaf_nonfinite(harness, mode, field, bad):
     result = harness.run(mode, trade_field=field.split(".")[1], bad_value=bad)
-    assert len(result.built) == 1 and result.status == 0  # moved: an overflow carries on and prints absent
+    assert len(result.built) == 1
+    if field == "trades.qty":
+        # expectation corrected: null -> report_result_invalid, because
+        # docs/pages/report-schema.md says "A trade's `qty` is not a calculated value".
+        assert_failure(result, RESULT_INVALID, {"field": field, "reason": NONFINITE_REASON}, mode=mode)
+        return
+    assert result.status == 0  # moved: an overflow carries on and prints absent
     assert strict_line(result.stdout)["trades"][-1][field.split(".")[1]] is None
 
 
@@ -972,10 +978,14 @@ def test_finite_report_bytes_match_base(harness, base_runner, mode, phase_fd, pn
         "total_trades": 2 if pnls else 0, "wins": 1 if pnls else 0,
         "losses": 1 if pnls else 0, "win_rate_pct": 50.0 if pnls else 0.0,
         "net_pnl": 3.0 if pnls else 0.0, "avg_trade": 1.5 if pnls else 0.0,
-        "best_trade": 10.0 if pnls else 0.0, "worst_trade": -7.0 if pnls else 0.0,
+        # expectation corrected: 0.0 -> null without a trade, because
+        # docs/pages/report-schema.md says "null when no trade has closed".
+        "best_trade": 10.0 if pnls else None, "worst_trade": -7.0 if pnls else None,
         "max_drawdown": -7.0 if pnls else 0.0,
         "bars_processed": 9 if mode == "selected" else 10,
     }
+    if not pnls:  # the frozen producer still writes 0 there
+        document["summary"].update(best_trade=0.0, worst_trade=0.0)
     del document["diagnostics"]["run_profile"]
     del document["diagnostics"]["scratch_arena_jailed"]
     # The frozen producer has no entry fee column: each trade row carries

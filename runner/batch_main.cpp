@@ -244,7 +244,8 @@ Options options(int argc, char** argv, int output, bool supervised,
     string chart, binary, inputs, overrides;
     std::optional<int64_t> feed_limit;
     constexpr auto aux_pair = "error: --aux-security-feed and --aux-security-input-tf must be set together";
-    o.compat = truth(env("PINEFORGE_TV_COMPAT"));
+    const string compat = env("PINEFORGE_TV_COMPAT");
+    o.compat = compat == "1" || compat == "true" || compat == "yes" || compat == "on";
     for (int i = 1; i < argc; ++i) {
         string token = argv[i];
         const auto equals = token.find('=');

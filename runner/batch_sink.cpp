@@ -376,15 +376,15 @@ void Rows::load(const Capture& capture, const Options& o, const Library& lib,
               n['E'] == receipt.count_e && n['T'] == receipt.count_t && n['O'] == receipt.count_o &&
               n['V'] == receipt.count_v && n['K'] == receipt.count_k && n['X'] == receipt.count_x &&
               n['H'] == receipt.count_h, "report sink receipt mismatch");
-        if (std::isnan(worst)) {
-            // A missing profit has no sign left in its row; the engine counted it.
-            wins = r.metrics.all.num_wins;
-            losses = r.metrics.all.num_losses;
-        }
         if (replay) check(replay->binding == digest.value, "replay companion binding mismatch");
         if (!o.sink.empty())
             reference = object({{"path",o.sink},{"schema",wire.header.at("schema")},{"version",1},
                                 {"run_id",o.identity},{"counts",wire.trailer.at("counts")},{"sha256",digest}});
+    }
+    if (std::isnan(worst)) {
+        // A missing profit has no sign left in its row; the engine counted it.
+        wins = r.metrics.all.num_wins;
+        losses = r.metrics.all.num_losses;
     }
     if (replay)
         check(report.trades.size == replay->trades.size && report.equity.size == replay->equity.size,

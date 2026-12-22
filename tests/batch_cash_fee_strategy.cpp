@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// One closed trade of two units under a cash fee per order.
+// One closed trade of two units under a cash fee per order or per unit.
+// A chart of ten bars closes a second trade, of a hundred units.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/run_failure.hpp>
@@ -11,11 +12,14 @@
 namespace {
 class CashFeeStrategy final : public pineforge::source::PineStrategyHost {
 public:
-    CashFeeStrategy() { charge(0); }
+    pineforge::CommissionType kind = pineforge::CommissionType::CASH_PER_ORDER;
+    double fee = 0;
 
-    void charge(double fee) {
+    CashFeeStrategy() { charge(); }
+
+    void charge() {
         pineforge::source::PineStrategyConfig config;
-        config.commission_type = static_cast<int>(pineforge::CommissionType::CASH_PER_ORDER);
+        config.commission_type = static_cast<int>(kind);
         config.commission_value = fee;
         config.margin_long = config.margin_short = 0;
         configure_pine_strategy(config);
@@ -25,6 +29,8 @@ public:
         const double unset = std::numeric_limits<double>::quiet_NaN();
         if (pine_bar_index() == 1) strategy_entry("long", true, unset, unset, 2);
         if (pine_bar_index() == 3) strategy_close_all();
+        if (pine_bar_index() == 6) strategy_entry("long", true, unset, unset, 100);
+        if (pine_bar_index() == 8) strategy_close_all();
     }
 };
 
@@ -43,7 +49,11 @@ PF_API void strategy_free(pf_strategy_t state) { delete &host(state); }
 PF_API void strategy_set_input(pf_strategy_t, const char*, const char*) {}
 
 PF_API void strategy_set_override(pf_strategy_t state, const char* key, const char* value) {
-    if (!std::strcmp(key, "commission_value")) host(state).charge(std::strtod(value, nullptr));
+    auto& strategy = host(state);
+    if (!std::strcmp(key, "commission_value")) strategy.fee = std::strtod(value, nullptr);
+    if (!std::strcmp(key, "commission_type") && !std::strcmp(value, "cash_per_contract"))
+        strategy.kind = pineforge::CommissionType::CASH_PER_CONTRACT;
+    strategy.charge();
 }
 
 PF_API void run_backtest_full(pf_strategy_t state, pineforge::Bar* bars, int count,

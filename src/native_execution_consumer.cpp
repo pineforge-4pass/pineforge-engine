@@ -16422,6 +16422,10 @@ void NativeExecutionConsumer::finish_streamed_trade_metrics(
 }
 
 void NativeExecutionConsumer::ReportTradeSummary::fold(const TradeC& row) noexcept {
+    // An extreme over a missing value, or over a sum too large for a double, is missing.
+    const auto extreme = [](double a, double b, double chosen) {
+        return std::isfinite(a) && std::isfinite(b) ? chosen : std::numeric_limits<double>::quiet_NaN();
+    };
     ++value.count_t;
     if (row.open_at_end) {
         ++value.open_count;
@@ -16431,17 +16435,17 @@ void NativeExecutionConsumer::ReportTradeSummary::fold(const TradeC& row) noexce
             value.best_trade = value.worst_trade = row.pnl;
             has_trade = true;
         } else {
-            if (row.pnl > value.best_trade) value.best_trade = row.pnl;
-            if (row.pnl < value.worst_trade) value.worst_trade = row.pnl;
+            value.best_trade = extreme(value.best_trade, row.pnl, std::max(value.best_trade, row.pnl));
+            value.worst_trade = extreme(value.worst_trade, row.pnl, std::min(value.worst_trade, row.pnl));
         }
         if (row.pnl > 0.0) ++value.wins;
         else if (row.pnl < 0.0) ++value.losses;
     }
     // Keep the exact Python left-fold order over ORIGINAL report P&Ls.
     cumulative += row.pnl;
-    if (cumulative > peak) peak = cumulative;
+    peak = extreme(peak, cumulative, std::max(peak, cumulative));
     const double drawdown = cumulative - peak;
-    if (drawdown < value.max_drawdown) value.max_drawdown = drawdown;
+    value.max_drawdown = extreme(value.max_drawdown, drawdown, std::min(value.max_drawdown, drawdown));
 }
 
 pf_report_sink_summary_v1 NativeExecutionConsumer::finish_report_sink_summary(

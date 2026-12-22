@@ -21,8 +21,8 @@ Schema:
         "win_rate_pct": float,
         "net_pnl":      float,       # closed PnL less open entry fees
         "avg_trade":    float,       # net_pnl / closed count, or 0
-        "best_trade":   float,
-        "worst_trade":  float,
+        "best_trade":   float,       # null when no trade has closed
+        "worst_trade":  float,       # null when no trade has closed
         "max_drawdown": float,
         "bars_processed": int
       },
@@ -4905,7 +4905,7 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
     n = int(report.trades_len)
     trades = _JSONRecordArray(lambda: (trade_at(i) for i in range(n)), n, trade_at)
     closed, wins, losses = 0, 0, 0
-    best, worst = 0.0, 0.0
+    best, worst = math.nan, math.nan  # none before the first close
     cum, peak, max_dd = 0.0, 0.0, 0.0
     for i in range(n):
         p = float(report.trades[i].pnl)
@@ -4919,6 +4919,9 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
         cum += p
         peak = _extreme(max, peak, cum)
         max_dd = _extreme(min, max_dd, cum - peak)
+    if closed and math.isnan(worst):
+        # A missing profit has no sign left in its row; the engine counted it.
+        wins, losses = int(report.metrics.all.num_wins), int(report.metrics.all.num_losses)
 
     # Computed trading metrics (ABI v2): all/longs/shorts trade stats + the
     # equity-curve-derived block (sharpe/sortino/cagr/calmar/...). See the
@@ -5007,7 +5010,8 @@ def _validate_report_result(out: dict, *, validate_summary: bool = True,
                 ("max_drawdown", "trades.max_drawdown"),
                 ("commission", "trades.commission"),
             ):
-                if trade[key] is not None and not math.isfinite(trade[key]):
+                # A calculated value may be missing, the units may not.
+                if (key == "qty" if trade[key] is None else not math.isfinite(trade[key])):
                     raise RunFailure(f"the report result {field} is not finite",
                                      "report_result_invalid",
                                      {"field": field, "reason": "nonfinite"})
@@ -8860,8 +8864,9 @@ def _sink_summary(report, sink, *, records=None):
         "win_rate_pct": round((wins / closed * 100.0) if closed else 0.0, 4),
         "net_pnl": _num(report.net_profit),
         "avg_trade": _num(float(report.net_profit) / closed) if closed else 0.0,
-        "best_trade": _num(best),
-        "worst_trade": _num(worst),
+        # Without a closed trade there is no best and no worst one.
+        "best_trade": _num(best) if closed else None,
+        "worst_trade": _num(worst) if closed else None,
         "max_drawdown": _num(max_dd),
         "bars_processed": int(report.input_bars_processed),
     }

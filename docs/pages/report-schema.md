@@ -434,6 +434,8 @@ strategy release for ordinary and selected runs. Cache counters require
 | `/diagnostics/cache_bypass_reason` | string | Present only with a positive bypass count; exactly `"alloc_failed"`. |
 | `/diagnostics/allocation_bypass_count` | integer | Present only when greater than zero: the admitted run's total optional command-slab and ledger-directory/page allocation bypasses, including released command owners. Repeated reads of a sticky bypass do not add events. |
 | `/diagnostics/warnings` | array of objects | Present only when the getter returns a nonempty valid warning list. Each element has `code` (string) and `args` (object), in engine order. The first code is `request_timeframe_not_multiple`, with `input_tf` (feed timeframe string), `requested_tf` (requested timeframe string) and `sec_id` (integer site identity) in `args`. |
+| `/diagnostics/dropped_input_rows` | integer | Present only when greater than zero: the rows of a price file that `pineforge-run` left out of the run. Chart rows cut before a selected window are counted in `report_window.preroll.trimmed_input_bars` instead. |
+| `/diagnostics/dropped_input_rows_reason` | string | Present only with `dropped_input_rows`; exactly `"after_window_end"`: auxiliary rows at or after the end of a selected window. |
 
 The timeframe warning covers same-symbol `request.security` sites only;
 other-symbol sites have their own exact-timeframe rules. A site whose requested
@@ -497,8 +499,8 @@ Every member of `summary` is present:
 | `win_rate_pct` | number | Wins divided by trade count times 100, rounded to four decimal places; zero for no trades. |
 | `net_pnl` | number | Closed PnL less paid entry fees on open lots. |
 | `avg_trade` | number | Net profit divided by closed count; zero for no closes. |
-| `best_trade` | number | Maximum trade PnL; zero for no trades. |
-| `worst_trade` | number | Minimum trade PnL; zero for no trades. |
+| `best_trade` | number or null | Maximum PnL of a closed trade; null when no trade has closed. |
+| `worst_trade` | number or null | Minimum PnL of a closed trade; null when no trade has closed. |
 | `max_drawdown` | number | Nonpositive ordered trade-PnL-prefix drawdown, not equity drawdown. |
 | `bars_processed` | integer | Evaluated input bars consumed, including selected-run preroll. |
 
@@ -588,8 +590,8 @@ In JSON reports, each trade's `entry_price`, `exit_price`, `pnl`,
 `max_drawdown`, and each equity-curve point's `equity` and `open_profit`, are
 `null` when the calculated value is too large for a double. The run goes on,
 and a sum that meets such a value is `null` as well.
-A trade's `qty` is not a calculated value: `pineforge-run` prints no trade
-without it and fails with `report_result_invalid`.
+A trade's `qty` is not a calculated value: `pineforge-run` and `run_json.py`
+print no trade without it and fail with `report_result_invalid`.
 
 For path and fd report sinks, an `E` record with nonfinite `equity` or
 `open_profit` is written with `null` in that column.

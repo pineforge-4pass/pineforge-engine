@@ -112,13 +112,21 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>
                         $<TARGET_FILE:run_json_stdout_strategy>)
             endforeach()
+            add_test(NAME test_batch_dropped_input_rows
+                COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_dropped_input_rows.py
+                    $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_cash_fee_strategy>)
             add_library(batch_cash_fee_strategy MODULE
                 ${PROJECT_SOURCE_DIR}/tests/batch_cash_fee_strategy.cpp)
             target_link_libraries(batch_cash_fee_strategy PRIVATE PineForge::pineforge)
             target_compile_options(batch_cash_fee_strategy PRIVATE -ffp-contract=off)
-            foreach(case report entrypoint metrics replay units cut replay_sum)
+            foreach(case report entrypoint metrics replay units cut replay_sum descriptor)
                 add_test(NAME test_batch_missing_values_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_missing_values.py
+                        ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_cash_fee_strategy>)
+            endforeach()
+            foreach(case idle open zero)
+                add_test(NAME test_batch_no_closed_trade_${case}
+                    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_no_closed_trade.py
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_cash_fee_strategy>)
             endforeach()
             foreach(case library chart index both)
@@ -126,6 +134,9 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_missing_options.py
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_cash_fee_strategy>)
             endforeach()
+            add_test(NAME test_batch_tv_compat
+                COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_tv_compat.py
+                    $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_cash_fee_strategy>)
             foreach(case rows border refusals pipe sums)
                 add_test(NAME test_batch_csv_read_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_csv_read.py
