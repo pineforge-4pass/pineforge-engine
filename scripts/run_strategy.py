@@ -4085,29 +4085,29 @@ def _checked_aux_bars(path: Path, before_ms, expected_sha256, *, snapshot=None, 
 
 def _report_to_dict(r: ReportC) -> dict:
     trades = []
-    for i in range(r.trades_len):
-        t = r.trades[i]
+    for (opened, closed, entry, left, pnl, pnl_pct, is_long, runup, drawdown, qty, commission,
+         entry_bar, exit_bar, open_at_end, entry_commission) in _trade_rows(r.trades, r.trades_len):
         trades.append({
-            "entry_time": int(t.entry_time),
-            "exit_time": int(t.exit_time),
-            "entry_price": float(t.entry_price),
-            "exit_price": float(t.exit_price),
-            "pnl": float(t.pnl),
-            "pnl_pct": float(t.pnl_pct),
-            "is_long": bool(t.is_long),
-            "max_runup": float(t.max_runup),
-            "max_drawdown": float(t.max_drawdown),
-            "qty": float(t.qty),
-            "commission": float(t.commission),
-            "entry_commission": float(t.entry_commission),
-            "entry_bar_index": int(t.entry_bar_index),
-            "exit_bar_index": int(t.exit_bar_index),
+            "entry_time": opened,
+            "exit_time": closed,
+            "entry_price": entry,
+            "exit_price": left,
+            "pnl": pnl,
+            "pnl_pct": pnl_pct,
+            "is_long": bool(is_long),
+            "max_runup": runup,
+            "max_drawdown": drawdown,
+            "qty": qty,
+            "commission": commission,
+            "entry_commission": entry_commission,
+            "entry_bar_index": entry_bar,
+            "exit_bar_index": exit_bar,
             # Range-end close of a position still open after the final bar
             # (engine_orders.cpp record_range_end_close_trades). The CSV
             # writer marks the row's exit leg in the trailing
             # ``Engine range-end`` column so the grader can pair it with the
             # tape's own mark (write_engine_trades_csv).
-            "open_at_end": bool(t.open_at_end),
+            "open_at_end": bool(open_at_end),
         })
     trace_names: list[str] = []
     for i in range(r.trace_names_len):
@@ -4136,7 +4136,7 @@ def _report_to_dict(r: ReportC) -> dict:
     # broker_state_hash_recording was on, broker_state_hash_len ==
     # equity_curve_len (both are appended once per dispatched script bar,
     # equity_curve unconditionally and broker_state_hash right after it).
-    equity_curve_time_ms = [int(r.equity_curve[i].time_ms) for i in range(r.equity_curve_len)]
+    equity_curve_time_ms = _equity_times(r.equity_curve, r.equity_curve_len)
     return {
         "total_trades": int(r.total_trades),
         "net_profit": float(r.net_profit),
@@ -4695,41 +4695,41 @@ def _tv_number(value: float, bits: int) -> str:
     return format(Decimal(text).normalize(), "f")
 
 
-def _engine_trade_csv_rows(n, trade, cumulative):
-    """Each row three times: fixed decimals, full precision, TradingView's digits."""
-    direction = "long" if trade["is_long"] else "short"
-    # TV convention: adverse excursion is negative (or zero).
-    adverse = -trade["max_drawdown"] or 0.0
-    percent = f"{trade['pnl_pct']:.4f}"
-    tv_cells = [_tv_number(number, _TV_NUMBER_BITS[column]) for column, number in (
-        ("Qty", trade["qty"]), ("Net PnL", trade["pnl"]), ("Net PnL %", trade["pnl_pct"]),
-        ("Favorable excursion USD", trade["max_runup"]),
-        ("Adverse excursion USD", adverse), ("Cumulative PnL", cumulative),
-    )]
-    for side, time_key, price_key in (
-        (f"Exit {direction}", "exit_time", "exit_price"),
-        (f"Entry {direction}", "entry_time", "entry_price"),
-    ):
-        identity = n, side, _fmt_time_utc(trade[time_key])
-        markers = (
-            str(int(trade.get("entry_incarnation", 0)))
-            if (side.startswith("Entry")
-                and int(trade.get("entry_incarnation", 0)) > 0) else "",
-            ENGINE_RANGE_END_OPEN
-            if (side.startswith("Exit") and trade.get("open_at_end")) else "",
-        )
-        original = (
-            *identity, f"{trade[price_key]:.6f}", format_trade_qty(float(trade["qty"])),
-            f"{trade['pnl']:.6f}", percent, f"{trade['max_runup']:.6f}",
-            f"{adverse:.6f}", f"{cumulative:.6f}", *markers,
-        )
-        full = (
-            *identity, repr(float(trade[price_key])), repr(float(trade["qty"])),
-            repr(float(trade["pnl"])), percent, repr(float(trade["max_runup"])),
-            repr(float(adverse)), repr(float(cumulative)), *markers,
-        )
-        tv_price = _tv_number(trade[price_key], _TV_NUMBER_BITS["Price"])
-        yield original, full, (*identity, tv_price, *tv_cells, *markers)
+def _engine_trade_texts(numbered):
+    """The rows of a block of numbered trades, the newest first, as three texts:
+    fixed decimals, full precision, TradingView's digits. Each step takes the
+    whole block: the digits of a number cost less than a call that makes them.
+    """
+    numbers, trades, totals = zip(*reversed(numbered))
+
+    def column(key):
+        return [float(trade[key]) for trade in trades]
+
+    # The price stands here twice, for the exit row and for the entry row.
+    versions = zip(*(_trade_cells(name, values) for name, values in (
+        ("Price", column("exit_price")), ("Price", column("entry_price")),
+        ("Qty", column("qty")), ("Net PnL", column("pnl")), ("Net PnL %", column("pnl_pct")),
+        ("Favorable excursion USD", column("max_runup")),
+        # TV convention: adverse excursion is negative (or zero).
+        ("Adverse excursion USD", [-value or 0.0 for value in column("max_drawdown")]),
+        ("Cumulative PnL", list(map(float, totals))),
+    )))
+    # The rest is the same in every version: what stands before, between and behind the numbers.
+    before, between, behind = [], [], []
+    closings = _utc_minutes([trade["exit_time"] for trade in trades])
+    openings = _utc_minutes([trade["entry_time"] for trade in trades])
+    for number, trade, closed, opened in zip(numbers, trades, closings, openings):
+        direction = "long" if trade["is_long"] else "short"
+        mark = ENGINE_RANGE_END_OPEN if trade.get("open_at_end") else ""
+        incarnation = max(0, int(trade.get("entry_incarnation", 0))) or ""
+        before.append(f"{number},Exit {direction},{closed},")
+        between.append(f",,{mark}\r\n{number},Entry {direction},{opened},")
+        behind.append(f",{incarnation},\r\n")
+    return ["".join([
+        f"{first}{exit_price},{cells}{middle}{entry_price},{cells}{last}"
+        for first, exit_price, cells, middle, entry_price, last in zip(
+            before, exit_prices, map(",".join, zip(*others)), between, entry_prices, behind)])
+        for exit_prices, entry_prices, *others in versions]
 
 
 def _numbered_trades(trades):
@@ -4769,22 +4769,22 @@ def _write_sink_engine_trades_csv(trades, path):
     Exhausting the verified reader and staging every row precedes opening
     the destination, so a corrupt/truncated sink cannot publish a CSV.
     """
-    # One offset, then where each of the three versions of a trade ends.
+    # For each block of trades one offset, then where each of its three versions ends.
     index_record = struct.Struct("<QQQQ")
     with tempfile.TemporaryFile("w+b") as rows, tempfile.TemporaryFile("w+b") as offsets:
         count = 0
-        for count, trade, running in _numbered_trades(trades):
-            text = io.StringIO(newline="")
-            writer = csv.writer(text)
-            ends = []
-            for version in zip(*_engine_trade_csv_rows(count, trade, running)):
-                writer.writerows(version)
-                ends.append(text.tell())
-            offsets.write(index_record.pack(rows.tell(), *ends))
-            rows.write(text.getvalue().encode("ascii"))
+        for block in _trade_blocks(_numbered_trades(trades)):
+            start, end, ends = rows.tell(), 0, []
+            for version in _engine_trade_texts(block):
+                rows.write(version.encode("ascii"))
+                end += len(version)
+                ends.append(end)
+            offsets.write(index_record.pack(start, *ends))
+            count += 1
         rows.flush()
         offsets.flush()
         with _trade_csv_files(path) as streams:
+            # The last block holds the newest trades.
             for index in range(count - 1, -1, -1):
                 offsets.seek(index * index_record.size)
                 offset, *ends = index_record.unpack(offsets.read(index_record.size))
@@ -4834,11 +4834,11 @@ def write_engine_trades_csv(trades: list[dict] | _SinkRows, path: Path) -> None:
         return
     numbered = list(_numbered_trades(trades))
     with _trade_csv_files(path) as streams:
-        writers = [csv.writer(stream) for stream in streams]
-        for n, trade, total in reversed(numbered):
-            for versions in _engine_trade_csv_rows(n, trade, total):
-                for writer, row in zip(writers, versions):
-                    writer.writerow(row)
+        # The last block holds the newest trades.
+        for end in range(len(numbered), 0, -_TRADES_IN_A_BLOCK):
+            block = numbered[max(0, end - _TRADES_IN_A_BLOCK):end]
+            for stream, version in zip(streams, _engine_trade_texts(block)):
+                stream.write(version)
 
 
 
@@ -6551,6 +6551,84 @@ def _read_by_library(library, stream, start_ms, end_ms, *, whole=None):
         return None
     count = len(read[0]) // ctypes.sizeof(BarC)
     return (BarC * count).from_buffer(read[0]), count, read[1], True
+
+
+def _trade_rows(trades, count):
+    """The fields of each trade of the report, in the order of TradeC."""
+    if not count:
+        return ()
+    # Python pads between the fields as C does; the last code pads the end.
+    fields = "".join(kind._type_ for _name, kind in TradeC._fields_) + "0q"
+    block = (TradeC * count).from_address(ctypes.addressof(trades.contents))
+    return struct.iter_unpack(fields, block)
+
+
+def _equity_times(points, count):
+    """The time of each point of the equity curve."""
+    if not count:
+        return []
+    block = (EquityPointC * count).from_address(ctypes.addressof(points.contents))
+    numbers = memoryview(block).cast("B").cast("q")
+    return numbers[EquityPointC.time_ms.offset // 8::ctypes.sizeof(EquityPointC) // 8].tolist()
+
+
+# How many trades the writer of the trade lists takes at once.
+_TRADES_IN_A_BLOCK = 256
+
+
+def _trade_blocks(numbered):
+    block = []
+    for trade in numbered:
+        block.append(trade)
+        if len(block) == _TRADES_IN_A_BLOCK:
+            yield block
+            block = []
+    if block:
+        yield block
+
+
+def _utc_minutes(times):
+    """_fmt_time_utc for each time of a block. Trades of the same day share its text."""
+    days, texts = {}, []
+    for time_ms in times:
+        day, rest = divmod(time_ms, 86_400_000)
+        if day not in days:
+            days[day] = _fmt_time_utc(day * 86_400_000)[:-len("00:00")]
+        texts.append(f"{days[day]}{rest // 3_600_000:02}:{rest // 60_000 % 60:02}")
+    return texts
+
+
+def _trade_cells(column, numbers):
+    """One column of a block three times: fixed decimals, full precision, TradingView's digits."""
+    shown = _tv_numbers(numbers, _TV_NUMBER_BITS[column])
+    if column == "Net PnL %":
+        percent = ("%.4f " * len(numbers) % tuple(numbers)).split()
+        return percent, percent, shown
+    if column == "Qty":
+        fixed = list(map(format_trade_qty, numbers))
+    else:
+        fixed = ("%.6f " * len(numbers) % tuple(numbers)).split()
+    return fixed, list(map(repr, numbers)), shown
+
+
+def _tv_numbers(numbers, bits):
+    """_tv_number for each number of a column."""
+    if bits == 32:
+        from array import array
+
+        # The shortest text that reads back the same float, as _tv_number finds it.
+        numbers, tries = array("f", numbers).tolist(), []
+        for digits in (6, 7, 8):
+            texts = (f"%.{digits}g " * len(numbers) % tuple(numbers)).split()
+            tries += texts, array("f", map(float, texts))
+        texts = [six if a == number else seven if b == number else eight if c == number
+                 else f"{number:.9g}"
+                 for number, six, a, seven, b, eight, c in zip(numbers, *tries)]
+    else:
+        texts = [text[:-2] if text.endswith(".0") else text for text in map(repr, numbers)]
+    # A zero, an exponent and a number that is missing or too large are left to _tv_number.
+    return [_tv_number(number, bits) if not number or "e" in text or "n" in text else text
+            for number, text in zip(numbers, texts)]
 
 
 if __name__ == "__main__":

@@ -1,8 +1,14 @@
 """Runner compatibility checks, independent of a reference trade export."""
 
 import csv
+import ctypes
+import io
 import json
+import math
 import os
+import random
+import struct
+import sys
 import tempfile
 import unittest
 from bisect import bisect_right
@@ -454,6 +460,158 @@ class TradingViewDigitsTests(unittest.TestCase):
                 with self.subTest(name=name), patch("sys.argv", arguments), \
                         self.assertRaisesRegex(SystemExit, "names a trade list"):
                     runner.main()
+
+
+class TradeBlockTests(unittest.TestCase):
+    """The writer takes the trades in blocks. What a cell says is defined for one cell."""
+
+    def trades(self, count):
+        """Trades with numbers of every kind, the same ones in every run."""
+        rng = random.Random(1)
+        # Beside a power of two the next floats lie unequally far.
+        powers = [sign * 2.0 ** power for sign in (1, -1) for power in range(-151, 130)]
+        kinds = (
+            lambda: round(rng.uniform(0.01, 70000), 2),
+            lambda: rng.uniform(-5000, 5000),
+            lambda: rng.gauss(0, 1) * 10.0 ** rng.randint(-20, 45),
+            lambda: struct.unpack("<f", rng.randbytes(4))[0],
+            lambda: rng.choice((0.0, -0.0, 1e-7, 1e16, math.nan, math.inf, -math.inf)),
+        )
+        numbers = ("entry_price", "exit_price", "qty", "pnl_pct", "max_runup", "max_drawdown")
+        trades = []
+        for index in range(count):
+            trade = {name: rng.choice(kinds)() for name in numbers}
+            trade.update(is_long=rng.random() < 0.5, pnl=powers[index % len(powers)],
+                         entry_time=rng.randrange(-10**11, 2 * 10**12),
+                         exit_time=rng.randrange(-10**11, 2 * 10**12))
+            if index % 3:
+                trade.update(_engine_total=rng.choice(kinds)(), open_at_end=index % 5 == 1,
+                             entry_incarnation=index % 7)
+            trades.append(trade)
+        return trades
+
+    def cell_by_cell(self, trades):
+        """The three lists, every cell made by itself."""
+        numbered, total = [], 0.0
+        for number, trade in enumerate(trades, 1):
+            total = trade["_engine_total"] if "_engine_total" in trade else total + trade["pnl"]
+            numbered.append((number, trade, total))
+        texts = [io.StringIO(newline="") for _ in range(3)]
+        writers = [csv.writer(text) for text in texts]
+        for writer in writers:
+            writer.writerow(runner._ENGINE_TRADES_HEADER)
+        for number, trade, total in reversed(numbered):
+            direction = "long" if trade["is_long"] else "short"
+            for side in ("exit", "entry"):
+                numbers = [trade[f"{side}_price"], trade["qty"], trade["pnl"], trade["pnl_pct"],
+                           trade["max_runup"], -trade["max_drawdown"] or 0.0, total]
+                fixed = [f"{each:.6f}" for each in numbers]
+                full = [repr(each) for each in numbers]
+                fixed[1] = runner.format_trade_qty(trade["qty"])
+                fixed[3] = full[3] = f"{trade['pnl_pct']:.4f}"
+                shown = [runner._tv_number(each, 64 if place == 1 else 32)
+                         for place, each in enumerate(numbers)]
+                start = [number, f"{side.title()} {direction}",
+                         runner._fmt_time_utc(trade[f"{side}_time"])]
+                if side == "exit":
+                    end = ["", "open" if trade.get("open_at_end") else ""]
+                else:
+                    end = [trade.get("entry_incarnation") or "", ""]
+                for writer, cells in zip(writers, (fixed, full, shown)):
+                    writer.writerow([*start, *cells, *end])
+        return [text.getvalue().encode() for text in texts]
+
+    def test_a_block_writes_the_bytes_of_its_cells(self):
+        block = runner._TRADES_IN_A_BLOCK
+        every = self.trades(3 * block)
+        for count in (0, 1, block, 3 * block - 1):
+            trades = every[:count]
+            expected = self.cell_by_cell(trades)
+            source = Mock(counts={"T": count})
+            source.records.return_value = trades
+            for given in (trades, runner._SinkRows(source, "T", dict)):
+                with self.subTest(count=count, road=type(given).__name__), \
+                        tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "trades.csv"
+                    runner.write_engine_trades_csv(given, path)
+                    for each, content in zip(runner._trade_csv_paths(path), expected):
+                        self.assertEqual(each.read_bytes(), content, each.name)
+
+    def calls(self, trades):
+        """How many calls the writer makes for these trades."""
+        count = 0
+
+        def seen(_frame, event, _argument):
+            nonlocal count
+            count += event in ("call", "c_call")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            before = sys.getprofile()
+            sys.setprofile(seen)
+            try:
+                runner.write_engine_trades_csv(trades, Path(tmp) / "trades.csv")
+            finally:
+                sys.setprofile(before)
+        return count
+
+    def test_a_number_in_a_cell_costs_no_call(self):
+        trade = dict(is_long=True, entry_time=0, exit_time=60000, entry_price=2350.25,
+                     exit_price=2351.75, qty=0.4321, pnl=0.64815, pnl_pct=0.0638228,
+                     max_runup=1.2345678, max_drawdown=0.87654321, _engine_total=1234.56789)
+        each = (self.calls([trade] * 1280) - self.calls([trade] * 256)) / 1024
+        # A trade fills two rows with seven numbers each, in three lists.
+        self.assertLess(each, 2 * 7 * 3 / 2)
+
+
+class ReportArrayTests(unittest.TestCase):
+    """The report's arrays are read as blocks, not field by field."""
+
+    def test_a_trade_keeps_its_fields_their_order_and_their_types(self):
+        rows = (runner.TradeC * 3)()
+        for index, row in enumerate(rows):
+            for place, (name, kind) in enumerate(runner.TradeC._fields_, 1):
+                value = 100 * index + place
+                setattr(row, name, value + 0.25 if kind is ctypes.c_double else value)
+        rows[1].is_long = rows[1].open_at_end = 0
+        expected = [
+            {name: (bool if name in ("is_long", "open_at_end") else lambda value: value)(
+                getattr(row, name)) for name in (
+                    "entry_time", "exit_time", "entry_price", "exit_price", "pnl", "pnl_pct",
+                    "is_long", "max_runup", "max_drawdown", "qty", "commission",
+                    "entry_commission", "entry_bar_index", "exit_bar_index", "open_at_end")}
+            for row in rows]
+        trades = runner._report_to_dict(runner.ReportC(trades=rows, trades_len=3))["trades"]
+        # As text the order counts, and true is not 1.
+        self.assertEqual(json.dumps(trades), json.dumps(expected))
+
+    def steps(self, count):
+        """How many instructions Python takes to read a report with so many points."""
+        curve = (runner.EquityPointC * count)(
+            *[(1_700_000_000_000 + 60_000 * index, 0.5, -0.5) for index in range(count)])
+        report = runner.ReportC(equity_curve=curve, equity_curve_len=count)
+        taken = 0
+
+        def seen(frame, event, _argument):
+            nonlocal taken
+            frame.f_trace_opcodes = True
+            taken += event == "opcode"
+            return seen
+
+        before = sys.gettrace()
+        # Python 3.12 reports instructions only if a frame asked for them before the trace began.
+        sys._getframe().f_trace_opcodes = True
+        sys.settrace(seen)
+        try:
+            times = runner._report_to_dict(report)["equity_curve_time_ms"]
+        finally:
+            sys.settrace(before)
+        self.assertEqual(times, [point.time_ms for point in curve])
+        return taken
+
+    def test_the_times_of_the_curve_take_no_step_for_each_point(self):
+        few = self.steps(10)
+        self.assertGreater(few, 0)
+        self.assertEqual(self.steps(1000), few)
 
 
 if __name__ == "__main__":
