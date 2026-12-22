@@ -226,10 +226,13 @@ def refusals(root, runner, library):
         require_refusal(result, "pineforge-live: input bar cadence must follow the configured input timeframe and session calendar")
         with sqlite3.connect(ledger) as database:
             assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 0
+    # A ledger of one-minute input under this chart belongs to another deployment (runner/README.md,
+    # "Upgrading from 1-minute input"): it is refused and keeps its identity.
     feed.write_text("")
-    write_csv(warmup, chart_rows("1")[:24])
     for mode in ("bars", "ticks"):
         ledger = root / f"legacy-{mode}.sqlite"
+        command = base[:-1] + [mode, "--ledger", ledger]
+        checked(command)
         document = dict(schema="pineforge-native-ledger/v1",
                         library=hashlib.sha256(Path(library).read_bytes()).hexdigest(),
                         warmup=hashlib.sha256(warmup.read_bytes()).hexdigest(),
@@ -239,13 +242,12 @@ def refusals(root, runner, library):
                         syminfo={}, inputs=[], overrides=[])
         digest = hashlib.sha256(json.dumps(document, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         with sqlite3.connect(ledger) as database:
-            database.execute("CREATE TABLE metadata(singleton INTEGER, schema_version INTEGER, identity TEXT)")
-            database.execute("INSERT INTO metadata VALUES(1,1,?)", (digest,))
-        original = ledger.read_bytes()
-        result = subprocess.run(list(map(str, base[:-1] + [mode, "--ledger", ledger])),
-                                text=True, capture_output=True)
-        require_refusal(result, "pineforge-live: legacy input-tf 1 < script-tf ledger cannot resume with chart delivery; redeploy")
-        assert ledger.read_bytes() == original and not Path(str(ledger) + ".lock").exists()
+            database.execute("UPDATE metadata SET identity=?", (digest,))
+        result = subprocess.run(list(map(str, command)), text=True, capture_output=True)
+        require_refusal(result, "pineforge-live: native ledger deployment identity or schema mismatch (including webhook "
+                                "routing, and one-minute input under a coarser chart); ")
+        with sqlite3.connect(ledger) as database:
+            assert database.execute("SELECT identity FROM metadata").fetchone() == (digest,)
     if os.name == "posix" and os.uname().sysname == "Linux":
         tzdir = root / "malformed-zoneinfo"
         (tzdir / "Bad").mkdir(parents=True)

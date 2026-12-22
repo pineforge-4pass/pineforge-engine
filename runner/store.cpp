@@ -913,26 +913,6 @@ void validate_ledger_budget(bool service_enabled, std::uint64_t limit, bool unbo
 }
 #endif
 
-void refuse_legacy_ledger(const std::string& path, const std::string& legacy_identity) {
-    if (!std::filesystem::exists(path))
-        return;
-    sqlite3* database = nullptr;
-    const auto opened = sqlite3_open_v2(path.c_str(), &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nullptr);
-    struct CloseDatabase {
-        sqlite3* database;
-        ~CloseDatabase() { if (database) sqlite3_close_v2(database); }
-    } close_database{database};
-    if (opened != SQLITE_OK)
-        throw std::runtime_error("existing ledger cannot be inspected");
-    sqlite3_busy_timeout(database, lock_wait_ms);
-    Statement tables(database, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='metadata'");
-    if (!tables.row() || tables.integer(0) != 1)
-        return;
-    Statement identity(database, "SELECT identity FROM metadata WHERE singleton=1");
-    if (identity.row() && identity.text(0) == legacy_identity)
-        throw std::runtime_error("legacy input-tf 1 < script-tf ledger cannot resume with chart delivery; redeploy with chart-timeframe warmup/feed and a new ledger");
-}
-
 struct Ledger::Impl {
     sqlite3* db = nullptr;
     int lock_fd = -1;
@@ -1249,7 +1229,7 @@ Ledger::Ledger(const std::string& path, const std::string& deployment_identity,
     {
         Statement q(impl_->db, "SELECT schema_version,identity FROM metadata WHERE singleton=1");
         if (!q.row() || q.integer(0) != 1 || q.text(1) != deployment_identity)
-            throw std::runtime_error("native ledger deployment identity or schema mismatch (including webhook routing); reconcile the old deployment and redeploy with a new ledger");
+            throw std::runtime_error("native ledger deployment identity or schema mismatch (including webhook routing, and one-minute input under a coarser chart); reconcile the old deployment and redeploy with a new ledger");
         if (q.row() || scalar(impl_->db, "SELECT COUNT(*) FROM metadata") != 1) database_error();
     }
     exec(impl_->db,

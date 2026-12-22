@@ -1532,12 +1532,6 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
     const auto settings_receipt = strategy.effective_settings();
     const auto capabilities_receipt = strategy.capabilities();
     const auto confirmed_bar_receipt = strategy.capabilities(true);
-    if (!c.native.present && c.input_tf != "1") {
-        auto legacy = legacy_fields(c);
-        legacy.input_tf = "1";
-        refuse_legacy_ledger(c.ledger, bind_deployment_identity(identity(legacy, artifacts),
-            settings_receipt, capabilities_receipt, c.routing.routed, c.routing.file_identity, confirmed_bar_receipt));
-    }
     if (chart_delivery(c))
         require_chart_calendar(c.script_tf, c.timezone, warmup.front().timestamp, c.session,
                                c.mode == "bars", warmup.back().timestamp);

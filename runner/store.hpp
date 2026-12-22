@@ -13,8 +13,6 @@
 
 namespace pineforge::live {
 
-void refuse_legacy_ledger(const std::string& path, const std::string& legacy_identity);
-
 inline constexpr std::uint64_t kDefaultReportCheckpointInterval = 1024;
 
 struct LedgerOptions {
