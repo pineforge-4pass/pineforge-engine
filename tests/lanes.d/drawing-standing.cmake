@@ -1,0 +1,5 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
+    list(APPEND TEST_SOURCES test_drawing_standing)
+    pineforge_add_unit_test(test_drawing_standing)
+    set_tests_properties(test_drawing_standing PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
+endif()

@@ -1960,13 +1960,21 @@ pins and estimates of dense workspace. These can exceed the allowance:
 new optional allocations then bypass the cache. Neither peak measures RSS.
 Opaque C++ cells and map handles can own additional objects.
 
-The legacy drawing arena keeps up to the declared count plus six records
-(ten for linefills) before spilling, or spills sooner under byte pressure.
+The legacy drawing arena keeps up to its count plus six records before
+spilling, linefills like the other kinds, or spills sooner under byte pressure.
 The cap sizes the resident window only. A scratch index preserves issued
 IDs, including deleted records, and a checkpoint shares its immutable
 history. `spilled_records()` reports the logical records on that path.
 Explicit slot arenas still reclaim deleted slots and can page their label
 text separately. Prefer builtin getters when you only need a field.
+
+`DrawingArena<LineRec> lines{StandingDrawings{}}` makes a legacy arena that
+has no count and keeps only the drawings that stand. Its room does not grow
+with the number of drawings a run has made, and it spills under byte pressure
+alone. IDs, order and getters are those of the other arenas. Take it where no
+code copies a deleted drawing (that call throws here) or asks a deleted
+linefill for its lines (they are na here). `PINEFORGE_HAS_STANDING_DRAWINGS_V1`
+says that the header has it.
 
 | Borrow | How long the engine keeps the materialized storage |
 | --- | --- |
