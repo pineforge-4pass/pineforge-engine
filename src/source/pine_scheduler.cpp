@@ -291,7 +291,7 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
     Bar projected = periods.collect(bars, at, last, script_tf_);
     if (const auto bounds = periods.scheduled(projected.timestamp))
         projected.timestamp = bounds->open;
-    else if (period != CalendarPeriod::NONE)
+    else
         projected.timestamp = cursor.aggregator.bar_label_ms(projected.timestamp);
     const auto step = static_cast<std::int64_t>(script_tf_seconds_) * 1000;
     deliver(projected, at < bars.size() || periods.closes(bars[last].timestamp, step));
@@ -432,8 +432,8 @@ void PineStrategyHost::read_projected_periods(
 
     const auto publish_group = [&](std::size_t begin, const Bar& aggregate, bool complete) {
         Bar projected = aggregate;
-        if (held.by_default && period != CalendarPeriod::NONE)
-            projected.timestamp = state.aggregator.bar_label_ms(aggregate.timestamp);
+        // It opens where its timeframe does, also when the first chart bar in it comes later.
+        if (held.by_default) projected.timestamp = state.aggregator.bar_label_ms(aggregate.timestamp);
         const auto bounds = periods.scheduled(aggregate.timestamp);
         if (bounds) projected.timestamp = bounds->open;
         held.push_back(HistoricalSecurityProjection{projected, child_instant_ms(begin), complete});

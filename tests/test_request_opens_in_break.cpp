@@ -1,5 +1,7 @@
+#include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -147,9 +149,8 @@ bool check(const Row& row) {
                           << want[i] << ", got " << got.reads[i] << '\n';
                 ok = false;
             }
-            // Every requested bar still arrives once and in order. With lookahead a bar
-            // carries the time of its first chart bar, so its end isn't compared.
-            if (row.ahead || got.bars == order) return;
+            // Every requested bar still arrives once and in order, and with its own end.
+            if (got.bars == order) return;
             std::cerr << "FAIL " << label << kind << ": expected";
             for (const auto& bar : order) std::cerr << ' ' << bar.first << " to " << bar.second;
             std::cerr << ", got";
@@ -161,6 +162,78 @@ bool check(const Row& row) {
         compare(", known during the run", host.runtime);
     }
     return ok;
+}
+
+// What each bar of a 15-minute chart reads from
+//   request.security(syminfo.tickerid, target, time, lookahead = barmerge.lookahead_on)
+// It is the opening of the requested bar that holds the chart bar, the same as
+// time(target), also where the first chart bar in it comes later.
+struct Openings {
+    const char* name;
+    const char* zone;
+    const char* hours;
+    const char* target;
+    std::int64_t date;                      // midnight in UTC; the minutes below count from it
+    std::vector<std::array<int, 3>> reads;  // a first and a last chart bar, and what both read
+};
+
+struct Clock final : source::PineStrategyHost {
+    const char* target;
+    std::int64_t registered = 0, runtime = 0;
+    std::vector<std::pair<std::int64_t, std::int64_t>> reads;
+    std::optional<source::PineRuntimeSecurityCursor> cursor;
+
+    explicit Clock(const Openings& asked) : target(asked.target) {
+        set_syminfo_timezone(asked.zone);
+        set_syminfo_session(asked.hours);
+    }
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, target, input_tf_, true, false);
+    }
+    void evaluate_security(int, const Bar& bar, bool) override { registered = bar.timestamp; }
+    void on_source_bar(const Bar& bar) override {
+        if (!cursor) cursor.emplace(make_runtime_security_cursor(target, true, false, false));
+        const auto i = static_cast<std::uint64_t>(reads.size());
+        cursor->feed({bar, i, i + 1}, [&](const Bar& value, bool) { runtime = value.timestamp; }, [] {});
+        reads.emplace_back(registered, runtime);
+    }
+};
+
+bool opens(const Openings& row) {
+    std::vector<Bar> chart;
+    std::vector<int> want;
+    for (const auto& read : row.reads) {
+        for (int at = read[0]; at <= read[1]; at += 15) {
+            chart.push_back({1, 1, 1, 1, 1, row.date + at * minute});
+            want.push_back(read[2]);
+        }
+    }
+    Clock host(row);
+    host.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
+    if (!host.last_error().empty() || host.reads.size() != chart.size()) {
+        std::cerr << "NOT COMPARED " << row.target << ' ' << row.name << ": expected " << chart.size()
+                  << " chart bars without error, got " << host.reads.size() << ", error='"
+                  << host.last_error() << "'\n";
+        return false;
+    }
+    bool ok = true;
+    for (std::size_t i = 0; i < chart.size(); ++i) {
+        const auto compare = [&](const char* kind, std::int64_t got) {
+            if (got == row.date + want[i] * minute) return;
+            std::cerr << "FAIL " << row.target << ' ' << row.name << kind << ", chart bar "
+                      << (chart[i].timestamp - row.date) / minute << ": expected " << want[i]
+                      << ", got " << (got - row.date) / minute << '\n';
+            ok = false;
+        };
+        compare(", registered", host.reads[i].first);
+        compare(", known during the run", host.reads[i].second);
+    }
+    return ok;
+}
+
+std::int64_t date(int year, int month, int day) {
+    return native_calendar::native_civil_days(year, month, day) * 1440 * minute;
 }
 }  // namespace
 
@@ -205,5 +278,32 @@ int main() {
     // As before: a request inside another one reads the chart's own bars, one by one.
     ok &= check({"60 inside 30 on 15", extended, "15", "60", hours,
                  {{3, none}, {4, 1212}, {1, 2412}, {4, 2703}, {4, 3912}, {1, 5112}}, false, false, true});
+
+    // Recorded on TradingView. The day counts from 17:00 in New York and trades from 18:00,
+    // which is 22:00 in UTC. The bar that opens at 21:00 or at 21:45 has no chart bar there.
+    constexpr char nightly[] = "1800-1700";
+    ok &= opens({"over the closed hour", "America/New_York", nightly, "240", date(2025, 6, 1),
+                 {{1320, 1485, 1260}, {1500, 1725, 1500}, {1740, 1965, 1740}, {1980, 2205, 1980},
+                  {2220, 2445, 2220}, {2460, 2685, 2460}, {2760, 2925, 2700}}});
+    ok &= opens({"over the closed hour", "America/New_York", nightly, "45", date(2025, 6, 1),
+                 {{1320, 1335, 1305}, {1350, 1380, 1350}, {1395, 1425, 1395}, {1440, 1470, 1440}}});
+    // Recorded on TradingView. The chart begins at 13:00, behind the pause, which is 05:00
+    // in UTC. Its first bar lies in a bar of 11:00, or in the one of 09:30.
+    constexpr char paused[] = "0930-1130E0925-1131S1300-1500E1300-1501";
+    const auto behind_the_pause = [&](const char* target, std::vector<std::array<int, 3>> reads) {
+        return opens({"from behind the pause", "Asia/Shanghai", paused, target, date(2025, 12, 12),
+                      std::move(reads)});
+    };
+    ok &= behind_the_pause("45", {{300, 300, 180}, {315, 345, 315}, {360, 390, 360}, {405, 405, 405}});
+    ok &= behind_the_pause("90", {{300, 345, 180}, {360, 405, 360}});
+    ok &= behind_the_pause("180", {{300, 345, 90}, {360, 405, 360}});
+    ok &= behind_the_pause("240", {{300, 405, 90}});
+    // The night after the clocks change. time("240") gives these openings on TradingView; the
+    // request follows from the rows above. The chart begins an hour into the first of them.
+    constexpr char all_night[] = "1700-1700";
+    ok &= opens({"after the clocks go forward", "America/New_York", all_night, "240", date(2025, 3, 9),
+                 {{1320, 1485, 1260}, {1500, 1725, 1500}}});
+    ok &= opens({"after the clocks go back", "America/New_York", all_night, "240", date(2025, 11, 2),
+                 {{1380, 1545, 1320}, {1560, 1785, 1560}}});
     return ok ? 0 : 1;
 }
