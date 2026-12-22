@@ -115,7 +115,6 @@ a live run can't work out is refused before a ledger exists, with the reason:
 | Refused | Reason |
 | --- | --- |
 | Another symbol, recorded or unpinned data, `request.security_lower_tf` and every other `request.*` function, a period below the chart's | A live run has the chart's own bars and nothing else |
-| A period of several days, such as `5D`, that isn't the chart's own | The count of the days starts again on 1 January, and where the year turns a live run ends such a period on another bar than a backtest |
 | `barmerge.lookahead_on` | A live run can't know a period's last price before the period ends |
 | A period from an input, or one the script works out while it runs | The receipt names no period, and a live run has to know it before it starts |
 | A request on observed ticks, or with an input period other than the script's | A requested bar is put together from the closed bars of the chart |

@@ -7,9 +7,10 @@ import tempfile
 # The chart period on which a live run takes the library, by docs/strategy-capabilities.md,
 # "Confirmed-bar extension": every request.security of the chart's own symbol whose period isn't
 # below the chart's, with any expression, any gaps and any number of them, on closed bars, and a
-# varip on every chart period. A period of several days (5D) stays refused.
-TAKEN = {"refused_clock_7": "1", "refused_clock_M": "1", "refused_clock_W": "1", "refused_expression": "1",
-         "refused_gaps": "1", "refused_two_requests": "1", "varip": "5", "htf60_close": "60"}
+# varip on every chart period.
+TAKEN = {"refused_clock_5D": "1", "refused_clock_7": "1", "refused_clock_M": "1", "refused_clock_W": "1",
+         "refused_expression": "1", "refused_gaps": "1", "refused_two_requests": "1",
+         "varip": "5", "htf60_close": "60"}
 
 
 def main():

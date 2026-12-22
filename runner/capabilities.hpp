@@ -122,8 +122,7 @@ inline void require_close_only_capabilities(const std::string& receipt,
     if (requests.kind != Json::Kind::Array)
         refuse("request.security metadata");
     // A live run takes every request.security of the chart's own symbol whose
-    // period isn't below the chart's, on closed bars. Several days are left out:
-    // their count starts again on 1 January.
+    // period isn't below the chart's, on closed bars.
     const std::string only_own_bars = "a live run has the chart's own bars and nothing else)";
     std::size_t request_index = 0;
     for (const auto& request : requests.items) {
@@ -162,8 +161,6 @@ inline void require_close_only_capabilities(const std::string& receipt,
         const auto chart = period_seconds(script_tf);
         if (!chart || *requested < *chart)
             refuse(name + ".timeframe (" + timeframe.value + " is below the chart's " + script_tf + ": " + only_own_bars);
-        if (timeframe.value.back() == 'D' && *requested > *period_seconds("D") && *requested != *chart)
-            refuse(name + ".timeframe (" + timeframe.value + ": where the year turns, a live run ends a period of several days on another bar than a backtest)");
     }
     if (has_confirmed && request_index != confirmed.at("requests").items.size())
         refuse("request.security (receipt count disagreement)");

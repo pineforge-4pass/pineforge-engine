@@ -1059,7 +1059,7 @@ receipt (since 1.3.0) a live run takes every `request.security` of the chart's o
 symbol whose period isn't below the chart's, with any expression, any `gaps` and
 any number of them, and `varip` on every chart period. Both need closed bars, an
 input period equal to the script's, session `24x7` and both time zones `UTC`.
-Another symbol, a period below the chart's, of several days or only known while the
+Another symbol, a period below the chart's or one that is only known while the
 script runs, `barmerge.lookahead_on`, lower-timeframe arrays and unpinned requests
 are refused by name before any ledger exists, each with
 [its reason](../docs/strategy-capabilities.md#confirmed-bar-extension). `process_orders_on_close=true` is

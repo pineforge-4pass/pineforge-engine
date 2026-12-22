@@ -43,7 +43,7 @@ int main() {
     refused(legacy, confirmed, "request.security (needs a market that is open round the clock", "bars", "1", "1", false);
     // The rule of docs/strategy-capabilities.md, "Confirmed-bar extension": every request.security
     // of the chart's own symbol whose period isn't below the chart's, with any expression, any gaps
-    // and any number of them, on closed bars. A period of several days is left out.
+    // and any number of them, on closed bars.
     const auto asking = [&](const std::string& field, const Json& value) {
         auto receipts = std::make_pair(legacy, confirmed);
         receipts.first.members["requests"].items[0].members[field] = value;
@@ -54,13 +54,11 @@ int main() {
     for (const auto& [chart, requested, refusal] : {
              Period{"1", Json::string("1"), nullptr}, Period{"1", Json::string("7"), nullptr},
              Period{"1", Json::string("240"), nullptr}, Period{"1", Json::string("D"), nullptr},
-             Period{"1", Json::string("W"), nullptr}, Period{"1", Json::string("M"), nullptr},
-             Period{"1", Json::string(""), nullptr}, Period{"1", Json::string("timeframe.period"), nullptr},
-             Period{"15", Json::string("15"), nullptr}, Period{"15", Json::string("60"), nullptr},
-             Period{"D", Json::string("1D"), nullptr}, Period{"W", Json::string("M"), nullptr},
-             Period{"1", Json::string("5D"), "request.security.timeframe (5D: where the year turns"},
-             Period{"D", Json::string("2D"), "request.security.timeframe (2D: where the year turns"},
-             Period{"2D", Json::string("2D"), nullptr},
+             Period{"1", Json::string("5D"), nullptr}, Period{"1", Json::string("W"), nullptr},
+             Period{"1", Json::string("M"), nullptr}, Period{"1", Json::string(""), nullptr},
+             Period{"1", Json::string("timeframe.period"), nullptr}, Period{"15", Json::string("15"), nullptr},
+             Period{"15", Json::string("60"), nullptr}, Period{"D", Json::string("1D"), nullptr},
+             Period{"W", Json::string("M"), nullptr},
              Period{"1", Json::string("30S"), "request.security.timeframe (30S is below the chart's 1"},
              Period{"15", Json::string("5"), "request.security.timeframe (5 is below the chart's 15"},
              Period{"W", Json::string("D"), "request.security.timeframe (D is below the chart's W"},
