@@ -1771,8 +1771,8 @@ protected:
         int year, month, dayofmonth, hour, minute, second, dayofweek, weekofyear;
 
         static BarTime from_tm(const std::tm& fields) {
-            // As in strftime %W, the first Monday starts week one.
-            const int week = (fields.tm_yday + 7 - ((fields.tm_wday + 6) % 7)) / 7;
+            // As in ISO 8601, week one is the one with the year's first Thursday.
+            const int week = iso_week_of_year(fields);
             return {fields.tm_year + 1900, fields.tm_mon + 1, fields.tm_mday,
                     fields.tm_hour, fields.tm_min, fields.tm_sec, fields.tm_wday + 1, week};
         }

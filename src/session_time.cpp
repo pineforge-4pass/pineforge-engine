@@ -392,7 +392,15 @@ int local_year(int64_t bar_ms, const std::string& tz) {
 int local_weekofyear(int64_t bar_ms, const std::string& tz) {
     struct tm t;
     decompose_ms_local(bar_ms, tz_util::resolve_script_timezone(tz, "weekofyear"), t);
-    return (t.tm_yday + 7 - ((t.tm_wday + 6) % 7)) / 7;
+    return iso_week_of_year(t);
+}
+
+int iso_week_of_year(const std::tm& date) {
+    // A week has the year and the number of its Thursday.
+    const int64_t thursday = days_from_civil(int64_t{date.tm_year} + 1900, 1, 1) + date.tm_yday
+        - (date.tm_wday + 6) % 7 + 3;
+    const int64_t year = native_calendar::native_civil_date(thursday).year;
+    return static_cast<int>((thursday - days_from_civil(year, 1, 1)) / 7) + 1;
 }
 
 static int64_t calendar_boundary_ms_from_seconds(int64_t seconds) {

@@ -165,6 +165,9 @@ int local_dayofweek(int64_t bar_ms, const std::string& tz);
 int local_month(int64_t bar_ms, const std::string& tz);
 int local_year(int64_t bar_ms, const std::string& tz);
 int local_weekofyear(int64_t bar_ms, const std::string& tz);
+// The ISO 8601 week of a date, 1 to 53, from its year, day of the year and weekday:
+// weeks begin on Monday, and the one that holds the year's first Thursday is week 1.
+int iso_week_of_year(const std::tm& date);
 
 // True when local_tm falls within any of the comma-separated HHMM-HHMM
 // windows in windows_body.  "24x7" or empty always returns true.

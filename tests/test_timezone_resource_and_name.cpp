@@ -340,7 +340,9 @@ void accepted_name_controls() {
     // At epoch zero New York is five hours west of UTC (standard time),
     // hence Wednesday 1969-12-31 19:00; UTC is Thursday 1970-01-01.
     // Conventional UTC/GMT offsets have the opposite sign to POSIX TZ.
-    // Week numbers retain the Monday-based week-zero convention.
+    // Both dates lie in the week of the first Thursday of 1970, its ISO week 1.
+    // expectation corrected: week 52 -> 1 in New York and 0 -> 1 elsewhere, because
+    // the week was counted from the year's first Monday.
     // Premarket is observed at 07:00 UTC: New York is 02:00, UTC is 07:00,
     // and the positive-offset zones are 10:00 or 10:30. Only the UTC and
     // Etc/UTC rows are in 04:00-09:30.
@@ -352,17 +354,17 @@ void accepted_name_controls() {
         const char* text;
         bool premarket;
     } rows[] = {
-        {"America/New_York", 1969, 12, 31, 4, 52, 19, 0,
+        {"America/New_York", 1969, 12, 31, 4, 1, 19, 0,
          -68400000, 18000000, "1969-12-31 19:00:00", false},
-        {"UTC", 1970, 1, 1, 5, 0, 0, 0,
+        {"UTC", 1970, 1, 1, 5, 1, 0, 0,
          0, 86400000, "1970-01-01 00:00:00", true},
-        {"Etc/UTC", 1970, 1, 1, 5, 0, 0, 0,
+        {"Etc/UTC", 1970, 1, 1, 5, 1, 0, 0,
          0, 86400000, "1970-01-01 00:00:00", true},
-        {"UTC+3", 1970, 1, 1, 5, 0, 3, 0,
+        {"UTC+3", 1970, 1, 1, 5, 1, 3, 0,
          -10800000, 75600000, "1970-01-01 03:00:00", false},
-        {"UTC+03:30", 1970, 1, 1, 5, 0, 3, 30,
+        {"UTC+03:30", 1970, 1, 1, 5, 1, 3, 30,
          -12600000, 73800000, "1970-01-01 03:30:00", false},
-        {"GMT+3", 1970, 1, 1, 5, 0, 3, 0,
+        {"GMT+3", 1970, 1, 1, 5, 1, 3, 0,
          -10800000, 75600000, "1970-01-01 03:00:00", false},
     };
     for (const auto& row : rows) {

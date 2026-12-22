@@ -102,7 +102,7 @@
 | `time_tradingday` | var | ✅ Runtime | `pine_time_tradingday(bar_ms, session, tz)` in `session_time.hpp` | Sprint G1; 00:00 UTC of the date of the bar's trading day, its session day in `syminfo_.timezone` (#1384); DST-edge fallback for Havana/Lord_Howe |
 | `timenow` | var | 🔧 Transpiler | The current bar's `time` (`current_bar_.timestamp`); codegen warns it is not wall-clock time | |
 | `volume` | var | ✅ Runtime | `current_bar_.volume` on `BacktestEngine` | |
-| `weekofyear` | var | 🔧 Transpiler | `pine_<field>(current_bar_.timestamp, syminfo_.timezone)` in `session_time.hpp` (`BAR_BUILTINS`) | 2026-06-10: exchange-TZ aware (was UTC) |
+| `weekofyear` | var | 🔧 Transpiler | `pine_<field>(current_bar_.timestamp, syminfo_.timezone)` in `session_time.hpp` (`BAR_BUILTINS`) | 2026-06-10: exchange-TZ aware (was UTC); the ISO 8601 week: the one with the year's first Thursday is week 1 (#1781) |
 | `year` | var | 🔧 Transpiler | `pine_<field>(current_bar_.timestamp, syminfo_.timezone)` in `session_time.hpp` (`BAR_BUILTINS`) | 2026-06-10: exchange-TZ aware (was UTC) |
 
 ### Variables — barstate
