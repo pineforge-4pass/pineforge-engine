@@ -1022,8 +1022,7 @@ struct Trigger : Price { double offset = 0; };
 
 struct TrailState {
     std::optional<double> price, distance; // absolute and relative activation
-    // An order puts the start on a tick. In an exit kept without one it stays as it was called.
-    double start = 0, offset = 0;
+    double start = 0, offset = 0; // the start stands on its tick
     std::optional<double> best;
     Ticket place = 0; // no place without a claim
     // This mark belongs to a place among like starts of the same cover.
@@ -2193,8 +2192,8 @@ private:
     Outcome::What make(Lot& lot, Exit& exit, Round& round, double at, Steps wanted, Steps units,
                        Ticket target, const Cover* terms);
     std::optional<double> initial_best(const TrailState& trail) const;
-    // A start is compared with the very price the trail is given, to the last bit.
-    // Only at the call or birth of an exit with an order, whose price comes along, does the tick count.
+    // A start is compared with the very price the trail is given, to the last bit. The tick counts only
+    // at the exit's own call or birth, whose price comes along, while the halt at the start is ahead.
     std::optional<double> next_best(const Lot& lot, const TrailState& trail, double print,
                                     std::optional<double> call = std::nullopt) const;
     std::size_t resolve(const Lot& lot, const storage::Slice<Leg>& legs, const Market& market,

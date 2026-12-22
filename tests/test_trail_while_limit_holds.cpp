@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-// While a risk limit holds, strategy.exit is kept but makes no order. The start of
-// its trail stays as it was called, and beside a tick it is compared with the prices
-// of the bar as they are. The rule is recorded on TradingView with a start a quarter
-// of a tick below a tick: called again after the limit, the exit sells if a price was
-// at that tick or beyond, and does not if the highest price stayed half a tick or a
-// whole tick short of it. A start that is a tick is a halt of the path and is reached
-// by the tick. An order puts every start on a tick, also that of an exit asleep
-// because a market order took the units of its lot.
+// While a risk limit holds, strategy.exit is kept but makes no order. Its trail goes on
+// like any other: the path halts at the tick of its start, and there a price counts on
+// its tick, a half on the tick above. The rule is recorded on TradingView with a start a
+// quarter of a tick below a tick: called again after the limit, the exit sells if the
+// highest price was at that tick or half a tick short of it, and does not if it stayed a
+// whole tick short. It is the same for an exit asleep because a market order took the
+// units of its lot. An older lot of the same call can have used the halt before it left:
+// test_trail_start_after_limit.cpp has that.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cstdint>
@@ -39,7 +39,11 @@ constexpr Row rows[] = {
     // The limit holds on bars 1 to 5. Called again on bar 6, the first of the next day, a
     // trail that has started has its stop at 107, above the market, and sells at the next open.
     {"limit, high at the tick above the start", ExitState::Kept, 111.75, 112, 7, 100},
-    {"limit, high half a tick below that tick", ExitState::Kept, 111.75, 111.5, 0, none},
+    // expectation corrected: held -> sold on bar 7 at 100, because the high counts on its tick,
+    // 112. Recorded on TradingView with other prices for a lot that is alone, as here. The lot is
+    // held where an older lot of the same call has used the halt at the start and left, which
+    // test_trail_start_after_limit.cpp has.
+    {"limit, high half a tick below that tick", ExitState::Kept, 111.75, 111.5, 7, 100},
     {"limit, high a tick below that tick", ExitState::Kept, 111.75, 111, 0, none},
     // Derived: a start on a tick. 112 * 0.1 is one bit above the start and the high of 11.2.
     {"limit, start on a tick, high at it", ExitState::Kept, 112, 112, 7, 100},

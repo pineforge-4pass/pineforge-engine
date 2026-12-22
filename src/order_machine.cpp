@@ -256,7 +256,7 @@ std::optional<double> Machine::next_best(const Lot& lot, const TrailState& trail
     const auto side = exit_side(lot);
     if (!trail.best) {
         if (trail.waiting_for_print()) return print;
-        const double seen = call ? mark(*call) : print;
+        const double seen = call && trail.pending() ? mark(*call) : print;
         if (!Price{Price::Trail, trail.start}.reached(side, seen, 0)
             && !initial_best(trail)) return {};
         return side == Side::Buy ? std::min(trail.start, print) : std::max(trail.start, print);
@@ -296,7 +296,6 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Slice<Leg>& legs, co
     }
     const auto prices = grid.grid(tick);
     double fixed = std::numeric_limits<double>::quiet_NaN(); // the nearest fixed stop's bare number
-    double called = fixed; // the bare number of the trail's start
     const auto level = [&](Price::Kind kind) {
         const int d = Price{kind}.reached_above(side) ? 1 : -1;
         const auto project_level = [&](double value) {
@@ -323,10 +322,8 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Slice<Leg>& legs, co
             if (kind == Price::Stop) fixed = d > 0 ? std::fmin(fixed, value) : std::fmax(fixed, value);
             const double candidate = project_level(value);
             // Compare working levels: a wrapped product can reverse their order.
-            if (!p.level || d * (candidate - *p.level) < 0) {
+            if (!p.level || d * (candidate - *p.level) < 0)
                 p = {kind, candidate, i};
-                if (kind == Price::Trail) called = value;
-            }
         }
         return p;
     };
@@ -340,11 +337,6 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Slice<Leg>& legs, co
         // calculation. Only a matching visit supplies its first print.
         next.start = start.level.value_or(std::numeric_limits<double>::quiet_NaN());
         if (!start.level) next.halt = TrailState::Halt::Visited;
-        // While a risk limit stops the calls, the exit is kept without an order. A start beside
-        // a tick then stays as it was called, and the trail sees the chart's own price at once.
-        const bool kept = call_steps() == 0;
-        if (kept && start.level && prices.level_index(called, true) != prices.level_index(called, false))
-            next.start = called;
         if (wanted && trail.place && next.price == trail.price && next.distance == trail.distance) {
             next.place = trail.place;
             next.best = trail.best;
@@ -352,8 +344,8 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Slice<Leg>& legs, co
             if (!start.level) next.start = trail.start;
         } else if (wanted) next.place = ++tail;
         if (now && start.level) {
-            if (kept) now.reset();
-            const double seen = next.best || !now ? chart : *now;
+            // Once under way, and in a place whose halt is used, it sees the chart's own price.
+            const double seen = next.best || !next.pending() ? chart : *now;
             if (const auto best = next_best(lot, next, seen, now)) {
                 reached = *best;
                 next.best = trail_best(money, terms, next, side, reached);
@@ -2478,11 +2470,8 @@ What Machine::attach(Lot& lot, const Cover& cover, Round& round, bool birth, Tic
         const auto made = review(lot, round, round.price, it->number, &cover);
         return found ? made : What::Placed;
     }
-    // Distances start at the booked price, and a trail sees that price
-    // first, wherever the round stands. A due child joins this round.
-    const double chart = std::exchange(round.chart, lot.opened_at);
+    // Distances start at the booked price. A due child joins this round.
     review(lot, round, lot.opened_at, it->number, &cover, true);
-    round.chart = chart;
     collect(lot, *it, round, false);
     return What::Placed;
 }
@@ -2980,11 +2969,8 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
     if (const auto ticket = cover_to_end(order, result))
         erase_covers([&](const Cover& c) { return c.number == ticket && !queued(c); });
     if (partial) {
-        // The trail of an exit that gets units back here sees the price of the fill.
-        const double chart = std::exchange(round.chart, price);
         for (auto& lot : state_.lots)
             if (lot.number == partial) review(lot, round, price);
-        round.chart = chart;
     }
     if (lots().empty() && !result.taken.empty())
         erase_covers([](const Cover& c) { return !c.waiting; });
@@ -3051,8 +3037,7 @@ std::optional<double> Machine::next_to_tick(double from, double to, double end) 
         const auto side = exit_side(lot);
         for (const auto& x : lot.exits) {
             const auto& trail = x.trail;
-            // The way halts at ticks only, so a start kept beside one is no halt.
-            if (trail.pending() && mark(trail.start) == trail.start)
+            if (trail.pending())
                 consider({Price::Trail, trail.start}, end > from ? Side::Sell : Side::Buy, x.terms);
             if (x.asleep) continue;
             for (const auto& p : x.work)
