@@ -206,8 +206,8 @@ Selected-window selection includes a report policy, any window option or
 `--validate-window-only` (`_selected_requested` docker/run_json.py:5439-5445).
 The refusals above use the ordinary request code, not a window-specific
 code (`_request_invalid` docker/run_json.py:5203-5205). The catalog names
-`run_request_invalid` docker/run_failure_codes.json:1720 and includes the
-option `ohlcv_bin` docker/run_failure_codes.json:1745.
+`run_request_invalid` docker/run_failure_codes.json:1722 and includes the
+option `ohlcv_bin` docker/run_failure_codes.json:1747.
 These request refusals exit 1 and write one JSON line to the report channel
 (stdout by default: `exit_status` docker/run_json.py:5203;
 `_write_run_failure` docker/run_json.py:6124-6125; `write_failure`
@@ -216,7 +216,7 @@ docker/run_json.py:10671; `stdout` docker/run_json.py:9730-9732).
 This selection contract belongs to `run_json.py`. The container entrypoint
 still sets `OHLCV` to `/in/ohlcv.csv` (subject to its input-directory prefix)
 and invokes `--ohlcv`; renaming its mount alone does not switch routes
-(`OHLCV` docker/entrypoint.sh:136; `OHLCV` docker/entrypoint.sh:1028).
+(`OHLCV` docker/entrypoint.sh:140; `OHLCV` docker/entrypoint.sh:1032).
 
 ## 4. HPO
 
@@ -226,7 +226,7 @@ Read-only searches covered `docker/`, `scripts/`, `runner/` and repository
 filenames/release notes; `campaign/` and `cloudrun/` are absent. The local
 backtest entry is `main` docker/run_json.py:6103; the catalog itself
 identifies the optimizer-only refusal separately (`description`
-docker/run_failure_codes.json:2805). Neither establishes the production HPO
+docker/run_failure_codes.json:2807). Neither establishes the production HPO
 runner's input support.
 
 Check the separate **pineforge-hpo** repository named by this repository's
@@ -338,8 +338,8 @@ Failure JSON uses `engine`, `error`, `code`, `args` (`doc`
 docker/run_json.py:2326; `code` docker/run_json.py:2329; `args`
 docker/run_json.py:2330). The catalog entries are `chart_bars_unreadable`
 docker/run_failure_codes.json:60, `symbol_feeds_refused`
-docker/run_failure_codes.json:2384 and `run_request_invalid`
-docker/run_failure_codes.json:1720. Shared binary-reader helpers additionally
+docker/run_failure_codes.json:2386 and `run_request_invalid`
+docker/run_failure_codes.json:1722. Shared binary-reader helpers additionally
 refuse malformed file `size`, metadata/digests as `sidecar`, and a bad feed
 companion as `close_file` (`bar_count` docker/pf_bars.py:101;
 `check_sidecar` docker/pf_bars.py:137; `check_close_size`
@@ -400,8 +400,8 @@ separately. The runner sets it to `0` even when it supports binary extra feeds.
 | Always emits `capabilities.selected_window_bars_bin_version = 0`, including when the borrowed runtime export is absent. | `selected_window_bars_bin_version` docker/run_json.py:5721; `selected_window_bars_bin_version` tests/test_run_json_bin.py:506 |
 
 Version/info surfaces are separate: the C API exposes `pf_version_get`
-include/pineforge/pineforge.h:2125 and `pf_version_string`
-include/pineforge/pineforge.h:2139. The runner's `engine_version`
+include/pineforge/pineforge.h:2129 and `pf_version_string`
+include/pineforge/pineforge.h:2143. The runner's `engine_version`
 docker/run_json.py:2740 collects `version_string`, `major`, `minor`, `patch`,
 `commit_sha`; none of those fields is the binary-input feature indicator
 (`eng` docker/run_json.py:2743-2744; `eng` docker/run_json.py:2748;

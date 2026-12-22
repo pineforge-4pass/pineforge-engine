@@ -64,7 +64,7 @@ and requires `strategy_stream_api_version()` to return 1 (`runner/main.cpp:745-7
 Before creating a strategy, it compares the module's optional layout stamp
 with `PF_STREAM_ENGINE_LAYOUT_VERSION` (`runner/main.cpp:755-759`).
 A different nonzero stamp is refused. If the stamp is absent or zero, the
-runner uses the module's C report function (`runner/main.cpp:1178`).
+runner uses the module's C report function (`runner/main.cpp:1179`).
 A matching stamp lets the runner read the engine base and its execution
 consumer directly. Build the module and runner from the same release for
 that path: the runner trusts the module's declaration of its layout.
@@ -194,7 +194,7 @@ the mark and returns -1, as do a NULL handle and a call made once
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
 and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:5408`). For a supported pair of different
+(`src/source/pine_strategy_host.cpp:5450`). For a supported pair of different
 currencies, they use the supplied scalar or the curve point in effect at the
 chart bar's open. The lookup never substitutes the ledger's 1.0 fallback for a
 missing rate. If the lookup fails, the direct conversion helpers stop the run

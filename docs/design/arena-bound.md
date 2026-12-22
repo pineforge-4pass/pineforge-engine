@@ -161,7 +161,7 @@ The carried declaration fields are visible in `PineStrategyConfig` at
 | --- | --- |
 | pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:590`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:726`). Do not assume this caps strategy.order or use it as an unconditional H. |
 | calc_on_order_fills | The adapter sets the recalculation budget to zero for `EveryModeledPoint` at `src/source/pine_adapter.cpp:1049-1051` and uses `kCoofLoopGuard` for the fill-triggered branch at `src/source/pine_adapter.cpp:1052-1054`. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:258`; `Run::point` at `src/order_run.cpp:21-32` decides when to calculate. |
-| max_recalculations_per_point | Once the budget runs out, the engine still applies and delivers executions but stops recalculating on those fills. See the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:611-618` and the counter check in `claim_recalculation` at `src/native_execution_consumer.cpp:9266-9279`. |
+| max_recalculations_per_point | Once the budget runs out, the engine still applies and delivers executions but stops recalculating on those fills. See the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:611-618` and the counter check in `claim_recalculation` at `src/native_execution_consumer.cpp:9257-9270`. |
 | first-open COOF chain | The separate first-open loop guard was removed. `Run::open` at `src/order_run.cpp:34-38` delivers the opening fills before calling the point logic. |
 | process_orders_on_close | The link passes `process_orders_on_close` at `src/source/order_link.cpp:259`; `closing_print` at `src/order_run.cpp:179-189` adds a matching opportunity after calculation. It does not impose an order or trade count. |
 | default_qty, margin, initial capital | Admission/sizing predicates can tighten a separately proved schedule. They provide no universal positive minimum close quantity or minimum loss, hence no universal T. Margin can create additional reductions. |
@@ -383,7 +383,7 @@ Successor rows are two uint64 values. The WorkingRequestCore method `index_commi
 defined at `src/native_order.cpp:4010` omits kept-handle replacements and appends a
 root only when a newly issued definition has one. The 64-row RAM tail makes
 charging every issued row conservative. Partial closes create one trade
-row per affected lot: `src/engine_execution.cpp:1169`. Bracket definitions
+row per affected lot: `src/engine_execution.cpp:1126`. Bracket definitions
 have limit, stop and trailing families. The old `submit_per_entry_child` was removed.
 The machine's `open` at `src/order_machine.cpp:2697-2719` attaches matching cover to each new lot.
 A closed-trade count cannot bound
@@ -567,9 +567,9 @@ non-command certificates exactly.
 
 These formulas apply to the EngineRecorded streamed invocation. The
 selected recorder appends its anchor and selected observations in one
-writer (`equity_scratch` at `src/engine_report.cpp:1881` and `:2115`),
+writer (`equity_scratch` at `src/engine_report.cpp:1881` and `:2117`),
 and capture transfers that writer as `metric_curve` instead of copying
-its prefix (`src/native_execution_consumer.cpp:15698`).
+its prefix (`src/native_execution_consumer.cpp:15729`).
 HostRecorded array presentation and a second full curve are outside this
 profile. Adding another persistent scratch user requires another term and
 rounding region.
