@@ -245,13 +245,16 @@ void native_price_admission() {
         CHECK(!host.stream_begin(&negative, 1, "1", "1"));
         CHECK(host.last_error() == "bar[0].open must be non-negative");
         CHECK(!host.stream_begin(&zero, 1, "1", "1"));
+        // expectation corrected: "bar[0].volume must be ..." and "native confirmed
+        // bar has invalid OHLCV" -> the row and the price, because the texts blamed
+        // the volume or named nothing while only the price is refused.
         CHECK(host.last_error() == (tolerance == NativeFeedTolerance::None
-            ? "bar[0].volume must be non-negative finite or NaN (unavailable)"
+            ? "bar[0].open must be positive"
             : "stream warmup final close must be finite and positive"));
         CHECK(host.stream_begin(&positive, 1, "1", "1"));
         for (const auto& bar : {zero, negative}) {
             CHECK(!host.stream_push_bar(bar));
-            CHECK(host.last_error() == "native confirmed bar has invalid OHLCV");
+            CHECK(host.last_error() == "native confirmed bar[1].open must be positive");
             CHECK(!host.stream_push_tick({bar.timestamp, 1, bar.close, 1}));
             CHECK(host.last_error() == "native tick price must be finite and positive");
         }

@@ -45,6 +45,7 @@
 #include "native_cohort_target_work.hpp"
 #include "native_opening_membership.hpp"
 #include "native_rows.hpp"
+#include "native_run_spec_views.hpp"
 
 namespace pineforge::order_machine {
 double booked_average(EntryValue, double, std::size_t,
@@ -4437,6 +4438,24 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     return true;
 }
 
+namespace {
+
+// The price to name where a bar is well formed and only its price of zero or
+// below is refused; null where something else is wrong with it.
+const char* price_not_above_zero(const Bar& bar) noexcept {
+    if (!native_signed_bar_structurally_valid(bar) || bar.low > 0.0) return nullptr;
+    return bar.open <= 0.0 ? "open" : "low";
+}
+
+// Such a refusal names the bar by its row and the price; any other one is `otherwise`.
+std::string bar_refusal_text(const char* bars, int row, const Bar& bar, const char* otherwise) {
+    const char* price = price_not_above_zero(bar);
+    if (price == nullptr) return otherwise;
+    return std::string(bars) + "[" + std::to_string(row) + "]." + price + " must be positive";
+}
+
+}  // namespace
+
 bool NativeExecutionConsumer::preflight_bars(NativeStrategyHost& engine, const Bar* bars, int n,
                                              bool stream, bool preserve_status) {
     const auto* spec = spec_ptr();
@@ -4505,10 +4524,11 @@ bool NativeExecutionConsumer::preflight_bars(NativeStrategyHost& engine, const B
                 indexed("high", " must not be below open or close", "high_below_body");
             } else if (stream && !reject_negative) {
                 indexed("volume", " must be non-negative finite", "volume_invalid");
-            } else if (std::isnan(bar.volume)
-                       || (std::isfinite(bar.volume) && bar.volume >= 0.0)) {
-                // A valid volume: the spec refused something else (a
-                // non-positive price); the text keeps its volume wording.
+            } else if (const char* price = price_not_above_zero(bar)) {
+                indexed(price, " must be positive", "structural");
+            } else if (std::isnan(bar.volume)) {
+                // Only BatchStructuralBars takes a volume that is not
+                // available; the text keeps its wording.
                 std::string message = "bar[" + std::to_string(result.index)
                     + "].volume must be non-negative finite or NaN (unavailable)";
                 refuse(message.c_str(), RunFailureCode::chart_bars_rejected,
@@ -4633,7 +4653,11 @@ bool NativeExecutionConsumer::preflight_intrabar_path(NativeStrategyHost& engine
         active_bar_views_.lower_count = count;
         return true;
     }
-    present_refusal(engine, "native intrabar path failed validation",
+    std::string text = "native intrabar path failed validation";
+    if (result.error == NativeInputPreflightError::StructuralInvalid)
+        text = bar_refusal_text("native intrabar path bar", result.index,
+                                lower.bars[static_cast<std::size_t>(result.index)], text.c_str());
+    present_refusal(engine, text.c_str(),
                     RunFailureCode::run_options_rejected, {{"option", "intrabar_path"}});
     return false;
 }
@@ -11708,9 +11732,9 @@ NativeSetupResult NativeExecutionConsumer::declare_timeframe_subscriptions(
         return result;
     }
     auto& spec = requests_.instance_->shared_spec ? *requests_.instance_->shared_spec : running->spec;
-    result.validation = native_bar_views_v1::validate_native_timeframe_subscriptions(
+    result.validation = validate_subscription_views(
         declared, spec.input_tf, spec.timeframe_undetected,
-        spec.auxiliary_feed, spec.instrument_feeds, bar_views());
+        spec.auxiliary_feed, spec.instrument_feeds, bar_views(), spec.legacy_tolerance);
     if (!result.validation) return result;
     spec.subscriptions = std::move(declared);
     forget_spec_digests();
@@ -11734,9 +11758,9 @@ NativeSetupResult NativeExecutionConsumer::declare_auxiliary_feed(
         return result;
     }
     auto& spec = requests_.instance_->shared_spec ? *requests_.instance_->shared_spec : running->spec;
-    result.validation = native_bar_views_v1::validate_native_timeframe_subscriptions(
-        spec.subscriptions, spec.input_tf,
-        spec.timeframe_undetected, declared, spec.instrument_feeds, bar_views());
+    result.validation = validate_subscription_views(
+        spec.subscriptions, spec.input_tf, spec.timeframe_undetected,
+        declared, spec.instrument_feeds, bar_views(), spec.legacy_tolerance);
     if (!result.validation) return result;
     spec.auxiliary_feed = std::move(declared);
     forget_spec_digests();
@@ -11795,7 +11819,7 @@ NativeAuxiliaryAppendResult NativeExecutionConsumer::append_auxiliary_bars(
     const auto& declared = spec_ptr()->auxiliary_feed->bars;
     const auto appended = auxiliary_bar_count() - declared.size();
     for (std::size_t i = 0; i < n; ++i) {
-        if (!native_bar_structurally_valid(bars[i])) {
+        if (!native_live_bar_structurally_valid(*spec_ptr(), bars[i])) {
             present_refusal(engine, "native auxiliary bar has invalid OHLCV",
                             RunFailureCode::stream_input_rejected);
             return refused(NativeAuxiliaryAppendError::InvalidBar, i);
@@ -13218,8 +13242,9 @@ bool NativeExecutionConsumer::stream_push_bar(NativeStrategyHost& engine, const 
         if (refuse_mixed_input_mode(engine, InputMode::ConfirmedBars)) return false;
         if (!admit_stream_bar(engine)) return false;
         if (!native_live_bar_structurally_valid(*spec_ptr(), bar)) {
-            present_refusal(engine, "native confirmed bar has invalid OHLCV",
-                            RunFailureCode::stream_input_rejected);
+            const auto text = bar_refusal_text("native confirmed bar", next_interval_index_, bar,
+                                               "native confirmed bar has invalid OHLCV");
+            present_refusal(engine, text.c_str(), RunFailureCode::stream_input_rejected);
             return false;
         }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Input)) return false;

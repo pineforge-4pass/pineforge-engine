@@ -264,8 +264,8 @@ identity.
   mask of admission exceptions for a tolerated feed shape, separate from slot
   labels because a host may want the tolerant price admission and canonical
   labels. `BatchStructuralBars` accepts any finite price in backtests,
-  throughout warmup (including the final close), in live bars and on ticks.
-  Only batch bars may use NaN volume for unavailable activity.
+  throughout warmup (including the final close), in live bars, in the smaller
+  bars, in the finer feed and on ticks. Only batch bars may use NaN volume.
   `WarmupNonNegativeOHLC` alone admits zero during warmup but still requires
   a positive final close. `native_feed_tolerance_enabled` tests one bit.
   `NativeLegacyTolerance` is the deprecated spelling of the type.
@@ -2114,8 +2114,10 @@ recorded broker hashes cost linear time; and the closed-row finality rule.
 ## Calendar, session, timeframes, warmup
 
 Timestamps are **Unix milliseconds**. Prices must be finite and, by default,
-positive. With `BatchStructuralBars`, zero and negative prices are valid
-throughout warmup, on confirmed bars and on ticks. Live bars still require
+positive; the refusal names the bar and the price (`bar[3].low must be
+positive`). With `BatchStructuralBars`, zero and negative prices are valid
+throughout warmup, on confirmed bars, in the smaller bars, in a declared finer
+feed and on ticks. Live bars still require
 high ≥ max(open, close), low ≤ min(open, close), finite nonnegative volume,
 strictly increasing non-overlapping input slots, and a canonical slot label
 (`interval.open_ms` or the scheduled clipped `eligible_open_ms`). With explicit
@@ -2318,7 +2320,8 @@ ordering. Pinned by the lazy-seal section of
 
 **Authoritative bars.** `authoritative_bars` are the exchange's own bars of
 that timeframe. A completed bucket takes its OHLCV from the bar keyed to the
-same period; the aggregator still decides *when* the bucket completes.
+same period; the aggregator still decides *when* the bucket completes. Any finite
+price will do, also zero or below, because nothing trades on these bars.
 `native_security_substitutions()` and `native_security_misses()` report how
 many completed buckets took one and how many found none.
 
@@ -2572,17 +2575,17 @@ Under `lookahead = true` a bucket's final values are delivered on the input
 whose slice held its **first** feed bar. Deliveries riding on one input arrive
 series by series in declaration order, each series' buckets oldest first.
 
-**Validation.** At `configure_native`, and by the same functions at begin
-(`validate_native_auxiliary_feed`, and
-`validate_native_timeframe_subscriptions` with the feed as its fourth
-argument):
+**Validation.** At `configure_native`, and by the same rules at begin.
+`validate_native_auxiliary_feed`, and `validate_native_timeframe_subscriptions`
+with the feed as its fourth argument, know no run and judge as for one without
+`BatchStructuralBars`:
 
 | `NativeRunSpecError` | Cause |
 | --- | --- |
 | `InvalidAuxiliaryFeedTimeframe` | unparseable literal, or a pairing under `input_tf` an input would not accept under a `script_tf` (`"10"` under `"15"`) |
 | `AuxiliaryFeedNotFinerThanInput` | the input's own period, or coarser |
 | `UnorderedAuxiliaryFeedBars` | bars not strictly increasing in time |
-| `InvalidAuxiliaryFeedBar` | a bar `native_bar_structurally_valid` refuses (non-finite or non-positive price, `low`/`high` not bracketing `open`/`close`, negative volume) |
+| `InvalidAuxiliaryFeedBar` | a bar `native_live_bar_structurally_valid` refuses (non-finite price, a price of zero or below unless the run sets `BatchStructuralBars`, `low`/`high` not bracketing `open`/`close`, negative volume) |
 | `AuxiliaryFeedWithoutTimeframe` | declared together with `timeframe_undetected` |
 
 **Declaring at begin.** `declare_auxiliary_feed(std::optional<

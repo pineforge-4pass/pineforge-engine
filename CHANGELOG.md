@@ -330,6 +330,7 @@ version number follows semantic versioning over the surfaces the
 ### Prices, limits and trails
 
 - Changed: live runs and backtests accept the same prices, so zero and negative prices now work on live input too.
+- Changed: with `BatchStructuralBars` the finer feed of a native run takes zero and negative prices as well; 1.16.0 refused them there. Without it such a bar is still refused, and the text names the bar and the price (`bar[3].low must be positive`); 1.16.0 blamed the volume.
 - Changed: a native order with an explicit quantity can open at a zero or negative price; 1.16.0 refused it.
 - Fixed: a stop order at a price of exactly 0 that the price falls or rises through fills at the next waiting order's price on the way, or at the end of the move; a bar that opens beyond it fills it at the open. 1.16.0 never filled it.
 - Changed: prices between ticks are kept as they are, while the levels of Pine orders are tested and booked on ticks, so a fill can differ in the last digit. When a symbol declares no price scale, the engine infers one. Declare the price scale and the minimum move when two stops are very close.

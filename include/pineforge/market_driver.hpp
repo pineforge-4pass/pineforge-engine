@@ -229,11 +229,17 @@ public:
 /// Whether a bar can be admitted at all: finite positive OHLC with
 /// high >= max(open, close) and low <= min(open, close), and a finite nonnegative
 /// volume. A run's NativeFeedTolerance may relax the positivity and the volume
-/// half; this is the strict predicate those bits are measured against. It is also
-/// what refuses a bar of an auxiliary feed (InvalidAuxiliaryFeedBar).
+/// half; this is the strict predicate those bits are measured against. By default
+/// it is also what refuses a bar of an auxiliary feed (InvalidAuxiliaryFeedBar).
 bool native_bar_structurally_valid(const Bar& bar) noexcept;
 
-/// Finished live bars use the feed's price range and require finite volume.
+/// The same rule with the sign of the prices left free. An auxiliary feed under
+/// BatchStructuralBars is asked this, and in every run a series' own bars of a
+/// period that the input does not divide evenly.
+bool native_signed_bar_structurally_valid(const Bar& bar) noexcept;
+
+/// Finished live bars, and bars appended to an auxiliary feed, use the run's price
+/// range and require finite volume.
 bool native_live_bar_structurally_valid(const NativeRunSpec& spec, const Bar& bar) noexcept;
 
 // Confirmed-bar labels admitted by v9: the immutable nominal slot origin

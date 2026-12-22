@@ -438,7 +438,7 @@ enum class NativeAuxiliaryAppendError : std::uint8_t {
     /// A null array with a non-zero count. A null array of zero bars is
     /// accepted and is a no-op.
     InvalidBarArray = 5,
-    /// `index` is a bar native_bar_structurally_valid refuses.
+    /// `index` is a bar native_live_bar_structurally_valid refuses.
     InvalidBar = 6,
     /// `index` is a bar that is not strictly after its predecessor — the one
     /// before it in this call, or the feed's last bar for index 0.

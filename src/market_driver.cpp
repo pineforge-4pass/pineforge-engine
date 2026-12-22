@@ -54,13 +54,16 @@ bool timestamp_delta_overflows(std::int64_t previous, std::int64_t current) noex
 
 bool native_bar_structurally_valid(const Bar& bar) noexcept {
     // Once the shape is valid, the low bounds all four prices.
-    return finite_bar_prices_and_shape(bar) && bar.low > 0.0 && valid_volume(bar);
+    return native_signed_bar_structurally_valid(bar) && bar.low > 0.0;
+}
+
+bool native_signed_bar_structurally_valid(const Bar& bar) noexcept {
+    return finite_bar_prices_and_shape(bar) && valid_volume(bar);
 }
 
 bool native_live_bar_structurally_valid(const NativeRunSpec& spec, const Bar& bar) noexcept {
-    return finite_bar_prices_and_shape(bar)
-        && (native_feed_accepts_signed_prices(spec.legacy_tolerance) || bar.low > 0.0)
-        && valid_volume(bar);
+    return native_signed_bar_structurally_valid(bar)
+        && (native_feed_accepts_signed_prices(spec.legacy_tolerance) || bar.low > 0.0);
 }
 
 NativeInputPreflightResult preflight_native_inputs(

@@ -133,7 +133,7 @@ BAR_VIEW_READS = {
         'if (data.close_ms[i] <= bars.data[i].timestamp',
         '|| (i + 1 < bars.size && data.close_ms[i] > bars.data[i + 1].timestamp)) {',
         'for (std::size_t i = 0; i < feed->bars.size(); ++i) {',
-        'if (!native_bar_structurally_valid(feed->bars[i])) {',
+        'if (!valid(feed->bars[i])) {',
         'if (i > 0 && feed->bars[i].timestamp <= feed->bars[i - 1].timestamp) {',
         '&& (spec.intrabar.lower() == nullptr || !spec.intrabar.lower()->bars.empty()))',
         # A retained lower feed can supply a fixed chart with a partial last interval.
@@ -158,6 +158,8 @@ BAR_VIEW_READS = {
         'const auto count = source ? active_bar_views_.lower_count : lower.bars.size();',
         'path_spec, lower.bars.empty() ? nullptr : lower.bars.data(),',
         'static_cast<int>(lower.bars.size()), NativeInputPolicy::Batch);',
+        # A refused smaller bar is named by its row and its price.
+        'lower.bars[static_cast<std::size_t>(result.index)], text.c_str());',
         'const auto first = std::lower_bound(lower->bars.begin(), lower->bars.end(), begin, earlier);',
         'const auto after = std::lower_bound(first, lower->bars.end(), end, earlier);',
         # Appended bars must follow the declared feed.
@@ -687,7 +689,8 @@ def check_native_bar_views(files):
                              + repr(added) + '; missing=' + repr(missing))
     routes = {
         'src/native_execution_consumer.cpp': (
-            'candidate, views', 'bar_views());', 'spec->instrument_feeds[subscription.instrument_feed], slot',
+            'candidate, views', 'bar_views(), spec.legacy_tolerance);',
+            'spec->instrument_feeds[subscription.instrument_feed], slot',
             'active_bar_views_.lower_path->segment(begin, end)', 'active_bar_views_.lower_segment = segment'),
         'src/source/pine_security_eval.cpp': (
             'native_instrument_feed_view(installed_symbol_feed(site.feed), slot)',

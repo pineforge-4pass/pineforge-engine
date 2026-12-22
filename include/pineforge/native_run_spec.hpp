@@ -259,8 +259,8 @@ enum class NativePathOrder : std::uint32_t {
 /// labels.  This is a feed-shape policy, not a source-language one.
 enum class NativeFeedTolerance : std::uint32_t {
     None = 0,
-    /// Any finite price is valid in batch, warmup, live bars and ticks.
-    /// Only batch bars may use NaN volume for unavailable activity.
+    /// Any finite price is valid in batch, warmup and live bars, in the smaller
+    /// bars, the finer feed and ticks. Only batch bars may use NaN volume.
     BatchStructuralBars = 1u << 0,
     /// On its own, admits non-negative warmup prices but still requires
     /// a positive final close.
@@ -914,10 +914,10 @@ NativeRunSpecValidation validate_native_instrument_feeds(
 
 /// Exactly the part of validate_native_run_spec that judges the auxiliary
 /// feed, against a stated input timeframe: the literal, the strictly-finer
-/// pairing under the input, the order and structure of its bars, and the
-/// undetected-timeframe rule. An absent feed is always valid. A host that
-/// declares its feed at begin (NativeStrategyHost::declare_auxiliary_feed) is
-/// judged by this same function.
+/// pairing under the input, the order and structure of its bars (prices above
+/// zero, as in a run without BatchStructuralBars), and the undetected-timeframe
+/// rule. An absent feed is always valid. A feed declared at begin
+/// (NativeStrategyHost::declare_auxiliary_feed) is judged by the same rules.
 NativeRunSpecValidation validate_native_auxiliary_feed(
         const std::optional<NativeAuxiliaryFeed>& auxiliary_feed,
         const std::string& input_tf, bool timeframe_undetected) noexcept;
