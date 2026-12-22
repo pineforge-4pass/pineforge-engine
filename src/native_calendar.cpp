@@ -2442,6 +2442,13 @@ struct SessionDayMemo::State {
     };
     std::array<CycleSlot, kCycleSlots> cycles{};
     std::size_t next_cycle = 0;
+
+    // The same hours open on every day, for follows_on_any_day alone.
+    struct AnyDay {
+        SessionCalendar calendar;
+        SessionDayMemo memo;
+    };
+    std::optional<AnyDay> any_day;
 };
 
 namespace {
@@ -3209,6 +3216,31 @@ ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timefra
     // cell also opens the day; if it is the closing cell, both close it.
     return {edges.opens || chart_open == next,
             edges.closes || (chart_open == opening->open_ms && following->last_traded_close_ms == day->last_traded_ms)};
+}
+
+bool follows_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
+                        int64_t previous, int64_t next, SessionDayMemo& memo) {
+    if ((in_session(calendar, previous, memo) && in_session(calendar, next, memo))
+        || !calendar.every_schedule([](const auto& hours) { return !hours.declared_days(); }))
+        return false;
+    auto& open = memo.state(calendar).any_day;
+    if (!open) open = MemoState::AnyDay{calendar.without_day_mask(), {}};
+    const auto usual = interval_containing(calendar, tf, previous, memo);
+    const auto slot = interval_containing(open->calendar, tf, previous, open->memo);
+    const auto day = session_day_at(open->calendar, next, open->memo);
+    if (!usual || !slot || !day) return false;
+    // Slots left out before the day of `next` are no gap up to the calendar's own next one.
+    const auto from = std::max(slot->next_input_open_ms,
+                               std::min(usual->next_input_open_ms, day->origin_ms));
+    const auto due = interval_containing(open->calendar, tf, from, open->memo);
+    return due && (next == due->open_ms || next == due->eligible_open_ms);
+}
+
+bool follows_without_gap(const SessionCalendar& calendar, const Timeframe& tf,
+                         int64_t previous, int64_t next, SessionDayMemo& memo) {
+    const auto slot = interval_containing(calendar, tf, previous, memo);
+    return (slot && next == slot->next_input_open_ms)
+        || follows_on_any_day(calendar, tf, previous, next, memo);
 }
 
 }  // inline namespace native_calendar_v2

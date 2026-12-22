@@ -300,5 +300,22 @@ struct ClippedDayEdges { bool opens = false, closes = false; };
 ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timeframe& tf,
                                   int64_t chart_open, SessionDayMemo& memo);
 
+// Whether a bar labelled `next` is due after the slot opening at `previous`
+// when the hours name no days. They mean Monday to Friday, but a feed can hold
+// weekend bars, and a stream takes them: the next slot of the same hours open
+// on every day, or the first slot of a later day while no slot of Monday to
+// Friday was left out before it. False between two bars the calendar itself
+// trades, and always for hours that name their days. The memo keeps the opened
+// calendar, with a memo of its own, from the first bar that needs it: no later
+// bar copies one, and nothing else adds to its heap after the first lookup.
+bool follows_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
+                        int64_t previous, int64_t next, SessionDayMemo& memo);
+
+// The whole question a stream asks its calendar, in its warmup and for a
+// runner alike: is `next` the calendar's own next open after the slot at
+// `previous`, or due on any day?
+bool follows_without_gap(const SessionCalendar& calendar, const Timeframe& tf,
+                         int64_t previous, int64_t next, SessionDayMemo& memo);
+
 }  // inline namespace native_calendar_v2
 }  // namespace pineforge::native_calendar

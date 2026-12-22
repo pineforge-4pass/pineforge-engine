@@ -12338,10 +12338,13 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
     (void)last;
     processing_input_ = true;
     const auto* running = std::get_if<NativeRunning>(&state_);
-    const bool tolerant_realtime = legacy_tolerant_slot_labels() && running
-        && running->phase == NativeRunPhase::Realtime;
+    const bool realtime_labels = running && running->phase == NativeRunPhase::Realtime;
+    const bool tolerant_realtime = legacy_tolerant_slot_labels() && realtime_labels;
     std::optional<std::int64_t> calendar_successor;
-    if (tolerant_realtime && last_accepted_input_
+    if (realtime_labels && last_accepted_input_ && native_calendar::follows_on_any_day(
+            calendar_, input_tf_, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_)) {
+        calendar_successor = bar.timestamp;
+    } else if (tolerant_realtime && last_accepted_input_
         && (input_tf_.unit() == native_calendar::TimeframeUnit::Day
             || input_tf_.unit() == native_calendar::TimeframeUnit::Week)) {
         // A calendar-labelled predecessor advances by its declared unit and
@@ -12432,10 +12435,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                         RunFailureCode::stream_input_rejected);
         return false;
     }
-    const bool realtime_labels = running
-        && running->phase == NativeRunPhase::Realtime;
-    const bool canonical_labels = !legacy_tolerant_slot_labels()
-        || realtime_labels;
+    const bool canonical_labels = !legacy_tolerant_slot_labels() || realtime_labels;
     if (canonical_labels
         && !native_confirmed_bar_label_admitted(*interval, bar.timestamp)) {
         processing_input_ = false;

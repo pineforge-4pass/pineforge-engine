@@ -140,14 +140,13 @@ NativeInputPreflightResult preflight_native_inputs(
                     out.index = i;
                     return out;
                 }
-                if (policy == NativeInputPolicy::StreamWarmup) {
-                    auto expected = native_calendar::interval_containing(
-                        *parsed_session, *parsed_tf, previous->next_input_open_ms, memo);
-                    if (!expected || expected->open_ms != interval->open_ms) {
-                        out.error = NativeInputPreflightError::InSessionGap;
-                        out.index = i;
-                        return out;
-                    }
+                // The slot's first traded instant, whichever of its two labels the bar has.
+                if (policy == NativeInputPolicy::StreamWarmup
+                    && !native_calendar::follows_without_gap(*parsed_session, *parsed_tf, previous->open_ms,
+                                                             interval->eligible_open_ms, memo)) {
+                    out.error = NativeInputPreflightError::InSessionGap;
+                    out.index = i;
+                    return out;
                 }
             }
             previous = *interval;

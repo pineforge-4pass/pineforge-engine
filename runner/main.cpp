@@ -985,11 +985,11 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         b.low = j.at("l").real();
         b.close = j.at("c").real();
         b.volume = j.at("v").real();
-        if (chart_delivery(c)) {
-            const auto previous = input_interval(c, cursor.bar_timestamp);
-            if (b.timestamp != previous.next_input_open_ms)
-                throw InputGap("input bar cadence must follow the configured input timeframe and session calendar");
-        }
+        // The engine's calendar answers here as it did for the warmup.
+        if (chart_delivery(c)
+            && !pineforge::native_calendar::follows_without_gap(
+                *c.input_calendar, *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo))
+            throw InputGap("input bar cadence must follow the configured input timeframe and session calendar");
         s.check(s.bar(s.state, &b));
         cursor.bar_timestamp = b.timestamp;
     } else if (type == "time") {
