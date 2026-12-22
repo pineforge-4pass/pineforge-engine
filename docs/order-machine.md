@@ -747,7 +747,7 @@ Under ANY there is no such test.
 Fees alone can leave a shortfall that calls for one whole unit.
 Without those fees the earlier fills can still occur without a margin call.
 The order budget uses the conversion rate at the call.
-A margin check uses the rate at the look.
+A margin check uses the rate at the look. A chart bar has one conversion rate, the one in force at its open.
 For example, at a conversion rate of one with orders on the close, margin exits can trade on the bar after entry with calculation after fills either off or on.
 A waiting FIFO call within its ceiling trades at the next open with adverse slippage.
 One that fails is dropped.

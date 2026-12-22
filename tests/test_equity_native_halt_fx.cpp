@@ -39,6 +39,7 @@ int main() {
     // costs (100 - 99) * 2 = 2 and the high earns (105 - 100) * 2 = 10.
     // The rate changes halfway through the bar. The close still earns
     // (104 - 100) * 2 = 8; using the later rate would lift the maximum to 20.
+    // docs/order-machine.md: a chart bar keeps the rate in force at its open.
     const Bar bars[] = {{100, 100, 100, 100, 1, start},
                         {100, 105, 99, 104, 1, start + 60000}};
     host.run(bars, 2);

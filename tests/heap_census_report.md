@@ -256,6 +256,10 @@ both measured Q9 cells remain OPEN for CORE-TOP.
 
 ## Merge round: registration and source coordinates
 
+The `tests/CMakeLists.txt` line numbers in this and the two merge notes below
+were those of each merged file at its time. Today, find the rows by name:
+`test_heap_census` and `test_heap_census_unique_ids`.
+
 The merge of `refs/heads/pf/cr150-p00-contracts` at
 `23834ffa4cc83cb56fca2581ad2cb91c74a5d7c3` keeps its complete test-registration
 prefix, now ending at tests/CMakeLists.txt:7114. The current L0b Python row

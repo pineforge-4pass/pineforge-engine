@@ -901,10 +901,10 @@ void harvest() {
     std::printf("// Source publication: the values tests/test_publication_witness.cpp pins, one\n"
                 "// row per run of its battery (name, digest, source folds, closed trades,\n"
                 "// recorded broker-state hash rows).\n"
-                "// Harvested on 6c081f5d, re-harvested once for the cached-view v4 fold,\n"
-                "// once for the whole-lot close, once for adapter hash cleanup and once\n"
-                "// for the post-fill margin path: see the provenance note in the\n"
-                "// test.\n"
+                "// Harvested on 6c081f5d and re-harvested since: the provenance note in\n"
+                "// the test names the first re-harvests and the notes in this table the\n"
+                "// later ones, each with why its rows moved. Keep those notes when the\n"
+                "// table is harvested again.\n"
                 "// Generated -- never edit a row by hand.\n");
     std::printf("constexpr Pinned kPinned[] = {\n");
     for (const Scenario& s : battery()) {
