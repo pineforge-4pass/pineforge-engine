@@ -55,6 +55,8 @@ inline void send_close(Desk& machine, const Settings& settings,
                        const CloseCall& call, Call event) {
     // An empty scope covers every lot, including for a partial close.
     const om::Scope scope{call.entry_id};
+    for (const auto& lot : machine.lots()) // without a lot the call checks nothing
+        if (scope.includes(lot.id)) check_share(call.percent, "strategy.close");
     const auto made = machine.close(std::move(event), scope, wish(call.qty, call.percent, settings.step),
                                     settings.close_by_id);
     check_made(machine, made.front(), scope,

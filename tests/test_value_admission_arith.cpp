@@ -480,10 +480,10 @@ void quantity_rows() {
     const Bar input = bar(0, price);
     host.run(&input, 1, "1", "1", false);
     CHECK(host.called);
-    // expectation corrected: 5e307 units -> RE10024, because rule 4 caps a calculated order at 1e12 units.
-    CHECK(host.failure.code == RunFailureCode::pine_invalid_argument);
-    CHECK(host.failure.args && *host.failure.args ==
-          "{\"argument\":\"RE10024\",\"function\":\"strategy.entry\",\"rule\":\"must_be_positive\"}");
+    // expectation corrected: RE10024 -> no failure, because no recording shows a stop at 5e307 units.
+    // Recorded on TradingView: an order of 1e100 to 1e307 units is dropped and the script runs on.
+    CHECK(host.failure.code == RunFailureCode::none);
+    CHECK(!host.failure.args);
     pf_pending_order_v1_t pending{};
     CHECK(host.pending_intent_view().copy_v1(0, &pending) != 0);
     CHECK(host.pending_order_count() == 0);

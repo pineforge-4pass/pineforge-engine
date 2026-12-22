@@ -31,19 +31,21 @@ struct Row {
 // to the nearest unit, rounding a half up. A close below one step takes
 // the whole lot when no share is given. A share takes at least one step.
 // Both reductions start with two units, so 25% asks for half a unit.
+// Recorded on TradingView: a share of 0% stops the script. The last row of
+// each table asks for 1%, which is below one step as well.
 constexpr Row whole_steps[] = {
     {half,    25,   0, {2, 0}, {1, 1}},
     {unit,    50,   1, {1, 1}, {1, 1}},
     {1.5e-8,  75,   1, {1, 1}, {1, 1}},
     {4.9e-9,  24.5, 0, {2, 0}, {1, 1}},
-    {0,        0,   0, {2, 0}, {1, 1}},
+    {0,        1,   0, {2, 0}, {1, 1}},
 };
 constexpr Row half_steps[] = {
     {half,    25,   1, {1, 2}, {1, 2}},
     {unit,    50,   1, {1, 1}, {1, 1}},
     {1.5e-8,  75,   2, {2, 1}, {2, 1}},
     {4.9e-9,  24.5, 0, {2, 0}, {1, 2}},
-    {0,        0,   0, {2, 0}, {1, 2}},
+    {0,        1,   0, {2, 0}, {1, 2}},
 };
 // Four tenths count as a supplied size but round to zero, so no close
 // is placed. A share spends its steps even when it reports zero units.
@@ -53,7 +55,7 @@ constexpr Row tenth_steps[] = {
     {unit,    50,   1, {1, 1},   {1, 1}},
     {1.5e-8,  75,   2, {2, 1},   {2, 1}},
     {4.9e-9,  24.5, 0, no_close, {0, 2}},
-    {0,        0,   0, {2, 0},   {0, 2}},
+    {0,        1,   0, {2, 0},   {0, 2}},
 };
 
 enum class Call { Entry, Close, PercentExit };

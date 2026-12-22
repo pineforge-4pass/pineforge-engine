@@ -277,7 +277,8 @@ void row7_placement_requirement_overflow() {
     for (const bool is_long : {false, true}) {
         row = is_long ? "row7_default_long_placement_overflow"
                       : "row7_default_short_placement_overflow";
-        Probe default_units(QtyType::FIXED, 1.0e308, CommissionType::PERCENT, 0.0, 100.0);
+        // Recorded on TradingView: 1e20 units stop the script.
+        Probe default_units(QtyType::FIXED, 1.0e20, CommissionType::PERCENT, 0.0, 100.0);
         default_units.script = [is_long](Probe& p, int index) {
             if (!index) p.strategy_entry("L", is_long);
         };
@@ -285,13 +286,13 @@ void row7_placement_requirement_overflow() {
     }
 }
 void keep_finite_explicit_placement_overflow() {
-    // Derived from rule 18c; no TradingView reading of these numbers
-    // A size above 1,000,000,000,000 units after the cut to whole steps stops the script.
+    // expectation corrected: RE10024 -> the order is dropped and the script runs on, because
+    // TradingView does so with an order of 1e100 to 1e307 units (recorded).
     for (const double margin : {100.0, 200.0}) {
         for (const bool is_long : {false, true}) {
-            for (const double units : {1.0e307, 1.0e308}) {
-                row = margin == 100.0 ? "keep_explicit_signal_overflow_stops"
-                                     : "keep_explicit_affordability_overflow_stops";
+            for (const double units : {1.0e100, 1.0e307}) {
+                row = margin == 100.0 ? "keep_explicit_signal_overflow"
+                                     : "keep_explicit_affordability_overflow";
                 Probe probe(QtyType::FIXED, 1.0, CommissionType::PERCENT, 0.0, margin);
                 bool continued = false;
                 probe.script = [is_long, units, &continued](Probe& p, int index) {
@@ -306,8 +307,9 @@ void keep_finite_explicit_placement_overflow() {
                     }
                 };
                 const auto result = run(probe);
-                size_error(result);
-                CHECK(!continued);
+                completed(result);
+                CHECK(continued);
+                CHECK(result.trades.size() == 1);
                 CHECK(probe.position_units() == 0.0);
             }
         }

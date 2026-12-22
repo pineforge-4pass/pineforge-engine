@@ -368,6 +368,15 @@ bool quantity_at_call() {
         ok &= compare(1, 1'000'000'000'001.4, 1, orders::none, orders::none);
         ok &= compare(1, 10, 1, 1'000'000'000'000.4, 1'000'000'000'000);
         ok &= compare(1, 10, 1, 1'000'000'000'001.4, orders::none);
+        // Recorded on TradingView: 1e20 units stop the script. An order of 1e100 to
+        // 1e307 units is dropped and the script runs on. Where between 1e20 and 1e100
+        // the answer changes isn't recorded, so every size below 1e100 stops.
+        ok &= compare(1, 10, 1, 1e20, orders::none);
+        ok &= compare(1, 10, 1, 9e99, orders::none);
+        ok &= compare(1, 10, 1, 1e100, 0);
+        ok &= compare(1, 10, 1, 1e307, 0);
+        ok &= compare(1, 1e20, 1, orders::none, orders::none);
+        ok &= compare(1, 1e100, 1, orders::none, 0);
 
         Settings settings{1, 1, 1};
         settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 2, 100);

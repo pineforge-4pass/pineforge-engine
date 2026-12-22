@@ -157,6 +157,16 @@ inline void check_size(double units, const char* function) {
         "RE10024: quantity must be between 0 and 1,000,000,000,000 units after the cut to whole steps.");
 }
 
+// A share of 0 percent or less stops the script. A missing one counts as not given.
+inline void check_share(double percent, const char* function) {
+    if (!std::isfinite(percent) || percent > 0) return;
+    throw pineforge::coded<std::runtime_error>(
+        pineforge::RunFailureCode::pine_invalid_argument,
+        {{"function", function}, {"argument", "RE10025"}, {"rule", "must_be_positive"}},
+        pineforge::run_error_bar_prefix() + "Invalid value of the 'qty_percent' argument in '"
+            + function + "'. A positive value is required.");
+}
+
 // Check what a call has made to end a position. A close under FIFO is one order,
 // already cut to what is held. A close under ANY and an exit make an order for
 // each held lot, and the call's own size applies to each.
@@ -175,10 +185,18 @@ inline void check_made(const Desk& machine, const om::Outcome& made, const om::S
     }
 }
 
+// Recorded on TradingView: an entry or plain order of 1e100 to 1e307 units is dropped
+// and the script runs on, one of 1e20 units stops it. Nothing between is recorded.
+inline constexpr double dropped_units = 1e100;
+
 inline SizedOrder order_size(const Settings& settings, const Moment& moment,
                              om::Side side, const om::Price& price, double qty,
                              const char* function, const om::PriceSteps* grid = nullptr,
                              double margin = 0) {
+    // A share of an equity that is no finite number is no size. Ask this first.
+    if (!std::isfinite(qty) && settings.size_kind == SizeKind::PercentOfEquity
+        && !std::isfinite(moment.equity))
+        check_size(none, function);
     double basis = moment.price;
     const auto unit_price = [&] {
         basis = size_price(settings, moment, side, price, grid);
@@ -194,6 +212,8 @@ inline SizedOrder order_size(const Settings& settings, const Moment& moment,
                          [&settings](double cash, pineforge::order_action::UnitCost cost) {
                              return purchase(settings, cash, cost);
                          });
+    // Without a step count the book refuses the order.
+    if (std::isfinite(quantity) && quantity >= dropped_units) return {{quantity, std::nullopt}, basis};
     const auto size = cut_size(quantity, settings.step);
     check_size(std::isfinite(quantity) ? size.units : quantity, function);
     return {size, basis};

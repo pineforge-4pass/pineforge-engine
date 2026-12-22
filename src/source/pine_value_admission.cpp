@@ -1,8 +1,8 @@
 #include "pine_value_admit_doors.hpp"
 #include "pine_value_admission.hpp"
+#include <orders/sizes.hpp>
 #include <pineforge/engine.hpp>
 
-#include <cmath>
 #include <cstddef>
 #include <string_view>
 
@@ -96,13 +96,7 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
     admit_comment(comment, value_field::exit_comment);
     admit_exit_leg_comments(comment_profit, comment_loss, comment_trailing);
     admit_text(oca_name, value_field::exit_oca_name);
-    if (std::isfinite(qty_percent) && qty_percent < 0)
-        throw coded<std::runtime_error>(
-            RunFailureCode::pine_invalid_argument,
-            {{"function", "strategy.exit"}, {"argument", "RE10025"}, {"rule", "must_be_positive"}},
-            run_error_bar_prefix() +
-                "Invalid value of the 'qty_percent' argument in 'strategy.exit'. "
-                "A positive value is required.");
+    ::pine::orders::check_share(qty_percent, "strategy.exit");
 }
 
 void admit_strategy_exit_cancel_bracket(const std::string& exit_id,
