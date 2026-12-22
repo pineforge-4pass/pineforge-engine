@@ -119,10 +119,18 @@ strategy_set_syminfo_string(s, "extended_hours", "0400-2000");
 
 The hours hold from Monday to Friday unless the text names its days. A date
 given to `strategy_add_syminfo_session_holiday` has no session, unless a
-session correction makes it a trading date. The correction doesn't change
-these hours: write a day that closes early into both texts as a dated part.
-This text closes at 13:00 on 28 November 2025 and at 16:00 again from the next
-day on:
+session correction makes it a trading date.
+
+A date can have hours of its own, from
+`strategy_add_syminfo_session_correction` or from the list of all trading days
+(`symbol_calendar_days`). The word that has the chart's own hours then has
+those of that date. The other word ends as much earlier or later as the chart
+does: if a regular chart closes at 13:00 instead of 16:00, `"extended"` ends at
+17:00 instead of 20:00.
+
+A text can also name the date itself, as a dated part. The engine takes such a
+text as it is, so write the date into both. This one closes at 13:00 on
+28 November 2025 and at 16:00 again from the next day on:
 
 ```text
 0930-1600#20251128/0930-1300#20251129/0930-1600
@@ -158,7 +166,9 @@ A time zone in the call moves both words alike. Without its hours,
 call without a session.
 
 For a requested symbol, set the same two keys with
-`strategy_set_symbol_facts`, and its holidays with `session_holidays`. A
+`strategy_set_symbol_facts`. The same call takes its holidays
+(`session_holidays`), the hours of single dates (`session_corrections`) and
+the list of all its trading days (`session_calendar`). A
 request reads the hours of its own symbol, never those of the chart. The
 bundled runners take both keys as well: in the chart's `--syminfo` file, in a
 symbol's `syminfo` of the `--symbol-feeds` index, and in the

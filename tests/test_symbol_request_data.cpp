@@ -1037,7 +1037,8 @@ bool holds(const std::vector<WordReader::Read>& reads, const Reading& reading) {
     return std::find(reads.begin(), reads.end(), want) != reads.end();
 }
 
-// The two words know the holidays and the early closes of the symbol; the
+// The two words know the holidays and the early closes of the symbol, whether
+// the texts name an early close or the symbol has hours for its date; the
 // same hours written in the call do not. Recorded on TradingView, from a US
 // stock around Monday 1 September 2025, a holiday, and Friday 28 November
 // 2025, which closes at 13:00: the opens of "regular" and of "0930-1600", and
@@ -1058,8 +1059,9 @@ void session_words_on_the_symbol_calendar() {
     const Hours regular{"regular", regular_hours, regular_hours, extended_hours, bars, holidays};
     // A chart that knows neither the holidays nor the early close.
     const Hours unaware{"extended", "0400-2000", "0930-1600", "0400-2000", bars, {}};
-    // A chart whose hours give the early close as a session correction.
+    // Symbols whose early close is a session correction.
     const Hours corrected{"extended", "0400-2000", "0930-1600", "0400-2000", bars, holidays};
+    const Hours corrected_regular{"regular", "0930-1600", "0930-1600", "0400-2000", bars, holidays};
     const struct {
         const char* name;
         const Hours& chart;
@@ -1070,6 +1072,8 @@ void session_words_on_the_symbol_calendar() {
         {"regular chart", regular, nullptr, nullptr},
         {"request", unaware, &extended, nullptr},
         {"extended chart with a session correction", corrected, nullptr, "0400-1700"},
+        {"regular chart with a session correction", corrected_regular, nullptr, "0930-1300"},
+        {"request with a session correction", unaware, &corrected, "0400-1700"},
     };
     const struct {
         const char* timeframe;
@@ -1170,14 +1174,17 @@ void session_words_on_the_symbol_calendar() {
     };
     for (const auto& run : runs) {
         for (const auto& call : calls) {
-            // A correction changes the chart's own hours, not a written text.
-            if (run.early && std::string(call.session) != "extended") continue;
             scenario = run.name;
             WordReader reader;
             reader.timeframe = call.timeframe;
             reader.word = call.session;
-            if (run.early)
+            if (run.early && run.requested) {
+                const std::string date = std::string("20251128=") + run.early;
+                CHECK(strategy_set_symbol_facts(handle(reader), "SYN:A", "session_corrections",
+                                                date.c_str()) == 0);
+            } else if (run.early) {
                 CHECK(strategy_add_syminfo_session_correction(handle(reader), 20251128, run.early) == 0);
+            }
             read_bars(reader, run.chart, run.requested);
             const auto& reads = run.requested ? reader.requested : reader.chart;
             for (const auto& reading : call.readings) {
@@ -1188,6 +1195,36 @@ void session_words_on_the_symbol_calendar() {
                 CHECK(holds(reads, reading));
             }
         }
+    }
+
+    // The list of all trading days gives a date its hours, too.
+    std::vector<int> inside;
+    std::vector<std::pair<std::int64_t, std::int64_t>> days;
+    for (const int date : {20251126, 20251128, 20251201}) {
+        const int open = new_york(date, 930);
+        const int close = new_york(date, date == 20251128 ? 1300 : 1600);
+        const auto day = quarters(open, close);
+        inside.insert(inside.end(), day.begin(), day.end());
+        days.emplace_back(kMidnight + open * kMinute, kMidnight + close * kMinute);
+    }
+    const Hours counted{"regular", "0930-1600", "0930-1600", "0400-2000", inside, {20251127}};
+    const struct {
+        const char* timeframe;
+        const char* word;
+        Reading reading;
+    } on_the_list[] = {
+        {"60", "regular", {20251128, 1245, 20251128, 1230, 20251128, 1300}},
+        {"D", "regular", {20251128, 1245, 20251128, 930, 20251128, 1300}},
+        {"D", "extended", {20251128, 1245, 20251128, 400, 20251128, 1700}},
+    };
+    for (const auto& row : on_the_list) {
+        scenario = "regular chart with a list of its trading days";
+        WordReader reader;
+        reader.timeframe = row.timeframe;
+        reader.word = row.word;
+        CHECK(reader.set_symbol_calendar(days));
+        read_bars(reader, counted);
+        CHECK(holds(reader.chart, row.reading));
     }
 
     // A session the symbol lists for a Saturday takes place. This one opens

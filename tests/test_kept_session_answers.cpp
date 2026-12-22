@@ -234,15 +234,16 @@ void many_questions() {
     });
 }
 
-// The symbol's words for its hours follow its own dates: a holiday on a Monday
-// and a session on a Saturday. Two symbols differ in these dates only, and
-// between two engine calls a date changes where it lies.
+// The symbol's words for its hours follow its own dates: a holiday on a Monday,
+// a session on a Saturday and a Wednesday that closes early. Two symbols differ
+// in these dates only, and between two engine calls a date changes where it lies.
 void words_of_a_symbol() {
     SymInfo symbol;
     symbol.timezone = "America/New_York";
     symbol.session = symbol.regular_hours = "0930-1600";
     symbol.extended_hours = "0400-2000";
     symbol.session_corrections.emplace_back(20300518, "0930-1600");
+    symbol.session_corrections.emplace_back(20300522, "0930-1300");
     SymInfo other = symbol;
     other.session_corrections.clear();
     other.session_holidays = {20300520};
@@ -264,6 +265,15 @@ void words_of_a_symbol() {
                     for (const auto& q : questions) put(q);
                 });
     }
+
+    // One symbol, on every other bar with a list of trading days. The first of
+    // them closes at 13:00 in New York, which is 17:00 in UTC.
+    const internal::TradingSessions days{{utc(5, 14, 13, 30), utc(5, 14, 17)},
+                                         {utc(5, 15, 13, 30), utc(5, 15, 20)}};
+    compare("the words with and without a list of trading days", bars, [&](std::size_t i, const auto& put) {
+        const SymbolDates dates(nullptr, i % 2 ? &days : nullptr, &other);
+        for (const auto& q : questions) put(q);
+    });
 }
 
 // Hours that change on a date or with the weekday, and hours with marks.

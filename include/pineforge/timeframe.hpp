@@ -1325,6 +1325,18 @@ public:
     // The symbol of the scope in force on the calling thread, when that scope
     // keys this clock (the same zone and session); null otherwise.
     static const SymInfo* symbol_in_force(const std::string& tz, const std::string& session);
+    // The list of all trading days in that scope, null without one.
+    static const TradingSessions* days_in_force();
+    // The hours that the run gives a trading date: its own, else those of the
+    // list of all trading days. `usual_close` is when the usual hours end that
+    // date, the close itself where they have no session. Empty where neither
+    // names the date.
+    struct ListedDay {
+        SessionPeriod bounds;
+        int64_t usual_close;
+    };
+    static std::optional<ListedDay> listed_day(int64_t date, const std::string& tz,
+                                               const std::string& session);
     // Borrow the schedule without the partition or supplied intervals.
     static TradingCalendarScope scheduled(const std::string& tz, const std::string& session);
 private:

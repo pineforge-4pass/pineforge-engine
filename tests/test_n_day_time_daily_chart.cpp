@@ -160,11 +160,16 @@ bool set_up(Reader& reader, const Market& market) {
             if (trades(market, date)) dates.emplace_back(opening(market, date), ending(market, date));
         return ready && reader.set_symbol_calendar(dates);
     }
-    for (const Stamp closed : market.off) {
-        const auto date = native_calendar::native_civil_date(closed);
-        const int key = static_cast<int>(date.year * 10000 + date.month * 100 + date.day);
-        ready = ready && strategy_add_syminfo_session_holiday(static_cast<BacktestEngine*>(&reader), key) == 0;
-    }
+    const auto key = [](Stamp of) {
+        const auto date = native_calendar::native_civil_date(of);
+        return static_cast<int>(date.year * 10000 + date.month * 100 + date.day);
+    };
+    auto* const handle = static_cast<BacktestEngine*>(&reader);
+    for (const Stamp closed : market.off)
+        ready = ready && strategy_add_syminfo_session_holiday(handle, key(closed)) == 0;
+    // Only a market from 09:30 to 16:00 has such a date.
+    if (market.half)
+        ready = ready && strategy_add_syminfo_session_correction(handle, key(market.half), "0930-1300") == 0;
     return ready;
 }
 
@@ -182,10 +187,14 @@ bool check(const Market& market) {
     };
     for (const int days : {2, 3, 4, 8}) ask(std::to_string(days) + "D", days, "");
     if (std::string(market.chart) == "2D") ask("", 2, "");
-    if (std::string(market.hours) == "0930-1600" && !market.listed) {
+    if (std::string(market.hours) == "0930-1600") {
         ready = ready && reader.set_syminfo_string("regular_hours", market.hours)
             && reader.set_syminfo_string("extended_hours", extended_hours);
-        for (const char* word : {"regular", "extended"}) ask("8D", 8, word);
+        for (const char* word : {"regular", "extended"}) {
+            ask("8D", 8, word);
+            // Two days can end with the short date.
+            if (market.half) ask("2D", 2, word);
+        }
     }
     const auto bars = chart_bars(market);
     if (ready) reader.run(bars.data(), static_cast<int>(bars.size()), market.chart, market.chart);
@@ -286,6 +295,14 @@ int main() {
           on(2024, 2, 18), on(2024, 2, 26), on(2024, 3, 5)}},
     };
     bool ok = true;
-    for (const auto& market : markets) ok &= check(market);
+    for (const auto& market : markets) {
+        ok &= check(market);
+        if (!market.listed) continue;
+        // The same dates, told by the days off and by the hours of the short one.
+        Market told = market;
+        told.name = "a share with days off and a short day";
+        told.listed = false;
+        ok &= check(told);
+    }
     return ok ? 0 : 1;
 }

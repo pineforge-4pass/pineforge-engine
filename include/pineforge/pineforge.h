@@ -1766,8 +1766,10 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  "regular" and "extended" in time() and time_close(). Give both, whichever
  *  kind the chart has: a word without hours of its own reads the chart's.
  *  The hours hold from Monday to Friday unless the text names its days, and
- *  not on a date of #strategy_add_syminfo_session_holiday. Write a day that
- *  closes early into both texts as a dated part:
+ *  not on a date of #strategy_add_syminfo_session_holiday. On a date of
+ *  #strategy_add_syminfo_session_correction the word that has the chart's own
+ *  hours has those of that date, and the other one ends as much earlier or
+ *  later as the chart does. A text can name the date itself, as a dated part:
  *  `0930-1600#20251128/0930-1300#20251129/0930-1600` closes at 13:00 on
  *  28 November 2025. Hours that cannot be read refuse the run. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
