@@ -316,7 +316,12 @@ int main() {
                          sunday + night, monday + night, true);
     ok &= over_a_holiday("a Monday that is only off", {long_monday, {{monday15}}},
                          night, monday + night, true);
-    // Derived as well: a session days before its trading date.
+    // Joined by U over a night, the evening after the holiday goes on with its
+    // session. The flag and the filled orders were recorded on TradingView, the
+    // other limits are derived.
+    ok &= over_a_holiday("a holiday by day, joined by U", {"1830-0315U1015-1430", {{monday15}}},
+                         monday + morning, monday + night, false);
+    // Derived too: a session days before its trading date.
     ok &= over_a_holiday("Friday and Monday off, Tuesday begins on Thursday",
                          {long_monday, {{friday12}, {monday15}, {tuesday16, "1830F5-0000F4,1015-1700"}}},
                          thursday_before + night, tuesday + morning, true);
