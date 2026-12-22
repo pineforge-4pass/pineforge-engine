@@ -455,9 +455,9 @@ private:
         records_.done.set({lot.number, opening.done++}, records_.done.pool()->save(order.terms.key));
         records_.lots.set(lot.number, opening);
         records_.filled.set({lot.number, order.terms.key}, order.place);
-        om::storage::Index<> matches(match_pool());
-        for (const auto& x : lot.exits)
-            if (x.terms.key == order.terms.key) matches.insert(x.number);
+        om::storage::Index<> matches(match_pool()); // The account's calls have no key. Each has its number in lot_id.
+        for (const auto& x : lot.exits) if (x.terms.key == order.terms.key
+            && (!om::is_account_call(x.terms) || x.terms.lot_id == order.terms.lot_id)) matches.insert(x.number);
         return matches;
     }
     Ticket cover_to_end(const om::Order& order, const om::Fill& fill) const override {
