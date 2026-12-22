@@ -1,0 +1,3 @@
+list(APPEND TEST_SOURCES test_exit_repeat_work test_exit_repeat_ways)
+pineforge_add_unit_test(test_exit_repeat_work)
+pineforge_add_unit_test(test_exit_repeat_ways)

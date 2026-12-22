@@ -114,6 +114,9 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         std::optional<std::vector<Claim>> claims;
     };
     mutable BookIndex book_index;
+    // The book's revision when the accepted legs were last looked up in it.
+    // Outside the Snapshot too: a restored run counts its revisions anew.
+    std::optional<std::uint64_t> legs_looked_up;
     BookIndex& current_index() const;
     const std::vector<BookIndex::Claim>* index_claims() const;
     using Visitor = std::function<bool(const StandingOrder&)>;

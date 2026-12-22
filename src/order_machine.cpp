@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -205,6 +207,48 @@ struct LotClaims {
 
     Steps take(const Exit& x) { return take(x.sender, x.plan, &x); }
 };
+
+// Whether a look leaves an exit with this claim as it is.
+bool stays(const Exit& x, Steps wanted) {
+    // Compare with the claim before the book limits the grant.
+    if (x.asleep || x.made != wanted
+        || ((x.trail.price || x.trail.distance) && (x.trail.place != 0) != (wanted != 0))) return false;
+    const auto revalued = [&](const Working& price) {
+        // The latest look granted x.made, even when a group then cut it.
+        return price.reservation
+            && !(*price.reservation == Grant{price.level, x.made, price.client_terms});
+    };
+    if (std::any_of(x.work.begin(), x.work.end(), revalued)) return false;
+    // Every look asks again for a market exit without units.
+    return (!x.work.empty() && x.work.front().steps) || !at_market(x.legs);
+}
+
+// To the last bit. A number that is missing both times is the same.
+bool same_number(double a, double b) { return !std::memcmp(&a, &b, sizeof a); }
+
+bool same_wish(const QuantityIntent& a, const QuantityIntent& b) {
+    if (a.kind() != b.kind()) return false;
+    if (a.kind() == QuantityIntent::Kind::Units) return same_number(a.units(), b.units());
+    return a.kind() == QuantityIntent::Kind::All
+        || (same_number(a.numerator(), b.numerator()) && same_number(a.denominator(), b.denominator()));
+}
+
+// Whether two calls say the same, their legs aside.
+bool same_words(const Cover& a, const Cover& b) {
+    const auto& left = a.terms;
+    const auto& right = b.terms;
+    return left.key == right.key && left.lot_id == right.lot_id && left.from == right.from
+        && left.group.kind == right.group.kind && left.group.name == right.group.name
+        && left.highest.has_value() == right.highest.has_value()
+        && (!left.highest || same_number(*left.highest, *right.highest))
+        && a.scope.id == b.scope.id && same_wish(a.wish, b.wish);
+}
+
+// A distance that isn't finite has no level.
+double leg_level(const Leg& leg) {
+    return leg.from_opening && !std::isfinite(leg.level) ? std::numeric_limits<double>::quiet_NaN()
+                                                         : leg.level;
+}
 
 } // namespace
 
@@ -2362,20 +2406,10 @@ What Machine::review(Lot& lot, Round& round, double at, Ticket target, const Cov
         const bool selected = target && x.number == target;
         const auto* next = selected ? terms : nullptr;
         const Steps wanted = claims.take(next ? next->sender : x.sender, x.plan, &x);
-        if (birth && !selected) continue;
+        if (!selected && (birth || stays(x, wanted))) continue;
         const bool market = at_market(next ? next->legs : x.legs);
         const Steps old = x.work.empty() ? 0 : x.work.front().steps;
         const bool fresh = x.asleep || (market && (selected || !old));
-        // Compare with the claim before the book limits the grant.
-        const bool changed = x.made != wanted
-            || ((x.trail.price || x.trail.distance) && (x.trail.place != 0) != (wanted != 0));
-        const auto revalued = [&](const Working& price) {
-            // The latest look granted x.made, even when a group then cut it.
-            return price.reservation
-                && !(*price.reservation == Grant{price.level, x.made, price.client_terms});
-        };
-        if (!fresh && !selected && !changed
-            && std::none_of(x.work.begin(), x.work.end(), revalued)) continue;
         if (fresh && round.collected.count(x.number)) round.collected.set(x.number, false);
         // The position on the lot's side cuts the claim. Without one there is no grant.
         const Steps on_side = -sign(side) * reducible(next ? next->terms : x.terms);
@@ -2477,9 +2511,8 @@ Outcome Machine::reserve_cover(Cover next, Ticket replace, const Targets& target
     storage::Slice<Leg> normalized(order_pool());
     for (auto leg : next.legs) {
         check(leg.kind != Price::StopLimit, "Leg::kind", "Market, Limit, Stop or Trail", leg.kind);
-        if (leg.from_opening)
-            leg.level = std::isfinite(leg.level) ? leg.level : std::numeric_limits<double>::quiet_NaN();
-        else if (!project && leg.kind != Price::Market && !leg.implicit_trail())
+        leg.level = leg_level(leg);
+        if (!leg.from_opening && !project && leg.kind != Price::Market && !leg.implicit_trail())
             check_finite("Leg::level", leg.level);
         if (leg.kind == Price::Trail && !std::isnan(leg.offset)) check_amount("Leg::offset", leg.offset);
         normalized.push_back(leg);
@@ -2519,6 +2552,90 @@ Outcome Machine::reserve_cover(Cover next, Ticket replace, const Targets& target
     }
     keep_cover(std::move(next), old);
     return result;
+}
+
+// Whether the exit stands as its cover's call made it: awake, with the units
+// its plan claims now, each price with the level, the units and the turn it
+// got there. No other exit of the lot waits for a look.
+bool Machine::as_called(const Lot& lot, const Exit& called, const Cover& cover, Steps room) const {
+    // A cut of the request changes the wish of the cover alone.
+    if (called.cover != cover.number || called.asleep || !lot.spent.empty()
+        || !same_wish(called.wish, cover.wish)) return false;
+    LotClaims claims{lot};
+    Steps wanted = 0;
+    for (const auto& x : lot.exits) {
+        const Steps claim = claims.take(x);
+        if (&x == &called) wanted = claim;
+        else if (!stays(x, claim)) return false;
+    }
+    const Steps on_side = -sign(exit_side(lot)) * room;
+    const Steps units = on_side > 0 ? std::min(wanted, on_side) : 0;
+    if (called.made != units) return false;
+    const bool works = units && !called.work.empty();
+    if (works ? cover.terms.group.kind != Group::None && !called.team : called.team != 0) return false;
+    for (const auto& price : called.work) {
+        std::optional<Grant> grant;
+        if (units) grant = Grant{price.level, units, price.client_terms};
+        if (price.steps != units || !(price.reservation == grant) || !(price.last_call == grant)) return false;
+    }
+#ifndef NDEBUG
+    // Making the exit anew has to end at the very same prices.
+    assert(called.plan == amount(cover.wish, lot.size));
+    auto trail = called.trail;
+    auto reached = state_.here;
+    auto tail = state_.tail;
+    std::array<Working, 2> made{};
+    const auto count = resolve(lot, cover.legs, market_, state_.here, grid_, cover.terms, money_,
+                               trail, reached, wanted, tail, mark(state_.here), made);
+    assert(count == called.work.size() && !trail.place && tail == state_.tail);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto price = called.work[i];
+        assert(made[i].kind == price.kind && made[i].level == price.level && made[i].leg == price.leg
+               && cover.legs[price.leg].client_terms == price.client_terms);
+    }
+#endif
+    return true;
+}
+
+std::optional<Outcome> Machine::repeated(Ticket ticket, const Cover& next,
+                                         const std::function<bool(const Lot&)>& used_up) {
+    const auto cover = std::find_if(state_.cover.begin(), state_.cover.end(),
+                                    [ticket](const Cover& c) { return c.number == ticket; });
+    if (cover == state_.cover.end() || is_account_call(next.terms) || !same_words(*cover, next)
+        || cover->legs.size() != next.legs.size()) return {};
+    for (std::size_t i = 0; i < next.legs.size(); ++i) {
+        const auto old = cover->legs[i], leg = next.legs[i];
+        // A trail follows the price of the call, not its words alone.
+        if (leg.kind == Price::Trail || leg.kind != old.kind || leg.from_opening != old.from_opening
+            || !same_number(leg_level(leg), old.level) || !same_number(leg.offset, old.offset)
+            || leg.client_terms != old.client_terms) return {};
+    }
+    if (at_market(cover->legs)) return {};
+    const Steps room = reducible(cover->terms);
+    bool waiting = true, covers = false;
+    for (const auto& lot : lots()) {
+        if (!cover->scope.includes(lot.id)) continue;
+        waiting = false;
+        const auto x = std::find_if(lot.exits.begin(), lot.exits.end(),
+            [&](const Exit& exit) { return exit.terms.key == next.terms.key; });
+        if (x == lot.exits.end() ? !used_up(lot) : !as_called(lot, *x, *cover, room)) return {};
+        covers |= x != lot.exits.end();
+    }
+    if (waiting != cover->waiting || (waiting && !has_exit_target(cover->scope))) return {};
+    // The table of names has this one since the call was first taken. The
+    // question whether the table grows comes with every call.
+    if (!cover->scope.id.empty()) state_.seen_at.lookup(state_);
+    cover->number = ++state_.tail;
+    reserved(ticket, cover->number);
+    for (auto& lot : state_.lots) {
+        for (auto& x : lot.exits) {
+            if (x.cover != ticket) continue;
+            x.cover = cover->number;
+            attached(x.number, x.cover);
+            for (const auto& price : x.work) priced(x.number, price);
+        }
+    }
+    return Outcome{covers ? What::Kept : What::Nothing, cover->terms.key, 0, 0, Why::None, state_.here};
 }
 
 void Machine::keep_cut(Ticket cover, const QuantityIntent& wish, Steps left) {

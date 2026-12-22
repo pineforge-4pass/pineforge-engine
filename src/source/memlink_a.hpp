@@ -462,7 +462,10 @@ public:
         }
         set(row);
     }
-    void retire(const order_machine::Machine& machine, Ticket previous, std::size_t added) {
+    // In the same book as at the last look no leg has moved, come or gone.
+    // True if this one looks the legs up again.
+    bool retire(const order_machine::Machine& machine, Ticket previous, std::size_t added,
+                bool same_book = false) {
         const auto before = machine.orders().size() - added;
         if (before != queued_ || (previous != through_ && machine.has_waiting_call())) {
             reconcile(parents_, [&](auto mark) {
@@ -473,7 +476,9 @@ public:
         // An amendment or moving trail can give a working leg a new
         // place without editing the queue. A cancellation can also
         // retire a leg without issuing a ticket or removing a parent.
-        if (revision_ != machine.order_revision() || machine.state().tail - through_ != added) {
+        const bool look = !same_book
+            && (revision_ != machine.order_revision() || machine.state().tail - through_ != added);
+        if (look) {
             reconcile(legs_, [&](auto mark) {
                 for (const auto& lot : machine.lots())
                     for (const auto& exit : lot.exits)
@@ -482,6 +487,7 @@ public:
         }
         queued_ = machine.orders().size();
         revision_ = machine.order_revision();
+        return look;
     }
     std::size_t parents() const { return parents_.rows.size(); }
     bool lost_pairs(std::size_t old_parents, std::size_t old_covers) const {

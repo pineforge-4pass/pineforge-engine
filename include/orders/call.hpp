@@ -591,7 +591,8 @@ inline om::Machine::Targets Desk::targets(const Call& call, const om::Scope& sco
 
 inline om::Cover Desk::bracket(const Call& call, om::Scope scope, Wish wish,
                               std::vector<Leg> legs) {
-    om::Cover next{call.terms(), std::move(scope), wish, om::storage::Slice<Leg>(legs, order_pool())};
+    // The machine keeps its own copy of the legs it accepts.
+    om::Cover next{call.terms(), std::move(scope), wish, om::storage::Slice<Leg>(legs, match_pool())};
     pending_ = {call.sender(), call_origin(call.sender(), none, none)};
     return next;
 }
@@ -599,8 +600,10 @@ inline om::Cover Desk::bracket(const Call& call, om::Scope scope, Wish wish,
 inline Desk::Results Desk::exit(const Call& call, om::Scope scope, Wish wish,
                                std::vector<Leg> legs) {
     const auto ticket = cover_ticket(call.key, scope);
-    const auto owners = targets(call, scope);
     auto next = bracket(call, std::move(scope), wish, std::move(legs));
+    const auto used_up = [&](const om::Lot& lot) { return records_.filled.count({lot.number, call.key}); };
+    if (auto same = repeated(ticket, next, used_up)) return {std::move(*same)};
+    const auto owners = targets(call, next.scope);
     return {ticket ? amend(ticket, std::move(next), owners) : protect(std::move(next), owners)};
 }
 

@@ -167,7 +167,8 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
         while (first != orders.begin() && (first - 1)->place > previous) --first;
     }
     auto& accepted = machine.accepted_orders;
-    accepted.retire(machine, previous, orders.end() - first);
+    if (accepted.retire(machine, previous, orders.end() - first, legs_looked_up == machine.book_revision()))
+        legs_looked_up = machine.book_revision();
 
     const auto old_parents = accepted.parents();
     for (auto it = first; it != orders.end(); ++it) {

@@ -1966,6 +1966,13 @@ protected:
     // A reader indexing the whole book also depends on appends, balances
     // and live reservations. Do not force the name index to rebuild for those.
     std::uint64_t book_revision() const noexcept { return book_revision_; }
+    // A call can say again what its cover says while every exit in its scope
+    // stands as that call made it. Then only the numbers of the call move on:
+    // no exit is made and the book's revision stays. Any other call gets no
+    // answer and changes nothing. used_up tells whether a fill has used the
+    // call's key on a lot that has no exit of it.
+    std::optional<Outcome> repeated(Ticket ticket, const Cover& next,
+                                    const std::function<bool(const Lot&)>& used_up);
     OrderSize cut(double units) const;
     // Read the allocation of a signed change without trading it or taking a place.
     Fill allocation(Steps change, const Preferred& first) const;
@@ -2167,6 +2174,7 @@ private:
                   Outcomes& result);
     static bool member(Address target, const Order& old, const Order& next);
     Outcome reserve_cover(Cover next, Ticket ticket, const Targets& targets);
+    bool as_called(const Lot& lot, const Exit& called, const Cover& cover, Steps room) const;
     bool act(const Group& group, const Turn* filled, Round* round,
              Withdrawals* withdrawals = nullptr, const Affected& affected = {});
     struct RankedLot { std::size_t index, split = 0, base = 0; };
