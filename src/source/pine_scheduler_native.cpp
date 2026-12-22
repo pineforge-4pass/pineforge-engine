@@ -719,13 +719,13 @@ OrderLink::Stamp PineScheduler::chart_stamp(std::int64_t time_ms, std::int64_t i
     static const std::string all_day = "24x7", utc = "UTC";
     const auto& session = symbol.session.empty() ? all_day : symbol.session;
     const auto& zone = symbol.timezone.empty() ? utc : symbol.timezone;
-    // The daily limits begin anew with the bar that has session.isfirstbar. The
-    // key is the same, so it needs the symbol's holidays and special hours too.
+    // The daily limits begin anew with the bar that has session.isfirstbar, also
+    // ahead of the opening. So they need the symbol's holidays and special hours.
     const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
     auto& clock = host.chart_clock_;
     const native_calendar::CalendarUse use(clock.staged, session, zone);
     return {time_ms, context.coordinate.interval_index, compat::pine::IntradayCap::session_day_key(
-        timestamp, session, zone, &clock.risk_day)};
+        timestamp, session, zone, &clock.risk_day, true)};
 }
 
 void PineScheduler::trade(double price, const NativeDecisionContext& context,

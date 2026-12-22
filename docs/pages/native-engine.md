@@ -1386,9 +1386,9 @@ every placement for the day and leaves waiting orders working (the kernel also
 tests it at the price of a closing fill, closes at the account's next turn under
 its own ticket and blocks openings only); the filled-orders cap charges slots,
 transfers quota and closes at the fill or the bar's better extreme. The cap and
-both loss limits share a risk day. It starts at the first open and at each
-open after a comma in `session`; `U` continues the same day. Continuous
-or unset sessions roll at midnight in the exchange time zone.
+both loss limits share a risk day. It starts at the first open and at each open
+after a comma in `session`; `U` continues the same day. Bars ahead of hours within
+one date count for that date. Continuous or unset sessions roll at midnight in the exchange time zone.
 The kernel counts settled fills, books the cap's close at the next opening turn (`outcome` `tests/test_adapter_risk_relower.cpp:616`) and uses the
 day basis and time zone in its spec. `tests/test_adapter_risk_relower.cpp`
 compares the adapter and kernel outcomes; the rulings and the corpus measurement

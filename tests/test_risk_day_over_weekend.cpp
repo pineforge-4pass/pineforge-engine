@@ -259,12 +259,11 @@ bool over_a_holiday(const std::string& row, const Hours& hours, int start, int a
     return ok;
 }
 
-// A bar before the regular opening belongs to the day of a date with hours of
-// its own: one fill at 08:15 and one at 09:45 reach the limit of two.
-bool early_bars_of_a_short_day() {
-    constexpr char row[] = "early bars of a short day";
+// A bar before the regular opening belongs to the day of its own date: one fill
+// at 08:15 and one at 09:45 reach the limit of two.
+bool early_bars(const char* row, const Hours& hours) {
     constexpr int early = 8 * 60, opening = 9 * 60 + 30;
-    Chart chart({"0930-1600", {{wednesday17, "0930-1300"}}});
+    Chart chart(hours);
     chart.set_pine_risk_max_intraday_filled_orders(2);
     chart.add(wednesday + early, 100, Buy);
     chart.add(wednesday + early + 15, 100);
@@ -328,6 +327,8 @@ int main() {
     ok &= over_a_holiday("a Monday that is off and has hours",
                          {long_monday, {{monday15}, {monday15, "1830F3-0315F2"}}},
                          night, monday + night, true);
-    ok &= early_bars_of_a_short_day();
+    ok &= early_bars("early bars of a short day", {"0930-1600", {{wednesday17, "0930-1300"}}});
+    ok &= early_bars("early bars of an ordinary day", "0930-1600");
+    ok &= early_bars("early bars, hours by weekday", "0930-1600:2356|0930-1300:4");
     return ok ? 0 : 1;
 }

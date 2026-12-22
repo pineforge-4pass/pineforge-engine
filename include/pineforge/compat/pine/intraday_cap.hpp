@@ -126,7 +126,7 @@ public:
     }
     static bool has_timed_session(const std::string& session);
     static OrderRiskDay risk_day(const CapClock& clock) {
-        return {session_day_key(clock.timestamp, clock.session, clock.timezone)};
+        return {session_day_key(clock.timestamp, clock.session, clock.timezone, nullptr, true)};
     }
     static std::int64_t session_day_key(std::int64_t timestamp, const std::string& session,
                                         const std::string& timezone);
@@ -135,8 +135,10 @@ public:
         std::int64_t from = 0, until = 0, key = 0;
         signed char roll = 0;
     };
+    // The daily limits ask with `own_date`: a bar ahead of hours within one date
+    // then has the key of that date's opening.
     static std::int64_t session_day_key(std::int64_t timestamp, const std::string& session,
-                                        const std::string& timezone, DayCursor* day);
+                                        const std::string& timezone, DayCursor* day, bool own_date = false);
     Placement placement(const CapClock& clock) {
         if (!active()) return Placement::Allow;
         budget_.enter_day(risk_day(clock));
