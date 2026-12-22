@@ -1284,6 +1284,9 @@ public:
     static std::optional<int64_t> early_open(int64_t ms, const std::string& tz,
                                              const std::string& session,
                                              const std::optional<CorrectedDay>& filed);
+    // Whether `ms` lies on a day that the symbol lists as off, and no bar has
+    // shown that it trades: then no bar opens there.
+    static bool day_off(int64_t ms, const std::string& tz, const std::string& session);
     // The trading date of a bar that corrected_day answers for, and of every
     // other bar in a trading day that began on a listed holiday.
     static std::optional<int64_t> filed_date(int64_t ms, const std::string& tz,

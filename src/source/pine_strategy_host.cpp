@@ -5049,7 +5049,8 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
                                  auto within) -> std::int64_t {
         std::int64_t t = stride > 0 ? boundary : boundary + stride;
         for (; within(t) && std::llabs(t - boundary) <= 800LL * 1440 * kTimeOffsetMinuteMs; t += stride) {
-            if (!session_trades_at(sym_session, sym_tz, t)) continue;
+            if (!session_trades_at(sym_session, sym_tz, t)
+                || internal::TradingCalendarScope::day_off(t, sym_tz, sym_session)) continue;
             const auto slot = chart_slot_of(t);
             if (is_na(slot) || (stride > 0 ? slot < boundary : slot >= boundary)) return t;
             return slot;

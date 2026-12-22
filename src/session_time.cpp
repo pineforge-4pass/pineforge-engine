@@ -2974,6 +2974,16 @@ std::optional<int64_t> internal::TradingCalendarScope::early_open(
     return own ? std::min(*own, traded) : traded;
 }
 
+bool internal::TradingCalendarScope::day_off(int64_t ms, const std::string& tz, const std::string& session) {
+    // Trading on a day off counts for a day that opens later.
+    const auto day = corrected_day(ms, tz, session);
+    if (!day || ms >= day->bounds.open) return false;
+    const auto* openings = trading_calendar->openings_;
+    if (!openings) return true;
+    const auto shown = first_early_opening(openings->holidays, day->date);
+    return shown == openings->holidays.end() || shown->first != day->date || shown->second > ms;
+}
+
 std::optional<int64_t> internal::TradingCalendarScope::filed_date(
         int64_t ms, const std::string& tz, const std::string& session) {
     const auto filed = corrected_day(ms, tz, session);
