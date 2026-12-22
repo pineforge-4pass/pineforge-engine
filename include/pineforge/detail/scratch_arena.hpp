@@ -67,7 +67,7 @@ struct ScratchArenaStats {
     std::uint64_t chunks_total = 0;
     std::uint64_t chunks_free = 0;
     std::uint64_t windows_mapped_bytes = 0; // Current mappings, not dirty bytes.
-    std::uint64_t high_water = 0;           // Peak bytes_used since attach.
+    std::uint64_t high_water = 0;           // Peak bytes_used since attach; no byte above is touched.
     ScratchArenaBackend backend = ScratchArenaBackend::regular_file;
     std::uint64_t bytes_supplied = 0;       // Exact size given, including tail.
 };
@@ -108,7 +108,7 @@ class ScratchFile;
 //
 // Capacity is checked under the allocator lock, before mapping or claiming
 // any chunk for a grow. Lowest-free-chunk reuse depends only on prior claims
-// and releases, never on LRU state, mapping addresses or hole-punch success.
+// and releases, never on LRU state, mapping addresses or a chunk's old rows.
 // A single-threaded operation script therefore exhausts at the same operation
 // index for a given arena size, across window caps, absent other I/O/resource
 // failures. Concurrent regions share the same capacity bound, but scheduling

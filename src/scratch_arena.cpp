@@ -23,10 +23,6 @@
 #include <unistd.h>
 #include <utility>
 
-#if defined(__linux__)
-#include <linux/falloc.h>
-#endif
-
 namespace pineforge::detail {
 namespace {
 
@@ -154,6 +150,9 @@ struct ScratchArena::Impl {
     mutable std::mutex mutex;
     // One bit per chunk (1 KiB for an 8 GiB arena), plus vector metadata.
     std::vector<std::uint64_t> free_bits;
+    // Four bytes per chunk (32 KiB for an 8 GiB arena), made at attach: how many
+    // first bytes of a free chunk can hold old rows. All behind them is zero.
+    std::vector<std::uint32_t> old_bytes;
     std::size_t search_word = 0;
     // Fixed at attach. MRU first; rotating trivial entries never allocates.
     std::vector<Window> windows;
@@ -190,6 +189,13 @@ struct ScratchArena::Impl {
                          std::numeric_limits<std::uint64_t>::max());
         if (chunks % 64 != 0)
             free_bits.back() = (std::uint64_t{1} << (chunks % 64)) - 1;
+        // A sealed memory file without a block is all zeros. A file on a disk
+        // can show none before its rows are written out.
+        struct stat status{};
+        const bool zeros = counters.backend == ScratchArenaBackend::sealed_memfd
+            && ::fstat(fd.value, &status) == 0 && status.st_blocks == 0;
+        old_bytes.assign(static_cast<std::size_t>(chunks),
+                         zeros ? 0 : static_cast<std::uint32_t>(kChunkBytes));
         counters.bytes_supplied = bytes;
         counters.bytes_total = chunks * kChunkBytes;
         counters.chunks_total = counters.chunks_free = chunks;
@@ -268,7 +274,7 @@ struct ScratchArena::Impl {
         if (counters.chunks_free == 0)
             exhausted(store, needed_chunks);
         // search_word always starts at the lowest possibly free word;
-        // release_chunk lowers it regardless of punching/unmapping results.
+        // release_chunk lowers it regardless of unmapping results.
         while (free_bits[search_word] == 0) ++search_word;
         auto& word = free_bits[search_word];
         unsigned bit = 0;
@@ -286,12 +292,6 @@ struct ScratchArena::Impl {
             if (window.address != MAP_FAILED && window.offset >= offset
                 && window.offset - offset < kChunkBytes)
                 (void)unmap(window);
-#if defined(__linux__)
-        // Optional reclamation only. Reuse always zeroes through mappings,
-        // so failure/unsupported punching can never disclose an old store.
-        (void)::fallocate(fd.value, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
-                          static_cast<off_t>(offset), static_cast<off_t>(kChunkBytes));
-#endif
         const auto word = static_cast<std::size_t>(chunk / 64);
         free_bits[word] |= std::uint64_t{1} << (chunk % 64);
         search_word = std::min(search_word, word);
@@ -299,16 +299,26 @@ struct ScratchArena::Impl {
         counters.bytes_used -= kChunkBytes;
     }
 
+    // The bytes of a region's chunk that can hold rows. All behind them is zero.
+    static std::uint64_t used(const Region& region, std::size_t index) noexcept {
+        return std::min(region.size - index * kChunkBytes, kChunkBytes);
+    }
+
+    void release_chunk(const Region& region, std::size_t index) noexcept {
+        old_bytes[region.chunks[index]] = static_cast<std::uint32_t>(used(region, index));
+        release_chunk(region.chunks[index]);
+    }
+
     void zero_chunk(std::uint32_t chunk) {
-        const auto start = static_cast<std::uint64_t>(chunk) * kChunkBytes;
-        std::uint64_t at = start;
-        while (at - start < kChunkBytes) {
+        auto at = static_cast<std::uint64_t>(chunk) * kChunkBytes;
+        for (const auto end = at + old_bytes[chunk]; at < end;) {
             auto& window = mapped(at);
             const auto inside = static_cast<std::size_t>(at - window.offset);
-            const auto length = window.length - inside;
+            const auto length = std::min(window.length - inside, static_cast<std::size_t>(end - at));
             std::memset(static_cast<unsigned char*>(window.address) + inside, 0, length);
             at += length;
         }
+        old_bytes[chunk] = 0; // Only now: a failed mapping leaves old rows.
     }
 
     void grow(Region& region, std::uint64_t bytes,
@@ -457,7 +467,7 @@ void ScratchArena::open_region(Region& region, std::optional<std::uint64_t> max_
 
 void ScratchArena::release_region(Region& region) noexcept {
     const std::lock_guard<std::mutex> lock(impl_->mutex);
-    for (const auto chunk : region.chunks) impl_->release_chunk(chunk);
+    for (std::size_t i = 0; i < region.chunks.size(); ++i) impl_->release_chunk(region, i);
     std::vector<std::uint32_t>{}.swap(region.chunks);
     region.size = 0;
     region.max_bytes.reset();
@@ -469,7 +479,7 @@ void ScratchArena::release_prefix(Region& region, std::uint64_t bytes) {
     if (bytes % kChunkBytes != 0 || bytes > region.size)
         arena_error(EINVAL, "scratch arena head release");
     const auto count = static_cast<std::size_t>(bytes / kChunkBytes);
-    for (std::size_t i = 0; i < count; ++i) impl_->release_chunk(region.chunks[i]);
+    for (std::size_t i = 0; i < count; ++i) impl_->release_chunk(region, i);
     region.chunks.erase(region.chunks.begin(), region.chunks.begin() + count);
     region.size -= bytes;
 }
@@ -493,18 +503,18 @@ void ScratchArena::truncate(Region& region, std::uint64_t bytes) {
         const auto physical = static_cast<std::uint64_t>(
             region.chunks[static_cast<std::size_t>(kept - 1)]) * kChunkBytes;
         auto at = physical + bytes % kChunkBytes;
-        while (at < physical + kChunkBytes) {
+        const auto end = physical + Impl::used(region, static_cast<std::size_t>(kept - 1));
+        while (at < end) {
             auto& window = impl_->mapped(at);
             const auto inside = static_cast<std::size_t>(at - window.offset);
-            const auto count = std::min<std::uint64_t>(
-                window.length - inside, physical + kChunkBytes - at);
+            const auto count = std::min<std::uint64_t>(window.length - inside, end - at);
             std::memset(static_cast<unsigned char*>(window.address) + inside, 0,
                         static_cast<std::size_t>(count));
             at += count;
         }
     }
     while (region.chunks.size() > kept) {
-        impl_->release_chunk(region.chunks.back());
+        impl_->release_chunk(region, region.chunks.size() - 1);
         region.chunks.pop_back();
     }
     if (bytes == 0 && !region.max_bytes)

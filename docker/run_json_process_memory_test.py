@@ -309,6 +309,14 @@ def test_a_plan_before_the_area_is_the_one_with_an_area_of_its_size(tmp_path, mo
     assert smaller["formula"] == plan["formula"]
 
 
+def test_the_spare_of_a_large_area_holds_the_tables_about_it(tmp_path, monkeypatch):
+    # For each MiB the engine keeps one bit, the four bytes of its old rows, and up to three entries
+    # of four bytes in the lists of the files there: a list that doubles, and the one it leaves.
+    usual, large = (closed_plan(tmp_path, monkeypatch, size)[0] for size in (AREA, 1 << 40))
+    assert large["arena"] == 1 << 40
+    assert large["spare"] - usual["spare"] >= 17 * ((1 << 40) - AREA) // MIB
+
+
 # 4 MiB and 1,856 bytes for each bar, in whole MiB, and never less than 128 MiB.
 @pytest.mark.parametrize("count,area", [(1_000, 134_217_728), (100_000, 190_840_832)])
 def test_the_area_grows_with_the_bars_above_its_least_size(monkeypatch, count, area):

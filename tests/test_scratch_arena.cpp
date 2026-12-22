@@ -48,15 +48,18 @@ ReadFault next_read = ReadFault::none;
 int read_error = EIO;
 int next_stat_error = 0;
 int next_map_error = 0;
+std::size_t maps_before_error = 0; // Good ones in front of next_map_error.
 std::size_t reads = 0;
 std::size_t stats = 0;
 std::size_t maps = 0;
+std::size_t fallocates = 0;
 }
 
 extern "C" ssize_t __real_pread(int fd, void* data, std::size_t length, off_t offset);
 extern "C" int __real_fstat(int fd, struct stat* status);
 extern "C" void* __real_mmap(void* address, std::size_t length, int protection,
                             int flags, int fd, off_t offset);
+extern "C" int __real_fallocate(int fd, int mode, off_t offset, off_t length);
 
 extern "C" ssize_t __wrap_pread(int fd, void* data, std::size_t length, off_t offset) {
     ++scratch_syscalls::reads;
@@ -90,12 +93,19 @@ extern "C" int __wrap_fstat(int fd, struct stat* status) {
 extern "C" void* __wrap_mmap(void* address, std::size_t length, int protection,
                             int flags, int fd, off_t offset) {
     ++scratch_syscalls::maps;
-    const int error = std::exchange(scratch_syscalls::next_map_error, 0);
+    int error = 0;
+    if (scratch_syscalls::maps_before_error != 0) --scratch_syscalls::maps_before_error;
+    else error = std::exchange(scratch_syscalls::next_map_error, 0);
     if (error != 0) {
         errno = error;
         return MAP_FAILED;
     }
     return __real_mmap(address, length, protection, flags, fd, offset);
+}
+
+extern "C" int __wrap_fallocate(int fd, int mode, off_t offset, off_t length) {
+    ++scratch_syscalls::fallocates;
+    return __real_fallocate(fd, mode, offset, length);
 }
 #endif
 
@@ -354,18 +364,38 @@ void check_stats(std::uint64_t cap, std::uint64_t chunks) {
     }
 }
 
+std::uint64_t blocks_of(const Backing& backing) {
+    struct stat status{};
+    require(::fstat(backing.fd, &status) == 0, "read the blocks of the area");
+    return static_cast<std::uint64_t>(status.st_blocks) * 512;
+}
+
+// The lowest free chunk is always taken, so none above high_water is ever
+// touched, and a memory file that starts empty never holds more than that.
+// A file that was laid out on a disk beforehand keeps all of its blocks.
+void check_blocks(const Backing& backing, std::uint64_t at_first) {
+    const auto held = blocks_of(backing);
+    if (backing.backend == ScratchArenaBackend::sealed_memfd)
+        require(held <= ScratchArena::attached()->stats().high_water,
+                "the area holds no more than the high-water that it reports");
+    else
+        require(held >= at_first, "an area that was laid out before keeps its blocks");
+}
+
 struct ReplayResult {
     std::uint64_t digest;
     std::size_t size;
 };
 
-ReplayResult replay(std::uint64_t cap) {
+ReplayResult replay(std::uint64_t cap, const Backing* fresh = nullptr) {
     ScratchFile file;
     file.open("pineforge-arena-replay");
     std::vector<std::uint8_t> reference;
     std::mt19937_64 random(0x53c7a4e9b128ULL);
+    const auto blocks = fresh ? blocks_of(*fresh) : 0;
     const auto check = [&] {
         check_stats(cap, (reference.size() + kChunk - 1) / kChunk);
+        if (fresh) check_blocks(*fresh, blocks);
     };
     const auto write = [&](std::uint64_t offset, std::size_t length) {
         std::vector<std::uint8_t> payload(length);
@@ -427,6 +457,7 @@ ReplayResult replay(std::uint64_t cap) {
     for (const auto byte : observed) digest = (digest ^ byte) * 1099511628211ULL;
     file.clear();
     check_stats(cap, 0);
+    if (fresh) check_blocks(*fresh, blocks);
     if (auto* arena = ScratchArena::attached())
         require(arena->stats().windows_mapped_bytes == 0, "clear unmaps this store's windows");
     return {digest, observed.size()};
@@ -929,7 +960,7 @@ void arena_replay_and_sparse_reuse(ScratchArenaBackend backend, ReplayResult exp
         same_replay(replay(65536), expected);
     }
     // Deliberately dirty free backing bytes again: correctness must not
-    // assume a successful punch or an initially zero regular file.
+    // assume an initially zero file at any attachment.
     fill_backing(backing, 0xd2);
     {
         Attachment attachment(backing);
@@ -955,9 +986,140 @@ void arena_replay_and_sparse_reuse(ScratchArenaBackend backend, ReplayResult exp
     interleave_exhaustion_and_reuse(small, 65536);
 }
 
+void fresh_area_replay(ScratchArenaBackend backend, ReplayResult expected) {
+    Environment cap("PF_SCRATCH_WINDOW_BYTES", "65536");
+    auto backing = arena_backing(backend, 9 * kChunk);
+    Attachment attachment(backing);
+    for (int round = 0; round < 2; ++round) // The second one takes the same chunks again.
+        same_replay(replay(65536, &backing), expected);
+}
+
+// Whatever a chunk held before: its next owner reads zeros where it has not
+// written, in whichever way the chunk was given back.
+void old_rows_never_come_back(ScratchArenaBackend backend) {
+    Environment cap("PF_SCRATCH_WINDOW_BYTES", "65536");
+    auto backing = arena_backing(backend, 4 * kChunk, true);
+    Attachment attachment(backing);
+    const auto fill = [](ScratchFile& file, std::uint64_t bytes) {
+        const std::vector<std::uint8_t> rows(static_cast<std::size_t>(bytes), 0xd7);
+        file.open("old-rows");
+        file.write(0, rows.data(), rows.size());
+    };
+    const auto check_zeros = [](ScratchFile& file, std::uint64_t bytes) {
+        const std::uint8_t last = 0x4b;
+        file.open("new-rows");
+        file.write(bytes - 1, &last, 1);
+        std::vector<std::uint8_t> expected(static_cast<std::size_t>(bytes));
+        std::vector<std::uint8_t> observed(expected.size(), 0xff);
+        expected.back() = last;
+        file.read(0, observed.data(), observed.size());
+        require(observed == expected, "no old row comes back in front of a far first byte");
+    };
+    enum class Way { clear, truncate, close, release_prefix, shorten_and_clear };
+    for (const auto way : {Way::clear, Way::truncate, Way::close, Way::release_prefix,
+                           Way::shorten_and_clear}) {
+        for (const auto bytes : {std::uint64_t{9}, kChunk - 1, kChunk, kChunk + 5, 2 * kChunk}) {
+            auto file = std::make_unique<ScratchFile>();
+            fill(*file, bytes);
+            switch (way) {
+            case Way::clear: file->clear(); break;
+            case Way::truncate: file->truncate(0); break;
+            case Way::close: file.reset(); break;
+            case Way::release_prefix: file->release_prefix(bytes - bytes % kChunk); break;
+            case Way::shorten_and_clear:
+                file->truncate(7);
+                file->clear();
+                break;
+            }
+            ScratchFile next;
+            check_zeros(next, 2 * kChunk - 3);
+            // A few rows after many: the chunk is clean behind them.
+            next.truncate(0);
+            fill(next, 9);
+            next.truncate(0);
+            check_zeros(next, kChunk - 3);
+        }
+    }
+    check_stats(65536, 0);
+#if defined(__linux__)
+    // A mapping fails while chunks are taken: at the first window, half way
+    // through the first chunk, and in the second one when the first is clean.
+    for (const auto good : {std::size_t{0}, std::size_t{5}, std::size_t{21}}) {
+        ScratchFile file;
+        fill(file, 2 * kChunk);
+        file.truncate(0);
+        scratch_syscalls::maps_before_error = good;
+        scratch_syscalls::next_map_error = EIO;
+        expect_io([&] { file.ensure_size(2 * kChunk); }, EIO, nullptr, "arena_io");
+        require(scratch_syscalls::maps_before_error == 0, "the mapping failed where it should");
+        check_stats(65536, 0);
+        check_zeros(file, 2 * kChunk);
+    }
+#endif
+}
+
+#if defined(__linux__)
+// A file with a few rows is emptied and filled again on every step. Its chunk
+// stays in the area: no step gives the blocks back to the file system.
+void emptied_and_filled_again(ScratchArenaBackend backend) {
+    auto backing = arena_backing(backend, 4 * kChunk);
+    Attachment attachment(backing);
+    const auto blocks = blocks_of(backing);
+    std::array<ScratchFile, 2> files;
+    std::array<std::array<std::uint8_t, 8>, 2> rows{};
+    const auto step = [&](std::size_t which, std::size_t round) {
+        auto& file = files[which];
+        if (which == 1) file.clear(); // Closes this one. The other one stays open.
+        file.open("few-rows");
+        file.truncate(0);
+        rows[which] = {};
+        rows[which][6] = static_cast<std::uint8_t>(round);
+        rows[which][7] = 0x39;
+        file.write(6, rows[which].data() + 6, 2);
+        for (std::size_t i = 0; i < files.size(); ++i) {
+            if (!files[i].opened()) continue;
+            std::array<std::uint8_t, 8> observed{};
+            files[i].read(0, observed.data(), observed.size());
+            require(observed == rows[i], "each file reads its own rows of the last step");
+        }
+        check_blocks(backing, blocks);
+    };
+    const auto before = scratch_syscalls::fallocates;
+    for (std::size_t round = 0; round < 1000; ++round) step(0, round);
+    for (std::size_t round = 0; round < 1000; ++round) step(round % 2, round);
+    const auto calls = scratch_syscalls::fallocates - before;
+    require(calls == 0, ("no step gives a chunk back to the file system, but "
+                         + std::to_string(calls) + " calls did").c_str());
+}
+
+// A fresh memory area is all zeros, and a file that gets one byte shorter has
+// one byte to clear. So a file with one row holds the page of that row.
+void one_row_holds_one_page() {
+    const long page = ::sysconf(_SC_PAGESIZE);
+    require(page > 0, "read fixture page size");
+    constexpr std::uint64_t kFiles = 20;
+    auto backing = arena_backing(ScratchArenaBackend::sealed_memfd, kFiles * kChunk);
+    Attachment attachment(backing);
+    std::array<ScratchFile, kFiles> files;
+    std::array<std::uint8_t, 97> row{};
+    row.fill(0x4b);
+    for (auto& file : files) {
+        file.open("one-row");
+        file.write(0, row.data(), row.size());
+        file.truncate(row.size() - 1);
+    }
+    check_stats(ScratchArena::kDefaultWindowBytes, kFiles);
+    const auto held = blocks_of(backing);
+    require(held == kFiles * static_cast<std::uint64_t>(page),
+            ("20 files with one row each hold one page each, but the area holds "
+             + std::to_string(held) + " bytes").c_str());
+}
+#endif
+
 void default_cap_and_no_allocation(ScratchArenaBackend backend) {
     Environment cap("PF_SCRATCH_WINDOW_BYTES", nullptr);
-    auto backing = arena_backing(backend, 40 * kChunk);
+    // Full of old bytes, so that every chunk is wiped through its window.
+    auto backing = arena_backing(backend, 40 * kChunk, true);
     Attachment attachment(backing);
     ScratchFile file;
     file.open("default-window-bound");
@@ -1487,6 +1649,11 @@ int main(int argc, char** argv) {
             exhaustion_signed_transport_boundary(backend);
             store_identity_contract(backend);
             arena_replay_and_sparse_reuse(backend, expected);
+#if defined(__linux__)
+            emptied_and_filled_again(backend);
+#endif
+            fresh_area_replay(backend, expected);
+            old_rows_never_come_back(backend);
             default_cap_and_no_allocation(backend);
             partial_subwindows(backend);
             moves_lifetime_and_backend_selection(backend);
@@ -1496,6 +1663,9 @@ int main(int argc, char** argv) {
             backend_under_jail(backend, expected);
 #endif
         }
+#if defined(__linux__)
+        one_row_holds_one_page();
+#endif
         require(!ScratchArena::attached(), "all fixture regions and arenas were released");
         check_report_arena_stats(0, 0);
         std::puts("test_scratch_arena: reference, reasons, high-water, determinism and backing checks passed");
