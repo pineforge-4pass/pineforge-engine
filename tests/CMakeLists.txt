@@ -8548,6 +8548,12 @@ if(TARGET test_scratch_arena)
 endif()
 # --- lane scratch-arena-and-threads end ---
 
+# --- lane scratch-in-memory begin ---
+if(TARGET test_scratch_in_memory)
+    target_link_libraries(test_scratch_in_memory PRIVATE Threads::Threads)
+endif()
+# --- lane scratch-in-memory end ---
+
 # --- lane report-scratch-arena-limits begin ---
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND TEST_SOURCES test_report_scratch_arena)

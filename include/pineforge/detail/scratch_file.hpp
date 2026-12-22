@@ -425,6 +425,8 @@ private:
     const std::size_t budget_;
     std::shared_ptr<StoreMemory> memory_;
     StoreLease page_charge_;
+    std::size_t data_held_ = 0; // taken off the process's data limit for the views
+    bool hold_data_limit(std::size_t views) noexcept;
     void account_pages() noexcept {
         if (memory_) page_charge_.resize(Store::pages,
             lines_.held * sizeof(Line) + view_bytes_ + split_bytes_);
