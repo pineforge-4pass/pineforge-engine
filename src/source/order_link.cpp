@@ -99,10 +99,11 @@ std::pair<std::int32_t, std::int64_t> book_position(const order_machine::Machine
 // Its base already owns the symbol. Use the declaration defaults until begin().
 OrderLink::OrderLink(PineStrategyHost& host)
     : host_(host), run_(std::make_unique<Run>(host, PineStrategyConfig{})) {}
-OrderLink::~OrderLink() = default;
+OrderLink::~OrderLink() { host_.unbind_trade_account(run_->account); }
 
 void OrderLink::begin() {
     run_ = std::make_unique<Run>(host_, host_.config_);
+    host_.bind_trade_account(run_->account);
 }
 
 OrderLink::Snapshot OrderLink::snapshot() const {
@@ -170,11 +171,9 @@ void OrderLink::Run::restore(Snapshot& saved) {
 
 void OrderLink::restore(Snapshot saved) {
     if (started() || run_->script) broken("Order link restore requires a bar boundary");
-    // Construct the callbacks against the receiving host. The desk's money
-    // and the walk's host must both point at this new Run.
+    // Build it on the receiving host: the desk's money and the walk's host must point at this Run.
     auto next = std::make_unique<Run>(host_, host_.config_);
     next->restore(saved);
-
     host_.trades_ = std::move(saved.trades);
     host_.pyramid_entries_ = std::move(saved.entries);
     host_.open_entry_fee_total_ = host_.open_entry_fees(host_.pyramid_entries_);
@@ -203,6 +202,7 @@ void OrderLink::restore(Snapshot saved) {
     host_.bar_index_ = saved.bar_index;
     host_.source_bar_index_ = saved.source_bar_index;
     run_ = std::move(next);
+    host_.bind_trade_account(run_->account);
 }
 
 const pine::orders::Settings& OrderLink::sizing_settings() const {
@@ -779,6 +779,10 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     const auto& run = *run_;
     const auto& state = run.machine.state();
     f.s("pine-order-link/v3");
+    if (const auto direct = host_.direct_trade_count()) {
+        f.s("direct-trades");
+        f.u(direct);
+    }
     f.u(run.fill_bar_opens.size());
     f.u(run.fill_bar_digest.h);
     if (run.exit_intent_digest.h != BrokerStateHashSink{}.h) f.u(run.exit_intent_digest.h);
@@ -938,7 +942,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
 
 void OrderLink::end() {
     const auto& run = *run_;
-    const auto closed = host_.closed_trade_count();
+    const auto closed = host_.closed_trade_count() - host_.direct_trade_count();
     const auto& open = host_.pyramid_entries_;
     const auto& lots = run.account.state().lots;
     std::size_t unknown = closed > run.closed ? closed - run.closed : 0;

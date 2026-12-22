@@ -297,7 +297,7 @@
     {
       "id": "engine.src/engine_orders.cpp.settlement",
       "file": "src/engine_orders.cpp",
-      "anchor": {"function": "record_close_trade", "literal": "add_closed_profit"},
+      "anchor": {"function": "append_closed_trade", "literal": "add_closed_profit"},
       "outcome": "continue; print non-finite values as absent",
       "d6_row": 22,
       "reason": "moved: an overflow carries on and prints absent"

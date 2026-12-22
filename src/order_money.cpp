@@ -475,9 +475,7 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid, c
         // finds nothing missing keeps the call's size.
         next.sent |= due.sent;
         due = next;
-        forget_equity();
-        if (net > 0) state_.gain += net;
-        else state_.loss -= net;
+        book_result(net);
         // Posting the slice changes settled equity, not the surviving lots.
         if (after_lot) after_lot({closed_equity(), book.fees, book.open});
     };

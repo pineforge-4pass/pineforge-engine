@@ -111,7 +111,7 @@ OWNERS = (
     ("L16", ("tradingview_magnifier_bars",)),
     ("L7b/L17b", ("compute_equity_stats",)),
     ("L8a/L8c/L18", ("vector<pineforge::Trade", "pineforge::Trade::Trade",
-                     "BacktestEngine::record_close_trade", "NativeExecutionConsumer::closed_rows_digest",
+                     "BacktestEngine::append_closed_trade", "NativeExecutionConsumer::closed_rows_digest",
                      "PineExecutionAdapter::set_exit_phase")),
     ("L6b-1/L6b-2/L17a", ("BacktestEngine::record_equity_point", "vector<pf_equity_point_s",
                          "vector<pf_equity_point_t")),

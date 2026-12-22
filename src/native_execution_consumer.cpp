@@ -4296,8 +4296,8 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
             }, &requests_};
     };
     orders_ = std::make_unique<NativeOrderLink>(access, spec, grid);
-    orders_->set_order_cache_policy(cache_policy_run_, engine.report_sink_state_.scratch_dir,
-                                    scratch_io_policy_run_);
+    engine.bind_trade_account(orders_->account_);
+    orders_->set_order_cache_policy(cache_policy_run_, engine.report_sink_state_.scratch_dir, scratch_io_policy_run_);
     risk_ = RiskLedger{};
     driver_statistics_ = NativeDriverStatistics{};
     driver_statistics_.intrabar_path_enabled = !spec.intrabar.is_none();

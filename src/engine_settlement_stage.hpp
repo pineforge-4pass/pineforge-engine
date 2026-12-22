@@ -293,7 +293,7 @@ struct BacktestEngine::NativeSettlementStage {
 // row to project instead of building it again at the default context: that
 // row is then a function of the lot, the fill and the fee, and project reads
 // its pnl and commission, which the context does not enter. The effects go
-// through the chain's sinks in the chain's order: record_close_trade,
+// through the chain's sinks in the chain's order: append_closed_trade,
 // reset_position_state_to_flat, open_quoted_position,
 // stream_refresh_action_metadata. Nothing here names a host or a language.
 struct BacktestEngine::NativeSettlementStage::OneLot {

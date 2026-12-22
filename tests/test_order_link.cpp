@@ -43,6 +43,10 @@ struct OrderLinkTest {
     static auto margin_calls(const OrderLink& link) {
         return link.run_->machine.state().margin_calls;
     }
+    static auto save(const OrderLink& link) { return link.snapshot(); }
+    static void restore(OrderLink& link, OrderLink::Snapshot saved) {
+        link.restore(std::move(saved));
+    }
 };
 } // namespace pineforge::source
 
@@ -133,6 +137,14 @@ struct Strategy final : source::PineStrategyHost {
         const auto result = settle_native_execution_at(
             action, {41, "same", {}, opening}, {86'640'000, 4, {}, 1.0});
         check("host settlement applied", true, result.status == execution::Status::Applied);
+    }
+
+    // A closed row of the host's own. It spends no lot.
+    void book(double result) {
+        Trade row{};
+        row.qty = 1;
+        row.pnl = result;
+        record_close_trade(row);
     }
 };
 
@@ -2395,6 +2407,63 @@ void extra_trade(int d) {
           error([&] { s.link.end(); }));
 }
 
+void booked_trade(int d) {
+    Strategy s;
+    s.begin();
+    s.play(flat(0, 41), [&](const Piece&, bool) { s.enter("known", d, 1); });
+    s.play(flat(1, 41), [&](const Piece&, bool) { s.link.close_all(); });
+    s.play(flat(2, 41));
+    // The round trip earned nothing, so only the host's own loss is missing.
+    s.book(-2'000);
+    check("money left", 8'000, source::OrderLinkTest::account(s.link).equity(41));
+    check("host's own row", "no error", error([&] { s.link.end(); }));
+    // A lot traded past the machine still counts. The host's own row does not.
+    s.outside(order_action::Transact{static_cast<double>(d)}, 92);
+    s.outside(execution::Flatten{}, 0);
+    check("foreign row beside it", "fills not from the machine: 1 of 2",
+          error([&] { s.link.end(); }));
+}
+
+void booked_after_restore(int d) {
+    auto saved = [&] {
+        Strategy first;
+        first.begin();
+        first.play(flat(0, 41), [&](const Piece&, bool) { first.enter("known", d, 1); });
+        first.play(flat(1, 41), [&](const Piece&, bool) { first.link.close_all(); });
+        first.play(flat(2, 41));
+        first.book(-2'000);
+        return source::OrderLinkTest::save(first.link);
+    }();
+    // The first host and its account are gone. The next loss belongs to this one.
+    Strategy s;
+    s.begin();
+    source::OrderLinkTest::restore(s.link, std::move(saved));
+    s.book(-1'000);
+    check("money left after both", 7'000, source::OrderLinkTest::account(s.link).equity(41));
+    check("both rows known", "no error", error([&] { s.link.end(); }));
+}
+
+void booked_beside_lot(int d) {
+    Strategy s;
+    s.declaration().commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+    s.declaration().commission_value = 10;
+    s.begin();
+    s.play(flat(0, 100), [&](const Piece&, bool) { s.enter("held", d, 10); });
+    s.play(flat(1, 100));
+    s.book(-500);
+    const double better = 100 + d * 10;
+    s.play(flat(2, better), [&](const Piece&, bool) { s.link.close_all(); });
+    s.play(flat(3, better));
+    if (!check("host's row and lot", 2u, s.closed_trade_count())) return;
+    // The host's 500 and the 10 paid to open the lot that is still held.
+    check("total beside the open lot", -510, s.closed_trade(0).cumulative_pnl);
+    // Ten units earn 10 each and pay both fees: 80 more than the 500 lost.
+    check("total after the lot", -420, s.closed_trade(1).cumulative_pnl);
+    check("equity of the trade list", 9'580, s.live_current_equity());
+    check("equity of the account", 9'580, source::OrderLinkTest::account(s.link).equity(better));
+    check("all rows known", "no error", error([&] { s.link.end(); }));
+}
+
 void fractional_lot_position(int) {
     constexpr double unit = 1e-8;
     constexpr std::int64_t requested = 200'000'000;
@@ -3171,6 +3240,9 @@ int main() {
         run("losing day", losing_day, d);
         run("replacement lot", untracked_trade, d);
         run("extra trade", extra_trade, d);
+        run("row booked by the host", booked_trade, d);
+        run("row booked after a restore", booked_after_restore, d);
+        run("row booked beside a lot", booked_beside_lot, d);
         run("foreign position", foreign_position, d);
     }
     std::cout << checks << " checks, " << failures << " failures\n";

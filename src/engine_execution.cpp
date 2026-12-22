@@ -544,7 +544,7 @@ execution::Result BacktestEngine::NativeSettlementStage::OneLot::settle(
             as_native_consumer(*engine.execution_consumer_slot_.ptr)
                 .observe_margin_cut(engine, nullptr, 0, 0, closing, fill.price, fx);
         const double booked = row->pnl; // The entire remaining lot closes.
-        engine.record_close_trade(std::move(*row), booked, 0.0, fill.id);
+        engine.append_closed_trade(std::move(*row), booked, 0.0, fill.id);
         engine.observe_lot(engine.current_equity(), 0.0, 0.0);
     }
     if (closed > 0.0) {
@@ -1301,7 +1301,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
             trade.exit_id = stage.exit_id;
             trade.exit_comment = fill.comment;
             internal::set_close_total(trade, prefix, outstanding);
-            record_close_trade(std::move(trade), booked, outstanding, fill.id);
+            append_closed_trade(std::move(trade), booked, outstanding, fill.id);
             if (last) after_lot(stage.survivors, outstanding);
             else after_lot(pyramid_entries_, outstanding);
         }

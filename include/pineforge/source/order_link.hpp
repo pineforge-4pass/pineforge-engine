@@ -46,8 +46,8 @@ public:
     void begin();
 
     // The end of a run, before the host adds rows for what is still open.
-    // Every closed trade and every open lot has to come from the machine.
-    // If not, the run ends with the error
+    // Every settled close and every open lot must come from the machine.
+    // Direct trades spend no lots. A mismatch ends the run with the error
     // "fills not from the machine: <x> of <y>".
     void end();
 

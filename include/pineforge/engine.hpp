@@ -1230,7 +1230,7 @@ protected:
     // state remains exclusively in the compatibility facade above.
     broker::PositionCloseObligation position_close_obligation_;
 
-    // --- Cached trade metrics (updated incrementally by record_close_trade) ---
+    // --- Cached trade metrics (updated incrementally by append_closed_trade) ---
     // Signed account postings and their net. The ledger keeps the row shares.
     double net_profit_sum_ = 0.0;
     double gross_profit_sum_ = 0.0;
@@ -2447,9 +2447,11 @@ protected:
                               double fx = 1.0);
     void record_first_fill(double price, double fx);
     const metrics::FirstFill* first_fill() const;
-
-    void record_close_trade(Trade trade, double booked_profit, double outstanding,
-                            const std::string& order_id);
+    // A host can book a result of its own, trade.pnl, without spending a lot.
+    // The next order is sized, tested and limited with the new equity.
+    // With a script, a booked loss counts for the daily loss limit at the next change of price
+    // while a position is open, and for the drawdown limit at the next fill that ends units.
+    void record_close_trade(Trade trade);
     void validate_close_trade_counters(const Trade* rows, size_t count) const;
     // Quote the ticket and retain the count of all booked units.
     order_action::CommissionBasis quote_execution_commissions(
@@ -2458,9 +2460,7 @@ protected:
     // The Trade row a close of ``close_qty`` of ``pe`` at ``fill_price`` on
     // the current bar would record (pnl, pnl_pct, commission, excursions, bar
     // indexes), without its bookkeeping: the settlement builds it here and
-    // commits it through record_close_trade; the range-end report row builds
-    // only.
-
+    // commits it through append_closed_trade; the range-end report row builds only.
     Trade build_close_trade_with_costs(const PyramidEntry& pe, double close_qty,
         double fill_price, bool was_long, double entry_commission,
         double exit_commission,
@@ -3740,6 +3740,20 @@ public:
 
     /// Set the next bounded run's live order ID limit while idle (0: no separate limit).
     int set_scratch_live_order_ids_limit(std::uint64_t limit);
+
+protected:
+    // The account that prices this run's orders. A result the host books
+    // itself is posted there too. Bind it again when the run gets another one.
+    void bind_trade_account(order_machine::Account& account) noexcept;
+    void unbind_trade_account(order_machine::Account& account) noexcept;
+    // The closed rows from record_close_trade, never more than the list still holds.
+    std::size_t direct_trade_count() const noexcept;
+
+private:
+    // Every closed row enters the trade list here. A fill has already posted
+    // each cut to the account by the time its rows reach the ledger.
+    void append_closed_trade(Trade&& trade, double booked_profit, double outstanding,
+                             const std::string& order_id);
 };
 
 inline constexpr std::size_t kReportSinkHeldEquityPoints = 1;
