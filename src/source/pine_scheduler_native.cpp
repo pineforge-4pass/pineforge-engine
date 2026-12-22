@@ -721,7 +721,9 @@ OrderLink::Stamp PineScheduler::chart_stamp(std::int64_t time_ms, std::int64_t i
     const auto& zone = symbol.timezone.empty() ? utc : symbol.timezone;
     // The daily limits begin anew with the bar that has session.isfirstbar, also
     // ahead of the opening. So they need the symbol's holidays and special hours.
-    const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
+    // The host's symbol lists the same ones, and its answers are kept.
+    const internal::TradingCalendarScope dates(nullptr, &host.symbol_calendar_, &host.syminfo_, nullptr,
+                                               host.early_openings());
     auto& clock = host.chart_clock_;
     const native_calendar::CalendarUse use(clock.staged, session, zone);
     return {time_ms, context.coordinate.interval_index, compat::pine::IntradayCap::session_day_key(

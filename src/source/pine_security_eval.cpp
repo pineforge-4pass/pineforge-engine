@@ -1139,7 +1139,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // The chart day partition holds while a request of the chart's own symbol is cut, fed and
     // completed below only when the chart's own bars date it (no "D" feed) or the session is night
     // window first. The trading dates for the request come from its own symbol.
-    const auto trading_days = scoped_trading_days();
+    const auto trading_days = scoped_trading_days(state.aggregator.calendar_period() == CalendarPeriod::DAY);
     const bool bar_dated_days = foreign_context_ == nullptr && !trading_days.daily_feed();
     const detail::RequestedDayPartitionScope chart_days(
         NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
@@ -1154,7 +1154,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (pine.no_loaded_bars || pine.uses_native_intrabar_feed()) return;
     // The previous contributor must see the next held chart opening,
     // including when an intervening row has no day.
-    if (state.aggregator.calendar_period() == CalendarPeriod::DAY && tf_is_intraday(script_tf_)) {
+    if (state.aggregator.calendar_period() == CalendarPeriod::DAY
+        && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay) {
         const auto held = [&](int64_t at) {
             return internal::TradingCalendarScope::holds_chart_open(at, syminfo_.timezone, syminfo_.session);
         };
@@ -1498,8 +1499,11 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     }
 
     const std::string& feed_tf = security_input_tf_.empty() ? input_tf_ : security_input_tf_;
+    // A request in days has returned above when the hours do not hold its chart bar.
+    const bool open_is_held = close_ms || security_input_tf_ == script_tf_;
     AggregatedBar ab = aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
-        next_ms, close_ms, !pine.lookahead_on, symbol_calendar_, syminfo_.timezone, syminfo_.session);
+        next_ms, close_ms, !pine.lookahead_on, symbol_calendar_, syminfo_.timezone, syminfo_.session,
+        open_is_held);
     if (!ab.sub_bar_count && state.aggregator.calendar_period() == CalendarPeriod::DAY) return;
     if (ab.current_reached_end && feed_tf == script_tf_ && state.evaluator_input_tf == feed_tf) {
         ab = state.aggregator.complete_boundary_input(ab);

@@ -327,8 +327,10 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar,
 std::optional<int64_t> session_day_ordinal(const SessionCalendar& calendar, int64_t ms,
                                            SessionDayMemo& memo);
 
-// Value for value what in_session(calendar, ms) answers.
-bool in_session(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo);
+// Value for value what in_session(calendar, ms) answers. When the answer is yes
+// for every instant from one to another around `ms`, *window gets the two.
+bool in_session(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo,
+                std::pair<int64_t, int64_t>* window = nullptr);
 
 // A night beside a weekend, in hours that leave open which of the two trades
 // (opens_both_evenings). Both belong to the trading date `date`: `sunday` is the

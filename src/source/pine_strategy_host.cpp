@@ -5496,7 +5496,9 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
     // compared directly by date; larger periods use the partition below.
     if (period && period->unit() == Unit::Day
         && tz == syminfo_.timezone && session == syminfo_.session) {
-        const auto days = scoped_trading_days();
+        const auto days = scoped_trading_days(true);
+        // Most bars follow another one of the same day.
+        if (period->count() == 1 && days.within_one_day(prev_ms, curr_ms)) return false;
         if (!tf_is_daily_or_higher(session_timeframe())
             && (!days.holds_chart_open(prev_ms, tz, session)
                 || !days.holds_chart_open(curr_ms, tz, session))) return false;
@@ -5559,35 +5561,34 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
 
 // The bars show which listed holidays were traded, and which evening beside a
 // weekend where the hours open on both. They are searched once for each symbol
-// of a run; a live run adds the days that begin later.
-internal::EarlyOpenings* source::PineStrategyHost::early_openings() const {
+// of a run; a live run adds the days that begin later. The calendar's last
+// answers lie beside them. Without a listed date and without two evenings only
+// a caller that asks the calendar on every bar (`keep`) needs any of it.
+internal::EarlyOpenings* source::PineStrategyHost::early_openings(bool keep) const {
     // Only a comma can leave the evening open. Every bar asks: look for one first.
-    const auto evenings = [&] {
-        if (syminfo_.session.find(',') == std::string::npos) return false;
-        const auto* hours = foreign_context_
-            ? native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone)
-            : session_flag_calendar_ ? &*session_flag_calendar_ : nullptr;
-        return hours && native_calendar::opens_both_evenings(*hours)
-            && tf_is_intraday(foreign_context_ ? foreign_context_->tf : input_tf_);
-    }();
-    if (syminfo_.session_holidays.empty() && !evenings) return nullptr;
+    if (!keep && syminfo_.session_holidays.empty() && syminfo_.session_corrections.empty()
+        && syminfo_.session.find(',') == std::string::npos) return nullptr;
     std::optional<internal::EarlyOpenings>* kept = nullptr;
     if (foreign_context_) kept = &requested_session().openings;
     else if (auto* run = detail::timeframe_change_state(*this)) kept = &run->openings;
     if (!kept) return nullptr;
     if (!*kept) {
         const auto bars = calendar_input();
-        kept->emplace().evenings = evenings;
-        internal::TradingCalendarScope::find_early_openings(syminfo_, bars.data(), bars.size(), **kept);
+        const auto& hours = calendar_hours();
+        auto& openings = kept->emplace();
+        openings.hours = hours ? &*hours : nullptr;
+        openings.evenings = hours && native_calendar::opens_both_evenings(*hours)
+            && tf_is_intraday(foreign_context_ ? foreign_context_->tf : input_tf_);
+        internal::TradingCalendarScope::find_early_openings(syminfo_, bars.data(), bars.size(), openings);
     }
     return &**kept;
 }
 
-internal::TradingCalendarScope source::PineStrategyHost::scoped_trading_days() const {
+internal::TradingCalendarScope source::PineStrategyHost::scoped_trading_days(bool keep) const {
     if (foreign_context_)
-        return {nullptr, foreign_context_->dates.get(), &syminfo_, early_openings()};
+        return {nullptr, foreign_context_->dates.get(), &syminfo_, early_openings(keep)};
     return {has_native_daily_feed() ? &chart_day_partition_ : nullptr,
-            &symbol_calendar_, &syminfo_, early_openings()};
+            &symbol_calendar_, &syminfo_, early_openings(keep)};
 }
 
 std::int64_t source::PineStrategyHost::pine_time_tradingday_calendar(std::int64_t bar_ms) const {

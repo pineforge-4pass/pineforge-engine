@@ -1009,6 +1009,30 @@ PeriodStamps two_leg_trading_day_stamps(const std::string& tz, const std::string
 // The dates supplied for the symbol being evaluated. A nested evaluation
 // borrows its own calendar and returns the previous one when it finishes.
 using TradingSessions = SessionDates;
+// What the calendar answered for the last stretches of time. A symbol lists few
+// dates, so one answer holds for all the bars between two of them.
+struct KeptAnswers {
+    struct Stretch {
+        int64_t from = 0, until = 0;
+        bool holds(int64_t ms) const { return from <= ms && ms < until; }
+    };
+    // No date between these two is listed, and nothing is for an instant of `time`.
+    struct Quiet {
+        Stretch time;
+        int64_t before = 0, after = 0;
+    };
+    // The answers end with the engine call, with the zone data and with these
+    // lists: hours of single dates, holidays, days on file.
+    std::uint64_t generation = 0;
+    const void* lists[3]{};
+    std::size_t sizes[3]{};
+    Quiet quiet[8]{};
+    unsigned next = 0;
+    // A window of the hours, or a day on file, without a listed date.
+    Stretch window;
+    // The session days of the last instants.
+    FeedCalendar clock;
+};
 // What the bars tell about openings that the hours leave open. Each row is a
 // trading date and the start of its first window with bars, in order of dates.
 struct EarlyOpenings {
@@ -1023,7 +1047,15 @@ struct EarlyOpenings {
     SessionDates weekends;
     // The last Monday whose evening the bars have shown.
     int64_t last_weekend = std::numeric_limits<int64_t>::min();
+    // The symbol's hours. An owner that sets them keeps the answers for this
+    // symbol from one bar to the next.
+    const native_calendar::SessionCalendar* hours = nullptr;
+    mutable KeptAnswers answers;
 };
+// Whether the usual hours put both instants into one session day. False where a
+// day partition or several entries decide that.
+bool shares_session_day(int64_t a, int64_t b, const std::string& tz, const std::string& session,
+                        FeedCalendar& clock);
 int session_trading_date_shift_days(const std::string& session);
 // The trading date of a day on file, read from its close: the local date of its
 // last instant, or a later one that all windows of the hours count from.
@@ -1031,8 +1063,11 @@ int64_t session_trading_date(int64_t close, const std::string& tz, const std::st
 int64_t partition_day_close_ms(const NativeDayPartition& days, std::size_t index);
 class TradingCalendarScope {
 public:
+    // The answers are kept with the openings. A scope that must not read those
+    // names them as `keeper` instead.
     TradingCalendarScope(const NativeDayPartition* daily, const TradingSessions* days,
-                         const SymInfo* symbol, const EarlyOpenings* openings = nullptr);
+                         const SymInfo* symbol, const EarlyOpenings* openings = nullptr,
+                         const EarlyOpenings* keeper = nullptr);
     ~TradingCalendarScope();
     TradingCalendarScope(const TradingCalendarScope&) = delete;
     TradingCalendarScope& operator=(const TradingCalendarScope&) = delete;
@@ -1084,6 +1119,10 @@ public:
     static std::optional<CorrectedDay> corrected_day(int64_t ms, const std::string& tz,
                                                      const std::string& session,
                                                      std::optional<int64_t> trading_date = std::nullopt);
+    // A time around `ms` in which corrected_day has no answer. Empty when
+    // that is not known without a search.
+    static KeptAnswers::Stretch quiet_around(int64_t ms, const std::string& tz,
+                                             const std::string& session);
     // The opening of the trading day that holds `ms` when it began with
     // trading on a listed holiday; `filed` is corrected_day's answer. Without
     // bars to ask, the window that holds `ms` is the first one known. Hours of
@@ -1112,6 +1151,9 @@ public:
                                     EarlyOpenings& openings);
     static void note_early_opening(int64_t ms, const SymInfo& symbol, EarlyOpenings& openings);
     static bool holds_chart_open(int64_t ms, const std::string& tz, const std::string& session);
+    // Whether both bars belong to one session day of the usual hours, with no
+    // day on file and nothing listed. False also where nothing is kept.
+    bool within_one_day(int64_t a, int64_t b) const;
     // The symbol of the scope in force on the calling thread, when that scope
     // keys this clock (the same zone and session); null otherwise.
     static const SymInfo* symbol_in_force(const std::string& tz, const std::string& session);
@@ -1120,11 +1162,15 @@ public:
 private:
     friend struct TradingPeriod;
     bool matches(const std::string& tz, const std::string& session) const;
+    // What the owner of the openings keeps for this symbol, empty after a change
+    // of anything it depends on. Null outside a run and without such an owner.
+    KeptAnswers* kept_answers() const;
     const TradingCalendarScope* previous_;
     const NativeDayPartition* daily_;
     const TradingSessions* days_;
     const SymInfo* symbol_;
     const EarlyOpenings* openings_;
+    const EarlyOpenings* keeper_;
     std::optional<SessionPeriod> input_day_;
 };
 

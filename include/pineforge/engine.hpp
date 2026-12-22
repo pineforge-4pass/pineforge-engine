@@ -2053,11 +2053,13 @@ protected:
     AggregatedBar aggregate_security_input(SecurityEvalState&, const Bar&,
                                             const std::string& feed_tf, bool confirmed,
                                             std::optional<int64_t> next);
+    // `open_is_held`: the caller has seen that the hours hold the opening of
+    // the chart bar this input belongs to.
     AggregatedBar aggregate_request_input(TimeframeAggregator& aggregator,
         const Bar& bar, const std::string& input, const std::string& target,
         std::optional<int64_t> next, std::optional<int64_t> caller_close,
         bool confirmed, const SessionDates& dates,
-        const std::string& timezone, const std::string& session);
+        const std::string& timezone, const std::string& session, bool open_is_held = false);
     bool native_fixed_security_clock(const SecurityEvalState&) const;
     std::optional<AggregatedBar> next_native_fixed_security_bar(
         SecurityEvalState&, int64_t horizon_ms, int64_t input_ms = 0,

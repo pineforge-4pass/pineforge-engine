@@ -106,13 +106,14 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         const Bar& bar, const std::string& input, const std::string& target,
         std::optional<int64_t> next, std::optional<int64_t> caller_close,
         bool confirmed, const SessionDates& dates,
-        const std::string& timezone, const std::string& session) {
+        const std::string& timezone, const std::string& session, bool open_is_held) {
     // An intraday chart contributes whole bars to a request in days.
     // Finer observations inherit their caller's open, even at the final
     // traded instant of a clipped bar. Extended charts retain their own
     // pre- and post-market observations.
-    if (aggregator.calendar_period() == CalendarPeriod::DAY && tf_is_intraday(script_tf_)) {
-        const auto width = internal::tf_to_clock_seconds(script_tf_) * int64_t{1000};
+    if (!open_is_held && aggregator.calendar_period() == CalendarPeriod::DAY
+        && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay) {
+        const auto width = script_tf_seconds_ * int64_t{1000};
         const auto step = internal::tf_to_clock_seconds(input) * int64_t{1000};
         std::optional<int64_t> open = bar.timestamp;
         if (step > 0 && step < width) {

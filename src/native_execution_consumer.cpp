@@ -16591,6 +16591,7 @@ ScriptBucketCursor::Flags ScriptBucketCursor::next(const Bar& bar) {
     const bool complete = aggregate.is_complete
         && includes_open(source_, first_ms_, aggregate.bar.timestamp);
     last_.complete = complete ? 1U : 0U;
+    const native_calendar::CalendarUse use(calendar_, session_, timezone_);
     last_.boundary = complete
         && (source_ ? aggregator_.period_changes(aggregate.bar.timestamp, bar.timestamp)
                     : tf_change(aggregate.bar.timestamp, bar.timestamp,

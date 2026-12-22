@@ -1,0 +1,537 @@
+#include <pineforge/native_calendar.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+#include <pineforge/timeframe.hpp>
+
+#include "../src/runtime_ambient.hpp"
+#include "../src/timezone.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+// A run keeps what the calendar said about the time between two listed dates.
+// Each kept answer has to be the one that a search of the lists gives: at every
+// minute around holidays and short days, in whatever order the bars ask, and
+// after a change of the lists, of the hours or of the zone. The hours, dates and
+// prices are made up.
+
+namespace {
+using namespace pineforge;
+using Scope = internal::TradingCalendarScope;
+using Call = tz_util::ZoneRestoreScope;  // the engine opens one for each of its calls
+using Stamp = std::int64_t;
+constexpr Stamp minute = 60'000, hour_ms = 60 * minute, day_ms = 24 * hour_ms;
+
+constexpr Stamp midnight(int year, int month, int day) {  // in UTC
+    return native_calendar::native_civil_days(year, month, day) * day_ms;
+}
+
+// A date the symbol lists: with hours of its own, or as a holiday.
+struct Listed {
+    std::int32_t date;
+    const char* hours = nullptr;
+};
+
+SymInfo symbol_of(const char* zone, const char* hours, const std::vector<Listed>& dates) {
+    SymInfo symbol;
+    symbol.timezone = zone;
+    symbol.session = hours;
+    for (const auto& listed : dates) {
+        if (listed.hours) symbol.session_corrections.emplace_back(listed.date, listed.hours);
+        else symbol.session_holidays.push_back(listed.date);
+    }
+    return symbol;
+}
+
+// The owner of the kept answers for a symbol with these hours.
+internal::EarlyOpenings keeper_of(const native_calendar::SessionCalendar& hours) {
+    internal::EarlyOpenings openings;
+    openings.hours = &hours;
+    return openings;
+}
+
+// All that the calendar says about an instant, or about a date given for it.
+struct Answer {
+    bool in_hours = false, listed = false, carried = false;
+    std::string hours;
+    Stamp opens = 0, closes = 0, date = 0, filed_at = 0;
+    std::optional<bool> held;
+    std::optional<Stamp> session_open;
+
+    auto fields() const {
+        return std::tie(in_hours, listed, carried, hours, opens, closes, date, filed_at, held, session_open);
+    }
+    bool operator==(const Answer& other) const { return fields() == other.fields(); }
+};
+
+std::ostream& operator<<(std::ostream& out, const Answer& answer) {
+    out << (answer.in_hours ? "in hours, " : "out of hours, ");
+    if (!answer.listed) return out << "nothing listed";
+    out << (answer.carried ? "moved to day " : "day ") << answer.date << " with '" << answer.hours << "' from "
+        << answer.opens << " to " << answer.closes << ", filed at " << answer.filed_at;
+    if (answer.held) out << (*answer.held ? ", held" : ", not held");
+    if (answer.session_open) out << ", session from " << *answer.session_open;
+    return out;
+}
+
+Answer ask(Stamp ms, const SymInfo& symbol, std::optional<Stamp> date = std::nullopt) {
+    Answer answer;
+    answer.in_hours = Scope::holds_chart_open(ms, symbol.timezone, symbol.session);
+    if (const auto day = Scope::corrected_day(ms, symbol.timezone, symbol.session, date)) {
+        answer.listed = true;
+        answer.carried = day->carried;
+        answer.hours = day->hours;
+        answer.opens = day->bounds.open;
+        answer.closes = day->bounds.close;
+        answer.date = day->date;
+        answer.filed_at = day->filed_at;
+        answer.held = day->held;
+        answer.session_open = day->session_open;
+    }
+    return answer;
+}
+
+// The same question to a calendar that keeps nothing.
+template<class Question>
+auto alone(const SymInfo& symbol, const internal::TradingSessions& file, const Question& question) {
+    const Scope scope(nullptr, &file, &symbol);
+    return question();
+}
+
+struct Row {
+    const char* name;
+    const char* zone;
+    const char* hours;
+    std::vector<Listed> dates;
+    Stamp first;
+    int days;
+    bool window = false;   // a later bar of the day has to find its window kept
+    bool on_file = false;  // days on file beside the hours: no Sunday, and a short Saturday
+};
+
+const Row rows[] = {
+    // Dates out of order and twice: the first hours of a date count, and hours
+    // count before a holiday. Those of the 7th cannot be read.
+    {"hours within a day", "America/New_York", "0930-1600:23456",
+     {{20301111}, {20301104}, {20301111}, {20301105}, {20301105, "1000-1400"}, {20301108, "0930-1300"},
+      {20301108, "0930-1200"}, {20301107, "x"}},
+     midnight(2030, 11, 2), 11},
+    {"hours past midnight", "America/New_York", "1800-1700:23456",
+     {{20301128}, {20301129, "1800-1300"}}, midnight(2030, 11, 26), 7},
+    {"a clock that goes back before a holiday", "America/New_York", "1800-1700:23456",
+     {{20301104}}, midnight(2030, 11, 2), 4},
+    {"a clock that goes forward before a holiday", "America/New_York", "1800-1700:23456",
+     {{20300311}, {20300308, "1800-1300"}}, midnight(2030, 3, 8), 5},
+    {"both evenings beside a weekend", "Asia/Hong_Kong", "1500-0500,0845-1346",
+     {{20300114}, {20300118, "0845-1100"}}, midnight(2030, 1, 10), 10},
+    {"an evening joined to a day", "Asia/Hong_Kong", "1900-0745U0830-1320",
+     {{20300114}}, midnight(2030, 1, 10), 7},
+    {"hours by weekdays", "UTC", "1830F-0315U1015-1430:3456|1830F3-0315F2U1015-1430:2",
+     {{20300116}, {20300110, "1015-1200"}}, midnight(2030, 1, 9), 10},
+    {"hours with a dated part", "UTC",
+     "0900-1500:23456#20300114/1000-1400:23456#20300121/0900-1500:23456",
+     {{20300116}, {20300110, "0900-1200"}}, midnight(2030, 1, 11), 12},
+    {"hours that name days before their date", "UTC", "1830F-0315U1015-1430:23456",
+     {{20300114, "1830F3-0315F2U1015-1430:2"}, {20300122, "1730F5-0000F4,0930-1600"}},
+     midnight(2030, 1, 9), 14},
+    {"dates before 1970", "America/New_York", "0930-1600:23456",
+     {{19691127}, {19691128, "0930-1300"}}, midnight(1969, 11, 25), 7},
+    {"a clock that goes back over midnight", "America/Sao_Paulo", "2200-2100:1234567",
+     {{20190216}, {20190221, "2200-1200"}}, midnight(2019, 2, 14), 8},
+    {"a clock that leaves out midnight", "America/Sao_Paulo", "2200-2100:1234567",
+     {{20181104}, {20181106}}, midnight(2018, 11, 1), 6},
+    {"a turn of the year near the last one", "UTC", "0900-1500", {{99981228}}, midnight(9998, 12, 26), 8, true},
+    {"days on file", "UTC", "0900-1500:23456",
+     {{20300116}, {20300110, "0900-1200"}}, midnight(2030, 1, 4), 14, true, true},
+    {"no listed date", "America/New_York", "0930-1600:23456", {}, midnight(2030, 11, 1), 5},
+};
+
+enum Walk { Forward, Backward, Jumps };
+
+const char* name_of(Walk walk) {
+    return walk == Forward ? "forward" : walk == Backward ? "backward" : "in jumps";
+}
+
+bool same_answers(const Row& row) {
+    const auto hours = native_calendar::parse_session(row.hours, row.zone);
+    if (!hours) {
+        std::cerr << "NOT COMPARED " << row.name << ": expected hours that can be read, got '" << row.hours << "'\n";
+        return false;
+    }
+    const auto symbol = symbol_of(row.zone, row.hours, row.dates);
+    // The first of these dates is a Friday.
+    internal::TradingSessions::Values dates;
+    for (int i = 0; row.on_file && i < row.days; ++i) {
+        const Stamp date = row.first + i * day_ms;
+        if (i % 7 != 2) dates.emplace_back(date + 9 * hour_ms, date + (i % 7 == 1 ? 12 : 15) * hour_ms);
+    }
+    const internal::TradingSessions file(std::move(dates));
+
+    // Every minute, and the last instant before each quarter of an hour.
+    std::vector<Stamp> instants;
+    for (Stamp ms = row.first; ms < row.first + row.days * day_ms; ms += minute) {
+        if (ms % (15 * minute) == 0) instants.push_back(ms - 1);
+        instants.push_back(ms);
+    }
+
+    const Call call;
+    std::vector<Answer> fresh;
+    bool listed = row.dates.empty();
+    alone(symbol, file, [&] {
+        for (const Stamp ms : instants) {
+            fresh.push_back(ask(ms, symbol));
+            listed |= fresh.back().listed;
+        }
+    });
+
+    bool ok = true;
+    for (const auto walk : {Forward, Backward, Jumps}) {
+        const auto openings = keeper_of(*hours);
+        const Scope scope(nullptr, &file, &symbol, &openings);
+        // Each way of keeping has to be met, or the comparison shows nothing.
+        bool quiet = false, window = false, one_day = false, equal = true;
+        const auto compare = [&](const char* what, Stamp ms, const Answer& want, const Answer& got) {
+            if (want == got) return;
+            equal = false;
+            std::cerr << "FAIL " << row.name << ' ' << name_of(walk) << ", " << what << " at " << ms
+                      << ": expected " << want << "; got " << got << '\n';
+        };
+        for (std::size_t i = 0; equal && i < instants.size(); ++i) {
+            const auto at = walk == Forward ? i : walk == Backward ? instants.size() - 1 - i
+                                                                   : i * 7919 % instants.size();
+            const Stamp ms = instants[at];
+            compare("a bar", ms, fresh[at], ask(ms, symbol));
+            quiet |= !fresh[at].listed && Scope::quiet_around(ms, symbol.timezone, symbol.session).holds(ms);
+            window |= openings.answers.window.holds(ms);
+            if (i % 60 == 0) {
+                const Stamp date = (ms - (ms % day_ms + day_ms) % day_ms) / day_ms;
+                for (Stamp given = date - 1; given <= date + 3; ++given)
+                    compare("a given date", ms, alone(symbol, file, [&] { return ask(ms, symbol, given); }),
+                            ask(ms, symbol, given));
+            }
+            if (i % 15) continue;
+            for (const Stamp width : {15 * minute, 6 * hour_ms, day_ms}) {
+                if (!scope.within_one_day(ms - width, ms)) continue;
+                one_day = true;
+                if (!alone(symbol, file, [&] {
+                        return pineforge::tf_change(ms - width, ms, "D", symbol.timezone, symbol.session);
+                    })) continue;
+                equal = false;
+                std::cerr << "FAIL " << row.name << ' ' << name_of(walk) << ", bars at " << ms - width << " and "
+                          << ms << ": expected two days, got one\n";
+            }
+        }
+        ok &= equal;
+        const bool asks_day = !hours->dated() && !row.on_file;
+        if (!equal || (listed && quiet && (window || !row.window) && (one_day || !asks_day))) continue;
+        ok = false;
+        std::cerr << "NOT COMPARED " << row.name << ' ' << name_of(walk)
+                  << ": expected a listed date and answers that were kept, got " << (listed ? "" : "no ")
+                  << "listed date, " << (quiet ? "" : "no ") << "quiet time, " << (window ? "" : "no ") << "window, "
+                  << (one_day ? "" : "no ") << "common day\n";
+    }
+    return ok;
+}
+
+// The kept answer is that of the lists in force: `listed` says which it is.
+bool in_force(const char* name, Stamp ms, const SymInfo& symbol, bool listed) {
+    const internal::TradingSessions none{};
+    const auto want = alone(symbol, none, [&] { return ask(ms, symbol); }), got = ask(ms, symbol);
+    if (want == got && want.listed == listed) return true;
+    std::cerr << (want.listed == listed ? "FAIL " : "NOT COMPARED ") << name << " at " << ms << ": expected "
+              << (listed ? "a listed date, " : "no listed date, ") << want << "; got " << got << '\n';
+    return false;
+}
+
+bool changed_symbol() {
+    const char* const usual = "0900-1500:23456";
+    const auto hours = native_calendar::parse_session(usual, "UTC");
+    if (!hours) {
+        std::cerr << "NOT COMPARED a changed symbol: expected hours that can be read, got '" << usual << "'\n";
+        return false;
+    }
+    const auto noon = [](int day) { return midnight(2030, 1, day) + 12 * hour_ms; };
+    auto symbol = symbol_of("UTC", usual, {{20300110}});
+    auto other = symbol_of("UTC", usual, {{20300109}, {20300108}});
+    const auto openings = keeper_of(*hours), others = keeper_of(*hours);
+    const internal::TradingSessions none{};
+    const Scope scope(nullptr, &none, &symbol, &openings);
+    bool ok = true;
+    {
+        const Call call;
+        ok &= in_force("the first call", noon(15), symbol, false);
+        if (!Scope::quiet_around(noon(15), symbol.timezone, symbol.session).holds(noon(15))) {
+            std::cerr << "NOT COMPARED a changed symbol: expected a kept answer, got none\n";
+            ok = false;
+        }
+    }
+    // The list has its old place and length, and another date.
+    symbol.session_holidays[0] = 20300115;
+    const Call call;
+    ok &= in_force("the next call", noon(15), symbol, true) && in_force("the next call", noon(10), symbol, false);
+    symbol.session_holidays.push_back(20300110);
+    ok &= in_force("a longer list", noon(10), symbol, true) && in_force("a longer list", noon(9), symbol, false);
+    std::swap(symbol, other);
+    ok &= in_force("another list", noon(9), symbol, true) && in_force("another list", noon(10), symbol, false);
+    std::swap(symbol, other);
+    ok &= in_force("the first list again", noon(9), symbol, false)
+        && in_force("the first list again", noon(10), symbol, true);
+    {
+        const Scope nested(nullptr, &none, &other, &others);
+        ok &= in_force("a nested symbol", noon(9), other, true) && in_force("a nested symbol", noon(10), other, false);
+    }
+    ok &= in_force("after a nested symbol", noon(9), symbol, false)
+        && in_force("after a nested symbol", noon(10), symbol, true);
+
+    // 19:00 on the 9th belongs to the 10th under hours past midnight, and it is
+    // the morning of the 10th in Tokyo.
+    const Stamp evening = noon(9) + 7 * hour_ms;
+    ok &= in_force("the usual hours", evening, symbol, false);
+    symbol.session = "1800-1700:23456";
+    ok &= in_force("other hours", evening, symbol, true);
+    symbol.session = usual;
+    symbol.timezone = "Asia/Tokyo";
+    ok &= in_force("another zone", evening, symbol, true);
+    symbol.timezone = "UTC";
+    return in_force("the usual hours again", evening, symbol, false) && ok;
+}
+
+// The day of these hours begins an hour before the opening, unless the host
+// says that it begins with the first trade. 17:30 lies in between.
+bool declared_day_start() {
+    const auto hours = native_calendar::parse_session("1800-1700", "America/New_York");
+    const auto symbol = symbol_of("America/New_York", "1800-1700", {});
+    const internal::TradingSessions none{};
+    const Stamp later = midnight(2025, 6, 3) + 21 * hour_ms + 30 * minute, earlier = later - hour_ms;
+    using Kept = std::pair<bool, bool>;  // one day by the kept answer, and by a fresh one
+    Kept usual, declared, again;
+    if (hours) {
+        const auto openings = keeper_of(*hours);
+        const Call call;
+        const Scope scope(nullptr, &none, &symbol, &openings);
+        const auto one_day = [&] {
+            return Kept{scope.within_one_day(earlier, later), !alone(symbol, none, [&] {
+                return pineforge::tf_change(earlier, later, "D", symbol.timezone, symbol.session);
+            })};
+        };
+        usual = one_day();
+        {
+            const internal::DayRollScope first_trade(0.0);
+            declared = one_day();
+        }
+        again = one_day();
+    }
+    if (usual == Kept{false, false} && declared == Kept{true, true} && again == usual) return true;
+    const bool compared = !usual.second && declared.second && !again.second;
+    std::cerr << (compared ? "FAIL" : "NOT COMPARED")
+              << " a declared start of the day: expected one day under it alone, got " << usual.first << declared.first
+              << again.first << " and in a fresh calendar " << usual.second << declared.second << again.second << '\n';
+    return false;
+}
+
+class Chart final : public source::PineStrategyHost {
+public:
+    // Of each bar: its time, its trading date, and whether a day begins there.
+    using Reads = std::vector<std::tuple<Stamp, Stamp, bool>>;
+    Reads chart, request;
+    std::vector<std::pair<Stamp, double>> daily;  // completed daily bars: time and volume
+    bool asks_other = false;                      // hourly bars of symbol B instead of daily ones
+
+private:
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        if (asks_other) register_security_eval(0, "B", "60", input_tf_, false, false, false);
+        else register_security_eval(0, "D", input_tf_, false, false);
+    }
+    void evaluate_security(int, const Bar& bar, bool complete) override {
+        if (asks_other) read(bar, request);
+        else if (complete) daily.emplace_back(bar.timestamp, bar.volume);
+    }
+    void on_source_bar(const Bar& bar) override { read(bar, chart); }
+    void read(const Bar& bar, Reads& reads) const {
+        const bool begins = !reads.empty() && tf_change(std::get<0>(reads.back()), bar.timestamp, "D",
+                                                        syminfo_.timezone, syminfo_.session);
+        reads.emplace_back(bar.timestamp, pine_time_tradingday_calendar(bar.timestamp), begins);
+    }
+};
+
+// 09:00 to 14:00 UTC, from Monday the 7th to Friday the 18th.
+std::vector<Bar> hourly_bars() {
+    std::vector<Bar> bars;
+    for (int date = 7; date <= 18; ++date) {
+        if (date == 12 || date == 13) continue;
+        for (int at = 9; at <= 14; ++at)
+            bars.push_back({100, 100, 100, 100, 1, midnight(2030, 1, date) + at * hour_ms});
+    }
+    return bars;
+}
+
+bool play(const char* name, Chart& host) {
+    const auto bars = hourly_bars();
+    host.chart.clear();
+    host.request.clear();
+    host.daily.clear();
+    host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+    const auto asked = host.asks_other ? host.request.size() == bars.size() : !host.daily.empty();
+    if (host.last_run_status() == 0 && host.last_error().empty() && host.chart.size() == bars.size() && asked)
+        return true;
+    std::cerr << "NOT COMPARED " << name << ": expected " << bars.size() << " bars and an answered request, got "
+              << host.chart.size() << " bars, " << host.request.size() + host.daily.size() << " answers and '"
+              << host.last_error() << "'\n";
+    return false;
+}
+
+bool same_reads(const char* name, const Chart::Reads& want, const Chart::Reads& got) {
+    if (want == got) return true;
+    std::size_t at = 0;
+    while (at < want.size() && at < got.size() && want[at] == got[at]) ++at;
+    const auto say = [&](const Chart::Reads& reads) {
+        if (at < reads.size())
+            std::cerr << "date " << std::get<1>(reads[at]) << (std::get<2>(reads[at]) ? " begins" : " goes on");
+        else std::cerr << "no bar";
+    };
+    std::cerr << "FAIL " << name << ", bar " << at << ": expected ";
+    say(want);
+    std::cerr << ", got ";
+    say(got);
+    std::cerr << '\n';
+    return false;
+}
+
+// A holiday comes between two runs of one object. The hours and the zone cannot
+// change there: the engine refuses them on a used object. Each run is the one of
+// a new object with all the settings so far.
+bool next_runs() {
+    struct Change {
+        const char* name;
+        bool (*make)(Chart&);
+    };
+    const Change changes[] = {
+        {"a first run", [](Chart& host) {
+             host.set_syminfo_timezone("UTC");
+             host.set_syminfo_session("0900-1500:23456");
+             return host.add_session_correction(20300110, "0600-1500");
+         }},
+        {"a run with a new holiday", [](Chart& host) { return host.add_session_holiday(20300116); }},
+    };
+    Chart used;
+    bool ok = true;
+    for (std::size_t i = 0; i < std::size(changes); ++i) {
+        const char* const name = changes[i].name;
+        const auto before = used.chart;
+        Chart fresh;
+        bool ready = changes[i].make(used);
+        for (std::size_t j = 0; j <= i; ++j) ready = changes[j].make(fresh) && ready;
+        if (!ready) std::cerr << "NOT COMPARED " << name << ": expected valid settings, got a refusal\n";
+        if (!ready || !play(name, used) || !play(name, fresh)) return false;
+        if (fresh.chart == before) {
+            std::cerr << "NOT COMPARED " << name << ": expected other answers than in the run before, got the same\n";
+            ok = false;
+        }
+        ok &= same_reads(name, fresh.chart, used.chart);
+        if (used.daily == fresh.daily) continue;
+        std::cerr << "FAIL " << name << ": expected the " << fresh.daily.size()
+                  << " daily bars of a new object, got others\n";
+        ok = false;
+    }
+    return ok;
+}
+
+// The chart and symbol B have the same bars and hours. Each has its own lists.
+bool another_symbol() {
+    Chart both, chart, other;
+    bool ready = true;
+    for (auto* host : {&both, &chart, &other}) {
+        host->set_syminfo_timezone("UTC");
+        host->set_syminfo_session("0900-1500:23456");
+    }
+    for (auto* host : {&both, &chart})
+        ready &= host->add_session_correction(20300110, "0600-1500") && host->add_session_holiday(20300116);
+    ready &= other.add_session_correction(20300115, "0600-1500") && other.add_session_holiday(20300109);
+
+    const auto bars = hourly_bars();
+    std::vector<Stamp> closes;
+    for (const auto& bar : bars) closes.push_back(bar.timestamp + hour_ms);
+    both.asks_other = true;
+    ready &= both.set_symbol_facts("B", "timezone", "UTC") && both.set_symbol_facts("B", "session", "regular")
+        && both.set_symbol_facts("B", "trading_hours", "0900-1500:23456")
+        && both.set_symbol_facts("B", "session_corrections", "20300115=0600-1500")
+        && both.set_symbol_facts("B", "session_holidays", "20300109")
+        && both.set_symbol_feed("B", "60", bars.data(), closes.data(), static_cast<int>(bars.size()));
+    if (!ready) std::cerr << "NOT COMPARED another symbol: expected valid settings, got a refusal\n";
+    if (!ready || !play("two symbols", both) || !play("the chart alone", chart) || !play("symbol B alone", other))
+        return false;
+    if (chart.chart == other.chart) {
+        std::cerr << "NOT COMPARED another symbol: expected lists that differ, got the same answers\n";
+        return false;
+    }
+    const bool own = same_reads("the chart beside symbol B", chart.chart, both.chart);
+    return same_reads("symbol B beside the chart", other.chart, both.request) && own;
+}
+
+// The first week at once and the second bar by bar. A run keeps the lists it
+// began with: a holiday that comes while it is open belongs to the next one.
+bool live_runs() {
+    const auto bars = hourly_bars();
+    const std::size_t known = bars.size() / 2, monday_noon = known + 3;
+    const auto live = [&](const char* name, Chart& host, bool holiday_comes) {
+        host.chart.clear();
+        host.request.clear();
+        host.daily.clear();
+        bool ok = host.stream_begin(bars.data(), static_cast<int>(known), "60", "60");
+        for (std::size_t i = known; ok && i < bars.size(); ++i) {
+            if (holiday_comes && i == monday_noon) ok = host.add_session_holiday(20300116);
+            ok = ok && host.stream_push_bar(bars[i]);
+        }
+        ok = ok && host.stream_end(false);
+        if (ok && host.last_error().empty() && host.chart.size() == bars.size() && !host.daily.empty()) return true;
+        std::cerr << "NOT COMPARED " << name << ": expected " << bars.size() << " bars and an answered request, got "
+                  << host.chart.size() << " bars, " << host.daily.size() << " answers and '" << host.last_error()
+                  << "'\n";
+        return false;
+    };
+    const auto same = [](const char* name, const Chart& want, const Chart& got) {
+        const bool chart = same_reads(name, want.chart, got.chart);
+        if (want.daily == got.daily) return chart;
+        std::cerr << "FAIL " << name << ": expected the " << want.daily.size()
+                  << " daily bars of a new object, got others\n";
+        return false;
+    };
+
+    Chart used, plain, listed;
+    bool ready = true;
+    for (auto* host : {&used, &plain, &listed}) {
+        host->set_syminfo_timezone("UTC");
+        host->set_syminfo_session("0900-1500:23456");
+        ready &= host->add_session_correction(20300110, "0600-1500");
+    }
+    ready &= listed.add_session_holiday(20300116);
+    if (!ready) std::cerr << "NOT COMPARED live runs: expected valid settings, got a refusal\n";
+    const char* const open = "a live run while a holiday comes", * const next = "the live run after it";
+    if (!ready || !live("a live run without the holiday", plain, false)
+        || !live("a live run with the holiday", listed, false) || !live(open, used, true)) return false;
+    if (plain.chart == listed.chart) {
+        std::cerr << "NOT COMPARED live runs: expected other answers with the holiday, got the same\n";
+        return false;
+    }
+    const bool kept = same(open, plain, used);
+    return live(next, used, false) && same(next, listed, used) && kept;
+}
+}  // namespace
+
+int main() {
+    bool ok = true;
+    for (const auto& row : rows) ok &= same_answers(row);
+    ok &= changed_symbol();
+    ok &= declared_day_start();
+    ok &= next_runs();
+    ok &= another_symbol();
+    ok &= live_runs();
+    return ok ? 0 : 1;
+}

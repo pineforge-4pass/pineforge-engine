@@ -3311,6 +3311,8 @@ private:
     std::string input_tf_;
     std::string timezone_;
     std::string session_;
+    // The calendar of these hours. Each completed bucket asks it once more.
+    internal::CalendarBinding calendar_;
     TimeframeAggregator aggregator_;
     std::shared_ptr<TimeframeAggregator::PeriodSource> source_;
     std::int64_t first_ms_ = 0;

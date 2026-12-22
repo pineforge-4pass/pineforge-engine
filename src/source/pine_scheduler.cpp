@@ -396,7 +396,8 @@ void PineStrategyHost::read_projected_periods(
         return input[child].timestamp;
     };
     const NativeDayPartitionScope active_days(held.active_days);
-    const internal::TradingCalendarScope trading_days(held.daily_feed, &symbol_calendar_, &syminfo_);
+    const internal::TradingCalendarScope trading_days(held.daily_feed, &symbol_calendar_, &syminfo_, nullptr,
+                                                      early_openings());
     const native_calendar::CalendarUse use(chart_clock_.symbol, syminfo_.session, syminfo_.timezone);
     const auto period = calendar_period_for(state.tf);
     const auto requested = native_calendar::parse_timeframe(state.tf);

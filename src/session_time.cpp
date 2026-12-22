@@ -2485,8 +2485,9 @@ struct TradingDays {
 
 internal::TradingCalendarScope::TradingCalendarScope(
         const NativeDayPartition* daily, const TradingSessions* days, const SymInfo* symbol,
-        const EarlyOpenings* openings)
-    : previous_(trading_calendar), daily_(daily), days_(days), symbol_(symbol), openings_(openings) {
+        const EarlyOpenings* openings, const EarlyOpenings* keeper)
+    : previous_(trading_calendar), daily_(daily), days_(days), symbol_(symbol), openings_(openings),
+      keeper_(keeper ? keeper : openings) {
     trading_calendar = this;
 }
 
@@ -2494,6 +2495,28 @@ internal::TradingCalendarScope::~TradingCalendarScope() { trading_calendar = pre
 
 bool internal::TradingCalendarScope::matches(const std::string& tz, const std::string& session) const {
     return symbol_ && symbol_->timezone == tz && symbol_->session == session;
+}
+
+// The lists of one owner are fixed for an engine call. Their place and length
+// alone would not tell a list that was filled anew.
+internal::KeptAnswers* internal::TradingCalendarScope::kept_answers() const {
+    const auto generation = tz_util::ZoneRestoreScope::calendar_generation();
+    const auto* hours = keeper_ ? keeper_->hours : nullptr;
+    if (!generation || !hours || !symbol_ || hours->literal() != symbol_->session
+        || hours->timezone() != symbol_->timezone) return nullptr;
+    const auto& corrections = symbol_->session_corrections;
+    const auto& holidays = symbol_->session_holidays;
+    const void* const lists[]{corrections.data(), holidays.data(), days_ ? days_->begin() : nullptr};
+    const std::size_t sizes[]{corrections.size(), holidays.size(), days_ ? days_->size() : 0};
+    auto& answers = keeper_->answers;
+    if (answers.generation != generation || !std::equal(lists, lists + 3, answers.lists)
+        || !std::equal(sizes, sizes + 3, answers.sizes)) {
+        answers = KeptAnswers{};
+        answers.generation = generation;
+        std::copy(lists, lists + 3, answers.lists);
+        std::copy(sizes, sizes + 3, answers.sizes);
+    }
+    return &answers;
 }
 
 const SymInfo* internal::TradingCalendarScope::symbol_in_force(
@@ -2571,10 +2594,11 @@ std::optional<int64_t> session_start(const native_calendar::SessionCalendar& hou
     return opened ? opened : first;
 }
 
-// The date after `day` whose own hours name a piece that holds `ms`, days
-// before it. The recurring hours file that piece under an earlier date.
-std::optional<int64_t> named_date(int64_t ms, int64_t day, const std::string& tz,
-                                  const std::string& session, const SessionCorrections& rows) {
+// The windows that dates after `day` name days before themselves, until `found`
+// answers true. The recurring hours file such a piece under an earlier date.
+template<class Found>
+void each_named_window(int64_t day, const std::string& tz, const std::string& session,
+                       const SessionCorrections& rows, const Found& found) {
     const auto number = [](int64_t date) {
         const auto civil = native_calendar::native_civil_date(date);
         return civil.year * 10000 + civil.month * 100 + civil.day;
@@ -2587,10 +2611,72 @@ std::optional<int64_t> named_date(int64_t ms, int64_t day, const std::string& tz
         const auto* own = native_calendar::kept_calendar(text, tz);
         if (!own) continue;
         const auto date = native_calendar::native_civil_days(key / 10000, key / 100 % 100, key % 100);
-        auto& hours = arg_cache(own->on_day(date).literal(), tz, ms);
-        if (hours.parsed.days_back > 1 && date_holds(hours, date, ms)) return date;
+        auto& hours = arg_cache(own->on_day(date).literal(), tz, 0);
+        if (hours.parsed.days_back <= 1) continue;
+        for (const auto& window : arg_day_windows(hours, date, false))
+            if (found(date, window)) return;
     }
-    return std::nullopt;
+}
+
+// The date after `day` whose own hours name a piece that holds `ms`.
+std::optional<int64_t> named_date(int64_t ms, int64_t day, const std::string& tz,
+                                  const std::string& session, const SessionCorrections& rows) {
+    std::optional<int64_t> named;
+    each_named_window(day, tz, session, rows, [&](int64_t date, const WallWindow& window) {
+        if (window.first <= ms && ms < window.second) named = date;
+        return named.has_value();
+    });
+    return named;
+}
+
+// The stretch without a listed date that holds `ms`, or `date` where it is given.
+const internal::KeptAnswers::Quiet* quiet_at(const internal::KeptAnswers& answers, int64_t ms,
+                                             std::optional<int64_t> date = std::nullopt) {
+    for (const auto& quiet : answers.quiet)
+        if (date ? quiet.before < *date && *date < quiet.after : quiet.time.holds(ms)) return &quiet;
+    return nullptr;
+}
+
+// Nothing is listed for `day`. Keep the stretch between the nearest dates that
+// are listed, or a year each way.
+void note_quiet(internal::KeptAnswers& answers, int64_t day, const SymInfo& symbol) {
+    constexpr int64_t year = 366;
+    if (quiet_at(answers, 0, day) || day < native_calendar::native_civil_days(1, 1, 1) + year
+        || day >= native_calendar::native_civil_days(10000, 1, 1) - year) return;
+    const auto &tz = symbol.timezone, &session = symbol.session;
+    internal::KeptAnswers::Quiet quiet{{}, day - year, day + year};
+    const auto listed = [&](std::int32_t key) {
+        const auto date = native_calendar::native_civil_days(key / 10000, key / 100 % 100, key % 100);
+        if (date < day) quiet.before = std::max(quiet.before, date);
+        if (date > day) quiet.after = std::min(quiet.after, date);
+    };
+    for (const auto& row : symbol.session_corrections) listed(row.first);
+    for (const auto key : symbol.session_holidays) listed(key);
+
+    // An instant has its local date or a later one. A clock that goes back over
+    // midnight returns to the date before: begin a day later there.
+    const auto midnight = [&](int64_t date) { return wall_minute_ms(date * 24 * 60, tz); };
+    auto from = midnight(quiet.before + 1), until = midnight(quiet.after);
+    if (const auto next = midnight(quiet.before + 2); next - from > kMsPerDay) from = next;
+    // The hours never give a later instant an earlier date. Go back to where the
+    // listed date begins, on the evening before it or before a weekend.
+    const auto* hours = native_calendar::kept_calendar(session, tz);
+    const bool several = hours && hours->dated();
+    const auto begun = [&](int64_t at) {
+        return recurring_date(at, tz, session) >= quiet.after
+            || (several && native_calendar::opened_day(*hours, at).date >= quiet.after);
+    };
+    while (until > from && begun(until - 1)) until -= detail_clock::kMsPerHour;
+    // Only with several entries can a window outside the default week lend an
+    // instant tomorrow's date for a while. Three days also cover a clock change.
+    if (several) until -= 3 * kMsPerDay;
+    each_named_window(quiet.after - 1, tz, session, symbol.session_corrections,
+        [&](int64_t, const WallWindow& window) {
+            until = std::min(until, window.first);
+            return false;
+        });
+    quiet.time = {from, std::max(from, until)};
+    answers.quiet[answers.next++ % std::size(answers.quiet)] = quiet;
 }
 
 // The first of these days whose trading date is not before `date`.
@@ -2643,11 +2729,26 @@ bool internal::TradingCalendarScope::lists_days(const std::string& tz, const std
         && clock->matches(tz, session);
 }
 
+internal::KeptAnswers::Stretch internal::TradingCalendarScope::quiet_around(
+        int64_t ms, const std::string& tz, const std::string& session) {
+    if (!lists_days(tz, session))
+        return {std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max()};
+    const auto* answers = trading_calendar->kept_answers();
+    const auto* quiet = answers ? quiet_at(*answers, ms) : nullptr;
+    return quiet ? quiet->time : KeptAnswers::Stretch{};
+}
+
 std::optional<internal::TradingCalendarScope::CorrectedDay>
 internal::TradingCalendarScope::corrected_day(
         int64_t ms, const std::string& tz, const std::string& session,
         std::optional<int64_t> trading_date) {
     if (!lists_days(tz, session)) return std::nullopt;
+    auto* const answers = trading_calendar->kept_answers();
+    if (answers && quiet_at(*answers, ms, trading_date)) return std::nullopt;
+#ifndef NDEBUG
+    // A walk over the lists costs as much as a lookup.
+    ++tz_util::ZoneRestoreScope::calendar_lookups_for_test;
+#endif
     const auto* symbol = trading_calendar->symbol_;
     const auto& rows = symbol->session_corrections;
     const auto& holidays = symbol->session_holidays;
@@ -2672,7 +2773,10 @@ internal::TradingCalendarScope::corrected_day(
         // schedule with no window on this date advances to the next one.
         const auto* replacement = row == rows.end() ? nullptr
             : native_calendar::kept_calendar(row->second, tz);
-        if (!replacement && d == day) return std::nullopt;
+        if (!replacement && d == day) {
+            if (answers && row == rows.end()) note_quiet(*answers, day, *symbol);
+            return std::nullopt;
+        }
         const auto& text = replacement ? row->second : symbol->session;
         const auto* schedule = replacement ? replacement : native_calendar::kept_calendar(text, tz);
         if (!schedule) return std::nullopt;
@@ -2853,18 +2957,43 @@ bool internal::TradingCalendarScope::holds_chart_open(
     const auto* clock = trading_calendar;
     if (!clock || !clock->matches(tz, session) || clock->symbol_->session_kind == "extended")
         return true;
+    auto* const answers = clock->kept_answers();
+    if (answers && answers->window.holds(ms)) return true;
     const auto filed = corrected_day(ms, tz, session);
     // Holiday prints are a contributing piece of the following day. A piece
     // that this day's own hours name is in its session anyway.
     if (filed && (!filed->carried || filed->held.value_or(false))) return filed->trades_at(ms, tz);
-    if (clock->days_ && dated_session(*clock->days_, ms)) return true;
+    // The bars to come lie in the same window: keep it as far as nothing is listed.
+    const auto keep = [&](int64_t from, int64_t until) {
+        if (!answers || filed) return true;
+        if (lists_days(tz, session)) {
+            const auto* quiet = quiet_at(*answers, ms);
+            if (!quiet) return true;
+            from = std::max(from, quiet->time.from);
+            until = std::min(until, quiet->time.until);
+        }
+        answers->window = {from, until};
+        return true;
+    };
+    if (clock->days_)
+        if (const auto* day = dated_session(*clock->days_, ms)) return keep(day->first, day->second);
     const auto* calendar = native_calendar::kept_calendar(session, tz);
-    if (!calendar || native_calendar::in_session(*calendar, ms, native_calendar::window_calendar_memo(*calendar))) return true;
+    std::pair<int64_t, int64_t> window{};
+    if (!calendar || native_calendar::in_session(*calendar, ms, native_calendar::window_calendar_memo(*calendar), &window))
+        return keep(window.first, window.second);
     // The default week dates periods without a bar. This is a bar's own
     // opening, so a window that names no days holds it on any day. A listed
     // holiday moves a bar to the next trading date: that bar stays out.
     return !filed && (calendar->dated() || !calendar->declared_days())
         && passes_session_filter(session, tz, ms);
+}
+
+bool internal::TradingCalendarScope::within_one_day(int64_t a, int64_t b) const {
+    if (daily_ || (days_ && !days_->empty()) || is_na(a) || is_na(b)) return false;
+    auto* const answers = kept_answers();
+    return answers && !corrected_day(a, symbol_->timezone, symbol_->session)
+        && !corrected_day(b, symbol_->timezone, symbol_->session)
+        && shares_session_day(a, b, symbol_->timezone, symbol_->session, answers->clock);
 }
 
 std::optional<SessionPeriod> internal::TradingCalendarScope::input_day(

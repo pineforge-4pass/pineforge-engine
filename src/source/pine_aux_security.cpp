@@ -283,9 +283,10 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
     const bool native_calendar_input = chart_timeframe && input_timeframe
         && same_calendar_timeframe(*input_timeframe, *chart_timeframe);
     const auto uses_native_chart = [&](const auto& state) {
+        if (!native_calendar_input) return false;
         const auto& pine = pine_security_state(state.sec_id);
         const auto requested_timeframe = native_calendar::parse_timeframe(state.tf);
-        return native_calendar_input && requested_timeframe
+        return requested_timeframe
             && same_calendar_timeframe(*requested_timeframe, *chart_timeframe)
             && !pine.heikinashi && !pine.lower_tf_array_requested;
     };

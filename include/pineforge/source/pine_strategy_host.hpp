@@ -2401,8 +2401,9 @@ private:
         return !syminfo_.session_corrections.empty() || !syminfo_.session_holidays.empty()
             || !symbol_calendar().empty();
     }
-    internal::EarlyOpenings* early_openings() const;
-    internal::TradingCalendarScope scoped_trading_days() const;
+    // `keep`: the caller asks on every bar, so the answers are kept for it.
+    internal::EarlyOpenings* early_openings(bool keep = false) const;
+    internal::TradingCalendarScope scoped_trading_days(bool keep = false) const;
     // Puts kScriptListLimits in force where the caller chose nothing, and
     // keeps the array's bound here, so that a push reads one plain number.
     std::size_t adopt_list_limits();

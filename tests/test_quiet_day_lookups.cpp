@@ -1,0 +1,116 @@
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include "../src/timezone.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <optional>
+#include <vector>
+
+// What the calendar says about an ordinary day is looked up once, not again for
+// each of its bars: for timeframe.change("D"), and for a daily request that is
+// built from finer bars. A symbol that lists a holiday and a short day in each
+// month needs no more lookups than one that lists none. The dates and prices are
+// made up.
+
+namespace {
+using namespace pineforge;
+using Stamp = std::int64_t;
+
+constexpr Stamp minute = 60'000, day_ms = 1440 * minute;
+constexpr Stamp monday = 1'898'812'800'000;  // 4 March 2030, 00:00 UTC
+constexpr std::size_t bars_a_day = 24;       // of 15 minutes, from 09:00 to 15:00
+
+// The chart has bars of 15 minutes. The finer ones have 5: the chart is built
+// from them, or they lie beside it.
+enum Shape { Change, FinerInput, FinerFeed };
+
+const char* name_of(Shape shape) {
+    return shape == Change ? "timeframe.change" : shape == FinerInput ? "finer input" : "finer feed";
+}
+
+class Host final : public source::PineStrategyHost {
+public:
+    explicit Host(Shape asked) : shape_(asked) {
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("0900-1500:23456");
+    }
+
+    // The 25th of each month is off and the 26th ends at noon, December first.
+    bool list_dates() {
+        bool ok = true;
+        for (int month = 12; month > 0; --month) {
+            const int date = 20300000 + month * 100;
+            ok = add_session_holiday(date + 25) && add_session_correction(date + 26, "0900-1200") && ok;
+        }
+        return ok;
+    }
+
+    int days = 0;                        // the changes of the day, or the completed daily bars
+    std::vector<std::uint64_t> lookups;  // as each bar of the chart begins its calculation
+
+private:
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        if (shape_ != Change) register_security_eval(0, "D", input_tf_, false, false);
+    }
+    void evaluate_security(int, const Bar&, bool complete) override { days += complete; }
+    void on_source_bar(const Bar& bar) override {
+        lookups.push_back(tz_util::ZoneRestoreScope::calendar_lookups_for_test);
+        if (shape_ == Change && last_)
+            days += tf_change(last_, bar.timestamp, "D", syminfo_.timezone, syminfo_.session);
+        last_ = bar.timestamp;
+    }
+
+    const Shape shape_;
+    Stamp last_ = 0;
+};
+
+// Three weeks from Monday to Friday, far from the listed dates.
+std::vector<Bar> bars_of(int minutes) {
+    std::vector<Bar> bars;
+    for (int date = 0; date < 19; ++date) {
+        if (date % 7 > 4) continue;
+        for (int time = 9 * 60; time < 15 * 60; time += minutes)
+            bars.push_back({100, 100, 100, 100, 1, monday + date * day_ms + time * minute});
+    }
+    return bars;
+}
+
+// The lookups from the second bar of the second Wednesday to the last but one.
+std::optional<std::uint64_t> count(Shape shape, bool lists) {
+    const auto chart = bars_of(15), finer = bars_of(5);
+    const int finer_count = static_cast<int>(finer.size());
+    Host host(shape);
+    bool ok = !lists || host.list_dates();
+    if (shape == FinerFeed) ok = host.set_aux_security_feed(finer.data(), finer_count, "5") && ok;
+    if (ok && shape == FinerInput) host.run(finer.data(), finer_count, "5", "15");
+    else if (ok) host.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
+    if (!ok || host.last_run_status() != 0 || !host.last_error().empty()
+        || host.lookups.size() != chart.size() || host.days < 14) {
+        std::cerr << "NOT COMPARED " << name_of(shape) << (lists ? ", dates listed" : ", no dates") << ": expected "
+                  << chart.size() << " bars, 14 days or more and no error, got " << host.lookups.size() << " bars, "
+                  << host.days << " days, '" << host.last_error() << "'\n";
+        return std::nullopt;
+    }
+    constexpr std::size_t wednesday = 7 * bars_a_day;
+    return host.lookups[wednesday + bars_a_day - 2] - host.lookups[wednesday + 1];
+}
+}  // namespace
+
+int main() {
+    // A bar can ask nine questions of its day: one lookup for each of them at most.
+    constexpr std::uint64_t most = 9;
+    bool ok = true;
+    for (const auto shape : {Change, FinerInput, FinerFeed}) {
+        const auto plain = count(shape, false), listed = count(shape, true);
+        if (plain && listed && *plain <= most && *listed <= *plain) continue;
+        ok = false;
+        if (!plain || !listed) continue;
+        std::cerr << "FAIL " << name_of(shape) << ": expected at most " << most
+                  << " lookups for the bars of a day and no more with listed dates, got " << *plain << " and "
+                  << *listed << '\n';
+    }
+    return ok ? 0 : 1;
+}

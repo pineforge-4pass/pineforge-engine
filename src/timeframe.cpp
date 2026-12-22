@@ -1885,6 +1885,8 @@ struct FeedPeriod {
     bool grouped = false;
     const std::string* zone_text = nullptr;
     const std::string* session_text = nullptr;
+    // No instant of this time has a listed date.
+    internal::KeptAnswers::Stretch quiet{};
 
     // Boundary and close queries on the same civil span share the
     // nominal first day. A supplied trading date still takes precedence.
@@ -1929,7 +1931,7 @@ struct FeedPeriod {
     }
 
     int64_t key(int64_t ms, CalendarPeriod period) const {
-        if (period == CalendarPeriod::DAY) {
+        if (period == CalendarPeriod::DAY && !quiet.holds(ms)) {
             if (const auto day = internal::TradingCalendarScope::corrected_day(ms, *zone_text, *session_text);
                 day && day->carried) return first_day(day->filed_at, period);
         }
@@ -2022,6 +2024,14 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     const bool native_periods = s.agg && s.agg->has_native_periods();
     const bool has_later_input = next_input_ms && *next_input_ms > input_bar.timestamp;
     auto* calendar = period.clock;
+    // The bar and its neighbours mostly lie in one time without a listed date.
+    // Only these periods ask for one.
+    if (cal_period == CalendarPeriod::DAY || interval)
+        period.quiet = internal::TradingCalendarScope::quiet_around(input_bar.timestamp, atz, asess);
+    const auto listed = [&](int64_t at) {
+        return period.quiet.holds(at) ? std::nullopt
+            : internal::TradingCalendarScope::corrected_day(at, atz, asess);
+    };
     const auto trading_session = [&] {
         return calendar ? calendar->trading : has_trading_session(asess);
     };
@@ -2044,8 +2054,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     // gap, with these bounds.
     const auto in_interval = [&](int64_t stamp) {
         // Holiday trading is part of its trading date's period.
-        if (const auto day = internal::TradingCalendarScope::corrected_day(stamp, atz, asess);
-            day && day->carried) stamp = day->filed_at;
+        if (const auto day = listed(stamp); day && day->carried) stamp = day->filed_at;
         const int64_t instant = s.period_open ? stamp : session_covered_instant_ms(stamp, atz, asess);
         return interval->open_ms <= instant && instant < interval->next_period_open_ms;
     };
@@ -2071,9 +2080,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
             return {s.last_completed_bar, true, result.earlier_completion->sub_bar_count};
         return {s.current_bar, false, s.sub_bar_count};
     };
-    const auto dated = cal_period == CalendarPeriod::DAY
-        ? internal::TradingCalendarScope::corrected_day(input_bar.timestamp, atz, asess)
-        : std::nullopt;
+    const auto dated = cal_period == CalendarPeriod::DAY ? listed(input_bar.timestamp) : std::nullopt;
     if (s.sub_bar_count == 0 || boundary) {
         // On a continuous calendar the first trade sets the prices, not the period's open.
         if (!boundary && !interval && !native_periods && !trading_session())
@@ -2275,6 +2282,14 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
 }
 
 }  // namespace
+
+// The days crosses_boundary compares, read from the kept clock.
+bool internal::shares_session_day(int64_t a, int64_t b, const std::string& tz, const std::string& session,
+                                  FeedCalendar& clock) {
+    if (security_trace_enabled() || !feed_calendar(b, tz, session, clock)) return false;
+    const FeedPeriod period{&clock, false, &tz, &session};
+    return period.first_day(a, CalendarPeriod::DAY) == period.first_day(b, CalendarPeriod::DAY);
+}
 
 std::size_t internal::calendar_key_bytes() noexcept {
     std::size_t bytes = 0;

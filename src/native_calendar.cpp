@@ -956,6 +956,11 @@ IntervalDays* held_interval_days(const Matches& matches) {
 // when the calling thread holds none.
 IntervalDays& interval_days_set(const SessionCalendar& calendar) {
     const auto root = tz_util::ZoneRestoreScope::database_root();
+    // A calendar out of a set of the present round is that set's own.
+    for (std::size_t i = 0; i < tl_round_sets; ++i)
+        if (&tl_interval_days[i]->calendar == &calendar
+            && std::string_view(tl_interval_days[i]->zone_root) == root)
+            return *tl_interval_days[i];
     IntervalDays* const held = held_interval_days([&](const IntervalDays& set) {
         return std::string_view(set.zone_root) == root
             && same_calendar_value(set.calendar, calendar);
@@ -3410,12 +3415,20 @@ std::optional<int64_t> session_day_ordinal(const SessionCalendar& calendar, int6
     return filed_ordinal(calendar, ms, *day);
 }
 
-bool in_session(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo) {
+bool in_session(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo,
+                std::pair<int64_t, int64_t>* window) {
     MemoState& m = memo.state(calendar);
     if (!m.valid) return false;
     const SessionDay* day = memo_session_day_containing(calendar, ms, m);
-    if (!day) return false;
-    return ms_in_spans(day->spans, ms);
+    if (!day || !ms_in_spans(day->spans, ms)) return false;
+    // Every instant of a certified cycle reads its day; in UTC the cycles tile.
+    if (window && !calendar.dated() && (m.utc || memo_certified_cycle(m, ms))) {
+        for (const EpochSpan& span : day->spans)
+            if (span.start_ms <= ms && ms < span.end_ms)
+                *window = {std::max(span.start_ms, day->origin_ms),
+                           std::min(span.end_ms, day->next_origin_ms)};
+    }
+    return true;
 }
 
 std::optional<WeekendNight> weekend_night(const SessionCalendar& calendar,
