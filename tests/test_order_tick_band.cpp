@@ -213,6 +213,8 @@ void exit_product(Side side) {
 // rule 12a (6), points 3 and 4, and the 64-bit wrap. A start keeps the first count.
 // At 2^59 ticks the product is 25 * 2^59, or -7 * 2^59 after wrapping.
 // At 2^62 in price the second product passes the other end by 192.
+// A level far below zero is held at -2^63. One a rising price would reach goes
+// one lower and wraps to 2^63 - 1. Their second products pass the ends too.
 void counted_levels(Side side) {
     const PriceSteps steps{0.01, 25, 100};
     const auto grid = steps.grid(0.25);
@@ -222,12 +224,69 @@ void counted_levels(Side side) {
         {d * 0x1p50, d * 0x1p52, d * 0x1p50},
         {d * 0x1p57, -d * (7 * 0x1p59 / 25), -d * 40352252661239648.0},
         {0x1p62, -d * (0x1p63 / 25), d * 92233720368547760.0},
+        {-0x1p1000, d * (0x1p63 / 25), -d * 92233720368547760.0},
     };
     for (const auto& row : rows) {
         expect(grid.level_index(row.price, rising) == row.first_ticks, "wrong first count");
         expect(on_tick({Price::Trail, row.price}, side, grid.tick, steps).level ==
                row.first_ticks * grid.tick, "trail start counted twice");
         expect(grid.exit_level(row.price, rising) == row.exit_price, "wrong second count");
+    }
+}
+
+// A tick of 0.01 is one price step, a tick of 10 is ten.
+PriceSteps steps_of(double tick) {
+    return fill_run_grid(tick, 1, tick < 1 ? 100 : 1, tick < 1 ? 1 : 10).prices;
+}
+
+// The largest count is 2^63 - 1, and its double is 2^63. A level past either
+// end is held there, and one a rising price would reach goes one tick on and
+// wraps. The level exactly there is on its tick and stays.
+void end_of_count(Side side) {
+    const bool rising = Price{Price::Limit}.reached_above(side);
+    // 2^63 ticks as a price. The doubles beside it lie 16 and 16384 away.
+    constexpr double cents = 92233720368547760.0, tens = 92233720368547758080.0;
+    const struct { double tick, price, rising, falling; } rows[] = {
+        {0.01, -1e18, cents, -cents},
+        {0.01, -cents - 16, cents, -cents},
+        {0.01, -cents, -cents, -cents},
+        {0.01, -cents + 16, -cents + 16, -cents + 16},
+        {0.01, cents - 16, cents - 16, cents - 16},
+        {0.01, cents, cents, cents},
+        {0.01, cents + 16, -cents, cents},
+        {0.01, 1e18, -cents, cents},
+        // 10 * (2^63 - 1) wraps to -10, and 10 * -2^63 to 0. The double inside
+        // is 2^63 - 2048 ticks, and ten times that wraps to -20480.
+        {10, -1e300, -10, 0},
+        {10, -tens - 16384, -10, 0},
+        {10, -tens, 0, 0},
+        {10, -tens + 16384, 20480, 20480},
+        {10, tens - 16384, -20480, -20480},
+        {10, tens, -10, -10},
+        {10, tens + 16384, 0, -10},
+        {10, 1e300, 0, -10},
+    };
+    for (const auto& row : rows) {
+        const auto grid = steps_of(row.tick).grid(row.tick);
+        const double level = rising ? row.rising : row.falling;
+        const auto name = " in row " + std::to_string(&row - rows);
+        expect(grid.directional(row.price, rising) == level, "wrong level counted once" + name);
+        expect(grid.exit_level(row.price, rising) == level, "wrong level counted twice" + name);
+    }
+}
+
+// A trail's stop is its best price and the distance. In price steps, 9.2e18
+// ticks of 0.01 and 5e17 ticks of 10 are inside 2^63. Beyond, it doesn't wrap.
+void far_trail_stop(Side side) {
+    const double d = side == Side::Buy ? 1 : -1;
+    constexpr double best = 3000;
+    const struct { double tick, ticks; } rows[] = {
+        {0.01, 9.2e18}, {0.01, 9.3e18}, {0.01, 0x1p1000},
+        {10, 5e17}, {10, 1e18}, {10, 9.3e18}, {10, 0x1p1000}};
+    for (const auto& row : rows) {
+        const double offset = row.ticks * row.tick;
+        expect(trail_stop(best, offset, side, row.tick, steps_of(row.tick)) == best + d * offset,
+               "wrong far stop in row " + std::to_string(&row - rows));
     }
 }
 
@@ -253,7 +312,8 @@ int main() {
         {"whole ticks", whole_ticks}, {"stop-limit", stop_limit},
         {"five steps", five_steps}, {"quarter ticks", quarter_ticks},
         {"single count", single_count}, {"exit product", exit_product},
-        {"counted levels", counted_levels}, {"tick-only product", tick_only_product}};
+        {"counted levels", counted_levels}, {"end of the count", end_of_count},
+        {"far trail stop", far_trail_stop}, {"tick-only product", tick_only_product}};
     bool good = true;
     for (const auto& row : rows) {
         for (auto side : {Side::Buy, Side::Sell}) {

@@ -15,15 +15,20 @@ inline double counted_exit_level(double tick, order_machine::PriceSteps steps,
                                  order_machine::Price price, order_machine::Side side) {
     const auto grid = steps.grid(tick);
     const bool rising = price.reached_above(side);
+    const bool start = price.kind == order_machine::Price::Trail;
     // Rule 12a(6): "In strategy.exit it counts like a huge one." "What doesn't fit is held at the largest or the smallest whole number."
     // An infinite price counts like a huge one, and only once: its count stops
     // at the end of the 64-bit range, and a rising level wraps past that end.
     // With one price step per tick, positive infinity is then reached at once
     // on either side and negative infinity never is.
     if (std::isinf(price.level))
-        return grid.directional(std::copysign(std::numeric_limits<double>::max(), price.level), rising);
-    return price.kind == order_machine::Price::Trail
-        ? grid.directional(price.level, rising) : grid.exit_level(price.level, rising);
+        price.level = std::copysign(std::numeric_limits<double>::max(), price.level);
+    else if (!start)
+        return grid.exit_level(price.level, rising);
+    const double counted = grid.directional(price.level, rising);
+    // The price steps can wrap a huge start to exactly zero. Only a start of
+    // zero ticks runs from the call, so that one stays at the smallest count.
+    return start && counted == 0 && std::abs(price.level) > tick ? -0x1p63 * tick : counted;
 }
 
 inline std::vector<pine::orders::Leg> exit_legs(const pine::orders::ExitCall& call, double tick) {

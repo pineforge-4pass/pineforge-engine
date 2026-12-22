@@ -90,8 +90,13 @@ struct PriceGrid {
         return buy ? best + distance : best - distance;
     }
 
+    // A trail's stop doesn't wrap. Inside the signed range it is counted like
+    // any exit's stop, and each of the two counts can go one tick farther out.
+    // Beyond the range it stays the number it is.
     double trail_stop(double best, double offset, bool buy) const noexcept {
-        return exit_level(trail_level(best, offset, buy), buy);
+        const double level = trail_level(best, offset, buy);
+        return std::abs(level) / step() + 2 * steps_per_tick() < 0x1p63
+            ? exit_level(level, buy) : level;
     }
 
     // Recognize an existing grid point without moving a price outside the band.
@@ -109,10 +114,12 @@ private:
 
     // Cut toward zero before the directional step. The upper endpoint
     // rounds to 2^63 as a double, so check the quotient before casting.
+    // That double is the largest count on its own tick and takes no step.
     std::uint64_t ticks(double price, bool above, Counts grid) const noexcept {
         const double quotient = price / tick;
         if (quotient >= 0x1p63)
-            return std::uint64_t(std::numeric_limits<std::int64_t>::max()) + above;
+            return std::uint64_t(std::numeric_limits<std::int64_t>::max())
+                + (above && quotient > 0x1p63);
         if (quotient < -0x1p63)
             return std::uint64_t(std::numeric_limits<std::int64_t>::min()) - above;
 
