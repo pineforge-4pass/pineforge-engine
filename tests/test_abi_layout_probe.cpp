@@ -92,8 +92,10 @@ using Scratch = std::remove_reference_t<
 // expectation corrected: 32 -> 33, because SymInfo and NativeRunSpec keep a symbol's regular and
 // extended hours, and the consumer the bounds on a program's lists behind one pointer
 // (tests/stream_engine_layout_pins.inc).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 33u,
-              "the 2.0.0 engine and consumer layouts require layout stamp 33");
+// expectation corrected: 33 -> 34, because a series of up to 1,024 values lies in one block and the consumer
+// stores how far a run has come on its calendar (tests/stream_engine_layout_pins.inc).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 34u,
+              "the 2.0.0 engine and consumer layouts require layout stamp 34");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif

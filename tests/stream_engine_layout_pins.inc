@@ -48,7 +48,11 @@
 // map pairs stood; that moves no size and no offset.
 // BacktestEngine also gains the virtuals set_aux_security_feed_borrowed and lists_trading_days,
 // which move none either.
-PF_STREAM_LAYOUT_STAMP(33u)
+// expectation corrected: 33u -> 34u, because up to 1,024 values of a series or of an indicator's
+// window lie in one block, the consumer stores how far a run has come on its calendar in place of
+// its interval cache, and the scratch stores, the lot totals, the aggregator and an order's
+// binding each keep one member more. No size and no offset below moves.
+PF_STREAM_LAYOUT_STAMP(34u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 7584)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1488, 4)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 3216, 1)

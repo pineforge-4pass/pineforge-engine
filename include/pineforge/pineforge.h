@@ -2397,8 +2397,8 @@ PF_API int strategy_set_aux_security_feed_borrowed_v1(
 /* Layout 29 changed the sizes of BacktestEngine and NativeExecutionConsumer; 30 changes DrawingFile, DrawingLabelSource and DrawingSlot. */
 /* Layout 31 adds the run-memory stores to BacktestEngine. */
 /* Layout 32 passes the bar magnifier switch through the run virtuals as an int; 33 adds the regular and extended hours of a symbol. */
-/* It also keeps the bounds on a program's lists behind one pointer of NativeExecutionConsumer. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 33u
+/* It also keeps the bounds on a program's lists behind one pointer of NativeExecutionConsumer. Layout 34 keeps up to 1,024 values of a series in one block and stores in the consumer how far a run has come on its calendar. */
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 34u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.
