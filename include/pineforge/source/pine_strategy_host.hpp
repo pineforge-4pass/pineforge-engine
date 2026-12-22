@@ -613,15 +613,15 @@ public:
     // before it closes and no later than the next opens. Where it holds a
     // chart bar, the bar after it is the calendar's -- the next slot of an
     // intraday chart's timeframe in the day, else the next day's open; a 1D
-    // chart's next day -- for session.islastbar / islastbar_regular and for
-    // time() / time_close() reading a later bar, as TradingView reads them;
-    // everywhere else (a W, M or multi-day chart's own bars among them), and
-    // with no calendar (the default), the feed's own bars answer, with one slot more for time() /
-    // time_close(): a session slot between two feed bars of one session day. False, and nothing
+    // chart's next day -- for time() / time_close() reading a later bar, as
+    // TradingView reads them; everywhere else (a W, M or multi-day chart's own
+    // bars among them), and with no calendar (the default), the feed's own bars
+    // answer, with one slot more: a session slot between two feed bars of one
+    // session day. False, and nothing
     // installed, for sessions out of order; an empty list removes the calendar. The C ABI carries
     // it as syminfo metadata ("symbol_calendar_*", set_syminfo_metadata), installed at run begin.
-    // Without a calendar day for a bar, a later input at or after the
-    // scheduled close can show that its leg's last slot went unprinted.
+    // For session.islastbar / islastbar_regular its close ends the regular day,
+    // ahead of the recurring hours. A session correction goes before both.
     bool set_symbol_calendar(SessionDates sessions);
     const SessionDates& symbol_calendar() const noexcept {
         static const internal::TradingSessions empty;
@@ -716,11 +716,11 @@ public:
     // In a chart callback barstate.islast tests bar_index == last_bar_index.
     // Pine adds bar_index_offset to horizon_bars - 1 for a positive horizon,
     // or to the expected last script index otherwise. A positive horizon also
-    // fixes last_bar_time_ at the horizon. The session last-bar flags start
-    // from the kernel's open-ended close. On a regular intraday bar opening in
-    // a dated interval, both test whether one chart step reaches its close;
-    // a following post-market input on the same day can clear session.islastbar
-    // while session.islastbar_regular stays true.
+    // fixes last_bar_time_ at the horizon. The session last-bar flags do not
+    // read this setting: no bar comes after the forming bar, so it has one only
+    // where it ends its session, by the end in a list or by the usual hours.
+    // On an extended chart session.islastbar is on the bar that reaches the end
+    // of the late trading instead.
     //
     // The source-runtime extraction: this and probe tail suppression used to be BacktestEngine
     // state. Both are the live runner's probe / settle protocol expressed in
@@ -1565,12 +1565,9 @@ private:
         bool first_regular = false, last_regular = false;
 
         template<class Next, class Slot, class Edges>
-        void update(const PineStrategyHost&, NativeDecisionContext,
+        void update(const PineStrategyHost&, const NativeDecisionContext&,
                     const native_calendar::SessionCalendar*, int seconds,
                     std::optional<std::int64_t> before, Next next, Slot slot, Edges edges);
-        template<class Next>
-        void update_extended_session_day(const PineStrategyHost&, const NativeDecisionContext&,
-                                         int seconds, std::optional<std::int64_t> before, Next next);
     };
     struct RequestedSession;
     std::uint64_t request_active_caller() const noexcept {
@@ -1825,9 +1822,9 @@ private:
     void scheduler_mark_curve_point(std::int64_t script_bar_ts);
     void scheduler_record_broker_hash();
     void capture_script_continuation_hash();
-    // The one writer of the session flags below: it selects the kernel's
-    // session-day facts of the script bar being published, and widens the
-    // chart's day by the pre- and post-market bars an extended chart holds.
+    // The one writer of the chart's session flags below. SessionFlags::update
+    // answers them for the chart and for every request; this call hands it the
+    // script bar being published and the next input.
     void scheduler_update_session_state();
     void set_chart_session_flags(const SessionFlags&);
     RequestedSession& requested_session() const;  // of the request being read
@@ -2134,8 +2131,7 @@ protected:
         std::optional<native_calendar::Timeframe> frame;
         std::optional<CalendarPeriod> period;
         std::optional<bool> daily_ticks;
-        std::optional<native_calendar::NativeSessionDay> day;
-        std::uint64_t day_generation = 0;
+        bool extended = false;  // early or late bars came in this run
         // For requests of the chart's own symbol; made on first read.
         std::shared_ptr<RequestedSession> request;
     };
@@ -2369,6 +2365,12 @@ private:
     // A request without dates uses its own repeating hours.
     const internal::TradingSessions* trading_dates() const noexcept {
         return foreign_context_ ? foreign_context_->dates.get() : &symbol_calendar_;
+    }
+    // Whether the symbol being read, the chart's or a requested one, lists
+    // trading days: hours or holidays by date, or a trading calendar.
+    bool lists_trading_days() const noexcept {
+        return !syminfo_.session_corrections.empty() || !syminfo_.session_holidays.empty()
+            || !symbol_calendar().empty();
     }
     internal::EarlyOpenings* early_openings() const;
     internal::TradingCalendarScope scoped_trading_days() const;

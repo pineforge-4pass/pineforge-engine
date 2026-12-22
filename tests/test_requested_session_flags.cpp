@@ -52,7 +52,9 @@ Reading expected(const Bar& bar, char edge) {
     const bool first = edge == 'F' || edge == 'B';
     const bool last = edge == 'L' || edge == 'B';
     const bool pre = edge == 'P', post = edge == 'Q';
-    return {bar.timestamp, {first || pre, last || post, first || edge == 'R',
+    // Bar Q: expectation corrected: 1 -> 0, because the data stop inside the session. Recorded on TradingView:
+    // a chart whose data stop inside a session has no last flag on its final bar.
+    return {bar.timestamp, {first || pre, last, first || edge == 'R',
                             last || edge == 'R', !pre && !post, pre, post}};
 }
 

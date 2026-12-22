@@ -1136,20 +1136,20 @@ PF_API int  strategy_last_run_status(pf_strategy_t s);
  *  for a later plain historical replay must be explicitly turned back off.
  *  Effects when @p on is non-zero:
  *    1. In a chart callback during run(), `barstate.islast` is true exactly when `bar_index == last_bar_index`.
- *    2. Pine starts `session.islastbar_regular` and `session.islastbar`
- *       from the kernel's open-ended session close, so ending the batch
- *       does not by itself close the forming bar's session. For a regular
- *       intraday bar that opens at or after a dated symbol calendar
- *       interval's open and before its close (see
- *       #strategy_set_syminfo_metadata), Pine sets both flags to whether
- *       the bar's open plus one chart timeframe step reaches or passes the
- *       dated close. On an extended-hours chart, `session.islastbar` can
- *       also account for pre- and post-market bars. If the next retained
- *       input at or after the end of a regular closing bar's interval
- *       is post-market under the recurring session on the same local day,
- *       Pine clears `session.islastbar` on the regular bar and keeps
- *       `session.islastbar_regular` true. A later post-market bar can
- *       carry `session.islastbar` instead.
+ *    2. The session flags do not read this setting. `session.isfirstbar` is the first bar that came.
+ *       `session.islastbar` goes by the timetable: it is the bar that reaches the end of the day, on a
+ *       chart with early (pre-market) and late (post-market) bars the end of late trading; a day that
+ *       brings no bar there has none. A list of days (#strategy_add_syminfo_session_correction,
+ *       #strategy_add_syminfo_session_holiday or the symbol calendar of
+ *       #strategy_set_syminfo_metadata) gives the end of the days it names, and the usual hours give it
+ *       on the others. Without a list of days a run has no timetable of a single day: on a chart of the
+ *       usual hours the last bar before the next day is then the last one. No bar comes after the
+ *       forming bar, so that one is last only where it reaches the end of its day.
+ *       `session.islastbar_regular` keeps to the regular hours by the same rule; without a list it is on
+ *       the last regular bar of every day. A chart has early and late bars when "session_kind" is
+ *       "extended" (#strategy_set_syminfo_string), or once the run has shown one of them; a print at the
+ *       close is neither. docs/pages/live-surface.md adds the rules for several windows in a day and for
+ *       a print at the close.
  *    3. The flag leaves `bar_index` alone. Pine's `last_bar_index` is
  *       `bar_index_offset` plus `horizon_bars - 1` for a positive horizon,
  *       or plus the expected last script index otherwise. With a positive
@@ -1174,7 +1174,7 @@ PF_API int  strategy_last_run_status(pf_strategy_t s);
  *  another slot that day. When no successor is available, the open-ended
  *  close uses the next eligible input slot in the recurring session,
  *  skipping declared breaks. This fallback cannot see an early close
- *  absent from the session string.
+ *  absent from the session string. Pine's flags do not read these two facts on an intraday bar.
  *
  *  The dated Pine symbol calendar does not change the kernel's schedule
  *  or add bars. For the separate live probe protocol's input requirements,

@@ -70,17 +70,30 @@ configuration**, not one-shot: it stays in effect until a caller passes
 `on == 0`. When `on` is non-zero:
 
 1. In a chart callback `barstate.islast` is true exactly when `bar_index == last_bar_index`. A horizon beyond the supplied script bars therefore makes it false on the forming bar.
-2. The Pine host starts `session.islastbar_regular` and `session.islastbar`
-   from the kernel's `NativeDecisionContext::closes_session_day_open_ended`
-   (`market_driver.hpp:203`). On the forming tail the kernel uses the next
-   eligible input slot in the recurring session instead of treating the end
-   of the batch as a close. This fallback cannot see an early close absent
-   from the session string. If a regular intraday bar opens at or after a
-   supplied dated interval's open and before its close, Pine sets both flags
-   to whether the bar's open plus one chart timeframe step reaches or passes
-   the dated close. On an extended-hours chart a following post-market bar
-   of the same day can move `session.islastbar` to a later bar; the regular
-   flag stays put.
+2. The session flags do not read this setting. `session.isfirstbar` is the first
+   bar that came. `session.islastbar` goes by the timetable: it is the bar that
+   reaches the end of the day, on a chart with early (pre-market) and late
+   (post-market) bars the end of late trading at 20:00 local time; a day that
+   brings no bar there has none. A list of days (`session_corrections`,
+   `session_holidays` or a trading calendar) gives the end of the days it names,
+   and the usual hours give it on the others. Late trading keeps its end on a
+   short day.
+
+   Without a list of days a run has no timetable of a single day: on a chart of the
+   usual hours the last bar before the next day is then the last one. The same holds
+   for trading on a listed holiday, whose end no list gives. No bar comes after the
+   forming bar, so that one is last only where it reaches the end of its day.
+
+   `session.islastbar_regular` keeps to the regular hours by the same rule. Without
+   a list it is on the last regular bar of every day, also with early and late bars.
+   After a comma a window is a session of its own and ends on schedule, also without
+   a list. In a historical run a separate print at the scheduled close takes both
+   flags from the bar before it, unless the chart has early or late bars.
+
+   A chart has early and late bars when the host sets its `session_kind` to
+   `extended`, or once the run has shown one of them; a print at the close is
+   neither. A request goes by the `session` fact of its own symbol. Hours that run
+   past midnight or around the clock have no early or late bars.
 3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise.
    With a positive horizon, `last_bar_time` is exact
    when the horizon bar is in the script-bar array, one script-TF step per

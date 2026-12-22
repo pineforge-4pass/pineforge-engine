@@ -102,7 +102,9 @@ int main() {
     HoldStrategy tf_off;
     tf_off.run(bars.data(), 10, "1", "1");
     CHECK(tf_off.islast.back());
-    CHECK(tf_off.islastbar.back());                  // old rule: fires on the array's last bar
+    // expectation corrected: 1 -> 0, because the data stop inside the session. Recorded on TradingView:
+    // a chart whose data stop inside a session has no last flag on its final bar.
+    CHECK(!tf_off.islastbar.back());
     CHECK(tf_off.last_index.back() == 9);
 
     HoldStrategy tf_on;

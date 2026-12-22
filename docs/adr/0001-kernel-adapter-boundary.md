@@ -336,11 +336,12 @@ and supplies the account, market and calculation settings to the order machine.
 - **Pine language state and harness flags.** Series, the tick-level barstate flags and
   position-view freezing (`PineLanguageState` `pine_language_state.hpp:12`); the session flags,
   `PineStrategyHost` members since the kernel session-day integration (`session_ismarket_`
-  `pine_strategy_host.hpp:2123`), which `scheduler_update_session_state`
-  (`pine_strategy_host.cpp:4472-4515`) derives from the kernel's session-day facts.
-  `SessionFlags::update` (`pine_strategy_host.cpp:4526-4604`) also uses the chart's
-  trading dates to detect a new day. The plain `session.isfirstbar` / `islastbar` pair
-  includes extended hours (`update_extended_session_day`, a Pine policy). Generated code reads two of them;
+  `pine_strategy_host.hpp:2120`). `scheduler_update_session_state`
+  (`pine_strategy_host.cpp:4387-4408`) hands the kernel's session-day facts to
+  `SessionFlags::update` (`pine_strategy_host.cpp:4433-4631`), which also uses the chart's
+  trading dates to detect a new day. The two last-bar flags go by the timetable, not by the
+  kernel's close facts, and the plain `session.isfirstbar` / `islastbar` pair includes
+  extended hours: both are Pine policies. Generated code reads two of them;
   a generated chart `session.ismarket` asks the session calendar at the bar's open through the transpiler's
   own helper, and one inside a `request.security` payload asks the host for the requested bar's own flag
   (`pine_session_ismarket` `pine_strategy_host.hpp:967-973`). A request that reads the chart's clock still
@@ -351,8 +352,8 @@ and supplies the account, market and calculation settings to the order machine.
   BacktestEngine member (`engine.hpp:1812`) only this host writes; the live-tail /
   probe-suppress overrides (`set_realtime_tail` `pine_strategy_host.hpp:730`,
   `set_probe_suppress_tail_logic` `pine_strategy_host.hpp:743`), whose live-probe protocol is
-  also a Pine policy over the session flags: its batch's final bar reads the kernel's
-  open-ended close.
+  also a Pine policy. The session flags do not read it: a forming bar is last only where it
+  reaches the end of its day.
 
 The adapter tracks a partial exit by lot and exit ID. `Desk::reduced`
 (`include/orders/call.hpp:453-461`) records the fill and selects the matching
