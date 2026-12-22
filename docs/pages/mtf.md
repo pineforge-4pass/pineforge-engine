@@ -40,7 +40,7 @@ timeframe. With lookahead off, a chart bar sees the last period that has ended b
 the chart bar's end. With lookahead on, it sees the period that holds the chart
 bar's start. With trading hours, the periods begin anew at each day's first bar,
 and the short last one ends with the day. Without such rows the values stay those
-of whole bars, and a request with a fixed timeframe adds the run warning
+of whole bars, and the request, fixed or chosen during the run, adds the warning
 `request_timeframe_not_multiple`. Where an auxiliary feed covers only part of the
 chart, a chart bar outside it counts whole; with lookahead on, a request with a
 fixed timeframe keeps its last value there.

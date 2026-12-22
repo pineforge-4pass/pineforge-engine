@@ -620,4 +620,8 @@ RuntimeContextService& RuntimeContextService::operator=(const RuntimeContextServ
     }
     return *this;
 }
+std::optional<std::uint64_t> RuntimeContextService::creating_template() const noexcept {
+    if (!impl_ || !impl_->creating) return std::nullopt;
+    return impl_->creating->key.template_id;
+}
 } // namespace pineforge

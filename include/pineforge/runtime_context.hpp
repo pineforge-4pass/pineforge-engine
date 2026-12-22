@@ -151,6 +151,8 @@ public:
     std::uint64_t callback_frontier() const noexcept;
     std::uint64_t frontier_before(std::int64_t exclusive_time_ms) const;
     RuntimeContextHandle active_context() const noexcept;
+    // The template_id of the key whose evaluator is being built, or none.
+    std::optional<std::uint64_t> creating_template() const noexcept;
 
     RuntimeContextHandle get_or_create(const RuntimeContextKey&, const Factory&);
     void advance(RuntimeContextHandle, std::uint64_t exclusive_frontier);

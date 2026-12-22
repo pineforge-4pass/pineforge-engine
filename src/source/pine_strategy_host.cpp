@@ -3530,6 +3530,21 @@ void source::PineStrategyHost::reset_request_delivery_state() noexcept {
     }
 }
 
+namespace {
+
+// The arguments of request_timeframe_not_multiple, for a registered request and
+// for one chosen during the run.
+std::string not_multiple_args(const std::string& input_tf, const std::string& requested_tf, int sec_id) {
+    std::string args = "{\"input_tf\":";
+    internal::canonical_json::append_json_string(args, input_tf);
+    args += ",\"requested_tf\":";
+    internal::canonical_json::append_json_string(args, requested_tf);
+    args += ",\"sec_id\":" + std::to_string(sec_id) + '}';
+    return args;
+}
+
+}  // namespace
+
 std::string source::PineStrategyHost::runtime_security_timeframe(
         const std::string& selected) const {
     if (!selected.empty()) return selected;
@@ -3598,8 +3613,12 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
                 "request.security: requested timeframe is finer than input; supply finer bars");
         }
     }
+    // Without a second feed, a scalar request shorter than two bars of the run and
+    // no multiple of them reads each bar as it is, as a registered one does.
+    const bool whole_bars = !lower_array && !parent && !foreign_context_ && security_input_tf_ == input_tf_
+        && tf_ratio(input_tf_, timeframe) == 1 && !reads_request_periods(timeframe, lookahead);
     // Direct input and subdivided rows already have the requested resolution.
-    if (!cursor.subdivision && (input_seconds <= 0 || requested_seconds != input_seconds))
+    if (!cursor.subdivision && !whole_bars && (input_seconds <= 0 || requested_seconds != input_seconds))
         cursor.aggregator = {timeframe, runtime_request_rows(timeframe, lookahead), cursor.timezone, cursor.session};
     cursor.aggregator.set_week_count(internal::WeekCount::each_year);
     apply_request_calendar(cursor.aggregator, timeframe);
@@ -3611,6 +3630,22 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     cursor.request_owner_ = const_cast<PineStrategyHost*>(this);
     cursor.request_run_ = adapter_.run_counter_;
     cursor.request_instance = request_next_runtime_instance_++;
+    // Generated code builds the cursor inside the context service, which knows the
+    // site. It gets the warning a registered request gets when the run starts.
+    const auto site = runtime_contexts().creating_template();
+    if (site && !lower_array && !cursor.no_loaded_bars && !foreign_context_) {
+        try {
+            const auto input = native_calendar::parse_timeframe(security_input_tf_);
+            if (input && native_calendar::compatibility(*input, *cursor.requested_).pairing
+                    == native_calendar::TimeframePairing::IndivisibleFixed) {
+                const int sec_id = static_cast<int>(*site);
+                NativeExecutionConsumer::bound(*this).record_live_run_warning(sec_id,
+                    "request_timeframe_not_multiple", not_multiple_args(security_input_tf_, timeframe, sec_id));
+            }
+        } catch (...) {
+            NativeExecutionConsumer::mark_run_warnings_unavailable(*const_cast<PineStrategyHost*>(this));
+        }
+    }
     return cursor;
 }
 
@@ -3869,12 +3904,8 @@ void capture_security_timeframe_warnings(
                     != native_calendar::TimeframePairing::IndivisibleFixed) {
                 continue;
             }
-            std::string args = "{\"input_tf\":";
-            internal::canonical_json::append_json_string(args, input_tf);
-            args += ",\"requested_tf\":";
-            internal::canonical_json::append_json_string(args, state.tf);
-            args += ",\"sec_id\":" + std::to_string(state.sec_id) + '}';
-            consumer.record_run_warning(state.sec_id, "request_timeframe_not_multiple", std::move(args));
+            consumer.record_run_warning(state.sec_id, "request_timeframe_not_multiple",
+                                        not_multiple_args(input_tf, state.tf, state.sec_id));
         }
         consumer.finish_run_warnings();
     } catch (...) {

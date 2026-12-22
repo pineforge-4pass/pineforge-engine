@@ -1,9 +1,11 @@
+#include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -15,8 +17,9 @@
 // bar's end, with lookahead the period that holds the bar's start. A timeframe
 // registered before the run and one known only during the run read the same
 // values there. Recorded on TradingView 2026-12-22, 465 requested values.
-// Without finer rows a chart bar counts whole, in the period in which it opens:
-// what this engine does, not recorded.
+// Without finer rows a chart bar counts whole. With none at all, and a timeframe
+// shorter than two chart bars, both read each chart bar as it is, and the run
+// warns for each of them: what this engine does, not recorded.
 
 namespace {
 using namespace pineforge;
@@ -65,6 +68,13 @@ struct Value {
     Time close = 0;
 };
 
+// Stands for the evaluator that generated code builds around a cursor. The run's
+// context service knows the request's site while it builds one.
+struct Idle final : RuntimeContextEvaluator {
+    void consume(RuntimeContextService&, RuntimeContextHandle, const RuntimeContextEvent&) override {}
+    std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
+};
+
 struct Host final : source::PineStrategyHost {
     struct Read {
         Time chart = 0;
@@ -89,6 +99,8 @@ struct Host final : source::PineStrategyHost {
         set_syminfo_session(session);
     }
     int site() const { return first.empty() ? 0 : 1; }
+    // The request chosen during the run has a site of its own.
+    std::uint64_t chosen_site() const { return static_cast<std::uint64_t>(site()) + 1; }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
         if (!first.empty()) register_security_eval(0, first, input_tf_, true, false);
@@ -98,7 +110,11 @@ struct Host final : source::PineStrategyHost {
         if (id == site()) current.registered = Value{bar, time_close()};
     }
     void on_source_bar(const Bar& bar) override {
-        if (!cursor) cursor.emplace(make_runtime_security_cursor(target, ahead, false, false));
+        if (!cursor)
+            runtime_contexts().get_or_create({chosen_site(), target, {}}, [&] {
+                cursor.emplace(make_runtime_security_cursor(target, ahead, false, false));
+                return std::make_unique<Idle>();
+            });
         const auto end = chart_time_close();
         for (; next < rows.size() && rows[next].timestamp < end; ++next) {
             const auto i = static_cast<std::uint64_t>(next);
@@ -170,6 +186,36 @@ bool compare(const std::string& label, const Host& host, const std::vector<Bar>&
     return ok;
 }
 
+// The request chosen during the run reads on each chart bar what the registered
+// one reads.
+bool agree(const std::string& label, const Host& host) {
+    bool ok = true;
+    for (const auto& read : host.reads) {
+        const auto &one = read.registered, &other = read.runtime;
+        if (one.has_value() == other.has_value() && (!one
+                || (one->close == other->close && one->bar.timestamp == other->bar.timestamp
+                    && one->bar.open == other->bar.open && one->bar.high == other->bar.high
+                    && one->bar.low == other->bar.low && one->bar.close == other->bar.close
+                    && one->bar.volume == other->bar.volume))) continue;
+        std::cerr << "FAIL " << label << ", chart bar " << (read.chart - start) / minute
+                  << ": registered ";
+        print(one);
+        std::cerr << ", known during the run ";
+        print(other);
+        std::cerr << '\n';
+        ok = false;
+    }
+    return ok;
+}
+
+// The run's warnings are exactly `expected`.
+bool warns(const std::string& label, Host& host, const std::string& expected) {
+    const std::string got = strategy_get_run_warnings(static_cast<BacktestEngine*>(&host));
+    if (got == expected) return true;
+    std::cerr << "FAIL " << label << ": expected warnings " << expected << ", got " << got << '\n';
+    return false;
+}
+
 struct Row {
     const char* name;
     const char* target;
@@ -212,6 +258,8 @@ bool check(const Row& row, const std::vector<Bar>& tape) {
                 host.run(input.data(), static_cast<int>(input.size()),
                          source == Source::Input ? width : chart, chart);
             ok &= compare(label, host, charts, tape, expected, expected);
+            // Finer rows that divide the request: neither kind is warned.
+            if (source != Source::Periods) ok &= warns(label, host, "[]");
         }
     }
     return ok;
@@ -228,17 +276,24 @@ const std::vector<Period> ended{none, {0, 90}, {90, 180}, {90, 180}, {180, 270},
                                 {270, 360}, {270, 360}, {360, 450}, {450, 540}};
 
 // Without finer rows the run goes on. Other tests hold the values of a
-// registered timeframe, which are the chart's own bars.
+// registered timeframe, which are the chart's own bars; a timeframe known only
+// during the run reads the same ones, and the run warns for each request.
+// expectation corrected: the chosen request read 90-minute periods made of whole
+// chart bars -> it reads each chart bar, as the registered one does, because it
+// no longer groups them.
 bool chart_bars_only(const std::vector<Bar>& rows) {
     const auto hours = nine_hours(rows);
-    const std::vector<Period> growing{{0, 90, 60}, {0, 90}, {90, 180}, {180, 270, 240}, {180, 270},
-                                      {270, 360}, {360, 450, 420}, {360, 450}, {450, 540}};
+    const std::string from = "{\"args\":{\"input_tf\":\"60\",\"requested_tf\":\"90\",\"sec_id\":";
+    const std::string code = "},\"code\":\"request_timeframe_not_multiple\"}";
+    const std::string both = "[" + from + "0" + code + "," + from + "1" + code + "]";
     bool ok = true;
     for (const bool ahead : {false, true}) {
         Host host("90", ahead, hours, "24x7");
         host.run(hours.data(), static_cast<int>(hours.size()), "60", "60");
-        ok &= compare(std::string("90 on hourly bars only") + (ahead ? ", lookahead on" : ", lookahead off"),
-                      host, hours, hours, {}, ahead ? growing : ended);
+        const std::string label = std::string("90 on hourly bars only")
+            + (ahead ? ", lookahead on" : ", lookahead off");
+        ok &= compare(label, host, hours, hours, {}, {}) && agree(label, host)
+            && warns(label, host, both);
     }
     return ok;
 }
