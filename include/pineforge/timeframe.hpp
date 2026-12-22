@@ -1263,14 +1263,19 @@ public:
     static std::optional<CorrectedDay> corrected_day(int64_t ms, const std::string& tz,
                                                      const std::string& session,
                                                      std::optional<int64_t> trading_date = std::nullopt);
-    // The close of the bar that holds `ms`, by the hours of a day that the run
-    // lists: a date with hours of its own, else a day on the list of all
-    // trading days. Bars within the day count from that day's opening. A week
-    // or a month closes with its last day, which only the list of all days
-    // names. Empty on every other day, for trading outside the day's hours and
-    // for several days, weeks or months.
+    // The bar that holds `ms`, by the hours of a day that the run lists: a
+    // date with hours of its own, else a day on the list of all trading days.
+    // Bars within the day count from that day's opening. A week or a month
+    // closes with its last day, which only the list of all days names. Empty on
+    // every other day, for trading outside the day's hours and for several
+    // days, weeks or months.
+    static std::optional<SessionPeriod> listed_bar(int64_t ms, const std::string& timeframe,
+                                                   const std::string& tz, const std::string& session);
     static std::optional<int64_t> listed_close(int64_t ms, const std::string& timeframe,
-                                               const std::string& tz, const std::string& session);
+                                               const std::string& tz, const std::string& session) {
+        const auto bar = listed_bar(ms, timeframe, tz, session);
+        return bar ? std::optional<int64_t>(bar->close) : std::nullopt;
+    }
     // A time around `ms` in which corrected_day has no answer. Empty when
     // that is not known without a search.
     static KeptAnswers::Stretch quiet_around(int64_t ms, const std::string& tz,

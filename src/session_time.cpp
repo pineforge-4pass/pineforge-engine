@@ -2540,6 +2540,9 @@ int64_t timeframe_time(int64_t bar_ms,
         }
         return first_session_open_ms(open, cp, sym_tz, sym_session);
     }
+    if (sess.empty())
+        if (const auto bar = internal::TradingCalendarScope::listed_bar(bar_ms, tf, sym_tz, sym_session))
+            return bar->open;
     return compute_tf_open_ms(bar_ms, tf, tf_tz, sym_tz, sym_session);
 }
 
@@ -3214,7 +3217,7 @@ internal::TradingCalendarScope::corrected_day(
     return std::nullopt;
 }
 
-std::optional<int64_t> internal::TradingCalendarScope::listed_close(
+std::optional<SessionPeriod> internal::TradingCalendarScope::listed_bar(
         int64_t ms, const std::string& timeframe, const std::string& tz, const std::string& session) {
     const auto* clock = trading_calendar;
     if (!clock || !clock->matches(tz, session)) return std::nullopt;
@@ -3224,15 +3227,13 @@ std::optional<int64_t> internal::TradingCalendarScope::listed_close(
     if (!row && !filed) return std::nullopt;
     const auto tf = native_calendar::parse_timeframe(timeframe);
     if (!tf || (tf->is_calendar() && tf->count() > 1)) return std::nullopt;
-    if (tf->is_calendar() && tf->unit() != native_calendar::TimeframeUnit::Day) {
-        const auto period = row ? dated_period(*clock->days_, *row, ms, *tf, tz, session) : std::nullopt;
-        return period ? std::optional<int64_t>(period->close) : std::nullopt;
-    }
+    if (tf->is_calendar() && tf->unit() != native_calendar::TimeframeUnit::Day)
+        return row ? dated_period(*clock->days_, *row, ms, *tf, tz, session) : std::nullopt;
     const auto day = filed ? SessionDates::value_type{filed->bounds.open - day_stamp_lead_ms(ms, tz, session),
                                                       filed->bounds.close} : *row;
     if (ms < day.first || ms >= day.second) return std::nullopt;
-    if (tf->is_calendar()) return day.second;
-    return dated_period(SessionDates{}, day, ms, *tf, tz, filed ? filed->hours : session)->close;
+    if (tf->is_calendar()) return SessionPeriod{day.first, day.second};
+    return dated_period(SessionDates{}, day, ms, *tf, tz, filed ? filed->hours : session);
 }
 
 bool internal::TradingCalendarScope::CorrectedDay::trades_at(int64_t ms, const std::string& tz) const {

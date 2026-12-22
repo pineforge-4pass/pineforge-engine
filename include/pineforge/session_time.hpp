@@ -115,6 +115,8 @@ int64_t timeframe_time_close(int64_t bar_ms,
 // NYSE:US_EQ_B is 09:30 / 10:30 / .. / 15:30 ET, time("240") on NSE:NIFTY 09:15 /
 // 13:15 IST and on OANDA:XAUUSD the 17:00-ET-anchored 4h grid (pin-time-hours
 // tapes, 2025-04-01..07-01); the five-argument forms stay on the epoch grid.
+// On a day that the run lists, the bars count from that day's own opening
+// (TradingCalendarScope::listed_bar in timeframe.hpp).
 // With a session argument it is the session's own grid: tf bars from each
 // window's open, the last cut at its close (time("240", "1800-1700") on
 // OANDA:XAUUSD opens at 18:00 ET, time(timeframe.period, "0930-1600") on
