@@ -94,9 +94,10 @@ import sys
 import tempfile
 import time
 import warnings
+from bisect import bisect_right
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 from pathlib import Path
 from typing import NamedTuple
 
@@ -3704,6 +3705,8 @@ class Strategy:
                     report, sink, _harness_sink_equity_count(self.lib, state), totals)
             else:
                 result = _report_to_dict(report)
+            if hasattr(self.lib, "strategy_initial_capital"):
+                result["initial_capital"] = self.lib.strategy_initial_capital(state)
             if totals is not None:
                 expected = len(result["trades"]) * _TRADE_TOTAL.size
                 actual = os.fstat(totals.fileno()).st_size
@@ -4140,6 +4143,8 @@ def _report_to_dict(r: ReportC) -> dict:
     return {
         "total_trades": int(r.total_trades),
         "net_profit": float(r.net_profit),
+        "largest_win_pct": r.metrics.all.largest_win_pct,
+        "largest_loss_pct": r.metrics.all.largest_loss_pct,
         "input_bars_processed": int(r.input_bars_processed),
         "script_bars_processed": int(r.script_bars_processed),
         "magnifier_sub_bars_total": int(r.magnifier_sub_bars_total),
@@ -4643,6 +4648,9 @@ _TV_NUMBER_BITS = {
     "Adverse excursion USD": 32,
     "Cumulative PnL": 32,
 }
+_TV_PERCENT_HEADER = [
+    "Trade #", "Favorable excursion %", "Adverse excursion %", "Cumulative PnL %",
+]
 _TRADE_REASONS_HEADER = [
     "Trade #", "entry_id", "exit_id", "exit_comment", "close_cause",
 ]
@@ -4695,11 +4703,35 @@ def _tv_number(value: float, bits: int) -> str:
     return format(Decimal(text).normalize(), "f")
 
 
-def _engine_trade_texts(numbered):
-    """The rows of a block of numbered trades, the newest first, as three texts:
-    fixed decimals, full precision, TradingView's digits. Each step takes the
-    whole block: the digits of a number cost less than a call that makes them.
-    """
+class _PercentBases(NamedTuple):
+    initial_capital: float
+    pointvalue: float
+    fx: float
+    fx_series: tuple | None
+
+    def entry_value(self, trade):
+        price, qty = trade["entry_price"], trade["qty"]
+        if not price or not qty:
+            return math.nan
+        if trade["pnl_pct"]:
+            # closed_trade_return_percent divides by the converted entry
+            # value plus the entry fee. Only the former bought the position.
+            value = trade["pnl"] / trade["pnl_pct"] * 100 - trade.get("entry_commission", 0.0)
+        elif trade["pnl"] == 0:
+            # At break-even the return tells us nothing about the rate.
+            rate = self.fx
+            if self.fx_series is not None:
+                times, rates = self.fx_series
+                i = bisect_right(times, trade["entry_time"])
+                rate = rates[i - 1] if i else 1.0
+            value = price * qty * self.pointvalue * rate
+        else:
+            return math.nan
+        return abs(value) if value and math.isfinite(value) else math.nan
+
+
+def _engine_trade_texts(numbered, bases):
+    """Three lists of trade sides and one row of percentages per trade, newest first."""
     numbers, trades, totals = zip(*reversed(numbered))
 
     def column(key):
@@ -4725,11 +4757,19 @@ def _engine_trade_texts(numbered):
         before.append(f"{number},Exit {direction},{closed},")
         between.append(f",,{mark}\r\n{number},Entry {direction},{opened},")
         behind.append(f",{incarnation},\r\n")
-    return ["".join([
+    texts = ["".join([
         f"{first}{exit_price},{cells}{middle}{entry_price},{cells}{last}"
         for first, exit_price, cells, middle, entry_price, last in zip(
             before, exit_prices, map(",".join, zip(*others)), between, entry_prices, behind)])
         for exit_prices, entry_prices, *others in versions]
+    entries = [bases.entry_value(trade) for trade in trades]
+    favorable = _tv_numbers([t["max_runup"] / v * 100 for t, v in zip(trades, entries)], 32)
+    adverse = _tv_numbers([-t["max_drawdown"] / v * 100 for t, v in zip(trades, entries)], 32)
+    cumulative = (_tv_numbers([total / bases.initial_capital * 100 for total in totals], 32)
+                  if math.isfinite(bases.initial_capital) else [""] * len(trades))
+    texts.append("".join(f"{n},{up},{down},{net}\r\n"
+                         for n, up, down, net in zip(numbers, favorable, adverse, cumulative)))
+    return texts
 
 
 def _numbered_trades(trades):
@@ -4745,9 +4785,26 @@ def _numbered_trades(trades):
 
 
 def _trade_csv_paths(path: Path) -> list[Path]:
-    """Keep engine_trades_full.csv and engine_trades_tv_digits.csv beside
-    their list, including renamed lists."""
-    return [path, *(path.with_name(f"{path.stem}{name}.csv") for name in ("_full", "_tv_digits"))]
+    """Keep the comparison files beside their list, including renamed lists."""
+    return [path, *(path.with_name(f"{path.stem}{name}.csv")
+                    for name in ("_full", "_tv_digits", "_tv_percent"))]
+
+
+def _tv_figures_path(path: Path) -> Path:
+    return path.with_name(f"{path.stem}_tv_figures.json")
+
+
+def _write_tv_figures(path, report):
+    def rounded(value):
+        if value is None or not math.isfinite(value):
+            return None
+        # Round the reported decimal, including an exact 5 in place thirteen.
+        with localcontext() as context:
+            context.rounding = ROUND_HALF_UP
+            return format(Decimal(str(value)), ".12f")
+
+    figures = {key: rounded(report.get(key)) for key in ("largest_win_pct", "largest_loss_pct")}
+    _tv_figures_path(path).write_text(json.dumps(figures) + "\n", encoding="utf-8")
 
 
 @contextmanager
@@ -4755,12 +4812,13 @@ def _trade_csv_files(path):
     with ExitStack() as files:
         streams = [files.enter_context(each.open("w", newline=""))
                    for each in _trade_csv_paths(path)]
-        for stream in streams:
+        for stream in streams[:-1]:
             csv.writer(stream).writerow(_ENGINE_TRADES_HEADER)
+        csv.writer(streams[-1]).writerow(_TV_PERCENT_HEADER)
         yield streams
 
 
-def _write_sink_engine_trades_csv(trades, path):
+def _write_sink_engine_trades_csv(trades, path, bases):
     """Fold forward, then emit formatted trade pairs backward in O(1) RAM.
 
     Store the *formatted* cumulative PnL of each kept trade. Subtracting PnL
@@ -4769,13 +4827,13 @@ def _write_sink_engine_trades_csv(trades, path):
     Exhausting the verified reader and staging every row precedes opening
     the destination, so a corrupt/truncated sink cannot publish a CSV.
     """
-    # For each block of trades one offset, then where each of its three versions ends.
-    index_record = struct.Struct("<QQQQ")
+    # For each block of trades one offset, then where each file's text ends.
+    index_record = struct.Struct("<5Q")
     with tempfile.TemporaryFile("w+b") as rows, tempfile.TemporaryFile("w+b") as offsets:
         count = 0
         for block in _trade_blocks(_numbered_trades(trades)):
             start, end, ends = rows.tell(), 0, []
-            for version in _engine_trade_texts(block):
+            for version in _engine_trade_texts(block, bases):
                 rows.write(version.encode("ascii"))
                 end += len(version)
                 ends.append(end)
@@ -4794,14 +4852,16 @@ def _write_sink_engine_trades_csv(trades, path):
                     stream.write(versions[start:end])
 
 
-def write_engine_trades_csv(trades: list[dict] | _SinkRows, path: Path) -> None:
+def write_engine_trades_csv(trades: list[dict] | _SinkRows, path: Path, *,
+                            initial_capital=None, pointvalue=1.0, fx=1.0, fx_series=None) -> None:
     """Emit one row per trade *side* (exit then entry) in reverse-chronological
     order — byte-for-byte alignable with TradingView's `trades.csv` export.
 
     Two lists with the same rows and columns go beside it: ``<name>_full.csv``
     with the report's full digits, and ``<name>_tv_digits.csv`` with the digits
     TradingView's own list shows (_tv_number). The running profit is added in
-    full and rounded once, when it is written.
+    full and rounded once, when it is written. ``<name>_tv_percent.csv``
+    gives the two excursions and the running profit as percentages, once per trade.
 
     Excursion columns use TradingView's export convention: favorable excursion
     is a non-negative total-USD run-up, adverse excursion is emitted as a
@@ -4829,15 +4889,18 @@ def write_engine_trades_csv(trades: list[dict] | _SinkRows, path: Path) -> None:
     engines before it wrote, project the cell as ``rangeEnd`` (blank ->
     null, "open" -> "open") and reject any other spelling, so the column
     is a bump of that contract on both sides, not a free addition."""
+    capital = float(initial_capital or 0)
+    bases = _PercentBases(capital if capital > 0 and math.isfinite(capital) else math.nan,
+                          pointvalue, fx, fx_series)
     if isinstance(trades, _SinkRows):
-        _write_sink_engine_trades_csv(trades, path)
+        _write_sink_engine_trades_csv(trades, path, bases)
         return
     numbered = list(_numbered_trades(trades))
     with _trade_csv_files(path) as streams:
         # The last block holds the newest trades.
         for end in range(len(numbered), 0, -_TRADES_IN_A_BLOCK):
             block = numbered[max(0, end - _TRADES_IN_A_BLOCK):end]
-            for stream, version in zip(streams, _engine_trade_texts(block)):
+            for stream, version in zip(streams, _engine_trade_texts(block, bases)):
                 stream.write(version)
 
 
@@ -5674,8 +5737,13 @@ def _run_via_docker(strategy_dir: Path, ohlcv_path: Path, params: dict,
     finally:
         if tmp_ohlcv is not None:
             tmp_ohlcv.unlink(missing_ok=True)
+    provenance = (raw.get("fingerprint") or {}).get("provenance", {})
+    stats = raw.get("metrics", {}).get("all", {})
     result = {
         "trades": _rel.report_trades_to_runstrategy_shape(raw),
+        "initial_capital": provenance.get("strategy", {}).get("initial_capital"),
+        "largest_win_pct": stats.get("largest_win_pct"),
+        "largest_loss_pct": stats.get("largest_loss_pct"),
         "net_profit": float(raw.get("summary", {}).get("net_pnl", 0.0)),
         "input_bars_processed": int(raw.get("diagnostics", {}).get("input_bars_processed", 0)),
         "trace": [],
@@ -5909,8 +5977,8 @@ def _main_run(args, resources) -> int:
     if args.no_overwrite and out_path.exists():
         print(f"SKIP (exists): {out_path}")
         return 0
-    beside = _trade_csv_paths(out_path)[1:]
-    for other in (args.trade_reasons_csv, args.trace_json, args.dump_book):
+    beside = [*_trade_csv_paths(out_path)[1:], _tv_figures_path(out_path)]
+    for other in (args.trade_reasons_csv, args.trace_json, args.dump_book, args.fingerprint_json):
         if other is not None and other.resolve() in beside:
             sys.exit(f"error: another output names a trade list: {other.resolve()}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -6307,7 +6375,12 @@ def _main_run(args, resources) -> int:
             sys.exit(
                 "error: --trade-reasons-csv requires report fields: "
                 + ", ".join(missing))
-    write_engine_trades_csv(trades_to_write, out_path)
+    write_engine_trades_csv(
+        trades_to_write, out_path, initial_capital=report.get("initial_capital"),
+        pointvalue=run_kwargs.get("syminfo_pointvalue") or 1.0,
+        fx=_effective_account_currency_fx_scalar(run_kwargs),
+        fx_series=report.get("account_currency_fx_series", run_kwargs.get("account_currency_fx_series")))
+    _write_tv_figures(out_path, report)
     if args.runner != "docker" and not hasattr(
             getattr(strat, "lib", None), "strategy_set_trade_totals_fd_v1"):
         print("  Cumulative PnL: library lacks trade totals; using the sum of listed profits.")

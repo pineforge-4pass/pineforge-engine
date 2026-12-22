@@ -633,22 +633,37 @@ TradingView shows fewer. In its trade list the entry and exit price, the profit,
 the run-up, the drawdown and the cumulative profit, as amounts and as
 percentages, are the nearest 32-bit float in its shortest form. The size, the
 value of the position and the commission keep all 64 bits. The largest winning
-and the largest losing trade in percent are rounded to 12 decimals. A CSV file
+and the largest losing trade in percent appear in `engine_trades_tv_figures.json`
+rounded to 12 decimals, with a tie rounded away from zero. A CSV file
 exported from TradingView can round its percentages to two decimals instead.
 
-`scripts/run_strategy.py` writes the trade list three times, with the same rows
-and columns:
+`scripts/run_strategy.py` writes three lists with the same rows and columns,
+then gives the other percentages in two files beside them. A renamed list
+uses its own name in place of `engine_trades` in all four companion files.
 
 | File | How it prints numbers |
 | --- | --- |
 | `engine_trades.csv` | Fixed decimals: six for prices and amounts, four for the percentage, at most eight for the quantity. |
 | `engine_trades_full.csv` | All digits of the report's numbers; the percentage has four decimals. |
 | `engine_trades_tv_digits.csv` | TradingView's digits: the quantity as a 64-bit float; prices, profits, percentages and excursions as 32-bit floats. |
+| `engine_trades_tv_percent.csv` | One row per trade, newest first: `Trade #`, `Favorable excursion %`, `Adverse excursion %`, `Cumulative PnL %`. Each percentage uses the shortest text for the nearest 32-bit float. |
+| `engine_trades_tv_figures.json` | The run's `metrics.all` values `largest_win_pct` and `largest_loss_pct` as text with 12 decimal places, or `null` for a missing value. |
 
 Use the third list to compare digit by digit. It writes no exponent, no decimal
 point after a whole number, and an empty cell for a missing number. Profits are
 added with all their digits and only the printed sum is rounded: profits that
 were rounded first can add up to another number.
+
+The two excursions are percentages of the entry value in account currency
+(price times quantity times point value, converted without the entry fee).
+The adverse percentage is negative or zero. Without an entry value both
+cells are empty. Cumulative profit uses the initial capital and is rounded
+only after adding the profits and taking the percentage. Without the capital
+that cell is empty.
+
+In some TradingView reports the largest losing percentage matches no trade
+in the list. The reason is unknown. The figures file gives the engine's
+result for the run, even when only part of its list is shown.
 
 ## Bar processing
 

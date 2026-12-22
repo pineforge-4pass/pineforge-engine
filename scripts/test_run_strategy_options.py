@@ -462,6 +462,68 @@ class TradingViewDigitsTests(unittest.TestCase):
                     runner.main()
 
 
+class TradingViewPercentTests(unittest.TestCase):
+    def export(self, *rows, capital=200.0, win=math.nan, loss=math.nan):
+        usual = dict(is_long=True, entry_time=0, exit_time=60000, entry_price=5.0,
+                     exit_price=5.0, qty=2.0, pnl=0.0, pnl_pct=0.0, max_runup=0.0,
+                     max_drawdown=0.0)
+        trades = [{**usual, **row} for row in rows]
+        source = Mock(counts={"T": len(trades)})
+        source.records.return_value = trades
+        report = runner.ReportC()
+        report.metrics.all.largest_win_pct = win
+        report.metrics.all.largest_loss_pct = loss
+        outputs = []
+        for given in (trades, runner._SinkRows(source, "T", dict)):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "strategy.so").touch()
+                bars = root / "bars.csv"
+                bars.write_text("timestamp,open,high,low,close,volume\n0,5,5,5,5,1\n")
+                args = ["run_strategy.py", tmp, "--ohlcv", str(bars), "--no-trim-output",
+                        "-o", str(root / "custom.csv")]
+                with patch("sys.argv", args), patch.dict(os.environ, {}, clear=True), \
+                        patch.object(runner, "Strategy") as strategy:
+                    strategy.return_value.declares_bar_magnifier = False
+                    strategy.return_value.run.return_value = dict(
+                        runner._report_to_dict(report), trades=given, initial_capital=capital)
+                    self.assertEqual(runner.main(), 0)
+                outputs.append(((root / "custom_tv_percent.csv").read_bytes(),
+                                (root / "custom_tv_figures.json").read_bytes()))
+        self.assertEqual(*outputs)
+        return list(csv.reader(io.StringIO(outputs[0][0].decode()))), json.loads(outputs[0][1])
+
+    def test_excursions_use_the_converted_entry_value_and_shortest_float(self):
+        # A profit of 5.1 at 10% implies a cost of 51. The entry fee is 1,
+        # so 50 bought the position. Twice 6.17283945 rounds to 12.345679.
+        rows, _ = self.export(dict(pnl=5.1, pnl_pct=10.0, entry_commission=1.0,
+                                   max_runup=6.17283945, max_drawdown=0.625,
+                                   _engine_total=4.0))
+        self.assertEqual(rows, [
+            ["Trade #", "Favorable excursion %", "Adverse excursion %", "Cumulative PnL %"],
+            ["1", "12.345679", "-1.25", "2"],  # 4 of 200
+        ])
+
+    def test_only_missing_entry_values_leave_excursions_blank(self):
+        # A flat result still has an entry value: 5 times 2.
+        rows, _ = self.export(dict(max_runup=1.0), dict(entry_price=0.0), dict(qty=0.0))
+        self.assertEqual(rows[1:], [["3", "", "", "0"], ["2", "", "", "0"],
+                                    ["1", "10", "0", "0"]])
+
+    def test_cumulative_percent_rounds_once_across_blocks(self):
+        # At 2^24 the floats are two apart. Add both units before
+        # rounding the total, even on opposite sides of a block.
+        rows, _ = self.export(*[{}] * (runner._TRADES_IN_A_BLOCK - 1),
+                              dict(pnl=16777217.0), dict(pnl=1.0), capital=100.0)
+        self.assertEqual([row[-1] for row in rows[1:3]], ["16777218", "16777216"])
+
+    def test_run_figures_round_decimal_halves_away_from_zero(self):
+        # The thirteenth place is a 5. Keep all twelve places, including zeros.
+        _, figures = self.export(win=12.3456789012345, loss=1.9999999999995)
+        self.assertEqual(figures, {"largest_win_pct": "12.345678901235",
+                                   "largest_loss_pct": "2.000000000000"})
+
+
 class TradeBlockTests(unittest.TestCase):
     """The writer takes the trades in blocks. What a cell says is defined for one cell."""
 
