@@ -13,6 +13,8 @@ void admit_comment(const std::string& text, const char* field);
 void admit_exit_leg_comments(const std::optional<std::string>& profit,
                              const std::optional<std::string>& loss,
                              const std::optional<std::string>& trailing);
+void admit_exit_alert_texts(const std::string& message, const std::string& profit,
+                            const std::string& loss, const std::string& trailing);
 
 void admit_strategy_entry(const std::string& id, bool is_long,
                           double limit_price, double stop_price, double qty,
@@ -31,7 +33,9 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
                          const std::string& oca_name, double profit_ticks, double loss_ticks,
                          const std::optional<std::string>& comment_profit = std::nullopt,
                          const std::optional<std::string>& comment_loss = std::nullopt,
-                         const std::optional<std::string>& comment_trailing = std::nullopt);
+                         const std::optional<std::string>& comment_trailing = std::nullopt,
+                         const std::string& alert_message = {}, const std::string& alert_profit = {},
+                         const std::string& alert_loss = {}, const std::string& alert_trailing = {});
 void admit_strategy_exit_cancel_bracket(const std::string& exit_id,
                                         const std::string& from_entry,
                                         const std::string& comment);

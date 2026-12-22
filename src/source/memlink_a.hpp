@@ -130,7 +130,8 @@ class TextNumbers {
     }
     void grow() {
         const auto n = slots_.size();
-        if (n > std::numeric_limits<std::size_t>::max() / 2)
+        // A leg keeps the number of its comment in 32 bits.
+        if (n > std::numeric_limits<std::uint32_t>::max() / 2)
             throw coded<std::length_error>(RunFailureCode::engine_invariant, {},
                                            "comment index capacity exhausted");
         store::Rows<Slot> next(slots_.pool());
@@ -188,7 +189,8 @@ public:
     std::size_t size() const { return numbers_.size(); }
     std::string_view operator[](std::size_t i) const {
         bytes_.release_pages();
-        return bytes_.get(numbers_.at(i));
+        // The upper half of a leg's number names no text.
+        return bytes_.get(numbers_.at(static_cast<std::uint32_t>(i)));
     }
     std::string_view at(std::size_t i) const { return (*this)[i]; }
 };

@@ -44,6 +44,9 @@
 // orders (max_unfilled_orders); generated code sets it only behind this macro.
 #define PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1 1
 #define PINEFORGE_HAS_RECORDED_READER_CHARGE 1
+// strategy_exit_with_leg_comments takes the call's four alert texts.
+#define PINEFORGE_HAS_EXIT_ALERT_TEXTS_V1 1
+
 namespace pineforge::internal { struct RequestedBar; }
 namespace pineforge::source {
 
@@ -540,7 +543,9 @@ public:
         double loss_ticks = std::numeric_limits<double>::quiet_NaN(),
         const std::optional<std::string>& comment_profit = std::nullopt,
         const std::optional<std::string>& comment_loss = std::nullopt,
-        const std::optional<std::string>& comment_trailing = std::nullopt);
+        const std::optional<std::string>& comment_trailing = std::nullopt,
+        const std::string& alert_message = {}, const std::string& alert_profit = {},
+        const std::string& alert_loss = {}, const std::string& alert_trailing = {});
     void strategy_exit_cancel_bracket(const std::string& exit_id,
                                       const std::string& from_entry,
                                       const std::string& comment = {});
@@ -1860,7 +1865,9 @@ private:
                    const std::string& oca_name, double profit_ticks, double loss_ticks,
                    const std::optional<std::string>& comment_profit,
                    const std::optional<std::string>& comment_loss,
-                   const std::optional<std::string>& comment_trailing);
+                   const std::optional<std::string>& comment_trailing,
+                   const std::string& alert_message, const std::string& alert_profit,
+                   const std::string& alert_loss, const std::string& alert_trailing);
     void withdraw_exit(const std::string& exit_id, const std::string& from_entry,
                        const std::string& comment);
     detail::CommandScratchStore* trade_scratch_ = nullptr;

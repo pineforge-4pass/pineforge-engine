@@ -238,8 +238,15 @@ std::size_t OrderLink::Run::note(Note::Kind kind, const std::string& id,
     return ref;
 }
 
-std::size_t OrderLink::Run::text(const std::string& value) {
-    return text_numbers.intern(borrowed, value);
+std::size_t OrderLink::Run::text(const std::string& comment, const std::string& alert) {
+    const auto number = text_numbers.intern(borrowed, comment);
+    if (alert.empty()) return number;
+    // Many alert texts change on every bar, so none is kept. The next call
+    // only has to see that its own is another one.
+    BrokerStateHashSink hash;
+    hash.bytes(alert.data(), alert.size());
+    const auto check = std::max<std::uint32_t>(static_cast<std::uint32_t>(hash.h), 1);
+    return number | (std::uint64_t{check} << 32);
 }
 
 void OrderLink::entry(const std::string& id, bool is_long, double limit, double stop, double qty,
@@ -339,6 +346,12 @@ void admit_exit_leg_comments(const std::optional<std::string>& profit,
         if (leg->has_value()) admit_comment(leg->value(), value_field::exit_comment);
 }
 
+void admit_exit_alert_texts(const std::string& message, const std::string& profit,
+                            const std::string& loss, const std::string& trailing) {
+    for (const auto* text : {&message, &profit, &loss, &trailing})
+        admit_comment(*text, value_field::exit_comment);
+}
+
 bool OrderLink::has_exit_target(const std::string& from_entry) const {
     return run_ && run_->machine.has_exit_target({from_entry});
 }
@@ -354,19 +367,21 @@ void OrderLink::exit_on_target(const Exit& call) {
     // A reservation alone has no order note. Zero is reserved at run start.
     const auto ref = declares_leg(call) ? run.note(Run::Note::Exit, call.id, call.comment) : 0;
     // Choose a label separately for each exit leg.
-    const auto leg_text = [&](const std::optional<std::string>& leg) {
+    const auto leg_text = [&](const std::optional<std::string>& leg, const std::string& alert) {
         // A nonempty leg comment takes priority.
         return run.text(leg && !leg->empty() ? *leg
                         // Use the exit comment if nonempty, otherwise the exit ID.
                         : !call.comment.empty() ? call.comment
-                        : call.id);
+                        : call.id,
+                        // The leg's own alert text, otherwise that of the exit.
+                        alert.empty() ? call.alert_message : alert);
     };
     const pine::orders::ExitCall exit_call{
         call.id, call.from_entry, finite_amount(call.qty), finite_amount(call.percent),
         call.limit, call.stop, call.trail_price,
         call.profit, call.loss, call.trail_points, call.trail_offset, call.group,
-        leg_text(call.comment_profit), leg_text(call.comment_loss), leg_text(call.comment_trailing),
-        ref};
+        leg_text(call.comment_profit, call.alert_profit), leg_text(call.comment_loss, call.alert_loss),
+        leg_text(call.comment_trailing, call.alert_trailing), ref};
     submit_exit(run.machine, run.settings, exit_call);
 }
 

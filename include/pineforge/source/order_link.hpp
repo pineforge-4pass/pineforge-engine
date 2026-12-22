@@ -74,6 +74,8 @@ public:
         std::string group;
         std::string comment;
         std::optional<std::string> comment_profit, comment_loss, comment_trailing;
+        // Shown nowhere. They only tell an order from the last one made.
+        std::string alert_message{}, alert_profit{}, alert_loss{}, alert_trailing{};
     };
     // An exit without prices still claims units but has no working orders.
     void exit(const Exit& call);

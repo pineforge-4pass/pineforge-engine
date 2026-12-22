@@ -278,7 +278,7 @@ Rule 5d leaves the waiting order untouched. The error ends the run before any la
 Otherwise judge each call like a new one:
 
 - a. **No units:** place nothing and remove the older order. Rule 7 covers closes. A refusal for funds alone keeps the old order if function, kind, group and group name match. A stop-limit keeps its size and any progress past the stop.
-- b. **Same function, group, prices and units:** take the new comment and keep the queue place, even on a later bar. A stop-limit whose stop was reached stays a limit. At market the group name must match the previous call's too.
+- b. **Same function, group, prices and units:** take the new comment and keep the queue place, even on a later bar. The alert text goes with the comment. A stop-limit whose stop was reached stays a limit. At market the group name must match the previous call's too.
 - c. **At market again in the same calculation, with the same function and group name:** correct the order without asking the lot limit again. Play only new units less old into the book. A positive difference buys, a negative one sells, whatever the order's side. Different units send it to the back. A close still favours the lots named by the first call.
 - d. **Anything else:** make a new order for its full size at the back. Remove the old one. Its cancel group goes too unless the new order has units and the same function, kind and group.
 
@@ -428,14 +428,14 @@ The stop stands at the nearer of the fixed stop and the trail's stop. When one o
 Each has its own units, queue place and record. Its first price with units gives it the entry name then in use, or none. That name tells which call made the price (rule 9).
 
 - a. After sleep or a change of group, make a fresh order at the back with the current name or none. Otherwise, when c calls for replacement, compare the new price and units with those still standing. A change sends the order to the back but keeps the original name. With neither change, keep its place and take the new comment. Making it without a price or units removes the name. A group cut alone does not.
-- b. Each exit place remembers the last call's prices, comment and grant. On a direct call for the same exit, entry and group, check whether the last call's order still stands there. If all three terms match, keep that order in place with the units its group left it. Take the new request and review the lot as usual. A look without a direct call skips this first test.
-- c. In all other cases compare each price, comment and grant with the order's record. A match leaves the order alone, even at zero units. On a miss apply a and update the record. When the group took all the units, the first order back stands beside the old record. At the next look apply b and c to that record.
+- b. Each exit place remembers the last call's prices, comment, alert text and grant. The alert text is the one that this leg would carry: `alert_profit` for a limit, `alert_loss` for a fixed stop and `alert_trailing` for a trail if it is given, otherwise `alert_message`. A text that belongs to another leg changes nothing, nor does `disable_alert`. On a direct call for the same exit, entry and group, check whether the last call's order still stands there. If all four terms match, keep that order in place with the units its group left it. Take the new request and review the lot as usual. A look without a direct call skips this first test.
+- c. In all other cases compare each price, comment, alert text and grant with the order's record. A match leaves the order alone, even at zero units. On a miss apply a and update the record. When the group took all the units, the first order back stands beside the old record. At the next look apply b and c to that record.
 - d. The stop's record uses its level. Start and offset matter only through that level. A moved stop updates its record. Sleep or a grant of nothing leaves no record. An unstarted trail has no stop price on record.
 - e. A group cut to zero is not reversed by the lot's own cut while processing that very fill.
 
 For example, after a group cut, repeating the call keeps the cut order ahead of a rival.
 If the order stands beside the old record, a neighbour's call restores the larger size behind the rival.
-Changing the comment alone restores units, and the fill carries the new text.
+Changing the comment alone restores units, and the fill carries the new text. Changing the alert text alone restores them too, but no fill shows it.
 The same request with a smaller grant can replace the order.
 A larger request with the same grant can take more later.
 

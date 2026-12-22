@@ -219,12 +219,12 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     std::size_t note(Note::Kind kind, const std::string& id, const std::string& comment,
                      pf_fill_qty_partition_t partition = PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT,
                      RiskReason reason = RiskReason::None, double requested = 0);
-    // The comments themselves. Two calls differ in their text exactly when
-    // these numbers differ. A collected leg retains its winning text
-    // through settlement. Number 0 is the empty text.
+    // The comments themselves. Number 0 is the empty text. The upper half of
+    // a leg's number is a check number of its alert text, 0 without one. A
+    // collected leg retains its winning text through settlement.
     memlink_a::TextNumbers text_numbers{note_pool};
     memlink_a::Texts texts{borrowed, text_numbers};
-    std::size_t text(const std::string& value);
+    std::size_t text(const std::string& comment, const std::string& alert = {});
 
     mutable ::pineforge::detail::HashPrefix note_hash, text_hash, name_hash;
 
