@@ -1260,7 +1260,7 @@ struct Order {
     // if the price moves away from the stop or a new bar starts.
     // The current price alone cannot tell us whether the stop was reached.
     bool armed = false;
-    bool margin = false;  // a waiting call keeps its terms; close takes the whole balance
+    bool margin = false;  // a waiting call keeps its terms; with close it is for the whole balance
     Ticket team = 0; // collected orders keep the group they joined
     // The first calculation consumes the jump, even if nothing filled.
     Passage first_leg = Passage::Jump;
@@ -1690,6 +1690,9 @@ public:
     // A price seen by one lot alone is not a mark of the whole account.
     virtual void observe_lot(Ticket, double) {}
     virtual bool stops_margin_call() const { return false; } // while true, its exits get no order
+    // Whether the account's own close takes what is held at its turn. Like any other order it
+    // otherwise keeps the units and the side it was made with.
+    virtual bool recounts_close() const { return false; }
 };
 
 // Lots: one balance cannot tell how much of a particular id is left.
@@ -1847,12 +1850,12 @@ public:
     // by itself here or with the market orders at the next jump.
     void look(double price);
     void withdraw_call();
-    // The account supplies the side and quantity when it takes this order.
+    // The look that sends this order supplies the side and quantity.
     std::optional<Instruction> balance_close(Instruction terms) const {
         if (lots().empty()) return {};
         return terms;
     }
-    void account_close(Instruction terms); // take the balance at its turn
+    void account_close(Instruction terms); // for all that is held now
     Fills margin_call(double price, const AtTurn& = as_placed);
 
     const State& state() const { return state_; }
@@ -2073,6 +2076,12 @@ private:
     // takes its number, and its exits take their units like any other close,
     // but no order is made. After the stop they wait for a new look at the lot.
     bool call_stopped() const { return money_ && money_->stops_margin_call(); }
+    bool recounts_close() const { return money_ && money_->recounts_close(); }
+    void count_held(Order& order) const {
+        const Steps position = held();
+        order.side = position > 0 ? Side::Sell : Side::Buy;
+        order.steps = position > 0 ? position : -position;
+    }
     bool keeps_nothing(const Order& call) const;
     void erase_order(std::vector<Order>::iterator order) {
         removing(*order);

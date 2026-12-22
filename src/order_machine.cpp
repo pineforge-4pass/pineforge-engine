@@ -1063,6 +1063,7 @@ void Machine::update(Due due, Steps direction) {
     if (!due.steps) return;
     auto& orders = state_.orders;
     // A fresh shortage throws away a call that has its number and makes a new one.
+    // The account's close has a count of its own.
     for (auto& order : orders) {
         if (!order.margin) continue;
         ++book_revision_;
@@ -1073,7 +1074,7 @@ void Machine::update(Due due, Steps direction) {
             order.terms.highest = due.highest;
         } else if (due.sent) {
             if (!order.close) { withdraw_call(); break; }
-            order.steps = std::min(due.steps, std::abs(held()));
+            if (recounts_close()) order.steps = std::min(due.steps, std::abs(held()));
         }
         return;
     }
@@ -1166,15 +1167,15 @@ void Machine::look_with_position(double price, Steps position) {
     issue_waiting_call();
 }
 
-// Send at the account look and
+// Send at the account look, for all that is held there, and
 // take the order in the second round, even with a calculation between.
 void Machine::account_close(Instruction terms) {
     const auto position = held();
-    const auto units = std::abs(position);
-    if (!units) return;
+    if (!position) return;
     withdraw_call();
-    update({units, std::numeric_limits<double>::infinity(), true}, position);
+    update({std::abs(position), std::numeric_limits<double>::infinity(), true}, position);
     auto& order = state_.orders.back();
+    count_held(order); // a close that waits already is made anew
     order.terms = std::move(terms);
     order.close = Scope{};
     closing_order(order.place);
@@ -1194,8 +1195,8 @@ void Machine::take_call(Round& round, const TieRank& rank) {
     state_.orders.erase(found);
     if (call.close) {
         if (lots().empty()) return;
-        call.steps = std::abs(held());
-        call.side = exit_side(lots().front());
+        // The look counted it. An order that filled since then changes nothing.
+        if (recounts_close()) count_held(call);
         call.margin = false; // the caller's close keeps its own fill reason
     } else if (!call.terms.highest) {
         // Like any other exit, each trades with its own units.

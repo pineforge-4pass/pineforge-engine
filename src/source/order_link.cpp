@@ -626,7 +626,7 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     here = machine.state().here;
     // A fill that took units has tested the drawdown itself, without the fees of
     // later fills. A limit reached since the last look sends its one order here,
-    // for all that is held now. The account takes the balance at its turn.
+    // for all that is held now. A later fill doesn't change its size.
     if (auto call = close_for(risk.passed(equity, closing, has_position, due, machine)))
         due.close = machine.balance_close(*call);
     return std::move(due);

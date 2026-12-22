@@ -289,8 +289,8 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
                 row.comment = order_machine::margin_call_comment;
                 row.id = order.terms.lot_id;
             } else {
+                // A limit's close keeps the side it was made with.
                 row.id = row.comment;
-                row.buy = held < 0;
             }
         }
         row.units = book_units(order.steps, step);
