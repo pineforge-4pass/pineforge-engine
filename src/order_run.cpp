@@ -130,7 +130,7 @@ void Run::prices(Quote previous, Quote current) {
     for (int i = 0; i < count; ++i) {
         // Only the last destination is the quote, even if it repeats an extreme.
         const Machine::PriceLeg leg{machine_.state().here, machine_.mark(ends[i]),
-                                    i ? Passage::Continuous : Passage::Jump, count - i - 1};
+                                    i ? Passage::Continuous : Passage::Jump};
         prices(ends[i], Machine::Visit::Extreme, leg.to, [leg](double) { return leg; });
         host_.leaving(NativePathPhase::None);
     }

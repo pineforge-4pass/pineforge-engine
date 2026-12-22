@@ -474,7 +474,7 @@ A market buy or a reached buy stop fills before a waiting margin sale at that po
 When a side runs out, collect what was made meanwhile. Add it at the end and take buys first again.
 When none remain, fill one reached limit with its current units, buys first, then the harder level, then the queue.
 Start again. On historical bars each working price ends a leg, so this priority never puts a later crossing ahead of an earlier one.
-On a live leg the chart sees only the end, so orders take their turns there in this priority. The price paid still comes from the path.
+On a live leg the chart sees only the end, so orders take their turns there in this priority. The price paid still comes from the path. A market order sent by a calculation of a live bar trades at the end of the next update's first leg: at the new high or low that the bar has made since, with both at the one farther from the price it was sent at, with neither at the update's own price. One from a bar's last calculation trades at the next bar's open.
 A stop-limit arms at the leg's end: on a move from 100 to 105 a buy stop at 102 starts a bid at 103 that waits until the price comes back to 103.
 Check a new lot's exit at the leg's end too: on a move from 100 to 95 a resting bid pays 98, but its new offer at 97 must wait because the price is already 95.
 

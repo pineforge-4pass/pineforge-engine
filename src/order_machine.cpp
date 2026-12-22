@@ -799,7 +799,7 @@ struct Machine::Round {
     }
 
     bool reached(Price due, Side side, double tick) const {
-        return due.reached_on_leg(side, price, tick, leg ? leg->legs_left : 0);
+        return due.reached(side, price, tick);
     }
 
     // The queue bounds cover plain orders only. A call can trade without a
@@ -929,12 +929,12 @@ void Machine::sleep_exits(Lot& lot, const Round* round) {
     }
 }
 
+// A market order is due at the end of every leg, so the first leg to end takes it.
+// In a live update that is the new high or low since the order was sent, the farther
+// one when there are both, or else the update's own price. Any other order needs the
+// price at its level or beyond, in whole ticks.
 bool Price::reached(Side side, double price, double tick) const {
-    return reached_on_leg(side, price, tick, 0);
-}
-
-bool Price::reached_on_leg(Side side, double price, double tick, int legs_left) const {
-    if (kind == Market) return legs_left == 0;
+    if (kind == Market) return true;
     return internal::PriceGrid::reached(order_action::tick_index(price, tick),
         order_action::tick_index(level, tick), reached_above(side));
 }

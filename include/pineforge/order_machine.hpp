@@ -863,8 +863,8 @@ struct Price {
     bool reached_above(Side side) const {
         return (side == Side::Buy) == (kind == Stop || kind == StopLimit);
     }
+    // Always true for a market order. Other levels compare in whole ticks.
     bool reached(Side side, double price, double tick) const;
-    bool reached_on_leg(Side side, double price, double tick, int legs_left) const;
 };
 
 // Keep the whole counts when the symbol supplies them.
@@ -1996,7 +1996,6 @@ private:
     struct PriceLeg {
         double from, to;
         Passage passage;
-        int legs_left = 0; // further destinations in this quote
         std::optional<double> paused = {}; // where a start last halted this leg
     };
     void rest_limits();
