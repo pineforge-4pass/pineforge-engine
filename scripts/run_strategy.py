@@ -80,7 +80,7 @@ import sys
 import tempfile
 import time
 import warnings
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple
@@ -4539,29 +4539,34 @@ def write_trade_reasons_csv(trades, path: Path) -> None:
 
 
 def _engine_trade_csv_rows(n, trade, cumulative):
+    """Pair each original row with its full-precision counterpart."""
     direction = "long" if trade["is_long"] else "short"
     # TV convention: adverse excursion is negative (or zero).
     adverse = -trade["max_drawdown"] or 0.0
+    percent = f"{trade['pnl_pct']:.4f}"
     for side, time_key, price_key in (
         (f"Exit {direction}", "exit_time", "exit_price"),
         (f"Entry {direction}", "entry_time", "entry_price"),
     ):
-        yield [
-            n, side,
-            _fmt_time_utc(trade[time_key]),
-            f"{trade[price_key]:.6f}",
-            format_trade_qty(float(trade["qty"])),
-            f"{trade['pnl']:.6f}",
-            f"{trade['pnl_pct']:.4f}",
-            f"{trade['max_runup']:.6f}",
-            f"{adverse:.6f}",
-            f"{cumulative:.6f}",
+        identity = n, side, _fmt_time_utc(trade[time_key])
+        markers = (
             str(int(trade.get("entry_incarnation", 0)))
             if (side.startswith("Entry")
                 and int(trade.get("entry_incarnation", 0)) > 0) else "",
             ENGINE_RANGE_END_OPEN
             if (side.startswith("Exit") and trade.get("open_at_end")) else "",
-        ]
+        )
+        original = (
+            *identity, f"{trade[price_key]:.6f}", format_trade_qty(float(trade["qty"])),
+            f"{trade['pnl']:.6f}", percent, f"{trade['max_runup']:.6f}",
+            f"{adverse:.6f}", f"{cumulative:.6f}", *markers,
+        )
+        full = (
+            *identity, repr(float(trade[price_key])), repr(float(trade["qty"])),
+            repr(float(trade["pnl"])), percent, repr(float(trade["max_runup"])),
+            repr(float(adverse)), repr(float(cumulative)), *markers,
+        )
+        yield original, full
 
 
 def _numbered_trades(trades):
@@ -4576,6 +4581,20 @@ def _numbered_trades(trades):
         yield number, trade, running
 
 
+def _full_trade_csv_path(path: Path) -> Path:
+    """Keep engine_trades_full.csv beside its list, including renamed lists."""
+    return path.with_name(f"{path.stem}_full.csv")
+
+
+@contextmanager
+def _trade_csv_files(path):
+    full_path = _full_trade_csv_path(path)
+    with path.open("w", newline="") as main, full_path.open("w", newline="") as full:
+        for stream in (main, full):
+            csv.writer(stream).writerow(_ENGINE_TRADES_HEADER)
+        yield main, full
+
+
 def _write_sink_engine_trades_csv(trades, path):
     """Fold forward, then emit formatted trade pairs backward in O(1) RAM.
 
@@ -4585,24 +4604,30 @@ def _write_sink_engine_trades_csv(trades, path):
     Exhausting the verified reader and staging every row precedes opening
     the destination, so a corrupt/truncated sink cannot publish a CSV.
     """
-    index_record = struct.Struct("<QQ")
+    # One offset, split point and byte count for both versions of a trade.
+    index_record = struct.Struct("<QQQ")
     with tempfile.TemporaryFile("w+b") as rows, tempfile.TemporaryFile("w+b") as offsets:
         count = 0
         for count, trade, running in _numbered_trades(trades):
             text = io.StringIO(newline="")
-            csv.writer(text).writerows(_engine_trade_csv_rows(count, trade, running))
+            original, precise = zip(*_engine_trade_csv_rows(count, trade, running))
+            writer = csv.writer(text)
+            writer.writerows(original)
+            split = text.tell()
+            writer.writerows(precise)
             pair = text.getvalue().encode("ascii")
-            offsets.write(index_record.pack(rows.tell(), len(pair)))
+            offsets.write(index_record.pack(rows.tell(), split, len(pair)))
             rows.write(pair)
         rows.flush()
         offsets.flush()
-        with path.open("w", newline="") as destination:
-            csv.writer(destination).writerow(_ENGINE_TRADES_HEADER)
+        with _trade_csv_files(path) as (main, full):
             for index in range(count - 1, -1, -1):
                 offsets.seek(index * index_record.size)
-                offset, size = index_record.unpack(offsets.read(index_record.size))
+                offset, split, size = index_record.unpack(offsets.read(index_record.size))
                 rows.seek(offset)
-                destination.write(rows.read(size).decode("ascii"))
+                pair = rows.read(size).decode("ascii")
+                main.write(pair[:split])
+                full.write(pair[split:])
 
 
 def write_engine_trades_csv(trades: list[dict] | _SinkRows, path: Path) -> None:
@@ -4639,11 +4664,12 @@ def write_engine_trades_csv(trades: list[dict] | _SinkRows, path: Path) -> None:
         _write_sink_engine_trades_csv(trades, path)
         return
     numbered = list(_numbered_trades(trades))
-    with path.open("w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(_ENGINE_TRADES_HEADER)
+    with _trade_csv_files(path) as (main, full):
+        main_writer, full_writer = csv.writer(main), csv.writer(full)
         for n, trade, total in reversed(numbered):
-            w.writerows(_engine_trade_csv_rows(n, trade, total))
+            for original, precise in _engine_trade_csv_rows(n, trade, total):
+                main_writer.writerow(original)
+                full_writer.writerow(precise)
 
 
 
@@ -5709,6 +5735,10 @@ def _main_run(args, resources) -> int:
     if args.no_overwrite and out_path.exists():
         print(f"SKIP (exists): {out_path}")
         return 0
+    full_path = _full_trade_csv_path(out_path)
+    for other in (args.trade_reasons_csv, args.trace_json, args.dump_book):
+        if other is not None and other.resolve() == full_path:
+            sys.exit(f"error: another output names the full trade list: {full_path}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     started = time.time()
