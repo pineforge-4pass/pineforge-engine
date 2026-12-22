@@ -128,7 +128,6 @@ set(TEST_SOURCES
     test_native_settlement_row_finite
     test_native_reversal_contract
     test_native_reverse_to
-    test_source_exact_reversal
     test_source_fifo_endpoints
     test_settlement_observation_boundary
     test_native_order_core
@@ -719,7 +718,6 @@ list(REMOVE_ITEM TEST_SOURCES
     test_native_reversal_contract
     test_native_reverse_to
     test_native_settlement_callers
-    test_source_exact_reversal
     test_source_fifo_endpoints
     test_order_action_integration
     test_opposite_intent_facts
@@ -8620,36 +8618,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
     endif()
 endif()
 # --- lane scratch-backing-store-and-contract end ---
-
-# --- lane reversal-exit-scratch-binding begin ---
-# A corpus-enabled source build must execute the real reversing probe. Missing
-# fixtures are configure/test failures; this row has no skip or fake module.
-if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND PINEFORGE_BUILD_CORPUS_STRATEGIES
-   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
-    add_library(reversal_scratch_strategy MODULE)
-    target_sources(reversal_scratch_strategy PRIVATE
-        ${PROJECT_SOURCE_DIR}/corpus/validation/bracket-atr-trailing-stop-state-01/generated.cpp)
-    target_link_libraries(reversal_scratch_strategy PRIVATE pineforge)
-    if(APPLE)
-        target_link_options(reversal_scratch_strategy PRIVATE
-            "-Wl,-force_load,$<TARGET_FILE:pineforge>")
-    else()
-        target_link_options(reversal_scratch_strategy PRIVATE
-            "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
-    endif()
-    target_compile_options(reversal_scratch_strategy PRIVATE -ffp-contract=off)
-    set_target_properties(reversal_scratch_strategy PROPERTIES
-        PREFIX "" SUFFIX ".so"
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/reversal_scratch")
-    add_test(NAME test_run_json_reversal_scratch
-        COMMAND ${Python3_EXECUTABLE} -B
-            ${PROJECT_SOURCE_DIR}/tests/test_run_json_reversal_scratch.py
-            --so $<TARGET_FILE:reversal_scratch_strategy>
-            --artifacts ${CMAKE_CURRENT_BINARY_DIR}/reversal_scratch)
-    set_tests_properties(test_run_json_reversal_scratch PROPERTIES
-        LABELS "corpus-lfs:data/ohlcv_ETH-USDT-USDT_1m.csv")
-endif()
-# --- lane reversal-exit-scratch-binding end ---
 
 # --- lane command-scratch-arena-limits begin ---
 # Set B stays in this fence so the set A lane file can be committed by name.

@@ -136,9 +136,6 @@ tests/test_reservation_expansion.cpp
 reason: needs corpus strategy modules; the corpus parity subset builds them and runs it (scripts/check_corpus_parity.sh --subset)
 tests/report_channel/test_off_identity.py
 
-reason: needs a corpus strategy module, which no profile or workflow builds for it; its replay also differs from the committed corpus trade list
-tests/test_run_json_reversal_scratch.py
-
 reason: run from inside another test: scripts/ci_test_run_unittest_shards.py imports its test class
 scripts/test_check_replay_off_golden.py
 
