@@ -828,7 +828,7 @@ Without a call there is no position cap. `strategy.risk.max_position_size(na)` s
 An order at a price opens at most the whole limit. Entries that wait under other ids don't count.
 Without a call there is no daily fill limit. `strategy.risk.max_intraday_filled_orders(na)` sets a limit of one: the first fill each day sends the limit's own close, and later calls that day do not trade.
 The tighter count stands in either call order. A zero or negative count stops the run with `RE10001`.
-Positive infinity adds no limit for daily loss or cash drawdown. A missing or unlimited setting cannot lift a tighter limit.
+Positive infinity adds no limit for daily loss or drawdown, in cash or in percent. A missing or unlimited setting cannot lift a tighter limit.
 
 **23. What the calculation sees.** A calculation sees the fills so far, including their effect on the position and account.
 Use the price here for sizing. After fills, the chart bar and volume are already final, even at the open.
