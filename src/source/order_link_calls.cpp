@@ -39,7 +39,7 @@ double pine::orders::detail::checked_grossed_unit(double unit) {
 
 double pine::orders::LossLimit::threshold(double basis) const {
     const auto [cash, percent] = amounts;
-    const double relative = bounded(percent) ? basis * percent / 100 : infinity;
+    const double relative = bounded(percent) ? share(basis) : infinity;
     return std::min(bounded(cash) ? cash : infinity, relative);
 }
 

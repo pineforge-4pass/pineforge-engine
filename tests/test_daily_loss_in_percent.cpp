@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// The daily loss limit in percent is a level of the equity, the one in cash a drop from the
-// baseline. The baseline is the equity at the day's first look, after the fills of its open.
-// Reached in percent when the equity is not above baseline * (1 - percent / 100), in cash when
-// baseline - equity >= amount, on a day whose baseline is above zero. Both are asked at the same
-// looks: at the day's first one, held or not; at one at a halt with another price than the last
-// look or fill had, while units are held; and after every lot of a fill, before that lot's own
-// result and fee have posted.
+// The daily loss is measured from the baseline, the equity at the day's first look, after the
+// fills of its open. The limit in percent is reached unless less than baseline * (percent / 100)
+// is lost, the one in cash when baseline - equity >= amount, on a day whose baseline is above
+// zero. Both are asked at the same looks: at the day's first one, held or not; at one at a halt
+// with another price than the last look or fill had, while units are held; and after every lot of
+// a fill, before that lot's own result and fee have posted.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -162,8 +161,8 @@ constexpr auto by_limit = source::kIntradayLossComment;
 
 const Case cases[] = {
     // Recorded on TradingView for days that begin at or below zero. Here 100 units lose 10 each
-    // overnight, so the second day begins at 0, and 0 is not above 0 * 0.9. In cash nothing is
-    // reached on such a day: two ticks more take 200, and both later orders trade.
+    // overnight, so the second day begins at 0, and a loss of 0 is not less than 0 * 0.1. In cash
+    // nothing is reached on such a day: two ticks more take 200, and both later orders trade.
     {"a day that begins at zero, with units held", 10, 100,
      {day1(0), day1(0), day2(-10), day2(-12), day2(-12), day3(-12), day3(-12)},
      {{0, "held", 100}, {3, "again", 1}, {5, "next", 1}},
@@ -178,9 +177,10 @@ const Case cases[] = {
      {{{"end", 100, 3, -10}}, 0, 2},
      {{{"end", 100, 3, -10}}, 1, 3}},
 
-    // The same, below zero: 1,000 - 100 * 12 = -200 is not above -200 * 0.9 = -180. In cash the
-    // day goes on, 100 * 8 = 800 down from there. With the unit bought at -20 the third day begins
-    // at 1,000 + 20 = 1,020, above zero, and the next tick takes 101 from the 101 units.
+    // The same, below zero: the day begins at 1,000 - 100 * 12 = -200, and a loss of 0 is not less
+    // than -200 * 0.1 = -20. In cash the day goes on, 100 * 8 = 800 down from there. With the unit
+    // bought at -20 the third day begins at 1,000 + 20 = 1,020, above zero, and the next tick takes
+    // 101 from the 101 units.
     {"a day that begins below zero, then one above", 10, 100,
      {day1(0), day1(0), day2(-12), day2(-20), day2(-20), day3(0), day3(-1), day3(-1), day3(-1)},
      {{0, "held", 100}, {3, "again", 1}, {7, "next", 1}},
@@ -189,7 +189,8 @@ const Case cases[] = {
 
     // Recorded on TradingView. The largest double is just below 2^1024, about 1.8e308. The two
     // fees of 1e308 and the gain of 2 * 4 * 2^1022 are above it, and infinity less infinity is
-    // not a number. It is above no level, also on the next day. In cash nothing is reached.
+    // not a number. Such a loss is not less than the share, also on the next day. In cash nothing
+    // is reached.
     {"an equity that is not a number", 10, 100,
      {day1(0), day1(0), day1(4), day1(4), day1(4), day2(4), day2(4)},
      {{0, "held", 2}, {3, "again", 1}, {5, "next", 1}},
@@ -197,10 +198,10 @@ const Case cases[] = {
      {{}, 4, 3}, 1e308, 0x1p1022},
 
     // Recorded on TradingView in percent. Each order costs 10. While the unit is held the equity
-    // is 990, above 985, and the look after its last fill doesn't see the second fee. That leaves
-    // 980, which is not above 985 and is down 20, but the next price finds nothing held, so the
-    // next call trades. The look after its fill sees the 980: the limit closes the unit in the
-    // same bar, and the later call is refused. The next day begins at 960.
+    // is 990, down 10 of 15, and the look after its last fill doesn't see the second fee. That
+    // leaves 980, down 20, but the next price finds nothing held, so the next call trades. The look
+    // after its fill sees the 980: the limit closes the unit in the same bar, and the later call is
+    // refused. The next day begins at 960.
     {"a last lot that passes the limit", 1.5, 15,
      {day1(0), day1(0), day1(0), day1(0), day1(1), day1(1), day1(1), day1(1), day2(1), day2(1)},
      {{0, "lost", 1}, {2, "end", -1}, {4, "again", 1}, {6, "other", -1}, {8, "next", 1}},
@@ -209,8 +210,8 @@ const Case cases[] = {
 
     // Recorded on TradingView in cash. The second day begins at 1,000 + 10 * 20 = 1,200. One fill
     // closes the 10 units and opens 10 on the other side. The look after the closed lot doesn't
-    // see its 200 yet, so it finds 1,000: down 200, and not above 1,080. The limit closes the new
-    // units in the same bar, and the later call is refused.
+    // see its 200 yet, so it finds 1,000: down 200, and 10 percent are 120. The limit closes the
+    // new units in the same bar, and the later call is refused.
     {"a gain above the limit, turned in one fill", 10, 100,
      {day1(0), day1(0), day2(20), day2(20), day2(20), day2(20)},
      {{0, "held", 10}, {2, "turn", -20}, {4, "again", 1}},
@@ -234,8 +235,8 @@ const Case cases[] = {
      {{{by_limit, 10, 4, -10}}, 0, 2},
      {{{by_limit, 10, 3, -5}}, 0, 2}, 0, 1, true},
 
-    // The day begins at 1,000. 150 percent is a level of -500: -200 is above it, 1,000 - 100 * 15
-    // is not.
+    // The day begins at 1,000, and 150 percent of that are 1,500: 100 * 12 is less, 100 * 15 is
+    // not.
     {"an equity that falls below zero", 150, 1'500,
      {day1(0), day1(0), day1(-12), day1(-15)}, {{0, "held", 100}},
      {{{by_limit, 100, 3, -15}}, 0, 2},
