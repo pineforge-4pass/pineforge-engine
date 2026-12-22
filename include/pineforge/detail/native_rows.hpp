@@ -41,7 +41,7 @@ struct NativeRowPrefix {
         file.set_directory(directory);
         file.set_scratch_io_policy(io);
         file.bound_cache();
-        if (StoreMemory::current) {
+        if (StoreMemory::current()) {
             if (!buffer) buffer = std::make_unique<Buffer>();
             buffer->id = id;
             buffer->lease.resize(id, 0);
@@ -53,8 +53,8 @@ struct NativeRowPrefix {
     template<class T>
     std::size_t allowance(std::size_t bytes, std::size_t wanted) {
         const auto limit = tail_bytes(bytes) / sizeof(T);
-        if (!buffer && StoreMemory::current) buffer = std::make_unique<Buffer>();
-        if (!buffer || (!buffer->lease.attached() && !StoreMemory::current))
+        if (!buffer && StoreMemory::current()) buffer = std::make_unique<Buffer>();
+        if (!buffer || (!buffer->lease.attached() && !StoreMemory::current()))
             return std::max<std::size_t>(1, limit);
         const auto request = std::min(wanted, limit) * sizeof(T);
         auto& lease = buffer->lease;
@@ -184,7 +184,7 @@ public:
         if (!empty()) return;
         prefix_.release();
         prefix_.configure(directory, io, id);
-        if ((StoreMemory::current && StoreMemory::current->limited()) ||
+        if ((StoreMemory::current() && StoreMemory::current()->limited()) ||
             tail_.capacity() > NativeRowPrefix::tail_bytes(bytes) / sizeof(T)) std::vector<T>().swap(tail_);
         bytes_ = bytes;
     }
@@ -195,7 +195,7 @@ public:
     // Retained inputs can predate admission. Reuse their tail if the new
     // run can pay for it. Otherwise rebuild in order before replacing it.
     void admit(Store id, std::size_t bytes, const std::string& directory, ScratchIoPolicy io) {
-        if (!StoreMemory::current || !StoreMemory::current->limited() || empty()) return;
+        if (!StoreMemory::current() || !StoreMemory::current()->limited() || empty()) return;
         const auto held = resident_bytes();
         StoreLease lease;
         if (held <= bytes && !prefix_.file.run_owned() && lease.resize(id, held, false) == held) {

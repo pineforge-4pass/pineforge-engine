@@ -268,20 +268,20 @@ public:
                              pages == CacheCapacity{budget_}.lines(page_bytes));
     }
     static std::optional<std::size_t> owning_budget(std::size_t pages) noexcept {
-        if (active_ && active_->funds(pages))
-            return active_->limited() ? active_->budget_ : active_->budget_ - share(active_->budget_);
+        if (active() && active()->funds(pages))
+            return active()->limited() ? active()->budget_ : active()->budget_ - share(active()->budget_);
         return std::nullopt;
     }
-    static std::shared_ptr<ScratchRun> current() noexcept { return active_; }
-    static bool installed() noexcept { return active_ != nullptr; }
+    static std::shared_ptr<ScratchRun> current() noexcept { return active(); }
+    static bool installed() noexcept { return active() != nullptr; }
     class Scope {
     public:
         explicit Scope(std::shared_ptr<ScratchRun> run) noexcept
-            : previous_(std::exchange(active_, std::move(run))),
-              prior_memory_(std::exchange(StoreMemory::current, active_ ? active_->memory_ : nullptr)) {}
+            : previous_(std::exchange(active(), std::move(run))),
+              prior_memory_(std::exchange(StoreMemory::current(), active() ? active()->memory_ : nullptr)) {}
         ~Scope() {
-            StoreMemory::current = std::move(prior_memory_);
-            active_ = std::move(previous_);
+            StoreMemory::current() = std::move(prior_memory_);
+            active() = std::move(previous_);
         }
         Scope(const Scope&) = delete;
         Scope& operator=(const Scope&) = delete;
@@ -416,7 +416,7 @@ private:
         Index insert(Part& part, std::uint64_t last) noexcept;
     };
     Directory* extents() const noexcept { return extents_; }
-    inline static thread_local std::shared_ptr<ScratchRun> active_;
+    static std::shared_ptr<ScratchRun>& active() noexcept { static thread_local std::shared_ptr<ScratchRun> slot; return slot; }
     mutable std::mutex mutex_;
     std::shared_ptr<ScratchFile> file_;
     std::string directory_;
@@ -907,7 +907,7 @@ public:
             prepare_write();
             const auto chunk = write_transfer_size(count);
             const ssize_t written = ::pwrite(fd_, data, chunk, static_cast<off_t>(offset));
-            if (written > 0 && StoreMemory::current) StoreMemory::current->transfer(true, written);
+            if (written > 0 && StoreMemory::current()) StoreMemory::current()->transfer(true, written);
             if (written > 0) account_write(static_cast<std::uint64_t>(written));
             if (reservation && written >= 0) {
                 if (written > 0) reservation->wrote(offset + static_cast<std::uint64_t>(written));
@@ -941,7 +941,7 @@ public:
                 ? kCacheBytes - clean_bytes_read()
                 : static_cast<std::size_t>(std::numeric_limits<ssize_t>::max()));
             const auto received = ::pread(fd_, data, chunk, static_cast<off_t>(offset));
-            if (received > 0 && StoreMemory::current) StoreMemory::current->transfer(false, received);
+            if (received > 0 && StoreMemory::current()) StoreMemory::current()->transfer(false, received);
             if (received > 0 && bounded_cache_enabled()) {
                 add_clean_bytes(static_cast<std::uint32_t>(received));
                 if (clean_bytes_read() == kCacheBytes) discard_clean_cache();
@@ -1004,7 +1004,7 @@ public:
                                            static_cast<off_t>(offset + written));
             if (count < 0 && errno == EINTR) continue;
             if (count <= 0) io_error(count < 0 ? errno : EIO, "scratch write");
-            if (StoreMemory::current) StoreMemory::current->transfer(true, count);
+            if (StoreMemory::current()) StoreMemory::current()->transfer(true, count);
             written += static_cast<std::size_t>(count);
             if (reservation) reservation->wrote(offset + written);
             account_write(static_cast<std::uint64_t>(count));
@@ -1040,7 +1040,7 @@ public:
                                           static_cast<off_t>(offset + received));
             if (count < 0 && errno == EINTR) continue;
             if (count <= 0) io_error(count < 0 ? errno : EIO, "scratch read");
-            if (StoreMemory::current) StoreMemory::current->transfer(false, count);
+            if (StoreMemory::current()) StoreMemory::current()->transfer(false, count);
             received += static_cast<std::size_t>(count);
             if (bounded_cache_enabled()) {
                 add_clean_bytes(static_cast<std::uint32_t>(count));
@@ -1407,7 +1407,7 @@ inline void ScratchFile::write_pages(std::uint64_t at, iovec* spans, std::size_t
         const auto n = ::pwritev(fd_, spans, static_cast<int>(count), static_cast<off_t>(at));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) io_error(n < 0 ? errno : EIO, "scratch write");
-        if (StoreMemory::current) StoreMemory::current->transfer(true, n);
+        if (StoreMemory::current()) StoreMemory::current()->transfer(true, n);
         at += static_cast<std::size_t>(n);
         if (reservation) reservation->wrote(at);
         auto done = static_cast<std::size_t>(n);

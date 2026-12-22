@@ -264,7 +264,7 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
                      host.scratch_io_policy_for_run()),
       openings(window(host.trade_cache_policy_for_run().opening_pages.capacity_bytes,
                       ::pineforge::detail::Store::opening)) {
-    if (const auto& memory = ::pineforge::detail::StoreMemory::current; memory && memory->limited())
+    if (const auto& memory = ::pineforge::detail::StoreMemory::current(); memory && memory->limited())
         machine.set_desk_cache_policy({memory->limit(::pineforge::detail::Store::desk)});
     machine.set_order_cache_policy(host.cache_policy_for_run(), host.report_scratch_directory(),
                                    host.scratch_io_policy_for_run());

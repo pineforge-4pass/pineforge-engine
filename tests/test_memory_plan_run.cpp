@@ -65,7 +65,7 @@ struct Script : source::PineStrategyHost {
     }
     virtual void calculate() {}
     void on_source_bar(const Bar&) override {
-        stores = detail::StoreMemory::current;
+        stores = detail::StoreMemory::current();
         calculate();
         ++bar;
     }

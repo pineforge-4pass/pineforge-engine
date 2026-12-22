@@ -434,8 +434,8 @@ struct TradeLedger::State {
                 if (result <= 0)
                     throw detail::ScratchIoError(result < 0 ? errno : EIO,
                         write ? "trade history write" : "trade history read");
-                if (detail::StoreMemory::current)
-                    detail::StoreMemory::current->transfer(write, static_cast<size_type>(result));
+                if (detail::StoreMemory::current())
+                    detail::StoreMemory::current()->transfer(write, static_cast<size_type>(result));
                 done += static_cast<size_type>(result);
             }
         }
@@ -782,7 +782,7 @@ struct TradeLedger::State {
 
     State() {
         // Keep the ledger's fixed resident geometry independent of accounting.
-        if (detail::StoreMemory::current) published = std::make_unique<PublishedText>();
+        if (detail::StoreMemory::current()) published = std::make_unique<PublishedText>();
         index.bound_cache();
         payload.bound_cache();
     }

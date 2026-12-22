@@ -332,7 +332,7 @@ protected:
                 count = ::pread(fd_, destination.data + transferred, chunk,
                                 offset + static_cast<off_t>(transferred));
             } while (count < 0 && errno == EINTR);
-            if (count > 0 && StoreMemory::current) StoreMemory::current->transfer(false, count);
+            if (count > 0 && StoreMemory::current()) StoreMemory::current()->transfer(false, count);
             if (count < 0) return command_scratch_io_status(errno);
             if (static_cast<std::size_t>(count) != chunk) return ScratchStatus::io_error;
             transferred += static_cast<std::size_t>(count);
@@ -411,7 +411,7 @@ private:
                 count = ::pwrite(fd_, source.data + transferred, chunk,
                                  offset + static_cast<off_t>(transferred));
             } while (count < 0 && errno == EINTR);
-            if (count > 0 && StoreMemory::current) StoreMemory::current->transfer(true, count);
+            if (count > 0 && StoreMemory::current()) StoreMemory::current()->transfer(true, count);
             if (count < 0) return command_scratch_io_status(errno);
             if (static_cast<std::size_t>(count) != chunk) return ScratchStatus::io_error;
             transferred += static_cast<std::size_t>(count);

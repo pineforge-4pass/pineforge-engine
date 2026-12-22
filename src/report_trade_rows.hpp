@@ -62,13 +62,13 @@ public:
             throw std::bad_array_new_length();
         constexpr auto id = std::is_same_v<T, TradeC> ? detail::Store::report :
             std::is_same_v<T, pf_equity_point_t> ? detail::Store::equity : detail::Store::output;
-        if (detail::StoreMemory::current) {
+        if (detail::StoreMemory::current()) {
             const auto requested = std::min(count, capacity_) * sizeof(T);
             capacity_ = std::max<std::size_t>(1, lease_.resize(id, requested) / sizeof(T));
         }
         // A returned array may survive the run. Keep a charged direct
         // array's reservation before the header, aligned independently of T.
-        if (count <= capacity_ && (!detail::StoreMemory::current || lease_.bytes() >= count * sizeof(T))) {
+        if (count <= capacity_ && (!detail::StoreMemory::current() || lease_.bytes() >= count * sizeof(T))) {
             const auto bytes = sizeof(Header) + count * sizeof(T);
             const auto extra = lease_.bytes() ? sizeof(detail::StoreLease) : 0;
             if (extra > std::numeric_limits<std::size_t>::max() - bytes)

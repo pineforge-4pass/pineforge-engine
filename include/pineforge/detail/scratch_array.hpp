@@ -23,7 +23,7 @@ public:
         if (!count) return;
         if (count > std::numeric_limits<std::size_t>::max() / sizeof(T))
             throw std::bad_array_new_length();
-        if (StoreMemory::current) file_ = std::make_unique<Storage>();
+        if (StoreMemory::current()) file_ = std::make_unique<Storage>();
         if (count <= bytes / sizeof(T) && (!file_ ||
                 file_->lease.resize(id, count * sizeof(T), false) == count * sizeof(T))) {
             data_ = new T[count]();

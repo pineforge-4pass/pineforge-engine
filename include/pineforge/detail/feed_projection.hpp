@@ -365,10 +365,10 @@ public:
     FeedProjection<Row> finish(std::size_t capacity_bytes, const Allocator& allocation) {
         if (published_) throw std::logic_error("feed projection already published");
         std::shared_ptr<const FeedReader<Row>> provider;
-        if (!reader_ && StoreMemory::current) {
+        if (!reader_ && StoreMemory::current()) {
             constexpr auto id = std::is_integral_v<Row> ? Store::calendar : Store::recorded;
             constexpr auto page = kRows * sizeof(Row);
-            if (!StoreMemory::current->take(id, page, false)) spill_to_scratch(allocation);
+            if (!StoreMemory::current()->take(id, page, false)) spill_to_scratch(allocation);
         }
         if (reader_) {
             flush();
@@ -472,8 +472,8 @@ public:
             if (builder_) {
                 const auto workspace = Projection::transfer_workspace_bytes()
                     * (std::is_same_v<Row, Bar> ? 2 : 1);
-                const auto full = !StoreMemory::current ||
-                    ((!StoreMemory::current->limited() || workspace <= bytes_) && storage_->lease.resize(Store::instruments,
+                const auto full = !StoreMemory::current() ||
+                    ((!StoreMemory::current()->limited() || workspace <= bytes_) && storage_->lease.resize(Store::instruments,
                         workspace, false) == workspace);
                 const auto rows = full ? Projection::rows_per_page() : 1;
                 storage_->projection = builder_->finish(full ? bytes_ - std::min(bytes_, workspace) : 0);

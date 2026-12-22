@@ -116,7 +116,7 @@ struct Sample {
     void finish() {
         heap::recording = false;
         bytes = heap::live_bytes > before ? heap::live_bytes - before : 0;
-        memory = detail::StoreMemory::current;
+        memory = detail::StoreMemory::current();
     }
 };
 
@@ -308,7 +308,7 @@ struct Batches final : NativeStrategyHost {
     void on_native_bar(const Bar&, const NativeDecisionContext& context) override {
         auto& consumer = NativeExecutionConsumer::bound(*this);
         const auto& core = consumer.request_core();
-        const auto memory = detail::StoreMemory::current;
+        const auto memory = detail::StoreMemory::current();
         aligned("limited batch", memory && memory->limited(), 1);
         const auto send = [&](int index, bool interrupt) {
             auto parent = std::make_shared<no::RequestDefinition>();

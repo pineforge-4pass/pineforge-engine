@@ -423,7 +423,7 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     // Script statements last one run. Restore the host's starting limits
     // before projecting the next run, including its explicit arguments.
     restore_host_limits();
-    if (::pineforge::detail::StoreMemory::current) {
+    if (::pineforge::detail::StoreMemory::current()) {
         const auto& windows = NativeExecutionConsumer::bound(*this).host_windows();
         symbol_feed_views_.admit(::pineforge::detail::Store::instruments, windows.feed_window_bytes,
                                 report_scratch_directory(), scratch_io_policy_for_run());
@@ -524,7 +524,7 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         auto& rows = tape.second.rows;
         const auto bytes = tape.second.cache_capacity_override.value_or(
             cache_policy_for_run().recorded_series_pages.capacity_bytes);
-        const auto& memory = ::pineforge::detail::StoreMemory::current;
+        const auto& memory = ::pineforge::detail::StoreMemory::current();
         using Resident = ::pineforge::detail::ResidentFeedReader<RecordedSeriesRow>;
         if (memory && dynamic_cast<const Resident*>(rows.reader().get()) &&
             !memory->take(::pineforge::detail::Store::recorded, rows.transfer_workspace_bytes(), false)) {
@@ -2118,7 +2118,7 @@ void source::PineStrategyHost::DeliveryStack::push(PineStrategyHost& host,
     if (frames_.size() < limit) {
         if (frames_.size() == frames_.capacity())
             frames_.reserve(std::min(limit, 2 * frames_.size() + 1));
-        if (auto& memory = ::pineforge::detail::StoreMemory::current)
+        if (auto& memory = ::pineforge::detail::StoreMemory::current())
             memory->hold(::pineforge::detail::Store::delivery, frames_.capacity() * sizeof(frame));
         frames_.push_back(frame);
     } else {
@@ -2145,7 +2145,7 @@ void source::PineStrategyHost::DeliveryStack::pop_back() noexcept {
 }
 
 void source::PineStrategyHost::DeliveryStack::clear() noexcept {
-    if (auto& memory = ::pineforge::detail::StoreMemory::current)
+    if (auto& memory = ::pineforge::detail::StoreMemory::current())
         memory->hold(::pineforge::detail::Store::delivery, 0);
     older_.reset();
     std::vector<RequestDeliveryFrame>().swap(frames_);
@@ -2648,7 +2648,7 @@ void source::PineStrategyHost::RequestCallerIds::emplace_other(
     // counts only the rows above the ones that stay beside it.
     const auto counted = runs_.size() - std::min(runs_.size(), beside);
     auto limit = limit_;
-    if (auto& memory = ::pineforge::detail::StoreMemory::current) {
+    if (auto& memory = ::pineforge::detail::StoreMemory::current()) {
         constexpr auto width = ::pineforge::detail::StoreMemory::caller_bytes;
         static_assert(sizeof(decltype(runs_)::value_type) + 4 * sizeof(void*) <= width);
         const auto room = memory->hold(::pineforge::detail::Store::callers,
@@ -3234,7 +3234,7 @@ auto source::PineStrategyHost::record_chart_caller(
     }
 
     const RequestChartCaller row{key.first, request_caller_id(key), interval, input, close_ms};
-    const auto& memory = ::pineforge::detail::StoreMemory::current;
+    const auto& memory = ::pineforge::detail::StoreMemory::current();
     const auto limit = memory && memory->limited() ? std::size_t{1} : std::max<std::size_t>(1,
         NativeExecutionConsumer::bound(*this).host_windows().caller_window_runs);
     if (pos < prefix.count || (pos == prefix.count && tail.size() == limit)) {
@@ -3499,7 +3499,7 @@ void source::PineStrategyHost::pop_request_delivery() noexcept {
 
 void source::PineStrategyHost::reset_request_delivery_state() noexcept {
     request_caller_ids_.clear();
-    if (auto& memory = ::pineforge::detail::StoreMemory::current)
+    if (auto& memory = ::pineforge::detail::StoreMemory::current())
         memory->hold(::pineforge::detail::Store::callers, 2 * ::pineforge::detail::StoreMemory::caller_bytes);
     request_caller_ids_.set_limit(NativeExecutionConsumer::bound(*this).host_windows().caller_window_runs);
     request_chart_prefix_ = ChartCallerPrefix{};

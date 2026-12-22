@@ -2392,7 +2392,7 @@
     "namespace pineforge :: detail #1",
     "struct NativeRowPrefix #1",
     "void configure ( const std :: string & directory , ScratchIoPolicy io , Store id = Store :: match ) #1",
-    "if ( StoreMemory :: current ) #1"
+    "if ( StoreMemory :: current ( ) ) #1"
    ],
    "cls": "alloc",
    "spelling": "make_unique",
@@ -2405,7 +2405,7 @@
     "namespace pineforge :: detail #1",
     "struct NativeRowPrefix #1",
     "void configure ( const std :: string & directory , ScratchIoPolicy io , Store id = Store :: match ) #1",
-    "if ( StoreMemory :: current ) #1"
+    "if ( StoreMemory :: current ( ) ) #1"
    ],
    "cls": "grow",
    "spelling": "lease . resize ( . . . )",
@@ -12668,7 +12668,7 @@
     "template < class T , bool = needs_element_graph < T > > class WindowValues : private WindowPin < T > #1",
     "void write ( std :: size_t index , T value ) #1",
     "if constexpr ( can_spill ) #1",
-    "if ( ! spilled_ && room && StoreMemory :: current && ( ! pages_ [ slot ] || ! pages_ [ slot ] . unique ( ) ) ) #1"
+    "if ( ! spilled_ && room && StoreMemory :: current ( ) && ( ! pages_ [ slot ] || ! pages_ [ slot ] . unique ( ) ) ) #1"
    ],
    "cls": "assign",
    "spelling": "bytes = . . .",
@@ -12683,7 +12683,7 @@
     "template < class T , bool = needs_element_graph < T > > class WindowValues : private WindowPin < T > #1",
     "void write ( std :: size_t index , T value ) #1",
     "if constexpr ( can_spill ) #1",
-    "if ( ! spilled_ && room && StoreMemory :: current && ( ! pages_ [ slot ] || ! pages_ [ slot ] . unique ( ) ) ) #1"
+    "if ( ! spilled_ && room && StoreMemory :: current ( ) && ( ! pages_ [ slot ] || ! pages_ [ slot ] . unique ( ) ) ) #1"
    ],
    "cls": "grow",
    "spelling": "lease . resize ( . . . )",
@@ -26691,7 +26691,7 @@
     "inline namespace engine_script_run_v23 #1",
     "[ [ gnu :: noinline ] ] const NativeExecutionConsumer :: CertifiedCycle * NativeExecutionConsumer :: certify_cycle ( int64_t ms ) const #1",
     "try #1",
-    "if ( const auto & memory = detail :: StoreMemory :: current ) #1"
+    "if ( const auto & memory = detail :: StoreMemory :: current ( ) ) #1"
    ],
    "cls": "assign",
    "spelling": "held = . . .",
@@ -29601,7 +29601,7 @@
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
     "void WorkingRequestCore :: set_journal_cache_bytes ( std :: size_t bytes ) noexcept #1",
-    "if ( detail :: StoreMemory :: current && detail :: StoreMemory :: current -> limited ( ) ) #1"
+    "if ( detail :: StoreMemory :: current ( ) && detail :: StoreMemory :: current ( ) -> limited ( ) ) #1"
    ],
    "cls": "assign",
    "spelling": "chunks = . . .",
@@ -29614,7 +29614,7 @@
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
     "void WorkingRequestCore :: set_journal_cache_bytes ( std :: size_t bytes ) noexcept #1",
-    "if ( detail :: StoreMemory :: current && detail :: StoreMemory :: current -> limited ( ) ) #1"
+    "if ( detail :: StoreMemory :: current ( ) && detail :: StoreMemory :: current ( ) -> limited ( ) ) #1"
    ],
    "cls": "grow",
    "spelling": "extra_frames . resize ( . . . )",
@@ -29627,7 +29627,7 @@
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
     "void WorkingRequestCore :: set_journal_cache_bytes ( std :: size_t bytes ) noexcept #1",
-    "if ( detail :: StoreMemory :: current && detail :: StoreMemory :: current -> limited ( ) ) #1"
+    "if ( detail :: StoreMemory :: current ( ) && detail :: StoreMemory :: current ( ) -> limited ( ) ) #1"
    ],
    "cls": "grow",
    "spelling": "extra_frames . resize ( . . . )",
@@ -35939,7 +35939,7 @@
     "namespace pineforge :: internal #1",
     "template < class T > class ReportRows #1",
     "public : ReportRows ( std :: size_t count , CacheCapacity capacity , const std :: string & directory , ScratchIoPolicy policy ) : capacity_ ( std :: max < std :: size_t > ( 1 , capacity . capacity_bytes / sizeof ( T ) ) ) #1",
-    "if ( detail :: StoreMemory :: current ) #1"
+    "if ( detail :: StoreMemory :: current ( ) ) #1"
    ],
    "cls": "grow",
    "spelling": "lease_ . resize ( . . . )",
@@ -35952,7 +35952,7 @@
     "namespace pineforge :: internal #1",
     "template < class T > class ReportRows #1",
     "public : ReportRows ( std :: size_t count , CacheCapacity capacity , const std :: string & directory , ScratchIoPolicy policy ) : capacity_ ( std :: max < std :: size_t > ( 1 , capacity . capacity_bytes / sizeof ( T ) ) ) #1",
-    "if ( count < = capacity_ && ( ! detail :: StoreMemory :: current || lease_ . bytes ( ) > = count * sizeof ( T ) ) ) #1"
+    "if ( count < = capacity_ && ( ! detail :: StoreMemory :: current ( ) || lease_ . bytes ( ) > = count * sizeof ( T ) ) ) #1"
    ],
    "cls": "alloc",
    "spelling": "operator new",
@@ -35965,7 +35965,7 @@
     "namespace pineforge :: internal #1",
     "template < class T > class ReportRows #1",
     "public : ReportRows ( std :: size_t count , CacheCapacity capacity , const std :: string & directory , ScratchIoPolicy policy ) : capacity_ ( std :: max < std :: size_t > ( 1 , capacity . capacity_bytes / sizeof ( T ) ) ) #1",
-    "if ( count < = capacity_ && ( ! detail :: StoreMemory :: current || lease_ . bytes ( ) > = count * sizeof ( T ) ) ) #1"
+    "if ( count < = capacity_ && ( ! detail :: StoreMemory :: current ( ) || lease_ . bytes ( ) > = count * sizeof ( T ) ) ) #1"
    ],
    "cls": "alloc",
    "spelling": "new",
@@ -35978,7 +35978,7 @@
     "namespace pineforge :: internal #1",
     "template < class T > class ReportRows #1",
     "public : ReportRows ( std :: size_t count , CacheCapacity capacity , const std :: string & directory , ScratchIoPolicy policy ) : capacity_ ( std :: max < std :: size_t > ( 1 , capacity . capacity_bytes / sizeof ( T ) ) ) #1",
-    "if ( count < = capacity_ && ( ! detail :: StoreMemory :: current || lease_ . bytes ( ) > = count * sizeof ( T ) ) ) #1"
+    "if ( count < = capacity_ && ( ! detail :: StoreMemory :: current ( ) || lease_ . bytes ( ) > = count * sizeof ( T ) ) ) #1"
    ],
    "cls": "alloc",
    "spelling": "new",
@@ -35991,7 +35991,7 @@
     "namespace pineforge :: internal #1",
     "template < class T > class ReportRows #1",
     "public : ReportRows ( std :: size_t count , CacheCapacity capacity , const std :: string & directory , ScratchIoPolicy policy ) : capacity_ ( std :: max < std :: size_t > ( 1 , capacity . capacity_bytes / sizeof ( T ) ) ) #1",
-    "if ( count < = capacity_ && ( ! detail :: StoreMemory :: current || lease_ . bytes ( ) > = count * sizeof ( T ) ) ) #1"
+    "if ( count < = capacity_ && ( ! detail :: StoreMemory :: current ( ) || lease_ . bytes ( ) > = count * sizeof ( T ) ) ) #1"
    ],
    "cls": "alloc",
    "spelling": "new",

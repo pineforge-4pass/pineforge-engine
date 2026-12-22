@@ -393,7 +393,7 @@ public:
     }
     bool ordered() const noexcept { return ordered_; }
     void reserve(std::size_t n, const std::string& directory = {}, ScratchIoPolicy io = {}) {
-        const auto& memory = detail::StoreMemory::current;
+        const auto& memory = detail::StoreMemory::current();
         if (n && memory && memory->limited()) {
             std::vector<int64_t>().swap(plain_);
             used_ = 0;

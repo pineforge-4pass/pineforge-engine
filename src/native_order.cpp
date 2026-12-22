@@ -2374,7 +2374,7 @@ struct WorkingRequestCore::JournalStore {
     explicit JournalStore(const RunIdentity& identity)
         : core_registration(identity), session(identity.session_key) {
         cohort_prefix.configure({}, {});
-        if (detail::StoreMemory::current && detail::StoreMemory::current->limited())
+        if (detail::StoreMemory::current() && detail::StoreMemory::current()->limited())
             extra_frames.resize(detail::Store::events, 0);
         chunks.reserve(kMaxResident / kChunk + 4);
     }
@@ -2627,7 +2627,7 @@ struct WorkingRequestCore::JournalStore {
         const uint64_t need = end + incoming;
         uint64_t have = chunk0_base + static_cast<uint64_t>(chunks.size()) * kChunk;
         while (have < need) {
-            if (detail::StoreMemory::current && !detail::StoreMemory::current->limited())
+            if (detail::StoreMemory::current() && !detail::StoreMemory::current()->limited())
                 commit_frames.resize(detail::Store::journal, (chunks.size() + 1) * sizeof(Chunk));
             else commit_frames.resize(detail::Store::journal, std::min<std::size_t>(2, chunks.size() + 1)
                                                              * detail::StoreMemory::journal_frame);
@@ -2861,7 +2861,7 @@ ReadStatus WorkingRequestCore::visit_journal_payload(std::size_t absolute, std::
 void WorkingRequestCore::set_journal_cache_bytes(std::size_t bytes) noexcept {
     journal_->payload_bytes = instance_->policy.event_payload_bytes;
     auto chunks = bytes / sizeof(JournalStore::Chunk);
-    if (detail::StoreMemory::current && detail::StoreMemory::current->limited()) {
+    if (detail::StoreMemory::current() && detail::StoreMemory::current()->limited()) {
         constexpr auto frame = detail::StoreMemory::journal_frame;
         constexpr auto extra = JournalStore::kMaxResident / JournalStore::kChunk - 1;
         const auto request = std::min(extra, (bytes - detail::StoreMemory::journal_minimum) / frame);

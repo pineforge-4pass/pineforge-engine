@@ -741,7 +741,7 @@ static Stamps collect_late_opens(const std::string& tz, const std::string& sessi
         // before the stamp: the day did not open there.
         if (j < n_input && input[j] < stamp) continue;
         if constexpr (std::is_same_v<Stamps, internal::PeriodStamps>) {
-            if (late.empty() && detail::StoreMemory::current && detail::StoreMemory::current->limited())
+            if (late.empty() && detail::StoreMemory::current() && detail::StoreMemory::current()->limited())
                 late.reserve(stamps.size(), directory);
         }
         late.push_back(stamp);
@@ -1011,7 +1011,7 @@ const SessionDates::value_type* SessionDates::begin() const noexcept {
 }
 
 void SessionDates::prepare(std::size_t n, const std::string& directory, ScratchIoPolicy io) {
-    const auto& memory = detail::StoreMemory::current;
+    const auto& memory = detail::StoreMemory::current();
     if (!n || !memory || !memory->limited()) return;
     if (n > plain_.max_size())
         throw coded<std::bad_array_new_length>(
@@ -2451,7 +2451,7 @@ CalendarPeriod TimeframeAggregator::calendar_period() const {
 }
 
 void internal::TradeInstants::reserve(std::size_t n, const std::string& directory, ScratchIoPolicy io) {
-    const auto& memory = detail::StoreMemory::current;
+    const auto& memory = detail::StoreMemory::current();
     if (!memory || !memory->limited()) return plain_.reserve(n);
     rows_ = std::make_shared<detail::NativeRows<int64_t>>(
         memory->limit(detail::Store::calendar), directory, io, nullptr, detail::Store::calendar);
@@ -2814,7 +2814,7 @@ internal::PeriodStamps internal::two_leg_trading_day_stamps(const std::string& t
             < static_cast<int64_t>(legs.opens()[1]) * 60000;
         // A new session-day opens a trading day, except a day leg right after
         // a night leg: that night leg belongs to the day leg's trading day.
-        if (i == 0 && detail::StoreMemory::current && detail::StoreMemory::current->limited())
+        if (i == 0 && detail::StoreMemory::current() && detail::StoreMemory::current()->limited())
             stamps.reserve(static_cast<std::size_t>(n) + 1, directory);
         if (i == 0 || (day != prev_day && !(prev_night && !night)))
             stamps.push_back(session_day_stamp_real_ms(day, tz, session));

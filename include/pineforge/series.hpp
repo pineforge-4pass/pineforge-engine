@@ -280,7 +280,7 @@ private:
         if constexpr (text_slot) {
             const auto limit = capacity_.private_pages();
             spilled_ = size_ && !text_fits(initial_, limit - std::min(limit, occupied));
-            if (StoreMemory::current && StoreMemory::current->limited()) spilled_ = size_ != 0;
+            if (StoreMemory::current() && StoreMemory::current()->limited()) spilled_ = size_ != 0;
         }
         if constexpr (host_slot)
             spilled_ = size_ && capacity_.pages != WindowCacheCapacity::kKeepResident;
@@ -375,7 +375,7 @@ public:
         StoreLease lease;
         if constexpr (can_spill) {
             bool room = slot != pages_.size();
-            if (!spilled_ && room && StoreMemory::current &&
+            if (!spilled_ && room && StoreMemory::current() &&
                 (!pages_[slot] || !pages_[slot].unique())) {
                 const auto bytes = page_size(page) * sizeof(T) + 256;
                 room = lease.resize(Store::history, bytes, false) == bytes;

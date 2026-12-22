@@ -4090,7 +4090,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     for (auto& slot : certified_cycles_) {
         if (slot.spans.capacity() > span_rows) slot = CertifiedCycle{};
     }
-    if (const auto& memory = detail::StoreMemory::current; memory && memory->limited()) {
+    if (const auto& memory = detail::StoreMemory::current(); memory && memory->limited()) {
         decltype(cohort_opening_index_){}.swap(cohort_opening_index_);
         cohort_opening_index_valid_ = false;
         cohort_opening_index_attempted_ = false;
@@ -4105,7 +4105,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     run_cache_diagnostics_.begin_run();
     run_warnings_unavailable_ = false;
     row_stores().bytes = attempt_->row_store_bytes;
-    if (const auto& memory = detail::StoreMemory::current; memory && memory->limited()) {
+    if (const auto& memory = detail::StoreMemory::current(); memory && memory->limited()) {
         // Returned arrays can outlive the pump. Reserve every row owner's
         // share for the whole run, including those a report has yet to make.
         constexpr auto shares = detail::StoreMemory::row_shares;
@@ -4252,7 +4252,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     // (a reservation made before this begin, for another retention, is
     // returned here).
     const NativeEventRetention kept = retention_override_.value_or(spec.event_retention);
-    const auto event_tail = detail::StoreMemory::current && detail::StoreMemory::current->limited() ? 0 :
+    const auto event_tail = detail::StoreMemory::current() && detail::StoreMemory::current()->limited() ? 0 :
         detail::NativeRowPrefix::tail_bytes(native_windows.event_cache_bytes);
     if (kept != NativeEventRetention::Full
         || driver_log_.capacity() > event_tail / sizeof(NativeDriverPoint)) {
@@ -4673,7 +4673,7 @@ void NativeExecutionConsumer::reserve_driver_log(std::size_t expected_points) {
     if (expected_points > driver_log_.max_size()) {
         throw std::length_error("native driver-log capacity exhausted");
     }
-    if (detail::StoreMemory::current && detail::StoreMemory::current->limited()) return;
+    if (detail::StoreMemory::current() && detail::StoreMemory::current()->limited()) return;
     expected_points = std::min(expected_points,
         detail::NativeRowPrefix::tail_bytes(requests_.instance_->configured.event_cache_bytes)
             / sizeof(NativeDriverPoint));
@@ -10346,7 +10346,7 @@ NativeExecutionConsumer::certify_cycle(int64_t ms) const {
         // whenever a day cannot fit, without constructing its span list.
         if (day_span_bound > available) return nullptr;
         for (CertifiedCycle& slot : certified_cycles_) slot.spans.reserve(day_span_bound);
-        if (const auto& memory = detail::StoreMemory::current) {
+        if (const auto& memory = detail::StoreMemory::current()) {
             std::size_t held = 0;
             for (const auto& slot : certified_cycles_)
                 held += slot.spans.capacity() * sizeof(std::pair<int64_t, int64_t>);
@@ -16779,7 +16779,7 @@ bool NativeExecutionConsumer::read_indexed_cohort_target(
         || callback_phase_ == CallbackPhase::Tick || callback_phase_ == CallbackPhase::Applied
         || !std::holds_alternative<NativeRunning>(state_)) return false;
     auto max_rows = kCohortOpeningIndexBytes / sizeof(CohortOpeningIndexRow);
-    if (const auto& memory = detail::StoreMemory::current)
+    if (const auto& memory = detail::StoreMemory::current())
         max_rows = memory->hold(detail::Store::order, kCohortOpeningIndexBytes)
             / sizeof(CohortOpeningIndexRow);
     const auto row_budget = std::min(cohort_opening_index_bytes_ / sizeof(CohortOpeningIndexRow),
