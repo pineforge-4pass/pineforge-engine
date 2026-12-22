@@ -1,3 +1,12 @@
+# Directory options reach only the targets below them, so this stands above every runner target.
+option(PINEFORGE_LIVE_TSAN "Instrument all native runner targets with ThreadSanitizer" OFF)
+if(PINEFORGE_LIVE_TSAN)
+    if(PINEFORGE_ENABLE_SANITIZERS)
+        message(FATAL_ERROR "Runner ThreadSanitizer must use a separate build from ASan/UBSan")
+    endif()
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=thread)
+endif()
 if(PINEFORGE_BUILD_BATCH_RUNNER)
     add_executable(pineforge-run
         batch_main.cpp batch_json.cpp batch_run.cpp batch_bars.cpp batch_feeds.cpp
@@ -94,15 +103,6 @@ find_package(SQLite3 REQUIRED)
 find_package(CURL 8.14.1 REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(Threads REQUIRED)
-
-option(PINEFORGE_LIVE_TSAN "Instrument all native runner targets with ThreadSanitizer" OFF)
-if(PINEFORGE_LIVE_TSAN)
-    if(PINEFORGE_ENABLE_SANITIZERS)
-        message(FATAL_ERROR "Runner ThreadSanitizer must use a separate build from ASan/UBSan")
-    endif()
-    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
-    add_link_options(-fsanitize=thread)
-endif()
 
 if(PINEFORGE_ENABLE_SANITIZERS)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
