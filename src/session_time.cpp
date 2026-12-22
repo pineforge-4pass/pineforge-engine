@@ -2264,6 +2264,10 @@ bool internal::TradingCalendarScope::holds_chart_open(
     // Holiday prints are a contributing piece of the following day.
     if (filed && filed->at == ms) return passes_session_filter(filed->hours, tz, ms);
     if (clock->days_ && dated_session(*clock->days_, ms)) return true;
+    // Hours listed by weekday: the entry of the evening before stays in force
+    // into the next day, and its own weekdays leave that day out. The feed
+    // decides which of these bars are there.
+    if (!filed && session.find('|') != session.npos) return true;
     const auto* calendar = session_at(session, tz, ms);
     if (!calendar || native_calendar::in_session(*calendar, ms, native_calendar::window_calendar_memo(*calendar))) return true;
     // The default week dates periods without a bar. This is a bar's own
