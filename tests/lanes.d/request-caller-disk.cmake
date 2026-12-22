@@ -12,6 +12,4 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         test_request_caller_revised_rows revised
         test_request_caller_single_numbers single-numbers)
     pineforge_add_unit_test(test_request_caller_file_reads)
-    # Forty million numbers: only the profile that runs the slow rows.
-    set_tests_properties(test_request_caller_equal_steps PROPERTIES LABELS "slow")
 endif()

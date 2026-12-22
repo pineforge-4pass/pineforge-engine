@@ -170,7 +170,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                 add_test(NAME test_csv_read_memory_${road}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_csv_read_memory.py
                         ${road} $<TARGET_FILE:pineforge-run>)
-                set_tests_properties(test_csv_read_memory_${road} PROPERTIES LABELS "slow;mem")
+                set_tests_properties(test_csv_read_memory_${road} PROPERTIES LABELS "mem")
             endforeach()
         endif()
         if(TARGET own_feeds_strategy)

@@ -5918,7 +5918,8 @@ class PrivateFixtureFloors(unittest.TestCase):
         # expectation corrected: 164 -> 168, because four more report slices run.
         # expectation corrected: 168 -> 169, because the resident map prefix is slow.
         # expectation corrected: 169 -> 168, the retained sequence sweep is gone; 168 -> 171, two long-run memory rows and the map prefix are pinned.
-        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 171)
+        # expectation corrected: 171 -> 179, because the two memory cases of the batch outputs and the six rows of the tick list are pinned.
+        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 179)
         self.assertEqual(LIVE_SANITIZERS_MIN_TESTS, 21)
         for name, (full, pinned) in ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS.items():
             with self.subTest(profile=name):
