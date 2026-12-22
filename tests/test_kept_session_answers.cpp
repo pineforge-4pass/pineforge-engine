@@ -151,6 +151,43 @@ void one_part_apart() {
     });
 }
 
+// Reuse the same string objects, changing the text on every bar and the zone
+// every other bar. Each pair occurs on both sides of its opening and closing.
+void changing_hours() {
+    std::vector<Stamp> bars;
+    for (int i = 0; i < 1000; ++i) bars.push_back(utc(5, 6, 8) + i * minute_ms);
+    auto q = question("15", "", "");
+    compare("changing hours and zone", bars, [&](std::size_t i, const auto& put) {
+        q.session = i % 2 ? "0930-1600" : "1130-1700";
+        q.zone = i % 4 < 2 ? "UTC" : "America/New_York";
+        put(q);
+    });
+}
+
+// The same symbol and the same question in two runs. Only the date in the
+// holiday list changes, in place. May 6 is a Monday, inside the regular hours.
+void new_run() {
+    SymInfo symbol;
+    symbol.timezone = "UTC";
+    symbol.session = symbol.regular_hours = "0930-1600";
+    symbol.session_holidays = {20300507};
+    const Question q{"15", "regular", "", "1", symbol.timezone, symbol.session};
+    const auto run = [&] {
+        const EngineCall call;
+        const SymbolDates dates(nullptr, nullptr, &symbol);
+        return ask(q, utc(5, 6, 10, 5));
+    };
+    const Answer first = run();
+    symbol.session_holidays.front() = 20300506;
+    const Answer second = run();
+    // 10:05 falls in the 10:00 to 10:15 bar unless the date is a holiday.
+    require(first.opens == utc(5, 6, 10) && first.closes == utc(5, 6, 10, 15)
+                && is_na(second.opens) && is_na(second.closes),
+            "expected a 10:00 bar and then no bar, got " + std::to_string(first.opens) + "/"
+                + std::to_string(first.closes) + " and " + std::to_string(second.opens) + "/"
+                + std::to_string(second.closes));
+}
+
 // Several days in one bar: a text counts the days that it names, over the end of a
 // year too, and one of the symbol's words doesn't.
 void several_days() {
@@ -304,12 +341,28 @@ void refusals() {
         }
     }
 }
+
+// An edit at the end of the text must take effect inside a previously
+// answered bar. The bad entry alone is named when there are several.
+void first_bad_bar() {
+    const EngineCall call;
+    auto q = question("60", "0900-1200,1300-1600A1300", "UTC");
+    int bar = 0;
+    const auto message = refusal([&] {
+        for (; bar < 10; ++bar) {
+            if (bar == 7) q.session.back() = 'x';
+            (void)ask(q, utc(5, 6, 10, bar));
+        }
+    });
+    require(bar == 7 && message == "incorrect entry syntax - 1300-1600A130x",
+            "expected a bad entry at bar 7, got '" + message + "' at bar " + std::to_string(bar));
+}
 }  // namespace
 
 int main() {
     bool ok = true;
-    for (const auto part : {around_the_changes, one_part_apart, several_days, many_questions, words_of_a_symbol,
-                            hours_by_date, day_that_opens_late, refusals}) {
+    for (const auto part : {around_the_changes, one_part_apart, changing_hours, several_days, many_questions,
+                            words_of_a_symbol, new_run, hours_by_date, day_that_opens_late, refusals, first_bad_bar}) {
         try {
             part();
         } catch (const std::exception& error) {

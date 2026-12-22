@@ -8,8 +8,8 @@
 #include <iostream>
 #include <string>
 
-// time() and time_close() of a script's session look its calendar up when the
-// day turns and when a window opens or closes, not again for each bar between.
+// Reading the hours and finding the bar that holds an instant are separate
+// jobs. A new bar or a change of date need not read the same hours again.
 
 namespace {
 using namespace pineforge;
@@ -22,6 +22,24 @@ constexpr int bars_a_day = 1440;  // of one minute
 // Midnight in New York, which is that many hours behind UTC.
 constexpr Stamp midnight(int month, int day, int hours) {
     return (native_calendar::native_civil_days(2030, month, day) * 1440 + hours * 60) * minute_ms;
+}
+
+// With one window and no symbol dates, the only calendar to look up is the
+// one named by the argument. Both ends of the bar use that same reading.
+bool reads_once(const std::string& session) {
+    const EngineCall call;
+    const auto before = EngineCall::calendar_lookups_for_test;
+    for (int i = 0; i < 1000; ++i) {
+        const Stamp bar = midnight(4, 1, 0) + (8 * 60 + i) * minute_ms;
+        timeframe_time(bar, "1", session, "", "1", "UTC");
+        timeframe_time_close(bar, "1", session, "", "1", "UTC", "24x7");
+        passes_session_filter(session, "UTC", bar);
+    }
+    const auto reads = EngineCall::calendar_lookups_for_test - before;
+    if (reads == 1) return true;
+    std::cerr << "FAIL \"" << session << "\": expected one calendar read for 1000 bars, got "
+              << reads << '\n';
+    return false;
 }
 
 // Asks both questions on every bar of these days, in one engine call.
@@ -44,6 +62,10 @@ bool looks_up_at_most(std::uint64_t most, const std::string& timeframe, const st
 }  // namespace
 
 int main() {
+    bool ok = reads_once("0930-1600:23456");
+    // The argument clock also accepts an end past midnight.
+    ok = reads_once("2330-2430") && ok;
+
     // The symbol behind the word "regular", with a holiday.
     SymInfo symbol;
     symbol.timezone = "America/New_York";
@@ -56,7 +78,6 @@ int main() {
     constexpr Stamp april = midnight(4, 1, 4);
     constexpr std::uint64_t few = 10 * days, one_a_call = 2 * days * bars_a_day;
     const std::string with_a_break = "0930-1130,1300-1500";
-    bool ok = true;
     for (const char* timeframe : {"15", "D", "W", "M"})
         for (const char* session : {"0930-1600:23456", "1800-0200", "24x7", "930-1600", "regular"})
             ok = looks_up_at_most(few, timeframe, session, april, days) && ok;
@@ -67,7 +88,7 @@ int main() {
     ok = looks_up_at_most(one_a_call, "15", with_a_break, april, days) && ok;
 
     // The clocks change on March 10. From two days before it to two days after it
-    // every bar is worked out, with one look-up.
+    // every bar is worked out, even when its hours are already known.
     constexpr int around = 5;
     for (const char* timeframe : {"15", "D"})
         ok = looks_up_at_most(2 * around * bars_a_day + 10 * around, timeframe, "0930-1600:23456",

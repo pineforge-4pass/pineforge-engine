@@ -17,6 +17,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <ctime>
 #include <string>
 #include <system_error>
@@ -620,6 +621,9 @@ struct ArgWindow {
 struct ArgSession {
     detail::NativeRows<ArgWindow> windows{CacheDefaults::calendar_argument_bytes / 4, {}, {}};
     std::unordered_set<int> days;
+    // Only an argument reports an unreadable entry. A symbol can use the
+    // other windows of the very same text.
+    std::string invalid_entry;
     // A window that starts from this minute on belongs to the next date's
     // evening before, whichever date it opens on (opens_both_evenings).
     int evening_from = std::numeric_limits<int>::max();
@@ -728,6 +732,7 @@ bool read_arg_session(const std::string& text, const native_calendar::SessionCal
         // Arguments may contain overflowing clocks or empty entries.
         native_calendar::WindowText input;
         native_calendar::read_windows(text, input);
+        out.invalid_entry = std::move(input.invalid_entry);
         mask = input.mask;
         for (const auto& w : input.windows) append(w.open, w.close, w.start_day_offset, w.end_day_offset);
     }
@@ -833,7 +838,7 @@ struct WallOccurrence {
     int64_t end_ms = 0;      // its end instant
 };
 
-// One session argument in one zone, read once per thread: its windows and day
+// One session argument in one zone, read once per run: its windows and day
 // list, and each session day's D bar (per chart kind) and window instances,
 // resolved once. A script's several session sites, in several zones, keep one
 // entry each, so reading one never evicts another's days. The session clock's
@@ -848,6 +853,11 @@ struct ArgDates {
     int64_t first = 0, next = 0;
     int count = 0;
 };
+
+// Reading a text is independent of the bar and timeframe. A calendar is
+// borrowed only for its generation, including the answer that the strict
+// calendar could not read the text. The argument clock can still read it.
+enum class SessionForm { Unknown, Hours, NoHours, Zone };
 
 struct ArgCache {
     struct Day {
@@ -865,6 +875,10 @@ struct ArgCache {
     static constexpr auto list_bytes = CacheDefaults::calendar_argument_bytes / 4 / kDays;
     std::string session;
     std::string tz;
+    uint64_t generation = 0;
+    std::optional<const native_calendar::SessionCalendar*> calendar;
+    SessionForm form = SessionForm::Unknown;
+    bool parsed_ready = false;
     bool ok = false;
     // utc_zone(tz), once asked (arg_cache_utc).
     bool utc_known = false;
@@ -875,18 +889,16 @@ struct ArgCache {
     uint64_t used_at = 0;
 };
 
-// The entry of a text whose hours at the instant (session_at) are known.
-ArgCache& arg_cache_of(const std::string& text, const std::string& tz,
-                       const native_calendar::SessionCalendar* calendar) {
-    // Share a selected schedule by its literal. With no matching weekday,
-    // keep the full argument as the key: the empty literal means all day.
-    const auto& session = calendar && calendar->day_mask() ? calendar->literal() : text;
+ArgCache& arg_entry(const std::string& session, const std::string& tz, uint64_t generation) {
     thread_local std::vector<std::unique_ptr<ArgCache>> entries;
     thread_local uint64_t clock = 0;
     for (auto& entry : entries) {
-        if (entry->session == session && entry->tz == tz) {
+        if (entry->generation == generation && entry->session == session && entry->tz == tz) {
             entry->used_at = ++clock;
-            return *entry;
+            // The next bar usually asks for the same text. Move the owner,
+            // not the object that a caller may be using.
+            if (&entry != &entries.front()) std::swap(entry, entries.front());
+            return *entries.front();
         }
     }
     if (entries.size() < ArgCache::kEntries) {
@@ -903,9 +915,35 @@ ArgCache& arg_cache_of(const std::string& text, const std::string& tz,
     ArgCache& entry = *entries.back();
     entry.session = session;
     entry.tz = tz;
-    entry.ok = read_arg_session(session, calendar, entry.parsed);
+    entry.generation = generation;
     entry.used_at = ++clock;
     return entry;
+}
+
+// The entry of a text whose hours at the instant (session_at) are known.
+ArgCache& arg_cache_of(const std::string& text, const std::string& tz,
+                       const native_calendar::SessionCalendar* calendar) {
+    // Share a selected schedule by its literal. With no matching weekday,
+    // keep the full argument as the key: the empty literal means all day.
+    const auto& session = calendar && calendar->day_mask() ? calendar->literal() : text;
+    ArgCache& entry = arg_entry(session, tz, tz_util::ZoneRestoreScope::calendar_generation());
+    if (!entry.parsed_ready) {
+        entry.ok = read_arg_session(session, calendar, entry.parsed);
+        entry.parsed_ready = true;
+    }
+    return entry;
+}
+
+ArgCache* arg_text(const std::string& session, const std::string& tz) {
+    const auto generation = tz_util::ZoneRestoreScope::calendar_generation();
+    return generation ? &arg_entry(session, tz, generation) : nullptr;
+}
+
+const native_calendar::SessionCalendar* arg_calendar(const std::string& session, const std::string& tz) {
+    auto* text = arg_text(session, tz);
+    if (!text) return native_calendar::kept_calendar(session, tz);
+    if (!text->calendar) text->calendar = native_calendar::kept_calendar(session, tz);
+    return *text->calendar;
 }
 
 ArgCache& arg_cache(const std::string& text, const std::string& tz, int64_t ms) {
@@ -1378,7 +1416,7 @@ bool clock_intraday_bar(int64_t bar_ms, ArgCache& cache, int64_t tf_ms, int64_t&
 bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
                                    const std::string& tz, int64_t tf_ms, int64_t& open_ms,
                                    int64_t& close_ms, IntradaySession use, Steady& steady) {
-    const auto* calendar = native_calendar::kept_calendar(session, tz);
+    const auto* calendar = arg_calendar(session, tz);
     if (calendar && calendar->dated()) steady.none();
     const auto entry = entry_day(calendar, bar_ms);
     if (entry) calendar = entry->hours;
@@ -1463,7 +1501,7 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
                           CalendarPeriod period, bool daily_chart, int64_t& open_ms,
                           int64_t& close_ms, int count = 1, const SymInfo* symbol = nullptr,
                           Steady* steady = nullptr) {
-    const auto* calendar = native_calendar::kept_calendar(session, tz);
+    const auto* calendar = arg_calendar(session, tz);
     const bool dated = calendar && calendar->dated();
     if (steady && dated) steady->none();
     ArgCache& hours = dated ? arg_cache(session, tz, bar_ms) : arg_cache_of(session, tz, calendar);
@@ -1745,7 +1783,7 @@ bool passes_session_filter(const std::string& session,
                            const std::string& tz_in,
                            int64_t bar_ms) {
     const std::string& tz = tz_util::resolve_script_timezone(tz_in, "time");
-    const auto* cal = native_calendar::kept_calendar(session, tz);
+    const auto* cal = arg_calendar(session, tz);
     if (cal && (cal->dated() || native_calendar::masks_window_opens(*cal)))
         return native_calendar::in_session(*cal, bar_ms, native_calendar::window_calendar_memo(*cal))
             || native_calendar::day_at_hand(*cal, bar_ms);
@@ -1890,6 +1928,13 @@ bool session_in_postmarket(const std::string& session,
 // =========================================================================
 // Public functions
 // =========================================================================
+// The spelling of an argument is checked without a zone. The calendar
+// treats that as UTC, so a UTC bar can use the same reading.
+static const std::string& argument_utc() {
+    static const std::string utc = "UTC";
+    return utc;
+}
+
 // A 2-argument time()/time_close() call binds its second string to the
 // `session` parameter, but scripts commonly pass a TIMEZONE there — e.g.
 // `time("D", "America/New_York")`. TradingView does NOT reinterpret that
@@ -1904,7 +1949,7 @@ bool session_in_postmarket(const std::string& session,
 static bool session_arg_is_timezone(const std::string& s) {
     if (s.empty())
         return false;
-    if (s.find('/') != std::string::npos && !native_calendar::kept_calendar(s, {}))
+    if (s.find('/') != std::string::npos && !arg_calendar(s, argument_utc()))
         return true;
     if (s.rfind("GMT", 0) == 0 || s.rfind("UTC", 0) == 0)  // GMT / UTC / ±offset
         return true;
@@ -1916,20 +1961,28 @@ static bool session_arg_is_timezone(const std::string& s) {
 // calendar reads a blank as the whole day.
 static bool session_arg_without_hours(const std::string& s) {
     return !s.empty() && s != "regular" && s.find_first_of("0123456789") == std::string::npos
-        && !native_calendar::kept_calendar(s, {});
+        && !arg_calendar(s, argument_utc());
+}
+
+static SessionForm session_form(const std::string& session) {
+    if (session.empty()) return SessionForm::Hours;
+    auto* text = arg_text(session, argument_utc());
+    if (text && text->form != SessionForm::Unknown) return text->form;
+    const auto form = session_arg_without_hours(session) ? SessionForm::NoHours
+                    : session_arg_is_timezone(session) ? SessionForm::Zone : SessionForm::Hours;
+    if (text) text->form = form;
+    return form;
 }
 
 // Only argument calls surface a malformed entry as a script error.
 static void check_session_argument(const std::string& session, const std::string& tz) {
-    if (session.empty() || native_calendar::kept_calendar(session, {})
-        || (tz.empty() && session_arg_is_timezone(session))) return;
-    native_calendar::WindowText input;
-    native_calendar::read_windows(session, input);
-    if (!input.invalid_entry.empty())
+    if (session.empty() || arg_calendar(session, argument_utc())
+        || (tz.empty() && session_form(session) == SessionForm::Zone)) return;
+    const auto& invalid = arg_cache_of(session, argument_utc(), nullptr).parsed.invalid_entry;
+    if (!invalid.empty())
         throw coded<std::invalid_argument>(RunFailureCode::pine_invalid_argument,
             {{"argument", "session"}, {"rule", "unparseable"}},
-            input.invalid_entry == session ? "bad session - " + session
-                                            : "incorrect entry syntax - " + input.invalid_entry);
+            invalid == session ? "bad session - " + session : "incorrect entry syntax - " + invalid);
 }
 
 // Resolve the session / timezone triple for a time()/time_close() call.
@@ -1997,8 +2050,9 @@ static SessionTzTriple resolve_session_tz(const std::string& session, const std:
     }
     if (regular)
         return {*symbol_hours, session_tz, tf_tz, nullptr};
-    const bool ignored = session_arg_without_hours(session)
-        || (!explicit_tz && session_arg_is_timezone(session));
+    const auto form = session_form(session);
+    const bool ignored = form == SessionForm::NoHours
+        || (!explicit_tz && form == SessionForm::Zone);
     return {ignored ? kNoSession : session, session_tz, tf_tz, nullptr};
 }
 
