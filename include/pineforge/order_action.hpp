@@ -596,17 +596,6 @@ struct SubmitFunds {
     }
 };
 
-// Widen the shortest decimal that identifies each booked input, rather
-// than carrying its binary representation error into a change of mark.
-inline long double decimal_amount(double value) noexcept {
-    char digits[32];
-    const auto end = std::to_chars(digits, digits + sizeof digits, value,
-                                   std::chars_format::general).ptr;
-    long double amount = value;
-    (void)std::from_chars(digits, end, amount);
-    return amount;
-}
-
 // The book and an order can spell the same number of steps differently.
 // Count before comparing them. The caller supplies the declared step.
 inline double held_step_count(double units, double step) noexcept {
