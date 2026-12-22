@@ -1240,6 +1240,64 @@ std::string open_refusal(const std::string& path, const std::string& identity) {
     return "";
 }
 
+// SQLite sleeps through its file layer while it waits for a lock. This layer only
+// adds the sleeps up, and the holder can let go at the first one. So no row needs a clock.
+struct LockWait {
+    static inline sqlite3* holder = nullptr;
+    static inline bool lets_go = false;
+    static inline std::uint64_t slept_us = 0;
+    sqlite3_vfs* const original = sqlite3_vfs_find(nullptr);
+    sqlite3_vfs layer = *original;
+
+    LockWait() {
+        layer.zName = "lock-wait";
+        layer.xSleep = [](sqlite3_vfs*, int microseconds) {
+            slept_us += static_cast<std::uint64_t>(microseconds);
+            if (lets_go) release();
+            return microseconds;
+        };
+        sqlite3_vfs_register(&layer, 1);
+    }
+    ~LockWait() {
+        release();
+        sqlite3_vfs_register(original, 1);
+        sqlite3_vfs_unregister(&layer);
+    }
+    static void release() { sqlite3_close(std::exchange(holder, nullptr)); }
+};
+
+// A live run looks at an existing ledger before it opens it. A connection that
+// holds the file for a moment does not stop the run.
+void first_look_waits_for_the_lock() {
+    TempDir temp;
+    const auto path = temp.file("held.sqlite");
+    CHECK(open_refusal(path, "current").empty());
+    LockWait lock;
+    for (const bool lets_go : {true, false}) {
+        // In this mode a write transaction keeps readers out as well.
+        if (sqlite3_open(path.c_str(), &lock.holder) != SQLITE_OK ||
+            sqlite3_exec(lock.holder, "PRAGMA locking_mode=EXCLUSIVE; BEGIN IMMEDIATE",
+                         nullptr, nullptr, nullptr) != SQLITE_OK)
+            throw std::runtime_error("cannot hold the ledger");
+        lock.lets_go = lets_go;
+        lock.slept_us = 0;
+        std::string refusal;
+        try { refuse_legacy_ledger(path, "previous"); }
+        catch (const std::exception& error) { refusal = error.what(); }
+        lock.release();
+        if (!refusal.empty()) std::fprintf(stderr, "first look refused: %s\n", refusal.c_str());
+        if (lets_go) {
+            // It met the lock, waited, and the run starts.
+            CHECK(refusal.empty() && lock.slept_us > 0);
+            CHECK(open_refusal(path, "current").empty());
+        } else {
+            // Nobody lets go. The wait is 60 seconds, and then SQLite says why.
+            CHECK_OP(lock.slept_us, ==, 60'000'000u);
+            CHECK(refusal == "native ledger database operation failed: SQLite 5, database is locked");
+        }
+    }
+}
+
 // The delivery-summary and checkpoint layouts without report_integrity,
 // prepared as the report and checkpoint end-to-end tests do. Each opens,
 // export refuses until one verified replay populates the digests, and the
@@ -1684,6 +1742,7 @@ int main(int argc, char** argv) {
             seeded_delivery_recount();
             delivery_status_growth();
             delivery_summary_migration();
+            first_look_waits_for_the_lock();
             ledger_transactions();
             cumulative_reports();
             pre_integrity_ledger();

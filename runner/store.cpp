@@ -30,23 +30,30 @@ namespace pineforge::live {
 namespace {
 
 constexpr std::size_t max_record_bytes = 1024 * 1024;
+// How long a connection waits for a lock that another one holds. A slow disk can
+// hold the ledger for a while, and that is no reason to refuse a live run.
+constexpr int lock_wait_ms = 60'000;
 
-[[noreturn]] void database_error(int code = SQLITE_ERROR) {
+[[noreturn]] void database_error(int code = SQLITE_ERROR, sqlite3* db = nullptr) {
     // SQLite errors can quote values. Do not leak an opaque payload or config.
     constexpr const char* failed = "native ledger database operation failed";
     if (code == SQLITE_NOMEM) throw OutOfMemory(failed);
+    // The wait for a lock is over. SQLite's text for that is fixed and quotes nothing.
+    if (code == SQLITE_BUSY && db)
+        throw std::runtime_error(std::string(failed) + ": SQLite "
+            + std::to_string(sqlite3_extended_errcode(db)) + ", " + sqlite3_errmsg(db));
     throw std::runtime_error(failed);
 }
 
 void exec(sqlite3* db, const char* sql) {
-    if (const int rc = sqlite3_exec(db, sql, nullptr, nullptr, nullptr); rc != SQLITE_OK) database_error(rc);
+    if (const int rc = sqlite3_exec(db, sql, nullptr, nullptr, nullptr); rc != SQLITE_OK) database_error(rc, db);
 }
 
 class Statement {
 public:
     Statement(sqlite3* db, const char* sql) {
         if (const int rc = sqlite3_prepare_v2(db, sql, -1, &stmt_, nullptr); rc != SQLITE_OK)
-            database_error(rc);
+            database_error(rc, db);
     }
     ~Statement() { sqlite3_finalize(stmt_); }
     Statement(const Statement&) = delete;
@@ -73,7 +80,7 @@ public:
         const int rc = sqlite3_step(stmt_);
         if (rc == SQLITE_ROW) return true;
         if (rc == SQLITE_DONE) return false;
-        database_error(rc);
+        database_error(rc, sqlite3_db_handle(stmt_));
     }
     void done() { if (row()) database_error(); }
     std::string text(int col) const {
@@ -917,6 +924,7 @@ void refuse_legacy_ledger(const std::string& path, const std::string& legacy_ide
     } close_database{database};
     if (opened != SQLITE_OK)
         throw std::runtime_error("existing ledger cannot be inspected");
+    sqlite3_busy_timeout(database, lock_wait_ms);
     Statement tables(database, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='metadata'");
     if (!tables.row() || tables.integer(0) != 1)
         return;
@@ -986,7 +994,7 @@ struct Ledger::Impl {
                 std::unique_ptr<sqlite3, decltype(&sqlite3_close_v2)>
                     reader(database, &sqlite3_close_v2);
                 if (opened != SQLITE_OK) database_error();
-                sqlite3_busy_timeout(database, 5000);
+                sqlite3_busy_timeout(database, lock_wait_ms);
                 exec(database, "BEGIN");
                 reason = CheckpointWriteFailureReason::build;
                 checkpoint = prepare_report_checkpoint(database, cursor, spool_directory,
@@ -1182,7 +1190,7 @@ Ledger::Ledger(const std::string& path, const std::string& deployment_identity,
         database_error(rc);
     if (max_bytes && sqlite3_db_config(impl_->db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, nullptr) != SQLITE_OK)
         database_error();
-    sqlite3_busy_timeout(impl_->db, 5000);
+    sqlite3_busy_timeout(impl_->db, lock_wait_ms);
     exec(impl_->db, "PRAGMA foreign_keys=ON");
     exec(impl_->db, "PRAGMA synchronous=FULL");
     if (max_bytes) exec(impl_->db, "PRAGMA cache_spill=OFF");
@@ -1898,7 +1906,7 @@ LedgerView::LedgerView(const std::string& path) : impl_(std::make_unique<Impl>()
     if (path.empty() || path == ":memory:" || path.find('\0') != std::string::npos ||
         sqlite3_open_v2(path.c_str(), &impl_->db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK)
         throw std::runtime_error("cannot open native ledger for reading");
-    sqlite3_busy_timeout(impl_->db, 5000);
+    sqlite3_busy_timeout(impl_->db, lock_wait_ms);
     Statement metadata(impl_->db, "SELECT schema_version FROM metadata WHERE singleton=1");
     if (!metadata.row() || metadata.integer(0) != 1) database_error();
     impl_->routed = scalar(impl_->db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='event_routes'") == 1;
