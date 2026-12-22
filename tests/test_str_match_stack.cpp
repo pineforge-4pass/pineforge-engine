@@ -93,7 +93,9 @@ std::string plain(const std::string& text, const std::string& pattern) {
     std::smatch match;
     const std::regex re(pattern);
     if (!std::regex_search(text, match, re)) return "";
-    return match[match.size() > 1 ? 1 : 0].str();
+    // expectation corrected: first capture -> whole match, because TradingView
+    // returns the full text found by the search.
+    return match.str();
 }
 
 bool usual_patterns() {
@@ -136,8 +138,10 @@ int main() {
     const std::string body(kLongest - 1, 'a');
     bool ok = usual_patterns();
     ok &= long_text(body + "x", ".*x", body + "x");
-    ok &= long_text(body + "c", "(a|b)*c", "a");
-    ok &= long_text(body + "c", "((a)|(b))*c", "a");
+    // expectation corrected: "a" -> body + "c", because the whole match
+    // on TradingView includes every repetition and the final "c".
+    ok &= long_text(body + "c", "(a|b)*c", body + "c");
+    ok &= long_text(body + "c", "((a)|(b))*c", body + "c");
     // Every start is a new search. The stack that it used is free again.
     ok &= long_text(body + "7", "[0-9]", "7");
     // Many optional parts go deep at the end of a text, without one more character.

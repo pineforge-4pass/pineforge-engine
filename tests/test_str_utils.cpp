@@ -80,9 +80,20 @@ void test_match() {
     CHECK_EQ(pine_str_match("abcdef", "[0-9]+"),
              "", "no match returns empty");
 
-    // Capture group
+    // TradingView returns the whole match, even when a group is skipped.
+    CHECK_EQ(str_match("zABCDz", "A(BC)D"),
+             "ABCD", "the match includes text on both sides of the group");
+    CHECK_EQ(str_match("zABz", "(X)?AB"),
+             "AB", "an unused group does not hide the match");
+    CHECK_EQ(str_match(u8"éABCDé", "A(BC)D"),
+             "ABCD", "the match excludes the surrounding accented letters");
+    CHECK_EQ(str_match("zABABCz", "(AB)+C"),
+             "ABABC", "the match includes every repetition and the final letter");
+
+    // expectation corrected: "42.5" -> "price: 42.5", because the prefix
+    // is part of the whole match returned by TradingView.
     CHECK_EQ(pine_str_match("price: 42.5", "price: ([0-9.]+)"),
-             "42.5", "capture group returned");
+             "price: 42.5", "the match includes the prefix before the group");
 
     // Invalid regex stops with a typed string error
     bool typed_stop = false;

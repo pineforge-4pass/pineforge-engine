@@ -80,7 +80,7 @@ std::string str_format_time(long long timestamp_ms,
                             const std::string& format,
                             const std::string& timezone);
 
-// Return the first capture group if present, otherwise the full match.
+// Return the entire first match, even if the pattern has capture groups.
 // No match returns empty text. An invalid or unsupported pattern throws
 // pine_string_error with reason invalid_regex_pattern. Allocation failures
 // propagate unchanged and reach out_of_memory; regular-expression library
