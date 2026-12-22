@@ -228,8 +228,8 @@ both remained at 5.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The stable inventory contains 141 compiled-strategy `PF_API` declarations
-(121 implementations in `src/c_abi.cpp` plus twenty generated declarations)
+The stable inventory contains 143 compiled-strategy `PF_API` declarations
+(123 implementations in `src/c_abi.cpp` plus twenty generated declarations)
 and 43 native-host declarations. A module supplies the generated symbols it
 supports; a script that declares
 `use_bar_magnifier = true` also exports `strategy_declares_bar_magnifier`, and a
@@ -303,7 +303,9 @@ not the complete inventory:
 | `strategy_report_pointvalue` | Effective replay pointvalue |
 | `strategy_set_report_replay_v1` | Separate opt-in replay companion configuration |
 | `strategy_set_trade_totals_fd_v1` | Trade totals in report order |
+| `pf_report_rows_take_v1` | Rows of a report file as JSON text (`report_sink.h`) |
 | `strategy_memory_plan_v1` | Bytes a run needs, read before it starts (`memory_plan.h`, @ref memory_before) |
+| `pf_bar_csv_read_v1` | Bars out of CSV text (`bar_csv.h`) |
 
 The optional metrics group is separate from those stable inventory counts.
 `strategy_set_metrics_streaming_v1` and `strategy_metrics_extent_receipt_v1`
@@ -354,7 +356,7 @@ are unchanged. Uncertified hosts and Off requests do not call admission or
 preparation.
 
 Sixteen per-strategy exports include the five create/run/free lifecycle
-functions. The 121 runtime implementations, including the
+functions. The 123 runtime implementations, including the
 closed-trade incarnation accessor, are force-linked into each strategy library,
 so consumers resolve the same complete ABI from the strategy `.so`. All
 additions remain covered by the minor-version append-only guarantee.

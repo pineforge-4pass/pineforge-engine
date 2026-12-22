@@ -593,9 +593,9 @@ Native C++ mode selection and envelope reads implement the runtime admission,
 capture metadata and completion checks described above. The envelope adds
 **zero** new `PF_API` declarations/definitions.
 `include/pineforge/pineforge.h` has 129 public declarations.
-`scripts/check_c_abi_runtime.py` pins 141 declarations across its five
-`RUNTIME_HEADERS` and 121 runtime implementations; `scripts/test_ci_verify.py`
-and `scripts/test_emit_abi_export_list.py` pin the same 141/121.
+`scripts/check_c_abi_runtime.py` pins 143 declarations across its six
+`RUNTIME_HEADERS` and 123 runtime implementations; `scripts/test_ci_verify.py`
+and `scripts/test_emit_abi_export_list.py` pin the same 143/123.
 The additive `pf_report_cache_stats` query reads command-cache and ledger
 resident bytes and optional-allocation bypasses without changing any envelope
 or existing C struct.
