@@ -374,11 +374,12 @@ Sample run_sample(const Directory& directory, int population, bool produce_trade
         throw;
     }
     result.peak = window.peak;
+    // The reader's thread ends before the flag is switched: its last frees read it.
+    if (capture) capture->finish();
     global_allocation::recording = false;
     global_allocation::on_recorded = nullptr;
     active_window = nullptr;
 
-    if (capture) capture->finish();
     require(host.last_run_status() == 0 && host.last_error().empty(),
             "sink residency run failed");
     // Printed, not judged: the scratch pool's part of the live heap. Observe
