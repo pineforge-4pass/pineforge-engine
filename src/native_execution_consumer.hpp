@@ -3201,6 +3201,8 @@ public:
     }
 
 private:
+    // Starts the run's list of warnings with what its hours leave open.
+    void begin_run_warnings() noexcept;
     std::uint64_t scratch_live_order_ids_limit_ = 0;
     const std::int64_t ta_lookback_limit_ = detail::ta_lookback_limit();
     // The admitted book keeps its cap when the host stages the next run.
