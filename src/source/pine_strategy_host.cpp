@@ -1059,6 +1059,11 @@ void source::PineStrategyHost::on_native_recalculate(
         // Include the final state of this bar in the continuation and its row.
         capture_script_continuation_hash();
     }
+    // Each fill lets go of the rows before it. Orders that never fill would
+    // leave theirs for the whole run. No decision needs them after this point.
+    const auto& journal = detail::run_consumer(*this).request_core();
+    if (journal.history_end() - journal.history_base() > kept_journal_rows)
+        native_acknowledge_events(std::numeric_limits<std::uint64_t>::max());
 }
 
 void source::PineStrategyHost::count_broker_fill() {

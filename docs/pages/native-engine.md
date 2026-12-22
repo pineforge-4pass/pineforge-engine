@@ -1757,6 +1757,9 @@ happened; and before a run begins, or once it has ended, it records nothing.
 `Full` and `Commands` keep the whole journal whatever is acknowledged.
 `native_event_window_start()` answers the oldest ordinal a read can still
 return, and `native_events(after)` for an `after` below it starts there.
+A reader of `native_order_events()` has a mark of its own. Once it has called
+`native_acknowledge_order_events()`, no row above that mark goes, whatever the
+host acknowledges. A reader that stops there lets the journal grow.
 
 The kernel never drops an event its own live state still reads. A queued
 applied notification (and the margin receipt it carries) pins the window at
@@ -1770,7 +1773,10 @@ request that is no longer working; a trail's arm ordinal
 (`TrailTrack` `native_order.hpp:800`); and a group-effect receipt whose outcome
 event was dropped stands on its own record. A host that wants the whole run
 after it has ended asks for `Full` (or `Commands`); the Pine host uses
-`Window` and acknowledges each applied event by its ordinal.
+`Window` and acknowledges each applied event by its ordinal. A script bar that
+ends with more than 1,024 rows in the journal acknowledges them all. So the
+journal of a converted strategy never holds more than 1,024 rows and those of
+one bar, however many orders it places without a fill.
 
 `WorkingRequestCore::issued_incarnations()` returns a borrowed `IssuedView`
 instead of a reference to a vector. `size()` counts all the disjoint ranges

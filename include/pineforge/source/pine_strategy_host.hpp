@@ -2386,6 +2386,11 @@ private:
     // keeps the array's bound here, so that a push reads one plain number.
     std::size_t adopt_list_limits();
     std::size_t array_elements_limit_ = adopt_list_limits();
+    // A script bar that ends with more rows than this in the event journal
+    // lets go of them all. So the journal never holds more than 1,024 rows
+    // and those of one bar, however long no order fills. Only what the kernel
+    // or an order reader still has to read stays longer.
+    static constexpr std::size_t kept_journal_rows = 1024;
 };
 
 // Where a script's own lists end when its caller chose no bound: TradingView's

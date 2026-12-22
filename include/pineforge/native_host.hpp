@@ -1268,8 +1268,8 @@ public:
     std::vector<NativeMarketEvent> native_events(uint64_t after_ordinal) const;
     /// Order commands in call order, including placements reported by the
     /// host. Use this view's ordinals for both reads and acknowledgements.
-    /// Both views share the journal's retention policy. Check this view's
-    /// window start for rows retired by another reader.
+    /// Once this view has acknowledged, no row above its mark goes, whatever
+    /// the host acknowledges. Before that, check this view's window start.
     std::vector<NativeMarketEvent> native_order_events(uint64_t after_ordinal) const;
     uint64_t native_order_event_window_start() const;
     void native_acknowledge_order_events(uint64_t through_ordinal);

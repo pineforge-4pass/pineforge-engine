@@ -4729,10 +4729,11 @@ NativeEventRetention NativeExecutionConsumer::retention() const noexcept {
 }
 
 // Close the window at each script bar (each driver point under stress), up to
-// the host's acknowledgement, or everything for a callback-only host. Queued
-// applied notifications, including the current one, pin their causes; the core
-// also pins live deferred chains. Event and group-receipt folds run at commit,
-// before this retires either journal rows or their group-effect keys.
+// the host's acknowledgement, or everything for a callback-only host. An order
+// reader keeps every row above its own mark. Queued applied notifications,
+// including the current one, pin their causes; the core also pins live
+// deferred chains. Event and group-receipt folds run at commit, before this
+// retires either journal rows or their group-effect keys.
 void NativeExecutionConsumer::retire_journal() noexcept {
     if (retention() != NativeEventRetention::Window || failed()) return;
     uint64_t through = events_acknowledged_ ? acknowledged_through_
@@ -4750,7 +4751,14 @@ void NativeExecutionConsumer::retire_journal() noexcept {
     // Without an order reader, only the journal's own readers pin its rows.
     if (windows) {
         auto& reader = windows->order_reader;
-        if (reader.acknowledged) reader.retired = *reader.acknowledged;
+        if (reader.acknowledged) {
+            // The host may have read further. Every row above the order reader's
+            // mark stays, and so do the rows that a waiting placement precedes.
+            reader.retired = *reader.acknowledged;
+            through = std::min(through, reader.retired);
+            if (!reader.pending.empty())
+                through = std::min(through, reader.pending.front().call.acceptance_ordinal - 1);
+        }
         // Nothing more can go before the next acknowledgement. The walk below would
         // read all rows since the last one again, at every bar.
         if (through <= requests_.retired_through()) return;
