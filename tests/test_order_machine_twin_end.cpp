@@ -1,6 +1,7 @@
 #include <orders/call.hpp>
 
 #include <cstddef>
+#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
@@ -206,6 +207,65 @@ void unnamed_closes(Side side, bool fifo, Price::Kind made, Price::Kind leg) {
     expect("P's named call", children[0].cover, named);
     expect("P's units under the named call", children[0].made, 4);
 }
+
+// docs/order-machine.md, "What an exit covers": B's price fills after a close has
+// taken B in the same round. No lot of that name is left, so the unnamed call ends.
+void own_lot_gone(Side side, bool fifo) {
+    const double d = side == Side::Buy ? 1 : -1;
+    Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo});
+    auto m = holding_b(side, &account);
+    m.order({"Y", "Y"}, side, 3);
+    m.order({"Z", "Z"}, side, 5);
+    expect("NOT COMPARED: opening fills for Y and Z", m.jump(100 + 5*d).size(), 2u);
+    m.start();
+    m.exit({"X", "X"}, {}, QuantityIntent::all(), {{Price::Limit, 100 + 30*d}});
+    m.close({"end", "end"}, {"B"}, QuantityIntent::all());
+    // The next price is there already.
+    m.exit({"X", "X"}, {"B"}, QuantityIntent::units(1), {{Price::Stop, 100 + 10*d}});
+    const auto z = m.lots().at(2).exits.at(0).number;
+    const auto fills = m.jump(100 + 5*d);
+    expect("NOT COMPARED: fills of the close and of X", fills.size(), 2u);
+    expect("NOT COMPARED: first fill", fills[0].terms.key, "end");
+    expect("NOT COMPARED: units of the close", fills[0].steps, 2);
+    expect("NOT COMPARED: second fill", fills[1].terms.key, "X");
+    expect("NOT COMPARED: units of X", fills[1].steps, 1);
+    expect("NOT COMPARED: open lots Y and Z", m.lots().size(), 2u);
+    expect("NOT COMPARED: units left on Y", std::abs(m.lots()[0].steps), 2);
+    m.start();
+    m.order({"P", "P"}, side, 4);
+    expect("NOT COMPARED: opening fills for P", m.jump(100 + 5*d).size(), 1u);
+    expect("children on P after B had gone", m.lots().at(2).exits.size(), 0u);
+    // X has traded on Y and leaves it. On Z it stays.
+    expect("children on Y", m.lots()[0].exits.size(), 0u);
+    expect("children on Z", m.lots()[1].exits.size(), 1u);
+    expect("Z's exit", m.lots()[1].exits[0].number, z);
+}
+
+// The same with the later lot in the same round. The shape is recorded on
+// TradingView; sizes and prices are our own. C closes, X from C takes its units
+// from B, and the entry opens a lot that the unnamed X must not cover any more.
+void lot_opened_in_the_round(bool fifo) {
+    Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo});
+    Machine m({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; }, &account);
+    m.start_calculation(100);
+    m.order({"C", "C"}, Side::Sell, 6);
+    m.order({"B", "B"}, Side::Sell, 5);
+    expect("NOT COMPARED: opening fills for C and B", m.jump(100).size(), 2u);
+    m.start();
+    // Each price is reached at the next open already.
+    m.order({"more", "B"}, Side::Sell, 2, {Price::Stop, 104});
+    m.exit({"X", "X"}, {}, QuantityIntent::all(), {{Price::Limit, 103}});
+    m.close({"end", "end"}, {"C"}, QuantityIntent::all());
+    m.exit({"X", "X"}, {"C"}, QuantityIntent::fraction(1, 2), {{Price::Stop, 96}});
+    const auto fills = m.jump(100);
+    expect("fills of the round", fills.size(), 3u);
+    expect("units of the close", fills[0].steps, 6);
+    expect("units of X from C", fills[1].steps, 3);
+    expect("units of the entry", fills[2].steps, 2);
+    expect("units held", m.held(), -4);
+    expect("lots open", m.lots().size(), 2u);
+    for (const auto& lot : m.lots()) expect("exits on the lots of B", lot.exits.size(), 0u);
+}
 } // namespace
 
 int main() {
@@ -221,7 +281,9 @@ int main() {
                 for (auto leg : {Price::Limit, Price::Stop}) unnamed_closes(side, fifo, made, leg);
             for (bool named : {true, false}) trail_moves_stop(side, fifo, named);
             for (bool again : {false, true}) cancels_take_turns(side, fifo, again);
+            own_lot_gone(side, fifo);
         }
+        for (bool fifo : {true, false}) lot_opened_in_the_round(fifo);
     } catch (const std::exception& e) {
         std::cerr << "failed: " << e.what() << '\n';
         return 1;

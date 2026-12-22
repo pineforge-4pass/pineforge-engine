@@ -461,12 +461,9 @@ private:
         return matches;
     }
     Ticket cover_to_end(const om::Order& order, const om::Fill& fill) const override {
-        // Only a price first made by a named call ends the unnamed one, by closing its own last lot.
+        // Only a price first made by a named call ends the unnamed one, when it has
+        // filled and no lot of that name is open, whichever order closed the last.
         if (!fill.owner || !order.close || order.close->id.empty()) return 0;
-        const auto closed_owner = [&](const om::Taken& cut) {
-            return cut.lot == fill.owner && !cut.remaining;
-        };
-        if (std::none_of(fill.taken.begin(), fill.taken.end(), closed_owner)) return 0;
         const auto twin = cover_ticket(order.terms.key, {});
         if (twin && std::none_of(lots().begin(), lots().end(),
                                  [&](const om::Lot& lot) { return lot.id == order.close->id; }))

@@ -367,8 +367,8 @@ Without either, the call is nothing: check no argument and refuse nothing. The s
 Named and unnamed instructions of the same exit id can stand together.
 
 Closing a whole lot ends instructions naming its entry. Exits on other lots stay.
-A price of an exit belongs to the call that first made it (rule 11). A later call of the same exit id with the same kind of price (a limit, or a stop and trail) only moves it. When a price that a call with `from_entry` has made closes the last lot of that name whole, the call of the same id without `from_entry` ends too: it covers no later lot; its exits on other lots stay.
-Another order closing the lot while the position stays open does not do this.
+A price of an exit belongs to the call that first made it (rule 11). A later call of the same exit id with the same kind of price (a limit, or a stop and trail) only moves it. When a price that a call with `from_entry` has made has filled and no lot of that name is left, the call of the same id without `from_entry` ends too: it covers no later lot; its exits on other lots stay.
+It doesn't matter which order closed the last lot of the name. Without a fill of that price the unnamed call goes on while the position stays open.
 
 An exit id that takes units is spent on that lot. It gets no new claim, even after a cancel.
 An order already standing can still trade before the next look.
