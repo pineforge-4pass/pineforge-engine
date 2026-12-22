@@ -1,8 +1,10 @@
 #include "native_current_fixture.hpp"
 #include "../src/native_execution_consumer.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -1130,6 +1132,58 @@ void settled_fills_use_the_run_trigger() {
     }
 }
 
+// The notice of a fill that the host settles inside its calculation is about
+// another point. The calculation still reads its own, during the notice too.
+void a_settled_fill_leaves_the_calculation_its_context() {
+    struct SettlingHost final : Host {
+        detail::CommandScratchStore* trades = nullptr;
+        const NativeDecisionContext* context = nullptr;
+
+        void on_native_bar(const Bar& bar, const NativeDecisionContext& presented) override {
+            context = &presented;
+            Host::on_native_bar(bar, presented);
+        }
+    } host;
+    host.beginning = [&](Host& h) {
+        // The script host too brings its workspace when the run begins.
+        NativeExecutionConsumer::bound(h).provision_run_command_scratch(
+            NativeExecutionConsumer::CommandScratchBinding::Trade,
+            NativeExecutionConsumer::dependency_scratch_order(), host.trades);
+    };
+    // Every field, and the padding between them.
+    std::array<unsigned char, sizeof(NativeDecisionContext)> before{};
+    const auto unmoved = [&] {
+        return std::memcmp(host.context, before.data(), before.size()) == 0;
+    };
+    host.notification = [&](Host& h, const no::ExecutionAppliedEvent&) {
+        CHECK(h.current_execution_point()->decision.coordinate.path_phase == NativePathPhase::Low);
+        CHECK(unmoved());
+    };
+    host.calculation = [&](Host& h) {
+        std::memcpy(before.data(), host.context, before.size());
+        CHECK(host.context->coordinate.path_phase == NativePathPhase::None);
+        auto& consumer = NativeExecutionConsumer::bound(h);
+        auto definition = std::make_shared<no::RequestDefinition>();
+        definition->handle = {consumer.request_core().identity(), 1};
+        definition->request = tx(1, "literal");
+        no::ExecutionAppliedEvent event;
+        event.definition = definition;
+        event.cursor.point = host.context->coordinate;
+        event.cursor.point.path_phase = NativePathPhase::Low;
+        event.cycle_before = h.cycle();
+        h.seed(1, 100, 1);
+        event.cycle_after = h.cycle();
+        event.opened_lot_incarnation = 1;
+        event.raw_price = event.resolved_price = 100;
+        event.opened_units = event.filled_working = 1;
+        consumer.publish_settled_execution(h, event, 1);
+        CHECK(unmoved());
+    };
+    run(host, spec("settled-fill-context"), {100});
+    REQUIRE(host.last_error().empty() && host.native_state().kind == NativeLifecycleKind::Completed);
+    REQUIRE(host.calculations == 1 && host.notified.size() == 1);
+}
+
 void nested_flatten() {
     Host host;
     host.notification = [](Host& h, const no::ExecutionAppliedEvent& fill) {
@@ -2224,6 +2278,8 @@ int main() {
     test("a changed conversion rate supplies no subscription sizing point", bucket_opening_rate);
     test("same-side scope", same_side_scope);
     test("settled fills use the run trigger", settled_fills_use_the_run_trigger);
+    test("a settled fill leaves the calculation its context",
+         a_settled_fill_leaves_the_calculation_its_context);
     test("nested flatten", nested_flatten);
     test("a cohort close frees the younger lot before an add", cohort_owns_younger_lot);
     test("queued terms", queued_terms);

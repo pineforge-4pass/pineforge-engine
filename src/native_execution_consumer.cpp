@@ -2735,7 +2735,7 @@ bool NativeExecutionConsumer::prepare_public_begin(
         setup_error(e);
         return false;
     }
-    interval_cache_.clear();
+    clock_.clear();
     day_labels_.clear();
     script_period_ = {};
     batch_script_tail_ = false;
@@ -3522,34 +3522,43 @@ NativeExecutionConsumer::script_calendar_interval(std::int64_t stamp) const {
     return script_interval_at(stamp);
 }
 
-// A lookup the slot missed: the prior's answer when it is for this instant,
-// else a resolution; either way the slot takes the answer as it always did,
-// and the answer the slot held becomes the prior (IntervalCache).
+namespace {
+// An answer that is good for one instant only.
+native_calendar::IntervalStretch single_answer(std::int64_t timestamp,
+                                               const native_calendar::NativeInterval& interval) {
+    return {interval, timestamp, timestamp, 0};
+}
+}  // namespace
+
+// A question that went past the clock's answers. The whole stretch goes into
+// the clock where every instant of it has the calendar's own answer. A run on
+// raw labels asks for single instants, and so does one whose daily bars are
+// labelled by a feed.
 std::optional<native_calendar::NativeInterval>
 NativeExecutionConsumer::input_interval_resolved(std::int64_t timestamp) const {
-    auto& cache = interval_cache_;
-    std::optional<native_calendar::NativeInterval> interval;
-    if (cache.input_prior.held && cache.input_prior.ts == timestamp) {
-        interval = cache.input_prior.interval;
-    } else {
-        interval = native_calendar::interval_containing(
-            calendar_, input_tf_, day_label_origin(timestamp), calendar_memo_);
-        if (!interval && legacy_tolerant_slot_labels()) interval = timestamp_partition(timestamp);
-    }
-    if (cache.input_held) cache.input_prior = {true, cache.input_ts, cache.input_interval};
-    cache.input_ts = timestamp;
-    cache.input_interval = interval;
-    cache.input_held = true;
-    return interval;
+    ++clock_.asked;
+    auto answer = native_calendar::interval_stretch(
+        calendar_, input_tf_, input_tf_, day_label_origin(timestamp), calendar_memo_);
+    if (!answer && legacy_tolerant_slot_labels())
+        answer = single_answer(timestamp, timestamp_partition(timestamp));
+    if (!answer) return std::nullopt;
+    if (uses_raw_label_partition() || !day_labels_.empty())
+        answer = single_answer(timestamp, answer->interval);
+    clock_.input = *answer;
+    return answer->interval;
 }
 
 std::optional<native_calendar::NativeInterval>
 NativeExecutionConsumer::script_interval_resolved(std::int64_t timestamp) const {
-    auto& cache = interval_cache_;
-    std::optional<native_calendar::NativeInterval> interval;
-    if (cache.script_prior.held && cache.script_prior.ts == timestamp) {
-        interval = cache.script_prior.interval;
-    } else {
+    if (clock_.script_before.holds(timestamp)) {
+        std::swap(clock_.script, clock_.script_before);
+        return clock_.script.at(timestamp);
+    }
+    ++clock_.asked;
+    std::optional<native_calendar::IntervalStretch> answer;
+    if (script_period_.source || !day_labels_.empty()
+        || native_calendar::can_straddle(input_tf_, script_tf_)) {
+        std::optional<native_calendar::NativeInterval> interval;
         if (script_period_.source) {
             native_calendar::PeriodBounds bounds;
             if (script_period_.source->period_bounds(
@@ -3560,20 +3569,24 @@ NativeExecutionConsumer::script_interval_resolved(std::int64_t timestamp) const 
             interval = native_calendar::chart_for_input(
                 calendar_, script_tf_, input_tf_, day_label_origin(timestamp), calendar_memo_);
         }
-        if (!interval && !script_period_.source && legacy_tolerant_slot_labels())
-            interval = timestamp_partition(timestamp);
-        // A D bar the installed daily feed dates is labelled by its stamp
-        // (prepare_day_labels), and a lookup by that label is the bar's own
-        // (day_label_origin); its span, closes and successors stay the
-        // calendar's.
-        if (interval && !day_labels_.empty())
-            interval->open_ms = chart_label(day_labels_, interval->open_ms);
+        if (interval) answer = single_answer(timestamp, *interval);
+    } else {
+        // What chart_for_input asks when the clocks divide.
+        answer = native_calendar::interval_stretch(
+            calendar_, script_tf_, script_tf_, timestamp, calendar_memo_);
     }
-    if (cache.script_held) cache.script_prior = {true, cache.script_ts, cache.script_interval};
-    cache.script_ts = timestamp;
-    cache.script_interval = interval;
-    cache.script_held = true;
-    return interval;
+    if (!answer && !script_period_.source && legacy_tolerant_slot_labels())
+        answer = single_answer(timestamp, timestamp_partition(timestamp));
+    if (!answer) return std::nullopt;
+    // A D bar the installed daily feed dates is labelled by its stamp
+    // (prepare_day_labels), and a lookup by that label is the bar's own
+    // (day_label_origin); its span, closes and successors stay the
+    // calendar's.
+    if (!day_labels_.empty())
+        answer->interval.open_ms = chart_label(day_labels_, answer->interval.open_ms);
+    clock_.script_before = clock_.script;
+    clock_.script = *answer;
+    return answer->interval;
 }
 
 // A venue dates its own daily bars. When an intraday input aggregates into
@@ -3602,7 +3615,7 @@ void NativeExecutionConsumer::prepare_day_labels(const NativeStrategyHost& engin
     if (!script_tf_.valid() || internal::native_feed_period(script_tf_) != internal::daily_feed_period
         || !input_tf_.is_fixed() || uses_raw_label_partition()) return;
     day_labels_ = resolve_day_labels(engine, calendar_, script_tf_, input_bars, n_input);
-    if (!day_labels_.empty()) interval_cache_.clear();
+    if (!day_labels_.empty()) clock_.clear();
 }
 
 NativeExecutionConsumer::DayLabels NativeExecutionConsumer::resolve_day_labels(
@@ -9992,12 +10005,8 @@ void NativeExecutionConsumer::invoke_bar_open_callback(
     if (!host) return;
     callback_context_.coordinate = point.coordinate;
     callback_context_.decision_floor_ms = decision_floor();
-    if (auto input = input_interval_at(point.coordinate.open_ms)) {
-        callback_context_.input_interval = *input;
-    }
-    if (auto script = script_interval_at(point.coordinate.open_ms)) {
-        callback_context_.script_interval = *script;
-    }
+    read_input_interval(point.coordinate.open_ms, callback_context_.input_interval);
+    read_script_interval(point.coordinate.open_ms, callback_context_.script_interval);
     if (callback_context_.sub_count <= 0) callback_context_.sub_count = 1;
     if (callback_context_.sub_index < 0) callback_context_.sub_index = 0;
     // The driver supplies both opens. Either can be zero and differ from the point.
@@ -10037,10 +10046,9 @@ void NativeExecutionConsumer::invoke_bar_open_callback(
     in_callback_ = true;
     callback_phase_ = CallbackPhase::PreOpen;
     try {
-        const NativeDecisionContext presented = callback_context_;
         detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
-        host->on_native_bar_open(open_view, presented);
+        host->on_native_bar_open(open_view, callback_context_);
     } catch (const std::exception& e) {
         in_callback_ = false;
         callback_phase_ = CallbackPhase::None;
@@ -10176,10 +10184,8 @@ void NativeExecutionConsumer::invoke_callback(NativeStrategyHost& engine, const 
     if (!host) return;
     callback_context_.coordinate = coordinate;
     callback_context_.decision_floor_ms = decision_floor_ms_;
-    auto input = input_interval_at(bar.timestamp);
-    auto script = script_interval_at(bar.timestamp);
-    if (input) callback_context_.input_interval = *input;
-    if (script) callback_context_.script_interval = *script;
+    read_input_interval(bar.timestamp, callback_context_.input_interval);
+    read_script_interval(bar.timestamp, callback_context_.script_interval);
     if (callback_context_.sub_count <= 0) callback_context_.sub_count = 1;
     if (callback_context_.sub_index < 0) callback_context_.sub_index = 0;
     // The label this script bar is published under, read before the host runs:
@@ -10194,15 +10200,18 @@ void NativeExecutionConsumer::invoke_callback(NativeStrategyHost& engine, const 
     callback_phase_ = CallbackPhase::Bar;
     open_point_epoch();
     MatchBookSpillScope candidate_free(*this, true);
+    // The notice of a fill settled inside this call has a context of its own
+    // and takes callback_context_ for it. The host's own stays as it is.
+    std::optional<NativeDecisionContext> kept;
+    const NativeDecisionContext& presented =
+        settles_itself() ? kept.emplace(callback_context_) : callback_context_;
     try {
-        const NativeDecisionContext presented = callback_context_;
         // Every calculation routes here; the default recalculation hook
         // forwards to on_native_bar for hosts using the ordinary cadence.
         detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         last_place_before_calculation_ = requests_.last_incarnation();
-        host->on_native_recalculate(bar, presented, NativeCalculationReason::BarClose,
-                                    nullptr);
+        host->on_native_recalculate(bar, presented, NativeCalculationReason::BarClose, nullptr);
     } catch (const std::exception& e) {
         in_callback_ = false;
         callback_phase_ = CallbackPhase::None;
@@ -10275,6 +10284,21 @@ void NativeExecutionConsumer::present_session_day(NativeDecisionContext& context
     context.closes_session_day = whole_days;
     context.closes_session_day_open_ended = whole_days;
     if (whole_days) return;
+    // Between two held bars in the traded part the clock knows, a bar has only
+    // its session. The bar behind it is known by its first input: labels rise
+    // with the inputs, so its own lies between this one and that input.
+    if (pump_bars_ != nullptr && script_.has_data && script_.key == label
+        && script_.first_index > 0 && pumped_last_index_ == script_.first_index - 1
+        && script_.last_index + 1 < pump_n_) {
+        const int64_t next_input = pump_bars_[script_.last_index + 1].timestamp;
+        if (clock_.traded_from_ms <= pumped_last_label_ && pumped_last_label_ <= label
+            && label <= next_input && next_input < clock_.traded_until_ms) {
+            context.in_session = true;
+            pumped_last_index_ = script_.last_index;
+            pumped_last_label_ = label;
+            return;
+        }
+    }
     // A bar reads at its label, or at its interval's first eligible instant
     // when that is later (an hourly interval can reopen at 13:30 while its grid
     // label is 13:00); a FeedTolerant label past that instant is the bar's own
@@ -10321,6 +10345,19 @@ void NativeExecutionConsumer::present_session_day(NativeDecisionContext& context
     }
     if (!here.in_session) return;
     context.in_session = true;
+    // The part of the day this bar trades in, for the bars behind it. A clipped
+    // opening cell can share an edge of the day with the next one
+    // (clipped_day_edges), so marked grids start behind it. An installed
+    // partition can end before the calendar does.
+    if (cycle && !script_period_.source) {
+        const int64_t first = calendar_.has_grid_marks()
+            ? cycle->origin_ms + cycle->bucket_ms : cycle->origin_ms;
+        for (const auto& span : cycle->spans) {
+            if (label < span.first || span.second <= label) continue;
+            clock_.traded_from_ms = std::max(span.first, first);
+            clock_.traded_until_ms = std::min(span.second, cycle->next_origin_ms);
+        }
+    }
     const auto edges = native_calendar::clipped_day_edges(calendar_, script_tf_, label, calendar_memo_);
     const auto same_day = [&](int64_t other) {
         SessionPoint there;
@@ -11364,12 +11401,12 @@ bool NativeExecutionConsumer::contribute_input(
         NativeStrategyHost& engine, const Bar& bar,
         const native_calendar::NativeInterval& interval,
         int index, InputContribution kind) {
-    auto script_interval = script_interval_at(interval.open_ms);
-    if (!script_interval) {
+    native_calendar::NativeInterval script_interval;
+    if (!read_script_interval(interval.open_ms, script_interval)) {
         render(engine, "native script interval lookup failed");
         return false;
     }
-    const int64_t script_key = script_interval->open_ms;
+    const int64_t script_key = script_interval.open_ms;
     if (!seal_stale_script(engine, script_key)) return false;
     // Confirmed bars entered the provider before their input callback.
     // Tick slots have no input callback; record their accepted
@@ -11385,7 +11422,7 @@ bool NativeExecutionConsumer::contribute_input(
         ? bar.timestamp : last_print_time_ms_;
     if (!script_.has_data) {
         script_.key = script_key;
-        script_.interval = *script_interval;
+        script_.interval = script_interval;
         script_.agg = bar;
         script_.has_data = true;
         script_.first_open_ms = interval.open_ms;
@@ -11408,7 +11445,8 @@ bool NativeExecutionConsumer::contribute_input(
     }
     current_input_open_ = interval.open_ms;
     observed_input_cursor_ = interval.open_ms;
-    last_accepted_input_ = interval;
+    // A confirmed bar is accepted before it gets here (consume_confirmed_input).
+    if (kind != InputContribution::ConfirmedBar) last_accepted_input_ = interval;
     const auto* spec = spec_ptr();
     // These paths advance the decision floor as they deliver each point.
     // Advancing to input completion first would put a waypoint's birth
@@ -12535,7 +12573,9 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
             missing += step;
         }
     }
-    auto interval = input_interval_at(bar.timestamp);
+    // This input's own copy: no callback can edit it, and the clock moves on.
+    native_calendar::NativeInterval input_slot;
+    const auto* interval = read_input_interval(bar.timestamp, input_slot) ? &input_slot : nullptr;
     if (!interval) {
         processing_input_ = false;
         present_refusal(engine, "native input is not aligned",
@@ -12618,22 +12658,21 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
             }
         }
     }
-    const auto script_interval = script_interval_at(interval->open_ms);
-    if (!script_interval) {
+    NativeInputContext input_context;
+    if (!read_script_interval(interval->open_ms, input_context.script_interval)) {
         processing_input_ = false;
         present_refusal(engine, "native script interval lookup failed");
         return false;
     }
-    NativeInputContext input_context;
+    const int64_t script_open = input_context.script_interval.open_ms;
     input_context.input_interval = *interval;
-    input_context.script_interval = *script_interval;
     input_context.input_index = index;
     input_context.completes_script_interval =
-        interval->next_period_open_ms >= script_interval->next_period_open_ms;
+        interval->next_period_open_ms >= input_context.script_interval.next_period_open_ms;
     // A window can end inside a chart slot. Keep its trading end, but
     // finish only after the last input with this chart open.
     if (script_tf_.is_fixed() && aggregates_input() && calendar_.has_grid_marks()) {
-        if (script_.has_data && script_.key == script_interval->open_ms)
+        if (script_.has_data && script_.key == script_open)
             input_context.script_interval = script_.interval;
         const auto& slot = input_context.script_interval;
         input_context.completes_script_interval = interval->next_period_open_ms >= slot.next_period_open_ms;
@@ -12665,7 +12704,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
     if (selected_epoch_.admitted_selected && running
         && running->phase == NativeRunPhase::Batch
         && !selected_preroll(bar.timestamp)
-        && script_.has_data && script_.key != script_interval->open_ms
+        && script_.has_data && script_.key != script_open
         && !complete_selected_preroll_horizon(engine)) {
         processing_input_ = false;
         return false;
@@ -12684,7 +12723,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
     // must therefore precede that callback, as well as the subscription pump,
     // when authoritative completion is active. The incoming close otherwise
     // leaks into the old chart (including when it falls inside this input).
-    if (native_fixed && !seal_stale_script(engine, script_interval->open_ms)) {
+    if (native_fixed && !seal_stale_script(engine, script_open)) {
         processing_input_ = false;
         return false;
     }
@@ -12709,7 +12748,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         // interval -- the seal is a no-op and this is the statement order it
         // always was; a run without subscriptions never enters the branch and
         // keeps its lazy seal inside contribute_input.
-        if (!seal_stale_script(engine, script_interval->open_ms)) {
+        if (!seal_stale_script(engine, script_open)) {
             processing_input_ = false;
             return false;
         }
@@ -16606,7 +16645,7 @@ void NativeExecutionConsumer::set_script_period_source(
         std::shared_ptr<TimeframeAggregator::PeriodSource> source,
         const Bar* bars, std::size_t n) {
     script_period_ = {};
-    interval_cache_.clear();
+    clock_.clear();
     if (!source || !bars || n == 0) return;
     // Hash the partition's decisions once, without storing them or folding
     // mutable generator/cache positions. Its borrowed OHLCV stays with the

@@ -103,6 +103,11 @@ NativeInputPreflightResult preflight_native_inputs(
         // This preflight's own memo of the session parsed above: the few
         // session days the input spans are resolved once, not once per bar.
         native_calendar::SessionDayMemo memo;
+        std::int64_t previous_open = 0;
+        // The openings that follow the last bar at one length without a gap
+        // (IntervalStretch): the next one, and up to when there are any.
+        constexpr std::int64_t none = std::numeric_limits<std::int64_t>::min();
+        std::int64_t next_open = 0, length = 0, through = none;
         // The gap check reads the hours and the dates that the run lists.
         SymInfo symbol;
         if (policy == NativeInputPolicy::StreamWarmup) {
@@ -111,7 +116,6 @@ NativeInputPreflightResult preflight_native_inputs(
             symbol.session_corrections = spec.session_corrections;
             symbol.session_holidays = spec.session_holidays;
         }
-        std::optional<native_calendar::NativeInterval> previous;
         for (int i = 0; i < n; ++i) {
             const Bar& bar = bars[i];
             if (!preflight_bar_structurally_valid(spec, bar, policy)) {
@@ -119,20 +123,27 @@ NativeInputPreflightResult preflight_native_inputs(
                 out.index = i;
                 return out;
             }
+            // A bar at the next one of them passes every check below.
+            if (bar.timestamp == next_open && next_open <= through) {
+                previous_open = next_open;
+                next_open += length;
+                continue;
+            }
             if (i > 0
                 && timestamp_delta_overflows(bars[i - 1].timestamp, bar.timestamp)) {
                 out.error = NativeInputPreflightError::TimestampDeltaOverflow;
                 out.index = i;
                 return out;
             }
-            auto interval = native_calendar::interval_containing(
-                *parsed_session, *parsed_tf, bar.timestamp, memo);
-            if (!interval) {
+            const auto stretch = native_calendar::interval_stretch(
+                *parsed_session, *parsed_tf, *parsed_tf, bar.timestamp, memo);
+            if (!stretch) {
                 out.error = NativeInputPreflightError::Unaligned;
                 out.index = i;
                 return out;
             }
-            if (!native_confirmed_bar_label_admitted(*interval, bar.timestamp)) {
+            const auto& interval = stretch->interval;
+            if (!native_confirmed_bar_label_admitted(interval, bar.timestamp)) {
                 out.error = NativeInputPreflightError::OffGridLabel;
                 out.index = i;
                 return out;
@@ -144,23 +155,24 @@ NativeInputPreflightResult preflight_native_inputs(
                     out.index = i;
                     return out;
                 }
-            }
-            if (previous) {
-                if (interval->open_ms <= previous->open_ms) {
+                if (interval.open_ms <= previous_open) {
                     out.error = NativeInputPreflightError::OverlappingSlot;
                     out.index = i;
                     return out;
                 }
                 // The slot's first traded instant, whichever of its two labels the bar has.
                 if (policy == NativeInputPolicy::StreamWarmup
-                    && !native_calendar::follows_without_gap(*parsed_session, symbol, *parsed_tf, previous->open_ms,
-                                                             interval->eligible_open_ms, memo)) {
+                    && !native_calendar::follows_without_gap(*parsed_session, symbol, *parsed_tf, previous_open,
+                                                             interval.eligible_open_ms, memo)) {
                     out.error = NativeInputPreflightError::InSessionGap;
                     out.index = i;
                     return out;
                 }
             }
-            previous = *interval;
+            previous_open = interval.open_ms;
+            length = stretch->length_ms;
+            next_open = previous_open + length;
+            through = length > 0 ? stretch->through_ms : none;
         }
         return out;
     }

@@ -32,7 +32,12 @@
 //     answers a later instant of the cycle with that day and reads no local
 //     date for it;
 //   * an interval is a pure function of the calendar value, the instant and
-//     each timeframe's unit and count, so the last few answered are kept;
+//     each timeframe's unit and count, so the last few answered are kept, each
+//     with the bars of the same length that follow it without a break
+//     (IntervalStretch below): theirs is the same answer moved on by whole
+//     lengths. A stretch ends with the traded span, the session day, the
+//     group of windows that counts the bars and the clock's offset, and an
+//     instant whose cycle isn't certified has none;
 //   * whether the calendar is valid, and whether its zone is UTC, is decided
 //     once per memo.
 //
@@ -195,6 +200,39 @@ inline bool opens_ahead(const SessionCalendar& hours) noexcept {
     return std::any_of(windows.begin(), windows.end(), [](const auto& w) { return w.start_day_offset() < 0; });
 }
 
+// The interval `by` ms further on, for a bar with the same shape.
+inline NativeInterval interval_moved(const NativeInterval& bar, std::int64_t by) noexcept {
+    return {bar.open_ms + by, bar.eligible_open_ms + by, bar.last_traded_close_ms + by,
+            bar.next_period_open_ms + by, bar.next_input_open_ms + by};
+}
+
+// Bars that follow each other without a break, answered at once: each one has
+// every time of the one before it moved on by `length_ms`. Without a length it
+// is one bar that stands alone. It holds the instants from `from_ms` through
+// `through_ms`; an empty one holds none.
+struct IntervalStretch {
+    NativeInterval interval{};  // one of the bars, the one asked for last
+    std::int64_t from_ms = 0, through_ms = -1;
+    std::int64_t length_ms = 0;
+
+    bool holds(std::int64_t ms) const noexcept { return from_ms <= ms && ms <= through_ms; }
+    // The bar of an instant it holds. `interval` goes along with the question:
+    // the next one is mostly about the same bar or the one behind it.
+    const NativeInterval& at(std::int64_t ms) noexcept {
+        if (length_ms <= 0) return interval;
+        const std::int64_t behind = ms - interval.open_ms;
+        if (behind < 0 || behind >= length_ms) {
+            std::int64_t by = length_ms;
+            if (behind < 0 || behind - length_ms >= length_ms) {
+                by = behind / length_ms * length_ms;
+                if (by > behind) by -= length_ms;
+            }
+            interval = interval_moved(interval, by);
+        }
+        return interval;
+    }
+};
+
 class SessionDayMemo {
 public:
     // Defined in native_calendar.cpp, the only translation unit that reads it.
@@ -223,7 +261,8 @@ public:
 
     // How many intervals the memo has resolved since it last bound a calendar
     // or was reset, as opposed to answered from the last few it holds: a cost
-    // reading, derived like everything else here and folded nowhere.
+    // reading, derived like everything else here and folded nowhere. A stretch
+    // counts once, together with the look at its last bar.
     std::uint64_t interval_resolutions() const noexcept;
     // How many times, since then, it read libc's local time for its calendar's
     // zone. The same kind of cost reading.
@@ -289,6 +328,16 @@ std::optional<internal::TradingPeriod> period_of_day(const SessionCalendar& cale
                                                      int64_t trading_date,
                                                      internal::WeekCount weeks,
                                                      SessionDayMemo& memo);
+
+// The stretch that the question above is answered from, with the bar of `ms`
+// as its `interval`: for every instant it holds, at() gives what
+// interval_containing(calendar, script_tf, input_tf, instant) answers. None
+// where the calendar has no interval.
+std::optional<IntervalStretch> interval_stretch(const SessionCalendar& calendar,
+                                                const Timeframe& script_tf,
+                                                const Timeframe& input_tf,
+                                                int64_t ms,
+                                                SessionDayMemo& memo);
 
 // A period opening at T is whole. If T cuts a period, every input
 // contributing to it belongs to the cut, including those after T.

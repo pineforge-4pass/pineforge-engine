@@ -153,9 +153,9 @@ struct NativeDriverStatistics {
     uint64_t sample_ticks_processed = 0;
 };
 
-// Presentation snapshot copied onto the callback stack. Mutating these
-// fields cannot change the consumer's decision floor, matching time, or
-// after-calculation coordinate.
+// Presentation snapshot, read by const reference while the callback runs. Take
+// a copy to change it or to keep it: nothing done to a copy moves the consumer's
+// decision floor, matching time, or after-calculation coordinate.
 struct NativeDecisionContext {
     NativeCoordinate coordinate;
     int64_t decision_floor_ms = 0;

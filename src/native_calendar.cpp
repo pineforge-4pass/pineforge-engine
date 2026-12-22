@@ -1252,8 +1252,10 @@ std::optional<PeriodCore> calendar_core(const SessionCalendar& cal, TimeframeUni
 
 // Resolve declared minutes on the exchange clock, independently of the
 // traded spans. Joined windows may share a cell across a break.
+// `until` holds an instant behind `ms`. It comes down to the first one from
+// which another group of windows can count the cells.
 std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const SessionDay& day, int64_t ms,
-                                         int64_t bucket) {
+                                         int64_t bucket, int64_t* until = nullptr) {
     int64_t start = day.origin_ms, close = day.next_origin_ms, extended = close;
     int64_t restart = day.next_origin_ms;
     const bool marked = bucket <= 24 * kMsPerHour && cal.has_grid_marks();
@@ -1280,6 +1282,11 @@ std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const Sessi
             const auto next = wall(group.next);
             if (!next) return std::nullopt;
             restart = cal.dated() ? std::min(restart, *next) : *next;
+        }
+        if (until) {
+            const auto edge = minute < 0 || minute >= 1440 ? std::nullopt
+                : wall(session_grid_policy::grid_until(active, minute));
+            *until = edge ? std::min(*until, *edge) : ms;
         }
         start = *first;
         close = *last;
@@ -2633,8 +2640,9 @@ SessionDayMemo& window_calendar_memo(const SessionCalendar& calendar) {
 // by session_day_from_open itself on its first read and handed out by
 // address afterwards. An address stays valid until the next read of the same
 // memo, so a caller copies what it keeps across a second read. The memo also
-// keeps the last few intervals it answered and whether its calendar is valid:
-// both are pure functions of the calendar value and the question.
+// keeps the last few stretches of intervals it answered from and whether its
+// calendar is valid: both are pure functions of the calendar value and the
+// question.
 //
 // One lookup has an answer its namesake has not: the containing-day lookup of
 // a zoned calendar answers an instant of a cycle the zone has certified from
@@ -2650,9 +2658,10 @@ struct SessionDayMemo::State {
     // The local civil day of the last few whole seconds a zoned calendar was
     // asked about.
     static constexpr std::size_t kLocalSlots = 8;
-    // The last few intervals answered: a run asks for one bar's interval
+    // The last few stretches answered from: a run asks for one bar's interval
     // several times (its input and script interval, the next bar's facts,
-    // every driver point), and the preflight asks for each bar once more.
+    // every driver point), the preflight asks for each bar once more, and the
+    // bars of one stretch follow each other by addition.
     static constexpr std::size_t kIntervalSlots = 8;
     // The last few cycles a zoned calendar's containing-day lookup found the
     // exact way: a day's last interval asks for the next day's open, so a walk
@@ -2677,15 +2686,16 @@ struct SessionDayMemo::State {
         int64_t local_day = 0;
     };
     // An interval is decided by the instant and each timeframe's unit and
-    // count (the literal does not enter it).
+    // count (the literal does not enter it). An empty slot holds no instant.
     struct IntervalSlot {
-        bool used = false;
-        int64_t ms = 0;
-        TimeframeUnit script_unit = TimeframeUnit::Minute;
+        // Whether the calendar has an interval there: an answer of none is
+        // kept like any other.
+        bool present = false;
+        std::uint8_t script_unit = 0;
+        std::uint8_t input_unit = 0;
         int script_count = 0;
-        TimeframeUnit input_unit = TimeframeUnit::Minute;
         int input_count = 0;
-        std::optional<NativeInterval> interval;
+        IntervalStretch stretch;
     };
 
     bool valid = false;
@@ -2883,13 +2893,25 @@ const SessionDay* memo_session_day_containing(const SessionCalendar& cal,
     return day;
 }
 
+// The end of `day`, the one `ms` was found on, where every instant up to it
+// reads that day too: in UTC, whose days tile, and in a certified cycle.
+// Elsewhere `ms` itself: the next instant is asked on its own, as ever.
+int64_t same_day_until(const SessionDay& day, int64_t ms, const MemoState& m) {
+    return day.origin_ms <= ms && (m.utc || memo_certified_cycle(m, ms)) ? day.next_origin_ms : ms;
+}
+
+// The three below also say, when asked, up to which instant (*until) the bars
+// are counted the way `ms` is. A calendar bar follows from its trading date
+// alone, so all of its day answers alike.
 std::optional<PeriodCore> memo_calendar_core(const SessionCalendar& cal,
                                              TimeframeUnit unit,
                                              int count,
                                              int64_t ms,
-                                             MemoState& m) {
+                                             MemoState& m,
+                                             int64_t* until = nullptr) {
     const SessionDay* day = memo_session_day_containing(cal, ms, m);
     if (!day) return std::nullopt;
+    if (until) *until = same_day_until(*day, ms, m);
     return calendar_period(cal, unit, count, day->trading_date, [&](int64_t date) {
         return memo_session_day_from_open(cal, date, m);
     });
@@ -2898,23 +2920,26 @@ std::optional<PeriodCore> memo_calendar_core(const SessionCalendar& cal,
 std::optional<PeriodCore> memo_fixed_core(const SessionCalendar& cal,
                                           const Timeframe& tf,
                                           int64_t ms,
-                                          MemoState& m) {
+                                          MemoState& m,
+                                          int64_t* until = nullptr) {
     int64_t bucket = 0;
     if (!tf.valid() || !mul_ok(tf.count(), unit_ms(tf.unit()), bucket) || bucket <= 0) {
         return std::nullopt;
     }
     const SessionDay* day = memo_session_day_containing(cal, ms, m);
     if (!day) return std::nullopt;
-    return fixed_day_core(cal, *day, ms, bucket);
+    if (until) *until = same_day_until(*day, ms, m);
+    return fixed_day_core(cal, *day, ms, bucket, until && *until > ms ? until : nullptr);
 }
 
 std::optional<PeriodCore> memo_core_containing(const SessionCalendar& cal,
                                                const Timeframe& tf,
                                                int64_t ms,
-                                               MemoState& m) {
+                                               MemoState& m,
+                                               int64_t* until = nullptr) {
     if (!m.valid || !tf.valid()) return std::nullopt;
-    if (tf.is_fixed()) return memo_fixed_core(cal, tf, ms, m);
-    return memo_calendar_core(cal, tf.unit(), tf.count(), ms, m);
+    if (tf.is_fixed()) return memo_fixed_core(cal, tf, ms, m, until);
+    return memo_calendar_core(cal, tf.unit(), tf.count(), ms, m, until);
 }
 
 std::optional<int64_t> memo_next_span_start_at_or_after(const SessionCalendar& cal,
@@ -3385,9 +3410,10 @@ std::optional<NativeInterval> memo_interval_containing(const SessionCalendar& ca
                                                        const Timeframe& script_tf,
                                                        const Timeframe& input_tf,
                                                        int64_t ms,
-                                                       MemoState& m) {
+                                                       MemoState& m,
+                                                       int64_t* until = nullptr) {
     if (!m.valid || !script_tf.valid() || !input_tf.valid()) return std::nullopt;
-    auto core = memo_core_containing(calendar, script_tf, ms, m);
+    auto core = memo_core_containing(calendar, script_tf, ms, m, until);
     if (!core) return std::nullopt;
     auto next_in = memo_first_tradable_open(calendar, input_tf, core->last_traded_close_ms, m);
     if (!next_in) return std::nullopt;
@@ -3400,6 +3426,105 @@ std::optional<NativeInterval> memo_interval_containing(const SessionCalendar& ca
     return iv;
 }
 
+// The first listed instant behind `ms` at which the zone's clock changes.
+int64_t next_clock_change(const MemoState& m, int64_t ms) {
+    const auto next = std::upper_bound(m.zone_at.begin(), m.zone_at.end(),
+                                       floor_div(ms, kMsPerSecond));
+    return next == m.zone_at.end() || *next > kInt64Max / kMsPerSecond
+        ? kInt64Max : *next * kMsPerSecond;
+}
+
+bool same_interval(const NativeInterval& a, const NativeInterval& b) {
+    return a.open_ms == b.open_ms && a.eligible_open_ms == b.eligible_open_ms
+        && a.last_traded_close_ms == b.last_traded_close_ms
+        && a.next_period_open_ms == b.next_period_open_ms
+        && a.next_input_open_ms == b.next_input_open_ms;
+}
+
+// How many bars like `bar`, itself among them, follow each other up to
+// `until`. One that trades from its open to the next one's is followed by
+// bars of the same shape as long as they close inside its traded span. The
+// last whole one can close together with the span, and the next input then
+// opens behind a break: that one is asked for, and left out if it differs.
+int64_t bars_alike(const SessionCalendar& calendar, const Timeframe& script_tf,
+                   const Timeframe& input_tf, const NativeInterval& bar, int64_t length,
+                   int64_t until, MemoState& m) {
+    const int64_t end = bar.next_period_open_ms;
+    if (!input_tf.is_fixed() || end - bar.open_ms != length || bar.eligible_open_ms != bar.open_ms
+        || bar.last_traded_close_ms != end || bar.next_input_open_ms != end) return 1;
+    const SessionDay* day = memo_session_day_containing(calendar, bar.open_ms, m);
+    if (!day) return 1;
+    int64_t bars = 1;
+    for (const EpochSpan& span : day->spans)
+        if (span.start_ms <= bar.open_ms && end <= span.end_ms)
+            bars = (std::min(until, span.end_ms) - bar.open_ms) / length;
+    if (bars <= 1) return 1;
+    const auto last = interval_moved(bar, (bars - 1) * length);
+    const auto asked = memo_interval_containing(calendar, script_tf, input_tf, last.open_ms, m);
+    return asked && same_interval(*asked, last) ? bars : bars - 1;
+}
+
+// How far the answer for `ms`, which is `out.interval`, reaches. `until` is
+// where the count of its day ends (memo_core_containing); the clock's next
+// change ends it too. A calendar bar answers for all of that, a fixed one for
+// itself and for the bars alike behind it.
+void extend_stretch(const SessionCalendar& calendar, const Timeframe& script_tf,
+                    const Timeframe& input_tf, int64_t ms, int64_t until, MemoState& m,
+                    IntervalStretch& out) {
+    if (until <= ms) return;
+    until = std::min(until, next_clock_change(m, ms));
+    if (const int64_t length = fixed_bucket_ms(script_tf); length > 0) {
+        const int64_t bars = bars_alike(calendar, script_tf, input_tf, out.interval, length, until, m);
+        if (bars > 1) out.length_ms = length;
+        until = std::min(until, out.interval.next_period_open_ms + (bars - 1) * length);
+    }
+    out.through_ms = std::max(ms, until - 1);
+}
+
+// The stretch kept that holds `ms`, resolved first if none does. Null where
+// the calendar has no interval.
+IntervalStretch* memo_stretch(const SessionCalendar& calendar, const Timeframe& script_tf,
+                              const Timeframe& input_tf, int64_t ms, MemoState& m) {
+    if (!m.valid || !script_tf.valid() || !input_tf.valid()) return nullptr;
+    const auto script_unit = static_cast<std::uint8_t>(script_tf.unit());
+    const auto input_unit = static_cast<std::uint8_t>(input_tf.unit());
+    // Newest first: a repeated question is almost always one of the last two.
+    for (std::size_t k = 1; k <= MemoState::kIntervalSlots; ++k) {
+        MemoState::IntervalSlot& slot =
+            m.intervals[(m.next_interval + MemoState::kIntervalSlots - k)
+                        % MemoState::kIntervalSlots];
+        if (slot.stretch.holds(ms) && slot.script_unit == script_unit
+            && slot.script_count == script_tf.count() && slot.input_unit == input_unit
+            && slot.input_count == input_tf.count()) {
+            return slot.present ? &slot.stretch : nullptr;
+        }
+    }
+    ++m.interval_resolutions;
+    int64_t until = ms;
+    const auto interval = memo_interval_containing(calendar, script_tf, input_tf, ms, m, &until);
+    IntervalStretch stretch;
+    stretch.from_ms = stretch.through_ms = ms;
+    if (interval) {
+        stretch.interval = *interval;
+        try {
+            extend_stretch(calendar, script_tf, input_tf, ms, until, m, stretch);
+        } catch (...) {
+            // The question has its answer and doesn't fail for the bars behind it.
+            stretch.through_ms = ms;
+            stretch.length_ms = 0;
+        }
+    }
+    MemoState::IntervalSlot& slot = m.intervals[m.next_interval];
+    m.next_interval = (m.next_interval + 1) % MemoState::kIntervalSlots;
+    slot.present = interval.has_value();
+    slot.script_unit = script_unit;
+    slot.input_unit = input_unit;
+    slot.script_count = script_tf.count();
+    slot.input_count = input_tf.count();
+    slot.stretch = stretch;
+    return slot.present ? &slot.stretch : nullptr;
+}
+
 }  // namespace
 
 std::optional<NativeInterval> interval_containing(const SessionCalendar& calendar,
@@ -3407,31 +3532,20 @@ std::optional<NativeInterval> interval_containing(const SessionCalendar& calenda
                                                   const Timeframe& input_tf,
                                                   int64_t ms,
                                                   SessionDayMemo& memo) {
-    MemoState& m = memo.state(calendar);
-    if (!m.valid || !script_tf.valid() || !input_tf.valid()) return std::nullopt;
-    // Newest first: a repeated question is almost always one of the last two.
-    for (std::size_t k = 1; k <= MemoState::kIntervalSlots; ++k) {
-        const MemoState::IntervalSlot& slot =
-            m.intervals[(m.next_interval + MemoState::kIntervalSlots - k)
-                        % MemoState::kIntervalSlots];
-        if (slot.used && slot.ms == ms && slot.script_unit == script_tf.unit()
-            && slot.script_count == script_tf.count() && slot.input_unit == input_tf.unit()
-            && slot.input_count == input_tf.count()) {
-            return slot.interval;
-        }
-    }
-    ++m.interval_resolutions;
-    auto interval = memo_interval_containing(calendar, script_tf, input_tf, ms, m);
-    MemoState::IntervalSlot& slot = m.intervals[m.next_interval];
-    m.next_interval = (m.next_interval + 1) % MemoState::kIntervalSlots;
-    slot.used = true;
-    slot.ms = ms;
-    slot.script_unit = script_tf.unit();
-    slot.script_count = script_tf.count();
-    slot.input_unit = input_tf.unit();
-    slot.input_count = input_tf.count();
-    slot.interval = interval;
-    return interval;
+    IntervalStretch* stretch = memo_stretch(calendar, script_tf, input_tf, ms, memo.state(calendar));
+    if (!stretch) return std::nullopt;
+    return stretch->at(ms);
+}
+
+std::optional<IntervalStretch> interval_stretch(const SessionCalendar& calendar,
+                                                const Timeframe& script_tf,
+                                                const Timeframe& input_tf,
+                                                int64_t ms,
+                                                SessionDayMemo& memo) {
+    IntervalStretch* stretch = memo_stretch(calendar, script_tf, input_tf, ms, memo.state(calendar));
+    if (!stretch) return std::nullopt;
+    (void)stretch->at(ms);
+    return *stretch;
 }
 
 std::optional<NativeInterval> interval_containing(const SessionCalendar& calendar,
@@ -3587,13 +3701,7 @@ bool utc_calendar(const SessionCalendar& calendar, SessionDayMemo& memo) {
 int64_t offset_until(const SessionCalendar& calendar, int64_t ms) noexcept {
     try {
         auto& state = window_calendar_memo(calendar).state(calendar);
-        if (!zone_certifies_cycle_at(calendar, state, ms)) return ms;
-        const auto next = std::upper_bound(state.zone_at.begin(), state.zone_at.end(),
-                                           floor_div(ms, kMsPerSecond));
-        const auto end = next == state.zone_at.end() ? std::numeric_limits<int64_t>::max()
-                                                     : *next;
-        return end > std::numeric_limits<int64_t>::max() / kMsPerSecond
-            ? std::numeric_limits<int64_t>::max() : end * kMsPerSecond;
+        return zone_certifies_cycle_at(calendar, state, ms) ? next_clock_change(state, ms) : ms;
     } catch (...) {
         return ms;
     }

@@ -1692,10 +1692,10 @@ the first three from `pf_native_decision_v1`'s session bytes
 (`native_c_api.h:1436`). The kernel resolves each session day once through
 `native_calendar::session_day_at` (`native_calendar.hpp:563`), which a host
 may call too. the private test `test_native_session_day_facts` replays the
-TradingView session tapes through a bare host. It is a presentation snapshot
-copied onto the callback stack: writing to it cannot move the floor, the
-matching time or the after-calculation coordinate, and the session-day facts
-fold into no digest. `on_native_input` receives
+TradingView session tapes through a bare host. It is a presentation snapshot,
+read by const reference while the callback runs: writing to a copy cannot move
+the floor, the matching time or the after-calculation coordinate, and the
+session-day facts fold into no digest. `on_native_input` receives
 `NativeInputContext` (`native_host.hpp:725`) instead — the two intervals, the
 input index and whether this input completes the script interval — and
 `on_native_tick` receives `NativeTickContext` (`native_host.hpp:737`), the

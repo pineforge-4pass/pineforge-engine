@@ -121,6 +121,21 @@ inline bool opens_in_break(std::string_view session, std::string_view timezone, 
     });
 }
 
+// The next minute of the day behind `minute` at which grid_at can answer
+// otherwise or a pause of counted_cell begins or ends: they compare the
+// minute with the edges of the declared windows and with nothing else.
+inline int grid_until(const native_calendar::SessionCalendar& cal, int minute) {
+    int until = 1440;
+    const auto edge = [&](int at) { if (at > minute) until = std::min(until, at); };
+    for (const auto& w : cal.windows()) {
+        const int start = offset(cal, w.start_minutes());
+        edge(start);
+        edge(start + duration(w.start_minutes(), w.end_minutes()));
+        edge(start + duration(w.start_minutes(), w.extended_end_minutes()));
+    }
+    return until;
+}
+
 // Remove stopped time before counting bars, then put it back on each edge.
 // A bar ending exactly at the pause keeps that end; the next opens at the restart.
 template<class Wall>

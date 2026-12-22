@@ -545,6 +545,11 @@ public:
                                    const std::optional<native_order::MarginCallEvent>& call = {},
                                    const SettlementWriter& write = {},
                                    const ChildBirth& birth_at = {});
+    // A host that settles its fills itself brings a workspace for its trades
+    // when the run begins. A fill settled inside its calculation is told at once.
+    bool settles_itself() const noexcept {
+        return run_command_scratch_[static_cast<std::size_t>(CommandScratchBinding::Trade)] != nullptr;
+    }
     void publish_cancelled_order(NativeStrategyHost&, native_order::DefinitionRef definition,
                                  native_order::CancelReason reason);
     // Compatibility boundary for the ledger writer. The machine's account
@@ -1360,47 +1365,27 @@ private:
         native_order::TargetObservation target{};
     };
 
-    // R4-D L10z review fix 4: the interval lookup cache is per-consumer state,
-    // not per-thread state. Two engines sharing a thread have independent
-    // calendars/timeframes, so a timestamp-keyed cache must not be shared.
-    //
-    // The reused per-pump storage: each kind also keeps the answer its slot held before
-    // the slot's last replacement (`prior`). A bar asks for its own interval
-    // around a lookahead to the next bar's (present_session_day), which used
-    // to evict it, so canonical labels resolved the calendar six times a bar
-    // for three instants. A lookup that misses the slot takes the prior's
-    // answer when it is for the same instant -- the value a fresh resolution
-    // gives, since nothing a resolution reads changes between two begins,
-    // which clear the cache -- and the slot itself is written exactly as it
-    // always was. `held` marks a slot that holds an answer rather than the
-    // empty mark, so only answers are ever demoted.
-    struct IntervalCache {
-        struct Prior {
-            bool held = false;
-            std::int64_t ts = 0;
-            std::optional<native_calendar::NativeInterval> interval;
-        };
-        std::int64_t input_ts = std::numeric_limits<std::int64_t>::min();
-        std::optional<native_calendar::NativeInterval> input_interval;
-        std::int64_t script_ts = std::numeric_limits<std::int64_t>::min();
-        std::optional<native_calendar::NativeInterval> script_interval;
-        bool input_held = false;
-        bool script_held = false;
-        Prior input_prior;
-        Prior script_prior;
-        void clear() noexcept {
-            input_ts = std::numeric_limits<std::int64_t>::min();
-            input_interval.reset();
-            script_ts = std::numeric_limits<std::int64_t>::min();
-            script_interval.reset();
-            input_held = false;
-            script_held = false;
-            forget_priors();
-        }
-        void forget_priors() noexcept {
-            input_prior.held = false;
-            script_prior.held = false;
-        }
+    // Where the run stands on its calendar: the two intervals asked for last,
+    // each with the stretch of bars alike that it belongs to, so that the next
+    // bar's is an addition and not a question. It is the consumer's own, not
+    // the thread's: two engines on one thread have calendars of their own. It
+    // follows from the calendar and is never folded. Whoever rebuilds what the
+    // answers came from clears it.
+    struct RunClock {
+        native_calendar::IntervalStretch input, script;
+        // The script's answer before that one. An installed partition or clocks
+        // that don't divide answer for one instant at a time, and a bar asks for
+        // its own again after a look at the next one.
+        native_calendar::IntervalStretch script_before;
+        // An unbroken traded part of one session day. A bar between two others
+        // in it neither opens nor closes the day (present_session_day).
+        std::int64_t traded_from_ms = 0, traded_until_ms = 0;
+        // How many questions went past the answers above: a cost reading.
+        std::uint64_t asked = 0;
+        // Unused. It keeps the members behind the clock where the live runner
+        // reads them.
+        std::int64_t spare[4]{};
+        void clear() noexcept { *this = RunClock{}; }
     };
 
     bool failed() const noexcept;
@@ -1481,12 +1466,37 @@ private:
         // introduced.
         return {timestamp, timestamp, timestamp, timestamp, timestamp};
     }
-    // The interval of an instant: the slot's answer when it is for this
-    // instant, a raw partition, else a resolution -- inline up to the last.
+    // Writes the interval of an instant where it is wanted: the clock's answer
+    // when it holds the instant, a raw partition, else a resolution -- inline
+    // up to the last. False when there is none; `out` then stays as it is.
+    bool read_input_interval(std::int64_t timestamp, native_calendar::NativeInterval& out) const {
+        if (clock_.input.holds(timestamp)) {
+            out = clock_.input.at(timestamp);
+        } else if (uses_raw_label_partition()) {
+            out = timestamp_partition(timestamp);
+        } else {
+            const auto resolved = input_interval_resolved(timestamp);
+            if (!resolved) return false;
+            out = *resolved;
+        }
+        return true;
+    }
+    bool read_script_interval(std::int64_t timestamp, native_calendar::NativeInterval& out) const {
+        if (clock_.script.holds(timestamp)) {
+            out = clock_.script.at(timestamp);
+        } else if (uses_raw_label_partition()) {
+            out = timestamp_partition(timestamp);
+        } else {
+            const auto resolved = script_interval_resolved(timestamp);
+            if (!resolved) return false;
+            out = *resolved;
+        }
+        return true;
+    }
     std::optional<native_calendar::NativeInterval> input_interval_at(std::int64_t timestamp) const {
-        if (interval_cache_.input_ts == timestamp) return interval_cache_.input_interval;
-        if (uses_raw_label_partition()) return timestamp_partition(timestamp);
-        return input_interval_resolved(timestamp);
+        native_calendar::NativeInterval interval;
+        if (!read_input_interval(timestamp, interval)) return std::nullopt;
+        return interval;
     }
     std::optional<native_calendar::NativeInterval> completion_input_interval(
         const native_calendar::NativeInterval& interval) const {
@@ -1505,9 +1515,9 @@ private:
         return resolved;
     }
     std::optional<native_calendar::NativeInterval> script_interval_at(std::int64_t timestamp) const {
-        if (interval_cache_.script_ts == timestamp) return interval_cache_.script_interval;
-        if (uses_raw_label_partition()) return timestamp_partition(timestamp);
-        return script_interval_resolved(timestamp);
+        native_calendar::NativeInterval interval;
+        if (!read_script_interval(timestamp, interval)) return std::nullopt;
+        return interval;
     }
     std::optional<native_calendar::NativeInterval> input_interval_resolved(
         std::int64_t timestamp) const;
@@ -2318,7 +2328,7 @@ private:
         for (CertifiedCycle& cycle : certified_cycles_) cycle.origin_ms = cycle.next_origin_ms = 0;
         certified_cycle_next_ = 0;
         certified_cycle_last_ = 0;
-        interval_cache_.forget_priors();
+        clock_.clear();
     }
     struct TickVolume {
         int64_t units = 0;
@@ -2378,12 +2388,12 @@ private:
     std::size_t driver_mark_count_ = 0;
     std::uint64_t applied_events_ = 0;
     NativeDecisionContext callback_context_{};
-    // Borrowed while the input is consumed; stamp and interval are copies no callback can edit.
+    // Borrowed while the input is consumed. No callback can edit the stamp or the interval.
     struct AcceptedInput {
         const NativeInputContext& context;
         const Bar& bar;
         std::int64_t stamp;
-        native_calendar::NativeInterval interval;
+        const native_calendar::NativeInterval& interval;
     };
     const AcceptedInput* accepted_input_ = nullptr;
     std::optional<NativeInputContext> input_callback_context_;
@@ -2416,8 +2426,9 @@ private:
     std::optional<native_calendar::SessionCalendar> risk_day_calendar_;
     std::array<CohortTargetCacheEntry, 16> cohort_target_cache_{};
     std::size_t cohort_target_cache_size_ = 0;
-    // Derived calendar lookup cache, cleared at staged ingress (L10c).
-    mutable IntervalCache interval_cache_{};
+    // Cleared at staged ingress.
+    mutable RunClock clock_{};
+    static_assert(sizeof(RunClock) == 248);
     // The host excursion and bracket-cause integration: the spec's bar-array digests, taken once per staged spec.
     // A pure cache of values the continuation already folds -- configure and
     // the two run-begin declarations that rewrite an array clear it -- so a
