@@ -967,6 +967,54 @@ public:
     }
 };
 
+// ta.rsi(source, length) with TradingView's answer after a quiet stretch.
+// While the source stands still, the average of its rises and the average of
+// its falls shrink bar by bar. TradingView's ta.rsi answers 100 once the
+// average of the falls is at most 1e-10, and otherwise 0 once the average of
+// the rises is (recorded on TradingView, 2026-12-13). ta::RSI has no such
+// limit; it asks whether the average of the falls is exactly 0. Both averages
+// are worked as ta::RSI works them, so every other value is that class's own,
+// bit for bit. recompute() replaces the last call. The members are those of
+// ta::RSI: the length constructor, compute, recompute and
+// observe_owned_storage.
+class PineRsi {
+    ta::RMA rise_;
+    ta::RMA fall_;
+    double prev_src_ = na<double>();        // the last source that is not na
+    double saved_prev_src_ = na<double>();  // that source before the last call
+
+public:
+    explicit PineRsi(int length) : rise_(length), fall_(length) {}
+    double compute(double src) {
+        saved_prev_src_ = prev_src_;
+        rise_.save();
+        fall_.save();
+        if (is_na(src)) return na<double>();
+        if (is_na(prev_src_)) {
+            prev_src_ = src;
+            return na<double>();
+        }
+        const double change = src - prev_src_;
+        prev_src_ = src;
+        const double rise = rise_.compute(change > 0.0 ? change : 0.0);
+        const double fall = fall_.compute(change < 0.0 ? -change : 0.0);
+        if (is_na(rise) || is_na(fall)) return na<double>();
+        // The falls first: with both averages in the band the answer is 100.
+        if (float_band_eq(fall, 0.0)) return 100.0;
+        if (float_band_eq(rise, 0.0)) return 0.0;
+        return 100.0 - 100.0 / (1.0 + rise / fall);
+    }
+    double recompute(double src) {
+        prev_src_ = saved_prev_src_;
+        rise_.restore();
+        fall_.restore();
+        return compute(src);
+    }
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        ::pineforge::observe_owned_members(out, rise_, fall_);
+    }
+};
+
 // How TradingView words the error of an invalid constant or input length for
 // one Pine call:
 //
@@ -1038,9 +1086,9 @@ int fixed_ta_length(double value, const char* function, const char* argument);
 //
 // A constant or input length reaches the object a call is built with through
 // that object's constructor, and neither the fixed-length classes of
-// <pineforge/ta.hpp> nor the Pine types above (PineVwma, PineMfi,
+// <pineforge/ta.hpp> nor the Pine types above (PineVwma, PineMfi, PineRsi,
 // PineDmiReference) hold a Pine argument rule there. With a length of 0 or
-// less ta::RMA, ta::RSI, ta::ATR and ta::HMA answer na on every bar;
+// less ta::RMA, PineRsi, ta::ATR and ta::HMA answer na on every bar;
 // ta::Highest, ta::Lowest, ta::HighestBars and ta::LowestBars too (their
 // empty-window rule); PineMfi answers 100, as the ta::MFI inside it does;
 // PineDmiReference answers both directional indices beside an na ADX when
@@ -1064,10 +1112,10 @@ int fixed_ta_length(double value, const char* function, const char* argument);
 //
 // The wrapped type is the one a call with a valid constant or input length
 // is built with, so the values of a valid length are that type's own: the
-// fixed-length class of <pineforge/ta.hpp> for ta.rma, ta.sma, ta.rsi,
-// ta.atr, ta.hma, ta.highest, ta.lowest, ta.highestbars and ta.lowestbars,
-// and the Pine type for ta.vwma (PineVwma), ta.mfi (PineMfi) and ta.dmi
-// (PineDmiReference).
+// fixed-length class of <pineforge/ta.hpp> for ta.rma, ta.sma, ta.atr,
+// ta.hma, ta.highest, ta.lowest, ta.highestbars and ta.lowestbars, and the
+// Pine type for ta.vwma (PineVwma), ta.mfi (PineMfi), ta.rsi (PineRsi) and
+// ta.dmi (PineDmiReference).
 //
 // PineLengthCall<Object>::function is the Pine function name (without "ta.")
 // the check is made under for the type Object; the argument is named
@@ -1084,7 +1132,7 @@ struct PineLengthCall<ta::SMA> {
     static constexpr const char* function = "sma";
 };
 template <>
-struct PineLengthCall<ta::RSI> {
+struct PineLengthCall<PineRsi> {
     static constexpr const char* function = "rsi";
 };
 template <>
@@ -1227,13 +1275,13 @@ public:
     }
 };
 
-// The types a Pine call with constant or input lengths is built with. Three
+// The types a Pine call with constant or input lengths is built with. Four
 // wrap the Pine type of their call, not the class of <pineforge/ta.hpp>:
-// PineFixedVwma (PineVwma), PineFixedMfi (PineMfi) and PineFixedDmi
-// (PineDmiReference).
+// PineFixedVwma (PineVwma), PineFixedMfi (PineMfi), PineFixedRsi (PineRsi)
+// and PineFixedDmi (PineDmiReference).
 using PineFixedRma = PineFixedLength<ta::RMA>;
 class PineFixedSma;  // defined after the aliases below
-using PineFixedRsi = PineFixedLength<ta::RSI>;
+using PineFixedRsi = PineFixedLength<PineRsi>;
 using PineFixedAtr = PineFixedLength<ta::ATR>;
 using PineFixedHma = PineFixedLength<ta::HMA>;
 using PineFixedVwma = PineFixedLength<PineVwma>;

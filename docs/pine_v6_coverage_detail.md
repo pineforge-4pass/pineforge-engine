@@ -818,7 +818,7 @@ All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for
 | `ta.rising()` | fn | ✅ Runtime | `ta::Rising` class | |
 | `ta.rma()` | fn | ✅ Runtime | `ta::RMA` class | |
 | `ta.roc()` | fn | ✅ Runtime | `ta::ROC` class | |
-| `ta.rsi()` | fn | ✅ Runtime | `ta::RSI` class | |
+| `ta.rsi()` | fn | ✅ Runtime | `source::PineRsi` class | 100 when the average loss is at most 0.0000000001, and otherwise 0 when the average gain is (recorded on TradingView on 2026-12-13). The C++ class `ta::RSI` has no such limit: it gives 100 when the average loss is exactly 0. |
 | `ta.sar()` | fn | ✅ Runtime | `ta::SAR` class | |
 | `ta.sma()` | fn | ✅ Runtime | `ta::SMA` class | |
 | `ta.stdev()` | fn | ✅ Runtime | `ta::StdDev` class | |
