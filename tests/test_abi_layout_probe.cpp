@@ -89,8 +89,10 @@ using Scratch = std::remove_reference_t<
 // (tests/stream_engine_layout_pins.inc).
 // expectation corrected: 31 -> 32, because the run virtuals take the bar magnifier switch as an int
 // (tests/stream_engine_layout_pins.inc).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 32u,
-              "the 2.0.0 engine and consumer layouts require layout stamp 32");
+// expectation corrected: 32 -> 33, because SymInfo and NativeRunSpec keep a symbol's regular and
+// extended hours (tests/stream_engine_layout_pins.inc).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 33u,
+              "the 2.0.0 engine and consumer layouts require layout stamp 33");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif

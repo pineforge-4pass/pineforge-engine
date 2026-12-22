@@ -40,11 +40,11 @@
 // bytes later) and the consumer's selected_epoch_ sits 24 bytes earlier in an 11648-byte consumer.
 // expectation corrected: 31u -> 32u, because the run virtuals take the bar magnifier switch as an
 // int; no size or offset moves.
-// expectation corrected: BacktestEngine 7520 -> 7584 and NativeExecutionConsumer 11648 -> 11712,
-// because SymInfo and NativeRunSpec each gain two strings of 32 bytes, regular_hours and
-// extended_hours: the members after them sit 64 bytes later and state_ is 64 bytes larger. Stamp 32
-// covers this too.
-PF_STREAM_LAYOUT_STAMP(32u)
+// expectation corrected: 32u -> 33u, because SymInfo and NativeRunSpec each gain two strings of 32
+// bytes, regular_hours and extended_hours: BacktestEngine grows from 7520 to 7584 bytes and
+// NativeExecutionConsumer from 11648 to 11712, the members after them sit 64 bytes later and state_
+// is 64 bytes larger.
+PF_STREAM_LAYOUT_STAMP(33u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 7584)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1488, 4)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 3216, 1)
