@@ -2069,7 +2069,7 @@ class Profile:
 
     @property
     def exclude_label(self) -> str | None:
-        # Runner-only profiles select runner/, which has no slow ledger rows.
+        # Runner-only profiles run every row runner/ registers in a sanitizer build.
         # Every other Debug build compiles the quadratic Debug-only checks.
         return ('slow' if self.build_type == 'Debug' and self.name not in LIVE_ONLY_PROFILES
                 else None)
