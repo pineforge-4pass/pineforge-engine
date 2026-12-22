@@ -73,6 +73,7 @@ bool check(const char* minutes, Site site, const char* expected) {
 int main() {
     // A minute count can cover one day at most.
     bool ok = check("1440", Site::Registered, "");  // 24 * 60
+    ok &= check("2D", Site::Registered, "");         // two days, but no minute count
     ok &= check("1441", Site::Runtime,               // 24 * 60 + 1
         "Invalid value of the 'timeframe' argument ('1441') in the 'security' function.");
     const char* over = "Invalid value of the 'timeframe' argument ('1500') in the 'security' function.";
