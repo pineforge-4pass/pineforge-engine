@@ -67,6 +67,21 @@ struct Terms {
     struct Declared { double number, unit; };
     std::optional<Declared> declared_long = {}, declared_short = {};
 
+    // The highest price on a side without a margin while the other side has one.
+    // By default there is none.
+    double free_limit = std::numeric_limits<double>::infinity();
+
+    Terms& limit_free_side(double price) {
+        free_limit = price;
+        return *this;
+    }
+
+    double free_side_limit(Steps position) const {
+        const double own = position > 0 ? long_margin : short_margin;
+        const double other = position > 0 ? short_margin : long_margin;
+        return own == 0 && other > 0 ? free_limit : std::numeric_limits<double>::infinity();
+    }
+
     // Both shares follow from the declared numbers.
     Terms& declare_margins(double longs, double shorts, double unit) {
         declared_long = Declared{longs, unit};

@@ -653,14 +653,14 @@ For a market entry or plain order against a holding, use **one test at every equ
 The call passes the margin check if either condition holds:
 
 - **(i)** The ordinary test below admits it after any entry cut.
-- **(ii)** Equity at the call is zero or negative and the order's own margin rate is zero. Place the full order without any money test, including the entry cut and the price test.
+- **(ii)** Equity at the call is zero or negative and the order's own margin rate is zero. Place the full order without any money test, including the entry cut and the price test. Only the limit of a side without a margin, below, still holds for what the order opens (derived).
 
 From flat, an entry with zero margin cost passes the funds check even at negative equity (rule 19). Except for that case and (ii), use the ordinary tests:
 
 - For an entry, add its own units to the filled units on its side. If `r(units × price × rate) > E`, keep only enough to close the other side of the book. With nothing to close, rule 5a applies.
 - For either order, take `abs(filled position + signed order units)`. Use the higher of the order's rate and the rate of the side left holding units. On a full turn only the incoming rate counts. Refuse if the rounded cost of the remainder exceeds E. Equality fits.
-- Test the quote of rule 18 against `r(r(money / rate) / units)`. Equality passes. For an opening part, test only the units beyond the opposite filled position. Use the order's rate and E less the margin of filled units on its side. A stop-limit whose stop is already reached can be tested at the calling close.
-- For a reduction, test the units left with E and the held side's rate. This is a separate price test. Use the price the order would get, including slippage for markets and stops. A limit has no slippage. When nothing remains the reduction passes this test without division.
+- Test the quote of rule 18 against `r(r(money / rate) / units)`. Equality passes. For an opening part, test only the units beyond the opposite filled position. Use the order's rate and E less the margin of filled units on its side. A stop-limit whose stop is already reached can be tested at the calling close. On a side without a margin while the other side has one, the limit is `2^63 − 1` ticks instead. Its product with `minmove` wraps at 64 bits: an odd `minmove` leaves the limit above every price, an even one puts it one tick below zero. Above it an order is refused whole, whatever its size, an entry and a turn, too. If the host supplies only a tick, one step per tick leaves the limit above every price. Derived: with a tick table the declared tick counts.
+- For a reduction, test the units left with E and the held side's rate. This is a separate price test. Use the price the order would get, including slippage for markets and stops. A limit has no slippage. When nothing remains the reduction passes this test without division. Units left on a side without a margin meet the limit above: where it lies below zero a plain order cannot cut them, while a close still trades.
 
 Below zero equity, (i) always fails. With zero own margin, partial, exact and larger orders can fill in both directions.
 Reversals open the requested lot as well as closing the old side. Clipping the entry would lose that lot.
@@ -686,7 +686,7 @@ Equity one double step below the rounded cost fails at the call, even if the nex
 With the tick product equal to the written price, equal funding passes at the close or at an affordable next open.
 
 For a market entry or plain order against a holding, the test applies in both directions.
-An earlier entry or close of all lots in the same calculation does not change which test applies.
+An earlier entry or close of all lots in the same calculation does not change which test applies. After such a close an order up to the held size still counts as a reduction, so at its fill it can open even on a side whose limit refuses every opening.
 
 **20. Funds at the fill.** Outside rule 19(ii), test the price again at an open and for a stop wherever it fills.
 Use the booked price, including slippage, with the money, rate and units from the call.

@@ -256,7 +256,9 @@ double Account::available_at_call(Side side, Steps held, double price, double fu
 
 double Account::price_ceiling(double funds, double fx, Side side, Steps net) const {
     const Steps direction = side == Side::Buy ? 1 : -1;
-    return highest(funds, margin(terms_, fx, net < 0 ? -direction : direction), std::abs(net), market_);
+    const Steps open = net < 0 ? -direction : direction;
+    const double limit = highest(funds, margin(terms_, fx, open), std::abs(net), market_);
+    return net ? std::min(limit, terms_.free_side_limit(open)) : limit;
 }
 
 Allowed Account::asked(const Asked& call, Steps available) {
@@ -270,9 +272,13 @@ Allowed Account::asked(const Asked& call, Steps available) {
     const Steps opposite = std::max<Steps>(0, -along);
 
     const double here = mark(call.here, market_);
-    const double funds = equity(here);
+    double funds = equity(here);
     // With nonpositive funds a free side keeps the whole request, including a reversal.
-    if (funds <= 0 && !rate) return {call.units};
+    // What it opens needs no money, but a price within its side's limit (derived).
+    if (funds <= 0 && !rate) {
+        if (call.units <= opposite) return {call.units};
+        funds = std::numeric_limits<double>::infinity();
+    }
 
     const Steps same = std::max<Steps>(0, along);
     const auto cost = [&](Steps steps, double factor) {
