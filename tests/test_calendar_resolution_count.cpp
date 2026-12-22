@@ -188,5 +188,7 @@ int main(int argc, char** argv) {
     const bool continuous = measure_session("24x7", 0, 24 * 60, 0);
     // All seven days keep the split session on the nominal clock, not a masked interval.
     const bool lunch = measure_session("0900-1200,1300-1600:1234567", 9 * 60, 16 * 60, 1);
-    return daily && weekly && empty && continuous && lunch ? 0 : 1;
+    // These hours open at 17:00 the evening before: one lookup a period too.
+    const bool evening = measure_session("1700-1700:1234567", -7 * 60, 17 * 60, 1);
+    return daily && weekly && empty && continuous && lunch && evening ? 0 : 1;
 }
