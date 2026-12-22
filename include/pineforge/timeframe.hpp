@@ -244,8 +244,8 @@ bool tf_change(int64_t prev_ms, int64_t curr_ms, const std::string& tf,
 // the Sunday session and a month opens on the session whose close date is
 // the 1st. Equity / 24x7 sessions close on their open date, so their weeks
 // stay Monday-partitioned and months calendar-partitioned exactly as before.
-// Weeks and months group trading days. A served daily feed supplies the dates
-// it covers, then the symbol calendar supplies listed dates, then the session.
+// Weeks and months group trading days. A served daily feed supplies the dates it covers, then the symbol
+// calendar supplies listed dates, then the session: for a break and a night, as native_calendar.hpp says.
 /// Ordinal of the session day containing `ms` (days since epoch on the session clock: in a named zone
 /// its local date by the UTC date's noon offset, at +12:00 and east too). UTC + no session: ms / kMsPerDay.
 int64_t session_day_index(int64_t ms, const std::string& tz,

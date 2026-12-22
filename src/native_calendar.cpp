@@ -75,6 +75,7 @@ struct PeriodCore {
     int64_t eligible_open_ms = 0;
     int64_t last_traded_close_ms = 0;
     int64_t next_period_open_ms = 0;
+    int64_t first_date = 0;  // a week's Monday or a month's first, in epoch days
 
     // A period can start on a closed day. Only its first traded span counts.
     bool opens_at_or_after(int64_t instant) const {
@@ -654,7 +655,8 @@ bool resolve_listed_day(const SessionCalendar& calendar, const CivilDate& tradin
     merge_spans(spans);
 
     day.open_date = civil_from_days(floor_div(listed.opens, 1440));
-    day.nominal_date = day.trading_date = trading_date;
+    day.nominal_date = civil_from_days(floor_div(std::min(listed.closes, end_cm) - 1, 1440));
+    day.trading_date = trading_date;
     day.origin_ms = *origin;
     day.next_origin_ms = *end;
     day.last_traded_ms = last_span_end(spans, day.origin_ms);
@@ -1111,10 +1113,51 @@ std::pair<int64_t, int64_t> calendar_day_bounds(const CivilDate& trading_date,
     return {key, std::min(key + count, next_year_start)};
 }
 
+// The session day with this nominal date. With several entries it is the one
+// listed for the date.
+template <class ReadDay>
+auto day_of_date(const SessionCalendar& cal, int64_t ordinal, const ReadDay& read_day)
+    -> decltype(read_day(ordinal)) {
+    if (cal.dated()) return read_day(ordinal);
+    const CivilDate date = civil_from_days(ordinal);
+    for (int offset : {0, -1, 1, -2, 2, -named_date_ahead(cal)}) {
+        auto day = read_day(ordinal + offset);
+        if (day && same_civil_date(day->nominal_date, date)) return day;
+    }
+    return {};
+}
+
+// The date by which a trading day counts in a week or a month: the one on which
+// its last session closes. With the night behind the day, Friday's closes on
+// Saturday and stays in its own week, although the day is carried as Monday's.
+// Windows that all count from a later date name that date themselves.
+template <class ReadDay>
+CivilDate counted_date(const SessionCalendar& cal, const CivilDate& trading_date,
+                       const ReadDay& read_day) {
+    const auto& hours = cal.on_day(day_number(trading_date));
+    if (!splits_overnight(hours) || named_date_ahead(hours) > 0) return trading_date;
+    for (int64_t ordinal = day_number(trading_date);; --ordinal) {
+        const auto day = day_of_date(cal, ordinal, read_day);
+        if (!day || !same_civil_date(day->trading_date, trading_date)) return trading_date;
+        if (day->last_traded_ms > day->origin_ms) return day->nominal_date;
+    }
+}
+
+// The first trading date from `date` on.
+std::optional<int64_t> trading_date_from(const SessionCalendar& cal, int64_t date) {
+    if (cal.dated()) return ListedDates::from(cal, date);
+    while (!day_allowed(cal, civil_from_days(date))) ++date;
+    return date;
+}
+
 template <class ReadDay>
 std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeUnit unit,
                                           int count, CivilDate trading_date, ReadDay read_day,
                                           internal::WeekCount weeks = internal::WeekCount::from_1969) {
+    const auto counted = [&](const CivilDate& date) {
+        return unit == TimeframeUnit::Day ? date : counted_date(cal, date, read_day);
+    };
+    trading_date = counted(trading_date);
     const int64_t trading_days = days_from_civil(trading_date.year,
                                                  static_cast<unsigned>(trading_date.month),
                                                  static_cast<unsigned>(trading_date.day));
@@ -1146,27 +1189,27 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     } else {
         return std::nullopt;
     }
-    if (cal.dated()) {
-        // A period opens with the first date in it that is listed, and ends
-        // where the first listed date after it opens.
-        const auto first = ListedDates::from(cal, day_number(first_trading));
-        const auto next = ListedDates::from(cal, day_number(next_trading));
+    const int64_t first_date = day_number(first_trading);
+    if (cal.dated() || splits_overnight(cal)) {
+        // A period opens with the first trading day that counts in it, and
+        // ends where the first one after it opens.
+        const auto first_day = [&](const CivilDate& from) {
+            auto date = trading_date_from(cal, day_number(from));
+            while (date && day_number(counted(civil_from_days(*date))) < day_number(from))
+                date = trading_date_from(cal, *date + 1);
+            return date;
+        };
+        const auto first = first_day(first_trading);
+        const auto next = first_day(next_trading);
         if (!first || !next) return std::nullopt;
         first_trading = civil_from_days(*first);
         next_trading = civil_from_days(*next);
-    } else if (masks_window_opens(cal) && extends_past_midnight(cal)) {
-        first_trading = first_nominal_date(cal, first_trading);
-        next_trading = first_nominal_date(cal, next_trading);
-    }
-    const auto nominal_day = [&](int64_t ordinal) -> decltype(read_day(ordinal)) {
-        if (cal.dated()) return read_day(ordinal);
-        const CivilDate date = civil_from_days(ordinal);
-        for (int offset : {0, -1, 1, -2, 2, -named_date_ahead(cal)}) {
-            auto day = read_day(ordinal + offset);
-            if (day && same_civil_date(day->nominal_date, date)) return day;
+        if (!cal.dated()) {
+            first_trading = first_nominal_date(cal, first_trading);
+            next_trading = first_nominal_date(cal, next_trading);
         }
-        return {};
-    };
+    }
+    const auto nominal_day = [&](int64_t ordinal) { return day_of_date(cal, ordinal, read_day); };
     const int64_t first_ord = days_from_civil(first_trading.year,
                                               static_cast<unsigned>(first_trading.month),
                                               static_cast<unsigned>(first_trading.day));
@@ -1178,7 +1221,7 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     const int64_t origin = has_first ? first->origin_ms : 0;
     const auto next = nominal_day(next_ord);
     if (!has_first || !next) return std::nullopt;
-    PeriodCore core{origin, origin, origin, next->origin_ms};
+    PeriodCore core{origin, origin, origin, next->origin_ms, first_date};
     for (int64_t ord = first_ord; ord < next_ord; ++ord) {
         const auto d = nominal_day(ord);
         if (!d) continue;
@@ -2355,23 +2398,26 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar, 
     return out;
 }
 
-std::optional<int64_t> session_week_ordinal(const SessionCalendar& calendar, int64_t ms) {
+// The date by which the trading day that holds `ms` counts in a week or a month.
+static std::optional<CivilDate> counted_date_at(const SessionCalendar& calendar, int64_t ms) {
     if (!calendar.valid()) return std::nullopt;
-    auto day = session_day_containing(calendar, ms);
+    const auto day = session_day_containing(calendar, ms);
     if (!day) return std::nullopt;
-    const int64_t trading_days =
-        days_from_civil(day->trading_date.year, static_cast<unsigned>(day->trading_date.month),
-                        static_cast<unsigned>(day->trading_date.day));
-    const int dow_mon0 = (weekday_sun0(day->trading_date) + 6) % 7;
-    const int64_t monday_days = trading_days - dow_mon0;
-    return floor_div(monday_days - kWeekZeroMondayDays, 7);
+    return counted_date(calendar, day->trading_date, [&](int64_t date) {
+        return read_session_day_from_open(calendar, civil_from_days(date));
+    });
+}
+
+std::optional<int64_t> session_week_ordinal(const SessionCalendar& calendar, int64_t ms) {
+    const auto date = counted_date_at(calendar, ms);
+    if (!date) return std::nullopt;
+    return floor_div(day_number(*date) - kWeekZeroMondayDays, 7);
 }
 
 std::optional<int64_t> session_month_ordinal(const SessionCalendar& calendar, int64_t ms) {
-    if (!calendar.valid()) return std::nullopt;
-    auto day = session_day_containing(calendar, ms);
-    if (!day) return std::nullopt;
-    return static_cast<int64_t>(day->trading_date.year) * 12 + (day->trading_date.month - 1);
+    const auto date = counted_date_at(calendar, ms);
+    if (!date) return std::nullopt;
+    return static_cast<int64_t>(date->year) * 12 + (date->month - 1);
 }
 
 std::optional<int64_t> period_key(const SessionCalendar& calendar, const Timeframe& tf, int64_t ms) {
@@ -3393,6 +3439,22 @@ std::optional<NativeInterval> interval_containing(const SessionCalendar& calenda
                                                   int64_t ms,
                                                   SessionDayMemo& memo) {
     return interval_containing(calendar, tf, tf, ms, memo);
+}
+
+std::optional<internal::TradingPeriod> period_of_day(const SessionCalendar& calendar,
+                                                     TimeframeUnit unit, int count,
+                                                     int64_t trading_date,
+                                                     internal::WeekCount weeks,
+                                                     SessionDayMemo& memo) {
+    MemoState& m = memo.state(calendar);
+    if (!m.valid) return std::nullopt;
+    const auto core = calendar_period(calendar, unit, count, civil_from_days(trading_date),
+                                      [&](int64_t date) {
+        return memo_session_day_from_open(calendar, date, m);
+    }, weeks);
+    if (!core) return std::nullopt;
+    return internal::TradingPeriod{core->first_date, core->open_ms, core->last_traded_close_ms,
+                                   core->next_period_open_ms};
 }
 
 std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar,

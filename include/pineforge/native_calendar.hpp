@@ -180,9 +180,9 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // no membership or synthesis; D/W/M bounds still contain the query
 // (open <= query < next_period_open). A DST gap that maps both ends of one
 // instance to the same epoch omits that instance only.
-// For masked multi-window cycles extending past midnight, a masked nominal date
-// rolls to the next allowed trading date; D/W/M intervals include all its cycles.
-//
+// For masked multi-window cycles extending past midnight, a masked nominal date rolls to the next allowed
+// trading date; D/W/M intervals include all its cycles. Weeks and months count such a day by the nominal
+// date of its last traded cycle, before that roll: a Friday with its night behind it stays in its own week.
 // The trading-day origin is the first window's start, independent of its grid.
 //
 // Fold tie-break (civil -> epoch): a repeated local civil time maps to the
@@ -512,7 +512,7 @@ std::optional<CivilResolution> resolve_civil(std::string_view timezone,
 // civil day's first-window start (Sunday 18:00 for 1800-1700) — derived from
 // the windows, not from a forex special case.
 //
-// Session-month ordinal: year * 12 + (month - 1) of the trading date.
+// Session-month ordinal: year * 12 + (month - 1) of the trading date, or of the date a rolled day counts by.
 // 3M groups Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec (January remainder 0).
 // Dates before year 0 continue with floor division toward -inf.
 //

@@ -282,6 +282,14 @@ std::optional<NativeInterval> interval_containing(const SessionCalendar& calenda
                                                   int64_t ms,
                                                   SessionDayMemo& memo);
 
+// The week or month of `count` in which the day with this trading date counts:
+// the period interval_containing tells for that day.
+std::optional<internal::TradingPeriod> period_of_day(const SessionCalendar& calendar,
+                                                     TimeframeUnit unit, int count,
+                                                     int64_t trading_date,
+                                                     internal::WeekCount weeks,
+                                                     SessionDayMemo& memo);
+
 // A period opening at T is whole. If T cuts a period, every input
 // contributing to it belongs to the cut, including those after T.
 inline bool in_partial_start_period(const std::optional<NativeInterval>& period,

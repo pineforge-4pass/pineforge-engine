@@ -3179,14 +3179,10 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
         int64_t ms, const std::string& tz, const std::string& session,
         CalendarPeriod unit, int count, const TradingSessions* dates, WeekCount weeks) {
     if (unit < CalendarPeriod::WEEK) return std::nullopt;
-    // The trading dates [first, next) of the period that holds `date`.
-    const auto dates_of = [&](int64_t date) -> std::pair<int64_t, int64_t> {
-        if (unit == CalendarPeriod::WEEK) {
-            const auto period = week_period(date, count, weeks);
-            return {period.first, period.last + 1};
-        }
-        const int64_t key = floor_div(arg_period_key(date, unit), count) * count;
-        return {arg_period_first_day(key, unit), arg_period_first_day(key + count, unit)};
+    // The first date of the period that holds `date`.
+    const auto first_of = [&](int64_t date) -> int64_t {
+        if (unit == CalendarPeriod::WEEK) return week_period(date, count, weeks).first;
+        return arg_period_first_day(floor_div(arg_period_key(date, unit), count) * count, unit);
     };
     const auto lower = [](std::size_t lo, std::size_t hi, const auto& before) {
         while (lo < hi) {
@@ -3208,7 +3204,7 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
     const auto* charted = dates ? nullptr : charted_days(tz, session);
     std::optional<TradingPeriod> seen;
     if (rows) {
-        const auto group = [&](std::size_t n) { return dates_of(rows->date_at(n, tz, session)).first; };
+        const auto group = [&](std::size_t n) { return first_of(rows->date_at(n, tz, session)); };
         const int64_t current = group(rows->index);
         // Dates are ordered within each source. Join adjacent parts only
         // while their trading dates are in the same period.
@@ -3232,64 +3228,50 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
         }
         if (result.next_open || !charted) return result;
         seen = result;
-    } else if (charted && ms >= charted->last_bound) {
-        // The period in which the chart's bars stop goes on after them.
-        const auto date = floor_div(session_trading_day_open_ms(ms, session, tz), kMsPerDay);
-        const auto begun = at(charted->last_bound - 1, tz, session, unit, count, dates, weeks);
-        if (begun && begun->first_date == dates_of(date).first) return begun;
     }
 
-    // A split day starting at night trades for the next listed date.
-    // Its first night opens on the preceding trading date, which need
-    // not be the preceding civil date.
+    // Parts before and behind a break can make one trading day over a night.
+    // The calendar names that day, and the week or the month in which it counts.
     const auto* calendar = native_calendar::kept_calendar(session, tz);
-    if (calendar && calendar->dated()) {
-        if (!native_calendar::splits_overnight(native_calendar::schedule_at(*calendar, ms))) return seen;
-        const auto [start_date, next_date] = dates_of(seen ? seen->first_date
-            : floor_div(session_trading_day_open_ms(ms, session, tz), kMsPerDay));
-        const auto first = native_calendar::listed_from(*calendar, start_date);
-        const auto last = native_calendar::listed_before(*calendar, next_date);
-        const auto next = native_calendar::listed_from(*calendar, next_date);
-        if (!first || !last || !next) return seen;
-        return TradingPeriod{start_date, seen ? seen->open : opened(start_date, wall_minute_ms(first->opens, tz)),
-                             wall_minute_ms(last->closes, tz), wall_minute_ms(next->opens, tz)};
+    if (!calendar || !(charted || native_calendar::splits_overnight(native_calendar::schedule_at(*calendar, ms))))
+        return seen;
+    // Other hours read in between can end the loan of the calendar: ask for it again.
+    const auto period_of = [&](native_calendar::TimeframeUnit frame, int n, int64_t date) {
+        const auto& hours = *native_calendar::kept_calendar(session, tz);
+        return native_calendar::period_of_day(hours, frame, n, date, weeks,
+                                              native_calendar::window_calendar_memo(hours));
+    };
+    auto period = period_of(unit == CalendarPeriod::WEEK ? native_calendar::TimeframeUnit::Week
+                                                         : native_calendar::TimeframeUnit::Month, count,
+        seen ? rows->date_at(rows->index, tz, session)
+             : floor_div(session_trading_day_open_ms(ms, session, tz), kMsPerDay));
+    if (!period) return seen;
+    if (!charted) {
+        period->open = opened(period->first_date,
+            TradingCalendarScope::evening_open(ms, period->open, tz, session));
+        return period;
     }
-    // One entry gives every day the same text.
-    const auto& parsed = arg_cache(session, tz, ms).parsed;
-    if (parsed.windows.size() < 2 || std::none_of(parsed.windows.begin(), parsed.windows.end(),
-            [](const ArgWindow& w) { return w.day_offset < 0; })) return seen;
-    const int64_t date = seen ? seen->first_date
-        : floor_div(session_trading_day_open_ms(ms, session, tz), kMsPerDay);
-    const auto hours_at = [&](int64_t) -> ArgCache& { return arg_cache(session, tz, ms); };
-    const auto listed = [&](int64_t d) {
-        const auto& days = hours_at(d).parsed.days;
-        return days.empty() || days.count(((d + 4) % 7 + 7) % 7 + 1) != 0;
+
+    // The period in which the chart's bars stop goes on after them.
+    if (!seen && ms >= charted->last_bound) {
+        const auto begun = at(charted->last_bound - 1, tz, session, unit, count, dates, weeks);
+        if (begun && begun->first_date == period->first_date) return begun;
+    }
+    // No bar shows yet whether the first date of a period trades. The run's list can
+    // name it as off: then the next date that trades opens the period.
+    const auto first_open = [&](int64_t open) {
+        const auto date = recurring_date(open, tz, session);
+        const auto day = TradingCalendarScope::corrected_day(ms, tz, session, date);
+        const auto moved = day && day->date != date
+            ? period_of(native_calendar::TimeframeUnit::Day, 1, day->date) : std::nullopt;
+        return moved ? moved->open : open;
     };
-    const auto open_on = [&](int64_t boundary) {
-        // Each leg opens on its trading date or on the trading date before it.
-        int64_t trading = boundary;
-        while (!listed(trading)) ++trading;
-        // No bar shows yet whether that date trades. The run's list can name it as off.
-        if (charted)
-            if (const auto day = TradingCalendarScope::corrected_day(ms, tz, session, trading)) trading = day->date;
-        int64_t before = trading - 1;
-        while (!listed(before)) --before;
-        int64_t opened = std::numeric_limits<int64_t>::max();
-        for (const auto& window : hours_at(trading).parsed.windows) {
-            const auto d = window.day_offset < 0 ? before : trading;
-            opened = std::min(opened, d * 1440 + window.start);
-        }
-        return wall_minute_ms(opened, tz);
-    };
-    const auto [start_date, next_date] = dates_of(date);
-    auto last = next_date - 1;
-    while (!listed(last)) --last;
-    const auto start = TradingCalendarScope::evening_open(ms, open_on(start_date), tz, session);
+    period->open = seen ? seen->open : opened(period->first_date,
+        TradingCalendarScope::evening_open(ms, first_open(period->open), tz, session));
     // The next one opens on the evening that the bars have shown to trade so far.
-    const auto next = !charted ? open_on(next_date) : TradingCalendarScope::evening_open(
-        std::numeric_limits<int64_t>::max(), open_on(next_date), tz, session);
-    return TradingPeriod{start_date, seen ? seen->open : opened(start_date, start),
-                         arg_day_bar(hours_at(last), last, false).close_ms, next};
+    period->next_open = TradingCalendarScope::evening_open(
+        std::numeric_limits<int64_t>::max(), first_open(*period->next_open), tz, session);
+    return period;
 }
 
 std::uint64_t detail::session_argument_bytes() noexcept {

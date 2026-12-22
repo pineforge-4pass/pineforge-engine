@@ -2158,7 +2158,7 @@ that clock; optional `:1234567` mask (`1` = Sunday … `7` = Saturday). The
 first declared window start is the civil-cycle origin. Timezone names,
 offsets, and POSIX forms are accepted or refused by
 `native_calendar::timezone_accepted`; see that header rather than guessing
-IANA aliases.
+IANA aliases. Where a break splits a night part and a day part, both make one trading day. It counts in the week and in the month of the date on which its last part closes: with `0845-1345,1500-0500` Friday's day and its night stay in Friday's week, and with `1500-0500,0845-1345` Friday's night opens Monday's day and so Monday's week.
 
 **Batch** may be sparse (missing in-session slots are allowed; no synthetic
 prices). **Stream warmup** requires at least one input and every **provided**

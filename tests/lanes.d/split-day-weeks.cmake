@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_split_day_weeks)
+pineforge_add_unit_test(test_split_day_weeks)
