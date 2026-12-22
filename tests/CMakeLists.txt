@@ -7989,8 +7989,10 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
    AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
     add_library(metrics_only_certified_strategy MODULE metrics_only_certified_strategy.cpp)
     add_library(metrics_only_uncertified_strategy MODULE metrics_only_uncertified_strategy.cpp)
+    add_library(report_rows_strategy MODULE report_rows_strategy.cpp)
     foreach(_pf_metrics_module IN ITEMS
-            metrics_only_certified_strategy metrics_only_uncertified_strategy)
+            metrics_only_certified_strategy metrics_only_uncertified_strategy
+            report_rows_strategy)
         target_link_libraries(${_pf_metrics_module} PRIVATE pineforge)
         if(APPLE)
             target_link_options(${_pf_metrics_module} PRIVATE

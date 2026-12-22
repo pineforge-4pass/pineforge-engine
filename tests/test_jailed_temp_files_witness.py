@@ -469,11 +469,11 @@ def _assert_driver_refusal(result):
 
 
 def test_final_json_spool_stays_resident(tmp_path):
-    """The TemporaryFile at docker/run_json.py:7659 is bypassed by the
-    resident serializer in docker/run_json.py:7905-7910.
+    """The TemporaryFile of `_json_temporary` is never reached.
 
-    Ordinary arrays, recorded arrays, benchmark and selected-window reports
-    reach the real resident serializer; a native error reaches write_failure.
+    Ordinary arrays, recorded arrays and benchmark reports go straight to
+    stdout; the summary of a selected run with a descriptor sink stays in a
+    resident buffer; a native error reaches write_failure.
     """
     source, _probe, _fixture = _inputs(tmp_path)
     base = ["--so", "unused.so", "--ohlcv", source, "--profile", "jailed"]
@@ -499,7 +499,9 @@ def test_final_json_spool_stays_resident(tmp_path):
             assert document["summary"]["total_trades"] == 2, document
             assert len(document["trades"]) == 3 and len(document["equity_curve"]) == 5
             assert _entered(result, RUN_JSON, "_prepare_report_json"), result.events
-            assert {"kind": "prepared", "resident": True} in result.events
+            # The owner's rule: memory must not grow with the trades, so the
+            # text of these reports is not kept.
+            assert {"kind": "prepared", "resident": False} in result.events
             if mode == "json-outputs":
                 assert _entered(result, RUN_JSON, "_legacy_streamed_outputs_block")
                 assert len(document["outputs"]["series"]) == 2

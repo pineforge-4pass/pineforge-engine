@@ -4801,6 +4801,8 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
     points = int(report.equity_curve_len) if report.equity_curve else 0
     equity_curve = _JSONRecordArray(
         lambda: (point_at(i) for i in range(points)), points, point_at)
+    # _validate_report_result reads each row of both before the report is written.
+    trades.checked = equity_curve.checked = True
 
     return {
         "engine": "pineforge",
@@ -5340,13 +5342,19 @@ def _write_report(text, phases=None, *, destination=None) -> int:
         if isinstance(text, str):
             _report_output(destination).write(text)
         else:
-            # A fully prepared, ASCII JSON temporary. No report byte is
-            # published until serialization and native cleanup have succeeded.
+            def send(chunk):
+                written = _report_output(destination).write(chunk)
+                if written is not None and written != len(chunk):
+                    raise OSError("short report write")
+
+            # A fully prepared, ASCII JSON temporary, or a proven document that is
+            # serialized again here. Everything that can refuse the run came before.
             try:
-                while chunk := text.read(1024 * 1024):
-                    written = _report_output(destination).write(chunk)
-                    if written is not None and written != len(chunk):
-                        raise OSError("short report write")
+                if isinstance(text, _DirectReport):
+                    text.publish(send)
+                else:
+                    while chunk := text.read(1024 * 1024):
+                        send(chunk)
             finally:
                 # Close errors after publication obey the same stderr-only
                 # rule as report-channel errors; the outer resource stack is idempotent.
@@ -5557,7 +5565,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         return st, sink
 
     report = ReportC()
-    binding = None
+    binding = buffer = None
     state, sink = _make_state()
     try:
         _release_copied_feeds(symbol_feeds)
@@ -5738,7 +5746,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             abi.clear(state)
         except Exception:
             pass
-        _free_sink_run(lib, state, report, sink)
+        _free_after_report(buffer, lambda: _free_sink_run(lib, state, report, sink))
         if detach_error is not None and sys.exc_info()[1] is None:
             raise _typed_failure(detach_error) or detach_error
     status = _write_report(buffer, phases)
@@ -6238,7 +6246,7 @@ def _main(argv, binary_inputs) -> int:
 
     # --- Body run: one configured run for trades / metrics / diagnostics. ---
     report = ReportC()
-    binding = None
+    binding = buffer = None
     state, sink = _make_state(body=True)
     if metrics is not None:
         metrics.own(state, sink, report)
@@ -6359,7 +6367,7 @@ def _main(argv, binary_inputs) -> int:
         if metrics is not None:
             _metrics_only_document(out)
         _advance(phases, "serialization")  # phase records only: the report gains no field
-        # Serialize whole before publishing any byte.
+        # Whatever refuses the document does it here, before any byte is published.
         try:
             buffer = _prepare_report_json(out, binary_inputs, args, sink)
         except ValueError as error:
@@ -6384,10 +6392,8 @@ def _main(argv, binary_inputs) -> int:
         raise classified from error
     finally:
         detach_error = _detach_observer(binding)  # None without --run-phase-fd
-        if metrics is None:
-            _free_sink_run(lib, state, report, sink)
-        else:
-            metrics.close()
+        _free_after_report(buffer, metrics.close if metrics is not None else
+                           lambda: _free_sink_run(lib, state, report, sink))
         if detach_error is not None and sys.exc_info()[1] is None:
             raise _typed_failure(detach_error) or detach_error
     status = _write_report(buffer, phases)
@@ -7749,6 +7755,9 @@ class _JSONRecordArray:
     # An empty sink iterator still reads and checks its header on consumption.
     # Keep construction and iteration identical for every array length.
     # Replay-only empty values are handled after canonical report assembly.
+    # True: every row was read once before the report is written, and holds only
+    # whole or finite numbers, null, true, false and text. Writing it cannot fail.
+    checked = False
 
     def __init__(self, records, length=None, item=None):
         self.records = records
@@ -7806,7 +7815,7 @@ class _BoundedJSONFile:
     One aligned anonymous window is the I/O working set (64 KiB by default).
     Artifact callers choose larger windows within their per-run budget.
     Full windows are written before reuse; flush synchronizes pending writes before readback.
-    Jailed and fd routes use UTF-8 memory buffers.
+    Jailed and fd routes create no file.
     """
     window = 64 * 1024
 
@@ -8402,6 +8411,8 @@ def _stream_json_value(value, destination):
     elif isinstance(value, _JSONEquityArray) and _BULK_E_ENABLED:
         _stream_equity_array(value, destination)
     elif isinstance(value, _JSONRecordArray):
+        if value.checked and isinstance(destination, _DroppedText):
+            return
         destination.write("[")
         first = True
         pending = []
@@ -8513,11 +8524,75 @@ def _prepare_stream_report(document, resources, directory, *, sink_errors=True):
     return file
 
 
+_REPORT_PIECE_CHARS = 1024 * 1024
+
+
+class _DroppedText:
+    """Take the text of a document and keep none of it."""
+
+    def write(self, text):
+        return len(text)
+
+
+class _DirectReport:
+    """A proven document that is serialized while it goes to the report channel.
+
+    Its rows are read from the run's arrays, so close() frees the run, once.
+    """
+
+    def __init__(self, document):
+        self.document = document
+        self.release = None  # frees the run; set by _free_after_report
+        self.send = None
+        self.parts, self.size = [], 0
+        self.closed = False
+
+    def publish(self, send):
+        self.send = send
+        _stream_json(self.document, self)
+        self.write("\n")
+        if self.size:
+            send("".join(self.parts))
+
+    def write(self, text):
+        while self.size + len(text) >= _REPORT_PIECE_CHARS:
+            cut = _REPORT_PIECE_CHARS - self.size
+            piece = "".join([*self.parts, text[:cut]])
+            text = text[cut:]
+            self.parts, self.size = [], 0
+            self.send(piece)
+        self.parts.append(text)
+        self.size += len(text)
+        if len(self.parts) == 4096:
+            # Many short texts take far more room than their characters.
+            self.parts = ["".join(self.parts)]
+
+    def close(self):
+        self.closed, self.document, self.parts = True, None, []
+        release, self.release = self.release, None
+        if release is not None:
+            release()
+
+
+def _free_after_report(prepared, free):
+    """Free the run now, or after the last byte of a report that reads its arrays."""
+    if isinstance(prepared, _DirectReport):
+        prepared.release = free
+    else:
+        free()
+
+
 def _prepare_report_json(document, resources, args, sink):
-    # The jailed array route is intentionally resident, as are its native
-    # arrays. The fd route contains only the bounded summary. Neither may
-    # create a report file, even when no sink is installed.
-    if args.profile == "jailed" or getattr(sink, "fd_mode", False):
+    # The jailed and fd routes may not create a report file.
+    if args.profile == "jailed" and sink is None:
+        # Serialize once without keeping the text: whatever refuses the document
+        # does it here, before the first byte. The rows stay in the run's arrays.
+        _stream_json(document, _DroppedText())
+        report = _DirectReport(document)
+        resources.callback(report.close)
+        return report
+    if getattr(sink, "fd_mode", False):
+        # Only the bounded summary; the rows went to the descriptor.
         buffer = resources.enter_context(io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n"))
         _stream_json(document, buffer)
         buffer.write("\n")
@@ -8823,12 +8898,17 @@ def _legacy_streamed_outputs_block(lib, state, *, validate=False):
         for event in reader.events():
             _report_output_event(event, outputs)
 
-    block["bars"] = {"open_ms": _JSONRecordArray(lambda: times("open")),
-                     "close_ms": _JSONRecordArray(lambda: times("close"))}
+    def array(records):
+        rows = _JSONRecordArray(records)
+        rows.checked = validate
+        return rows
+
+    block["bars"] = {"open_ms": array(lambda: times("open")),
+                     "close_ms": array(lambda: times("close"))}
     for entry, metadata in zip(block["series"], entries):
         slot, encoding = metadata["slot"], metadata.get("encoding")
-        entry["values"] = _JSONRecordArray(lambda slot=slot, encoding=encoding: series(slot, encoding))
-    block["events"] = _JSONRecordArray(lambda: (
+        entry["values"] = array(lambda slot=slot, encoding=encoding: series(slot, encoding))
+    block["events"] = array(lambda: (
         _report_output_event(event, outputs) for event in reader.events()))
     return block
 

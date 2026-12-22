@@ -317,11 +317,14 @@ def test_jailed_serializer_handles_lazy_arrays_without_a_file(monkeypatch):
     rows = [{"value": -0.0}, {"value": 'quote"\n漢'}]
     document = {"rows": run_json._JSONRecordArray(lambda: iter(rows), len(rows))}
     args = run_json.argparse.Namespace(profile="jailed", spill_dir=None)
-    with contextlib.ExitStack() as resources:
-        buffer = run_json._prepare_report_json(document, resources, args, None)
-        assert buffer.read() == json.dumps(
-            {"rows": rows}, separators=(",", ":"), allow_nan=False) + "\n"
-    assert buffer.closed and files == []
+    with contextlib.ExitStack() as resources, \
+            contextlib.redirect_stdout(io.StringIO()) as stdout:
+        report = run_json._prepare_report_json(document, resources, args, None)
+        assert stdout.getvalue() == ""
+        assert run_json._write_report(report) == 0
+    assert stdout.getvalue() == json.dumps(
+        {"rows": rows}, separators=(",", ":"), allow_nan=False) + "\n"
+    assert report.closed and files == []
 
 
 def invoke(tmp_path, monkeypatch, library, *extra):
