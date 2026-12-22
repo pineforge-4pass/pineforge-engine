@@ -235,10 +235,15 @@ def start(files, options, *, limit=None, area=None, no_files=False, image=None, 
     assert said and (len(said) == 1 or result.returncode), (result.returncode, result.stderr[-4000:])
     assert result.stdout.endswith("\n") and result.stdout.count("\n") == 1, result.stdout[-4000:]
     used = json.loads(said[-1])
-    level = number_in(result.stdout, "scratch_arena_high_water_bytes", area or 0)
-    return Ended(result.returncode, result.stdout,
-                 used["own"] + level if image is None else used["container"], seconds, used,
-                 json.loads(record.read_text()) if recorded else None)
+    line = json.loads(record.read_text()) if recorded else None
+    if image is None:
+        # With many processors Linux adds up the pages of a process late, so the later one of
+        # two readings of its highest use can be the smaller one. The larger one counts.
+        peak = max(used["own"], line and line["peak_bytes"] or 0) \
+            + number_in(result.stdout, "scratch_arena_high_water_bytes", area or 0)
+    else:
+        peak = used["container"]
+    return Ended(result.returncode, result.stdout, peak, seconds, used, line)
 
 
 def plan_of(files, options, **where):
@@ -279,7 +284,7 @@ def limited(files, name, options, *above_minimum, closed=False):
         assert run.status == 0, run.text[-4000:]
         assert same_report(run.text, plain.text), f"another report with a limit of {limit}"
         assert (run.record["number_bytes"], run.record["limit_bytes"]) == (number, limit)
-        assert run.record["peak_bytes"] <= run.peak
+        assert run.record["peak_bytes"]
         if compares_memory(f"peak {run.peak}, limit {limit}"):
             assert run.peak <= limit
         assert run.record["trades"] == number_in(run.text, "total_trades")
