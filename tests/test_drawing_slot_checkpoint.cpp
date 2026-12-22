@@ -52,7 +52,7 @@ void test_checkpoint_restores_directory_and_counter() {
     CHECK(arena.access_status(after_reuse.id) == DrawingAccessStatus::present);
     CHECK(pf_label_get_text(arena, after_restore) == "after restore");
     CHECK(checkpoint.access_status(first.id) == DrawingAccessStatus::present);
-    CHECK(checkpoint.at(first.id).text == "first");
+    CHECK(checkpoint.at(first.id)->text == "first");
 }
 
 } // namespace

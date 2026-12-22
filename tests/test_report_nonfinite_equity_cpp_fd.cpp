@@ -89,10 +89,7 @@ private:
     double value_;
 };
 
-void fd_run(int field, double value, bool refuses) {
-    // Mutation: remove this field's finite_value() call in write_e. A later
-    // metric check may still fail, but cannot keep count_e at zero or stop the
-    // real engine at its second callback, so each poisoned row turns red.
+void fd_run(int field, double value, bool absent) {
     Pipe pipe;
     auto host_owner = std::make_unique<Fixture>(field, value);
     auto& host = *host_owner;
@@ -111,23 +108,10 @@ void fd_run(int field, double value, bool refuses) {
         pineforge::ReportC value{};
         ~Report() { pineforge::BacktestEngine::free_report(&value); }
     } report;
-    bool threw = false;
-    pineforge::RunFailureValue carried;
-    const char* exception_boundary = "after run (exception)";
-    try {
-        host.run(bars.data(), bar_count);
-        fd_trace.record("after run");
-        exception_boundary = "after fill_report (exception)";
-        host.fill_report(&report.value);
-        fd_trace.record("after fill_report");
-    } catch (const std::exception& error) {
-        fd_trace.record(exception_boundary);
-        threw = true;
-        carried = pineforge::classify_run_failure(error);
-        // Same boundary as test_report_sink_fd.cpp's execute()/fd_run().
-        pineforge::note_run_failure(host, "C++ fd_run", error);
-        fd_trace.record("after note_run_failure");
-    }
+    host.run(bars.data(), bar_count);
+    fd_trace.record("after run");
+    host.fill_report(&report.value);
+    fd_trace.record("after fill_report");
     require(host.injected, "native held point was never injected");
     const double actual = field == 0 ? host.injected_point.equity : host.injected_point.open_profit;
     require(std::isnan(value) ? std::isnan(actual) : actual == value, "native poison changed");
@@ -140,26 +124,13 @@ void fd_run(int field, double value, bool refuses) {
     fd_trace.record("before draining reader");
     const auto bytes = pipe.drain();
     fd_trace.record("after draining reader");
-    if (refuses) {
-        require(threw && host.last_run_status() == 1, "C++ run/capture did not report failure");
-        require(host.callbacks == 2 && receipt.count_e == 0, "writer did not refuse the first E");
-        const std::string expected = std::string("{\"field\":\"equity_curve.")
-            + (field == 0 ? "equity" : "open_profit") + "\",\"reason\":\"nonfinite\"}";
-        require(carried.code == pineforge::RunFailureCode::report_result_invalid
-                && carried.args && *carried.args == expected, "capture changed typed failure");
-        const char* code = strategy_get_last_error_code(host.handle());
-        const char* args = strategy_get_last_error_args(host.handle());
-        require(code && std::string(code) == "report_result_invalid"
-                && args && std::string(args) == expected, "wrapper changed code/field/reason");
-        require(receipt.complete == 0 && receipt.sha256_hex[0] == '\0' && bytes.empty(),
-                "failed writer published bytes or completion");
-    } else {
-        require(!threw && host.last_run_status() == 0 && host.last_error().empty(),
-                "finite C++ run failed");
-        require(host.callbacks == bar_count && receipt.complete == 1
-                && receipt.count_e == bar_count && bytes.find("{\"trailer\":") != std::string::npos,
-                "finite C++ fd stream did not complete");
-    }
+    require(host.last_run_status() == 0 && host.last_error().empty(), "run failed"); // moved: an overflow carries on and prints absent
+    require(host.callbacks == bar_count && receipt.complete == 1, "incomplete run"); // moved: an overflow carries on and prints absent
+    require(receipt.count_e == bar_count && receipt.sha256_hex[0] && bytes.find("{\"trailer\":") != std::string::npos,
+            "missing equity rows or trailer"); // moved: an overflow carries on and prints absent
+    const std::string first = "[\"E\"," + std::to_string(start)
+        + (absent ? (field == 0 ? ",null,0.0]" : ",10000.0,null]") : ",10000.0,0.0]");
+    require(bytes.find(first) != std::string::npos, "wrong first equity point"); // moved: an overflow carries on and prints absent
     fd_trace.record("final assertion");
     require(fd_trace.unchanged(), fd_trace.message("borrowed fd changed"));
     host_owner.reset();

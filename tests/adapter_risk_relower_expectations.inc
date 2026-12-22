@@ -75,7 +75,8 @@ const Expected kIntradayPath{
     "MG12-a",
     // Daily loss uses the reason for the closed trade only.
     "L 100 @0:100->24:85 pnl=-1500 id='Close Position (Max intraday Loss)' c='Close Position (Max intraday Loss)' cause=4 | L 100 @48:95->49:95 pnl=0 id='' c='' cause=6 | pos=100",
-    "pos=300"};
+    // expectation corrected: pos=300 -> exit at 85, pos=100, because rule 22 (7) closes at the adverse halt (src/source/order_link.cpp:626).
+    "L 100 @0:100->24:85 pnl=-1500 id='__kernel_risk__' c='Risk limit' cause=4 | pos=100"};
 
 const Expected kIntradayOpen{
     "MG12-b",
@@ -88,7 +89,8 @@ const Expected kFillCap{
     "MG13",
     // The fill cap names its reason. The later entry close names its target.
     "L 1 @0:100->2:101 pnl=1 id='Close Position (Max number of filled orders in one day)' c='Close Position (Max number of filled orders in one day)' cause=5 | L 1 @1:101->2:101 pnl=0 id='Close Position (Max number of filled orders in one day)' c='Close Position (Max number of filled orders in one day)' cause=5 | L 1 @24:101->25:101 pnl=0 id='Close entry(s) order L' c='Close entry(s) order L' cause=1 | pos=0",
-    "L 1 @0:100->1:101 pnl=1 id='__kernel_risk__' c='Risk limit' cause=4 | L 1 @1:101->1:101 pnl=0 id='__kernel_risk__' c='Risk limit' cause=4 | L 1 @24:101->25:101 pnl=0 id='X' c='' cause=1 | pos=0"};
+    // expectation corrected: bar 1 -> bar 2, because rule 22 (7) carries the fill cap to the next open (src/order_run.cpp:200, src/source/order_link_book.cpp:447).
+    "L 1 @0:100->2:101 pnl=1 id='__kernel_risk__' c='Risk limit' cause=4 | L 1 @1:101->2:101 pnl=0 id='__kernel_risk__' c='Risk limit' cause=4 | L 1 @24:101->25:101 pnl=0 id='X' c='' cause=1 | pos=0"};
 
 // The continuous-session fill cap uses the measured loss cap's day; its own boundary is unmeasured.
 const Expected kFillCapChartDay{
@@ -98,7 +100,8 @@ const Expected kFillCapChartDay{
     "L 1 @0:100->2:100 pnl=0 id='Close Position (Max number of filled orders in one day)' c='Close Position (Max number of filled orders in one day)' cause=5 | "
     "L 1 @1:100->2:100 pnl=0 id='Close Position (Max number of filled orders in one day)' c='Close Position (Max number of filled orders in one day)' cause=5 | "
     "L 1 @24:100->25:100 pnl=0 id='' c='' cause=6 | pos=1",
-    "L 1 @0:100->1:100 pnl=0 id='__kernel_risk__' c='Risk limit' cause=4 | L 1 @1:100->1:100 pnl=0 id='__kernel_risk__' c='Risk limit' cause=4 | pos=1"};
+    // expectation corrected: bar 1 -> bar 2, because rule 22 (7) carries both lots to the next opening turn (src/order_run.cpp:200, src/source/order_link_book.cpp:447).
+    "L 1 @0:100->2:100 pnl=0 id='__kernel_risk__' c='Risk limit' cause=4 | L 1 @1:100->2:100 pnl=0 id='__kernel_risk__' c='Risk limit' cause=4 | pos=1"};
 
 const Expected kPositionSize{
     "PS",

@@ -34,7 +34,7 @@ run_backtest_full(s, bars, n,
 
 | Arg | Effect |
 | --- | --- |
-| `bar_magnifier` | Boolean toggle. |
+| `bar_magnifier` | Boolean toggle. A script that declares `use_bar_magnifier = true` always runs with the bar magnifier, also when the caller passes 0. To run it without, change the declaration in the script. |
 | `magnifier_samples` | Sub-bar samples per parent bar. Typical: 4. Higher = finer fills, more CPU. |
 | `magnifier_dist` | Sampling density profile — see below. |
 

@@ -1407,10 +1407,13 @@ def recorded_refusal_shards(root: Path, removed_dirs, removed_files):
     from the absent world's own walk of runner/CMakeLists.txt: the branch that
     registers the placeholders is the one that sets both records, and the
     marker sequence is the one POP_FRONT consumed, one per row, in the row
-    list's order -- the positional pairing the row's SKIP literal relies on."""
+    list's order -- the positional pairing the row's SKIP literal relies on.
+    The walk uses the Release profile that builds the live runner: the
+    placeholders sit in the live runner's part of the file, which a build
+    without the live runner skips."""
     machine = registered(root / 'runner/CMakeLists.txt',
                          World(root, removed_dirs, removed_files, virtual=True),
-                         PROFILES['release'], root)
+                         PROFILES['native'], root)
     recorded = machine.vars.get(REFUSAL_SHARD_RECORD)
     if recorded is None:
         raise Unreadable(f'runner/CMakeLists.txt: {REFUSAL_SHARD_RECORD} was '
@@ -1555,7 +1558,7 @@ def overlay_half(root: Path, removed_dirs, removed_files, pin_rows, profiles,
     recorded_shards, recorded_markers = recorded_refusal_shards(
         root, removed_dirs, removed_files)
     overlay_runner = registered(root / 'runner/CMakeLists.txt', overlay_world,
-                                PROFILES['release'], root)
+                                PROFILES['native'], root)
     derived_shards = sorted(
         name for name in overlay_runner.rows
         if name.startswith(REFUSAL_SHARD_PREFIX))
@@ -1563,7 +1566,7 @@ def overlay_half(root: Path, removed_dirs, removed_files, pin_rows, profiles,
     recorded_only = sorted(set(recorded_shards) - set(derived_shards))
     derived_only = sorted(set(derived_shards) - set(recorded_shards))
     print(f'  refusal-shard drift: recorded {len(recorded_shards)} rows; the '
-          f'split over the live tree (runner/CMakeLists.txt, release profile, '
+          f'split over the live tree (runner/CMakeLists.txt, native profile, '
           f'present branch) produces {len(derived_shards)}')
     for name in recorded_only:
         fail(f'the recorded refusal-shard row {name} is not produced by the '

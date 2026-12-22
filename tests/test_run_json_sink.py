@@ -211,6 +211,8 @@ class SinkLibrary(bars.Library):
         report.total_trades = len(trades)
         report.net_profit = sum(-t.entry_commission if t.open_at_end else t.pnl for t in trades)
         report.metrics.all.num_trades = sum(not t.open_at_end for t in trades)
+        report.metrics.all.num_wins = sum(not t.open_at_end and t.pnl > 0 for t in trades)
+        report.metrics.all.num_losses = sum(not t.open_at_end and t.pnl < 0 for t in trades)
         report.input_bars_processed = report.script_bars_processed = count
         report.metrics.all.profit_factor = float("nan")
         if self.path is None:
@@ -354,12 +356,11 @@ def test_incomplete_or_mismatched_receipt_never_emits_success(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("field", TRADE_FLOATS)
-def test_null_trade_double_has_the_existing_nonfinite_failure(tmp_path, monkeypatch, field):
+def test_null_trade_double_keeps_the_row(tmp_path, monkeypatch, field):
     status, text, stderr, _ = invoke(tmp_path, monkeypatch, library=SinkLibrary(bad_field=field))
-    assert status == 1 and stderr == ""
+    assert status == 0 and stderr == ""  # moved: an overflow carries on and prints absent
     document = json.loads(text)
-    assert document["code"] == "report_result_invalid"
-    assert document["args"] == {"field": "trades." + field, "reason": "nonfinite"}
+    assert len(document["trades"]) == 3 and document["trades"][-1][field] is None
 
 
 def test_bench_uses_a_fresh_sink_for_every_state(tmp_path, monkeypatch):

@@ -48,6 +48,22 @@ BookMark weighted_mark(const Basis& basis, const Terms& terms, double fx, double
     return {basis.position, open, basis.fees, std::abs(basis.signed_units)};
 }
 
+struct LiquidationBasis {
+    double equity, cost, units, direction, slope;
+};
+
+template<class Basis>
+std::optional<LiquidationBasis> liquidation_basis(const Basis& basis, const Terms& terms,
+                                                  double fx, double closed) {
+    const double fraction = terms.maintenance(basis.position);
+    const double rate = terms.point_value * fx * fraction;
+    if (!basis.position || !(rate > 0) || !std::isfinite(rate)) return std::nullopt;
+
+    const double direction = std::copysign(1.0, basis.position);
+    return LiquidationBasis{closed - basis.fees, basis.entries.weighted,
+                            std::abs(basis.signed_units), direction, fraction - direction};
+}
+
 // The fee is that of the whole fill. Each trade bears its share of it.
 double commission(const Terms& terms, double rate, double price, double units) {
     static_assert(static_cast<CommissionType>(Terms::Percent) == CommissionType::PERCENT
@@ -207,39 +223,27 @@ void Account::keep_margin(const Value& value) {
 }
 
 std::optional<double> Account::liquidation_price() const {
-    // Keep the booked cost intact. Dividing it by the position and
-    // multiplying back can move the level across a tick.
-    const Steps position = basis_.position;
-    const double cost = basis_.entries.weighted;
-    const double fraction = terms_.maintenance(position);
-    const double rate = terms_.point_value * rate_ * fraction;
-    if (!position || !(rate > 0) || !std::isfinite(rate)) return std::nullopt;
+    const auto book = liquidation_basis(basis_, terms_, rate_, closed_equity());
+    if (!book) return std::nullopt;
 
-    const double direction = std::copysign(1.0, position);
-    const double slope = fraction - direction;
-    const double base = closed_equity() - basis_.fees;
-    return solve_margin_level(base - direction * cost * terms_.point_value * rate_,
-                              std::abs(basis_.signed_units) * terms_.point_value * rate_, slope);
+    // The unrounded quote uses the booked totals, scaling each by point value then rate.
+    return solve_margin_level(book->equity - book->direction * book->cost * terms_.point_value * rate_,
+                              book->units * terms_.point_value * rate_, book->slope);
 }
 
 std::optional<double> Account::liquidation_tick() const {
-    const auto level = liquidation_price();
+    const auto book = liquidation_basis(basis_, terms_, rate_, closed_equity());
+    if (!book) return std::nullopt;
+
+    // Divide before subtracting: cutting the quote from totals can miss a whole tick.
+    const double equity = book->equity / (book->units * (terms_.point_value * rate_));
+    const double average = book->cost / book->units;
+    const auto level = solve_margin_level(equity - book->direction * average, 1.0, book->slope);
     const double tick = market_.tick;
     if (!level || !(tick > 0)) return level;
 
-    const double fraction = terms_.maintenance(basis_.position);
-    const auto short_at = [&](double count) {
-        const double price = count * tick;
-        const auto book = weighted_mark(basis_, terms_, rate_, price);
-        return book.shortage(price, terms_, rate_, fraction, book.equity(closed_equity())) > 0;
-    };
-    // Equality still covers margin. Let the account decide which side of
-    // the first shortfall the nearest tick falls on after money rounding.
-    const double adverse = basis_.position > 0 ? -1 : 1;
-    double count = order_action::tick_index(*level, tick);
-    if (!short_at(count)) count += adverse;
-    else if (short_at(count - adverse)) count -= adverse;
-    return count * tick;
+    const double ticks = *level / tick;
+    return (book->direction > 0 ? std::floor(ticks) : std::ceil(ticks)) * tick;
 }
 
 double Account::available_at_call(Side side, Steps held, double price, double funds) const {
@@ -304,12 +308,10 @@ Allowed Account::asked(const Asked& call, Steps available) {
     const double level = quote.reached(call.side, at, market_.tick) ? at : quote.level;
     const double slip = quote.kind == Price::Limit ? 0 : market_.slippage;
     double price = mark(level + direction * slip, market_);
-    if (quote.kind != Price::Limit) {
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+    if (quote.kind != Price::Limit)
         price = internal::fixture_execution_value("slippage.admission", price);
 #endif
-        checked_slippage_fill_price(price);
-    }
     // The ceiling is already rounded. Compare the actual tick price (derived for the tie).
     if (price > ceiling) return {0, true};
     return {units, false, ceiling};
@@ -411,6 +413,9 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid, c
     const auto& step = market_.step;
     const double whole = step_units(lot.whole, step);
     const auto ticket = order_ticket(terms_, rate_, price, whole);
+    const auto units_for = [&](Steps count) {
+        return count == lot.whole ? whole : step_units(count, step);
+    };
     auto& lots = state_.lots;
     BookMark book;
     const auto assess_lots = [&](Steps pending, double paid) {
@@ -419,7 +424,7 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid, c
                       book.equity(closed_equity()), paid, quote_limit, observe);
     };
     if (lot.opened) {
-        const double size = step_units(std::abs(lot.steps), step);
+        const double size = units_for(std::abs(lot.steps));
         forget_equity();
         lots.push_back({lot.lot, lot.steps, price, {}});
         const double prior_fees = basis_.fees;
@@ -439,9 +444,11 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid, c
     Due due{waiting};
     const auto close = [&](auto held, Steps units) {
         const Steps steps = lot.steps > 0 ? units : -units;
-        const double size = step_units(units, step);
+        const double size = units_for(units);
+        const auto before = std::abs(held->steps);
         const double paid = order_action::released_entry_fee(held->fee,
-            step_units(std::abs(held->steps), step), step_units(std::abs(held->steps - steps), step));
+            before == units ? size : step_units(before, step),
+            step_units(std::abs(held->steps - steps), step));
         // The trade quotes its own share. Only the account uses the
         // difference between the charges before and after this cut.
         const auto entry = held->fee.portion(size);

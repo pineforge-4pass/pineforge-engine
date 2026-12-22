@@ -12,8 +12,12 @@ namespace pineforge::live {
 namespace {
 
 pf_equity_point_t curve_point(const Json& point) {
+    const auto read = [](const Json& field) {
+        return field.kind == Json::Kind::String && field.value == "NaN"
+            ? std::numeric_limits<double>::quiet_NaN() : field.real();
+    };
     return {point.at("time_ms").integer<std::int64_t>(),
-            point.at("equity").real(), point.at("open_profit").real()};
+            read(point.at("equity")), read(point.at("open_profit"))};
 }
 
 void put_ratios(Json& document, const pf_equity_stats_t& result) {

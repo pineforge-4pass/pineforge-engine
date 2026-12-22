@@ -442,7 +442,7 @@ void check_measured_opens() {
     struct Session { const char* text; int start; };
     const Session sessions[] = {{"1500-0500,0845-1346", 1500}, {"1725-0500,0845-1346", 1725}};
     for (const auto& s : sessions) {
-        // measured on TradingView with owned scripts (2026-12-05)
+        // Derived, not measured: Friday's night piece belongs to Monday.
         check_night(s.text, s.start, civil(2025, 3, 28), civil(2025, 3, 31), false, true, false, 15);
         // measured on TradingView with owned scripts (2026-12-05)
         // No daily close at the end of the CDF night leg: measured on TradingView with owned scripts (2026-12-03).

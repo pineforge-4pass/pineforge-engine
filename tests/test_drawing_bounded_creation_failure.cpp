@@ -116,7 +116,7 @@ void test_bound_slot_refusal_returns_na() {
     assert(pf_label_get_text(arena, first) == "first");
     assert(checkpoint.size() == arena.size());
     assert(checkpoint.order() == arena.order());
-    assert(checkpoint.at(first.id).text == "first");
+    assert(checkpoint.at(first.id)->text == "first");
 
     const Label refused_copy = pf_label_copy(arena, first);
     assert(is_na(refused_copy));
@@ -163,7 +163,7 @@ void test_bound_id_exhaustion_throws_before_mutation() {
     assert(pf_line_get_y2(arena, last) == 2012.0);
     assert(before.size() == arena.size());
     assert(before.order() == arena.order());
-    assert(before.at(last.id).x1 == 11);
+    assert(before.at(last.id)->x1 == 11);
 }
 
 void test_bound_id_exhaustion_is_typed_for_every_kind() {

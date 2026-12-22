@@ -4,6 +4,7 @@ Counters delegate to real proofs, parsers, encoders and artifact writes.
 The standalone scan also retains its exact completed-prefix contract.
 """
 import errno
+import json
 from functools import lru_cache
 import hashlib
 from pathlib import Path
@@ -124,7 +125,8 @@ def _run(sink, library, report, monkeypatch, use_fused, *,
             patch.setattr(runner._JSONColumn, "append_ascii", counted_append)
         try:
             outcome = support.assemble(
-                runner, target, library, report, after_verify=verified, consume=publish)
+                runner, target, library, report, after_verify=verified, consume=publish,
+                configure=None if use_fused else support.frozen_absences)
         finally:
             if use_fused:
                 target.close()
@@ -347,16 +349,13 @@ def test_strict_refusal_type_text_code_and_priority(tmp_path, monkeypatch, fault
             report.total_trades = 1
         strict = _run(sink, library, report, monkeypatch, False)
         actual = _run(sink, library, report, monkeypatch, True)
-        _assert_result(actual, strict)
-        if fault not in ("negative-zero", "escaped-tag"):
-            assert strict[1] is not None, fault
-        else:
-            assert strict[1] is None
+        _assert_result(actual, strict)  # moved: an overflow carries on and prints absent
         if fault in ("null-equity", "both-null", "null-open-profit"):
-            field = ("equity_curve.open_profit" if fault == "null-open-profit"
-                     else "equity_curve.equity")
-            assert strict[1][2:] == (
-                "report_result_invalid", {"field": field, "reason": "nonfinite"})
+            assert strict[1] is None
+            point = json.loads(actual[0])["equity_curve"][-1]
+            assert list(point.values()) == json.loads(BAD_LINES[fault])[1:]
+        else:
+            assert (strict[1] is None) == (fault in ("negative-zero", "escaped-tag"))
     # Header failures cannot themselves reach E. Pin the intended performance
     # change in every row as well as preserving the corrupted input's result.
     _control(tmp_path, monkeypatch)
@@ -431,15 +430,18 @@ def test_deferred_equity_failure_keeps_competing_priority(tmp_path, monkeypatch,
             report.metrics.all.profit_factor = float("inf")
         strict = _run(sink, library, report, monkeypatch, False)
         actual = _run(sink, library, report, monkeypatch, True)
-        _assert_result(actual, strict)
-        assert strict[1] is not None
+        _assert_result(actual, strict)  # moved: an overflow carries on and prints absent
         if competing in ("format", "receipt"):
             assert strict[1][2] == "engine_invariant"
         else:
-            field = {"trade": "trades.pnl", "summary": "summary.net_pnl",
-                     "metrics": "metrics.all.profit_factor"}[competing]
-            assert strict[1][2:] == (
-                "report_result_invalid", {"field": field, "reason": "nonfinite"})
+            assert strict[1] is None
+            out = json.loads(actual[0])
+            assert list(out["equity_curve"][-1].values())[1:] == [None, None]
+            target = {"trade": ("trades", 0, "pnl"), "summary": ("summary", "net_pnl"),
+                      "metrics": ("metrics", "all", "profit_factor")}[competing]
+            for key in target:
+                out = out[key]
+            assert out is None
     _control(tmp_path, monkeypatch)
 
 

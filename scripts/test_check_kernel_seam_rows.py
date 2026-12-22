@@ -14,7 +14,7 @@ that is not one of the kernel's rows is not a row write.
 
 The excursion writers have cases of their own. For `max_runup` and
 `max_drawdown`, ``gate.EXCURSION_WRITERS`` names one function for a lot
-and two for a `Trade`. The check fails
+and one for a `Trade`. The check fails
 on a further writer of a lot's excursion, one planted write per case, in the object spellings and write
 forms the gate's docstring says it reads: a lot of the book taken with `[i]`,
 `.back()`, `.front()` and `.at(i)`, a range-for over the book, an iterator, a
@@ -200,12 +200,6 @@ void OrderLink::Run::update_open_excursions() {
     };
     restore();
 }
-void OrderLink::Run::book_fill(const Fill& fill) {
-    host.trades_.modify(index, [&](Trade& trade) {
-        trade.max_runup = fill.run_up;
-        trade.max_drawdown = fill.drawdown;
-    });
-}
 } // namespace pineforge::source
 """
 
@@ -336,7 +330,7 @@ class ExcursionWriters(unittest.TestCase):
     def test_the_named_order_link_writers(self) -> None:
         code, out = self.run_tree(excursion_files())
         self.assertEqual(code, 0, out)
-        self.assertIn("row excursions: 8 source-layer writes of a row's run-up or drawdown, "
+        self.assertIn("row excursions: 6 source-layer writes of a row's run-up or drawdown, "
                       "0 findings against the writers ADR-0001 names ... OK", out)
         # A write in a lambda belongs to the enclosing function.
         for field, file, line, writer in (
@@ -344,7 +338,6 @@ class ExcursionWriters(unittest.TestCase):
                  "OrderLink::Run::update_open_excursions"),
                 ("PyramidEntry::max_drawdown", "order_link.cpp", 25,
                  "OrderLink::Run::update_open_excursions"),
-                ("Trade::max_runup", "order_link.cpp", 31, "OrderLink::Run::book_fill"),
                 ("Trade::max_runup", "order_link_book.cpp", 6, "reported_cut")):
             self.assertIn(f"excursion {field} (written at src/source/{file}:{line}, in "
                           f"{writer})", out)
@@ -359,8 +352,6 @@ class ExcursionWriters(unittest.TestCase):
              ("PyramidEntry", "max_drawdown", "src/source/order_link.cpp", 18),
              ("PyramidEntry", "max_runup", "src/source/order_link.cpp", 24),
              ("PyramidEntry", "max_drawdown", "src/source/order_link.cpp", 25),
-             ("Trade", "max_runup", "src/source/order_link.cpp", 31),
-             ("Trade", "max_drawdown", "src/source/order_link.cpp", 32),
              ("Trade", "max_runup", "src/source/order_link_book.cpp", 6),
              ("Trade", "max_drawdown", "src/source/order_link_book.cpp", 7)])
         self.assertEqual(gate.excursion_findings(found), [])
@@ -539,14 +530,14 @@ class ExcursionWriters(unittest.TestCase):
                 "    saved.max_drawdown = 2.0;\n")
         code, out = self.run_tree(excursion_files(adapter=adapter_with(body)))
         self.assertEqual(code, 0, out)
-        self.assertIn("row excursions: 8 source-layer writes", out)
+        self.assertIn("row excursions: 6 source-layer writes", out)
 
     def test_a_comment_or_a_string_writes_nothing(self) -> None:
         body = ('    // lot.max_runup = 0.0;\n'
                 '    log("lot.max_drawdown = 0.0; }");\n')
         code, out = self.run_tree(excursion_files(adapter=adapter_with(body)))
         self.assertEqual(code, 0, out)
-        self.assertIn("row excursions: 8 source-layer writes", out)
+        self.assertIn("row excursions: 6 source-layer writes", out)
 
 
 class RepositoryExcursionWriters(unittest.TestCase):

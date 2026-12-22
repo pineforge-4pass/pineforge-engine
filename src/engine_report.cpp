@@ -4,7 +4,6 @@
 
 #include "engine_internal.hpp"
 #include "engine_settlement_stage.hpp"
-#include "engine_value_invalid.hpp"
 #include <pineforge/cache_policy.hpp>
 #include "native_execution_consumer.hpp"
 #include "selected_report_view.hpp"
@@ -26,7 +25,6 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
-#include <map>
 #include <stdexcept>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -69,10 +67,6 @@ pf_equity_point_t BacktestEngine::sample_equity_point(int64_t script_bar_ts) {
     last.equity = marks.closing_equity;
     if (marks.sampled_lot)
         last = {script_bar_ts, marks.lot_equity, marks.lot_open};
-    // A finite balance and gain can overflow when added. Check the point the curve will store.
-    if (!std::isfinite(last.equity))
-        engine_command_value_invalid_or_count("risk.equity", EngineValueStage::risk,
-                                              EngineValueReason::nonfinite);
     set_curve_marks(marks);
     return last;
 }
@@ -381,11 +375,9 @@ struct detail::StreamActions::State {
     std::size_t bytes;
     std::string directory;
     ScratchIoPolicy policy;
+    // Each row points into the text file. The caller owns the strings copied on read.
     OutputColumn<ActionRow> rows;
     RecordedText text;
-    std::map<std::size_t,StreamOrderAction> borrowed;
-    std::size_t used = 0;
-    PinnedBytes pins;
     State(std::size_t budget,const std::string& dir,ScratchIoPolicy io)
         : bytes(budget),directory(dir),policy(io),text(dir,io) {
         rows.reset(bytes,dir,io);
@@ -411,9 +403,6 @@ auto detail::StreamActions::edit() -> State& {
         }
         state_ = std::move(copy);
     }
-    state_->borrowed.clear();
-    state_->used = 0;
-    state_->pins.set(0);
     return *state_;
 }
 
@@ -461,16 +450,8 @@ StreamOrderAction detail::StreamActions::operator[](std::size_t i) const {
             std::string(state_->text.view(row.id)),std::string(state_->text.view(row.comment)),
             row.incarnation,row.trade};
 }
-const StreamOrderAction& detail::StreamActions::at(std::size_t i) const {
-    if (i >= count_) throw std::out_of_range("stream action index");
-    auto& s = *state_;
-    if (auto found = s.borrowed.find(i); found != s.borrowed.end()) return found->second;
-    constexpr auto node = sizeof(std::pair<const std::size_t,StreamOrderAction>) + 4*sizeof(void*);
-    const auto inserted = s.borrowed.emplace(i,(*this)[i]);
-    const auto& action = inserted.first->second;
-    s.used += node + string_bytes(action.order_id) + string_bytes(action.comment);
-    s.pins.excess(s.used,CacheDefaults::borrowed_output_bytes);
-    return action;
+StreamOrderAction detail::StreamActions::at(std::size_t i) const {
+    return (*this)[i];
 }
 
 struct detail::TraceNames::State {
@@ -584,11 +565,21 @@ void BacktestEngine::fill_report(ReportC* out) const try {
             return;
         }
     }
+    const auto publish = [&] {
+        finish_report_sink(out);
+        if (report_replay_state()) finish_report_replay(out);
+        report::publish_scalars(*out);
+        ReportTradeRows::visit(out->trades, out->trades_len, report::publish_trade<TradeC>);
+        for (int64_t i = 0; i < out->equity_curve_len; ++i)
+            report::publish_point(out->equity_curve[i]);
+        ReportRows<TraceEntryC>::visit(out->trace, out->trace_len, [](TraceEntryC& row) {
+            row.value = report::number(row.value);
+        });
+    };
     // Sealed selected/observed generations use their capture (or the empty
     // report). A live selected sink cannot supply the ordinary full prefix.
     if (NativeExecutionConsumer::fill_selected_report(*this, out)) {
-        finish_report_sink(out);
-        if (report_replay_state()) finish_report_replay(out);
+        publish();
         return;
     }
     if (report_sink_state_.selected_equity_stream) {
@@ -631,10 +622,7 @@ void BacktestEngine::fill_report(ReportC* out) const try {
             out->broker_state_hash_len = 0;
             out->broker_state_hash = nullptr;
         } else {
-            const int64_t hn = (int64_t)broker_state_hashes_.size();
-            out->broker_state_hash_len = hn;
-            out->broker_state_hash = hn > 0 ? new uint64_t[hn] : nullptr;
-            if (hn > 0) std::copy(broker_state_hashes_.begin(), broker_state_hashes_.end(), out->broker_state_hash);
+            fill_recorded_hashes(out);
         }
     } else {
         // SUMMARY_ONLY captures no optional history. STREAMED already emitted
@@ -647,8 +635,7 @@ void BacktestEngine::fill_report(ReportC* out) const try {
         out->broker_state_hash = nullptr;
         out->broker_state_hash_len = 0;
     }
-    finish_report_sink(out);
-    if (report_replay_state()) finish_report_replay(out);
+    publish();
 } catch (const std::exception& error) {
     // A C wrapper can ask for partial rows after execution already failed.
     // A later invalid metric must not replace that latched typed failure.
@@ -686,7 +673,6 @@ void BacktestEngine::fill_trades_section(ReportC* out) const {
     ReportTradeRows rows(count, trade_cache_policy_for_run().report_trade_pages,
                          report_scratch_directory(), scratch_io_policy_for_run());
     const auto append = [&](const Trade& row) {
-        report::validate_trade(row);
         if (count) {
             rows.append(report_trade_row(row));
             ++out->trades_len;
@@ -695,26 +681,19 @@ void BacktestEngine::fill_trades_section(ReportC* out) const {
     };
     try {
         if (sink_generation) {
-            (void)report_closed_profit_sums(); // Validate the sealed prefix and resident rows.
             out->total_trades = static_cast<int>(closed);
         } else {
-            internal::ProfitSums sums;
             for (std::size_t i = 0; i < closed; ++i) {
                 const Trade trade = trades_.numeric_at(i);
                 append(trade);
-                out->net_profit = report::add_profit(sums, trade.pnl);
                 if (report_sink_state_.trade_totals_fd >= 0 && count)
                     write_trade_total(i, trade, trade.pnl);
             }
         }
         out->net_profit = report_closed_net_profit();
         range_end_trades_.visit_marks(append);
-    } catch (const std::exception& error) {
-        // A bad value or an overflowing sum still publishes the initialized
-        // prefix. Never retry a failing scratch write.
-        if (classify_run_failure(error).code == RunFailureCode::report_result_invalid)
-            out->trades = rows.finish();
-        if (!out->trades) out->trades_len = 0;
+    } catch (...) {
+        out->trades_len = 0;
         throw;
     }
     out->trades = rows.finish();
@@ -729,7 +708,7 @@ double BacktestEngine::report_net_after_entries(double closed) const {
     // without terminal rows has the same fees in the current book.
     const double fees = range_end_trades_.empty()
         ? open_entry_fees(pyramid_entries_) : range_end_trades_.entry_fees_;
-    return report::finite_value(closed - fees, "summary.net_pnl");
+    return closed - fees;
 }
 
 internal::ProfitSums BacktestEngine::report_closed_profit_sums() const {
@@ -742,12 +721,10 @@ internal::ProfitSums BacktestEngine::report_closed_profit_sums() const {
                 "report trade fold is missing its sealed prefix");
         const auto& prefix = consumer->closed_trade_prefix();
         sums = {prefix.source_gains, prefix.source_losses};
-        report::finite_value(sums.net(), "summary.net_pnl");
     }
     for (std::size_t index = trades_.base(); index < trades_.size(); ++index) {
         const Trade trade = trades_.numeric_at(index);
-        report::validate_trade(trade);
-        (void)report::add_profit(sums, trade.pnl);
+        sums.add(trade.pnl);
     }
     return sums;
 }
@@ -827,10 +804,12 @@ void compute_report_metrics(pf_metrics_t& result,
                             const double* closing_equity, const metrics::FirstFill* fill) {
     fold_trade_rows(result, trades, trades_len, initial_capital, trade_window);
     const auto count = equity_curve ? equity_len : 0;
-    result.equity = metrics::compute_equity_stats(
-        metrics::ArrayCurve(equity_curve, count), count, initial_capital, chart_timezone,
-        first_bar_open, last_close, bars_in_market, net_profit, observation_count, path,
-        closing_equity, fill);
+    visit_report_curve(equity_curve, count, [&](const auto& curve) {
+        result.equity = metrics::compute_equity_stats(
+            curve, count, initial_capital, chart_timezone,
+            first_bar_open, last_close, bars_in_market, net_profit, observation_count, path,
+            closing_equity, fill);
+    });
 }
 
 // The ordinary entry: every point of the curve is an observation, which is the
@@ -972,13 +951,15 @@ void BacktestEngine::fill_metrics_section(ReportC* out) const {
             // The scratch curve owns the point sequence. The held one-point
             // array only carried the presented tail into the metric fold, so
             // summary/streamed capture returns no resident curve.
-            delete[] out->equity_curve;
+            internal::ReportArray<pf_equity_point_t>::release(out->equity_curve);
             out->equity_curve = nullptr;
             out->equity_curve_len = 0;
         }
         return;
     }
-    const int64_t n = (int64_t)equity_curve_.size();
+    const auto& stores = NativeExecutionConsumer::bound(*this).row_stores();
+    const auto recorded = stores.equity.view(equity_curve_);
+    const auto n = static_cast<int64_t>(recorded.size());
     if (report_mode_ != ReportMode::FULL) {
         // O1 R13: no owning copy of the recorded points. The metric folds walk
         // the recorded sequence in place, in the same order and grouping the
@@ -987,21 +968,23 @@ void BacktestEngine::fill_metrics_section(ReportC* out) const {
         // contract (docs/design/o1-report-contract.md), not an array copy.
         out->equity_curve = nullptr;
         out->equity_curve_len = 0;
-        compute_report_metrics(out->metrics, nullptr, 0, equity_curve_.data(), n,
-                               out->net_profit, initial_capital_, chart_timezone_,
-                               first_bar_open_, current_bar_.close, bars_in_market_, n, &extremes,
-                               0, closing_equity(), first_fill());
-        compute_report_sink_trade_metrics(out, nullptr, 0);
-        observe_metrics_curve_v1(equity_curve_, n, &out->metrics.equity);
+        const auto fold = [&](const auto& curve) {
+            internal::fold_trade_rows(out->metrics, nullptr, 0, initial_capital_, 0);
+            out->metrics.equity = metrics::compute_equity_stats(
+                curve, n, initial_capital_, chart_timezone_, first_bar_open_, current_bar_.close,
+                bars_in_market_, out->net_profit, n, &extremes, closing_equity(), first_fill());
+            compute_report_sink_trade_metrics(out, nullptr, 0);
+            observe_metrics_curve_v1(curve, n, &out->metrics.equity);
+        };
+        if (stores.equity.disk_rows()) fold(metrics::SpillCurve(recorded.reader()));
+        else fold(metrics::ArrayCurve(equity_curve_.data(), n));
         return;
     }
     out->equity_curve_len = n;
-    if (n > 0) {
-        out->equity_curve = new pf_equity_point_t[n];
-        std::copy(equity_curve_.begin(), equity_curve_.end(), out->equity_curve);
-    } else {
-        out->equity_curve = nullptr;
-    }
+    internal::ReportArray<pf_equity_point_t> rows(n, stores.bytes, report_scratch_directory(),
+                                                scratch_io_policy_for_run());
+    rows.append_range(recorded, 0, recorded.size());
+    out->equity_curve = rows.finish();
     present_report_equity_tail(out);
     compute_report_metrics(out->metrics, out->trades, out->trades_len,
                            out->equity_curve, n, out->net_profit,
@@ -1010,7 +993,9 @@ void BacktestEngine::fill_metrics_section(ReportC* out) const {
                            ReportTradeRows::window(out->trades), closing_equity(), first_fill());
     if (report_sink_state_.enabled || report_sink_state_.receipt.complete)
         compute_report_sink_trade_metrics(out, out->trades, out->trades_len);
-    observe_metrics_curve_v1(out->equity_curve, n, &out->metrics.equity);
+    internal::visit_report_curve(out->equity_curve, n, [&](const auto& curve) {
+        observe_metrics_curve_v1(curve, n, &out->metrics.equity);
+    });
 }
 
 
@@ -1105,14 +1090,12 @@ void BacktestEngine::free_report(ReportC* report) {
         report->trace_names_len = 0;
     }
     if (report && report->equity_curve) {
-        // Allocation site (fill_metrics_section) must use
-        // `new pf_equity_point_t[n]` to match this delete[].
-        delete[] report->equity_curve;
+        internal::ReportArray<pf_equity_point_t>::release(report->equity_curve);
         report->equity_curve = nullptr;
         report->equity_curve_len = 0;
     }
     if (report && report->broker_state_hash) {
-        delete[] report->broker_state_hash;
+        internal::ReportArray<std::uint64_t>::release(report->broker_state_hash);
         report->broker_state_hash = nullptr;
         report->broker_state_hash_len = 0;
     }
@@ -1223,8 +1206,9 @@ bool BacktestEngine::output_host_running() const {
 void BacktestEngine::clear_output_record() {
     reset_report_sink_outputs();
     output_series_.clear();
-    output_open_ms_.clear();
-    output_close_ms_.clear();
+    auto& rows = NativeExecutionConsumer::bound(*this).row_stores();
+    rows.opens.reset(output_open_ms_, rows.bytes);
+    rows.ends.reset(output_close_ms_, rows.bytes);
     output_events_.clear();
     output_sequence_ = 0;
     output_row_seq_base_ = 0;
@@ -1307,6 +1291,9 @@ void BacktestEngine::output_bar(int64_t open_ms, int64_t close_ms) {
         finalize_summary_output_row();
         retire_report_sink_output_row();
         for (size_t i = 0; i < slots; ++i) output_series_.push_back(kUnwrittenOutput);
+        auto& rows = NativeExecutionConsumer::bound(*this).row_stores();
+        rows.opens.prepare(output_open_ms_, rows.bytes, report_scratch_directory(), scratch_io_policy_for_run());
+        rows.ends.prepare(output_close_ms_, rows.bytes, report_scratch_directory(), scratch_io_policy_for_run());
         output_open_ms_.push_back(open_ms);
         output_close_ms_.push_back(close_ms);
         output_ordinals_.fill(0u);
@@ -1353,7 +1340,7 @@ void BacktestEngine::output_value(int slot, double value) {
     if (output_open_ms_.empty()) refuse_output("output_value with no open bar");
     if (slot < 0 || slot >= outputs_slots_)
         refuse_output("series slot " + std::to_string(slot) + " is out of range");
-    output_series_.set((output_open_ms_.size() - 1) * static_cast<size_t>(outputs_slots_)
+    output_series_.set((output_bars_len() - 1) * static_cast<size_t>(outputs_slots_)
                        + static_cast<size_t>(slot),value);
 }
 
@@ -1366,13 +1353,9 @@ void BacktestEngine::output_event(int output, double value, const std::string& m
 }
 
 struct BacktestEngine::RecordedEvents::State {
+    // The C getter and sink read the message in place. The C++ caller gets a copy.
     detail::OutputColumn<detail::OutputEventRow> rows;
     RecordedText messages;
-    // Only the explicit C++ getter requests an owning std::string reference.
-    // The C getter and sink borrow from messages directly.
-    std::map<int,OutputEvent> borrowed;
-    std::size_t borrowed_bytes = 0;
-    detail::PinnedBytes pins;
     State(std::size_t bytes,const std::string& dir,ScratchIoPolicy io) : messages(dir,io) {
         rows.reset(bytes,dir,io);
     }
@@ -1390,9 +1373,6 @@ auto BacktestEngine::RecordedEvents::edit(const BacktestEngine& engine) -> State
         }
         state = std::move(copy);
     }
-    state->borrowed.clear();
-    state->borrowed_bytes = 0;
-    state->pins.set(0);
     return *state;
 }
 
@@ -1493,17 +1473,20 @@ void BacktestEngine::output_constant(int index, double value) {
         refuse_output("run constant " + std::to_string(index) + " changed within a run");
 }
 
+int64_t BacktestEngine::output_bars_len() const {
+    const auto& rows = NativeExecutionConsumer::bound(*this).row_stores();
+    return static_cast<int64_t>(rows.opens.view(output_open_ms_).size());
+}
+
 bool BacktestEngine::output_bar_times_copy(int64_t from_bar, int64_t* open_ms,
                                            int64_t* close_ms, int64_t capacity,
                                            int64_t* written) const {
     const int64_t rows = output_bars_len();
     if (written == nullptr || capacity < 0 || from_bar < 0 || from_bar > rows) return false;
     const int64_t n = std::min(capacity, rows - from_bar);
-    const auto first = static_cast<std::ptrdiff_t>(from_bar);
-    if (open_ms != nullptr)
-        std::copy(output_open_ms_.begin() + first, output_open_ms_.begin() + first + n, open_ms);
-    if (close_ms != nullptr)
-        std::copy(output_close_ms_.begin() + first, output_close_ms_.begin() + first + n, close_ms);
+    const auto& stores = NativeExecutionConsumer::bound(*this).row_stores();
+    if (open_ms) stores.opens.view(output_open_ms_).copy(from_bar, open_ms, n);
+    if (close_ms) stores.ends.view(output_close_ms_).copy(from_bar, close_ms, n);
     *written = n;
     return true;
 }
@@ -1523,20 +1506,12 @@ bool BacktestEngine::output_series_copy(int slot, int64_t from_bar, double* out,
     return true;
 }
 
-const BacktestEngine::OutputEvent* BacktestEngine::output_event_at(int index) const {
-    if (index < 0 || index >= output_events_len()) return nullptr;
-    auto& borrowed = output_events_.state->borrowed;
-    if (const auto it = borrowed.find(index); it != borrowed.end()) return &it->second;
+std::optional<BacktestEngine::OutputEvent> BacktestEngine::output_event_at(int index) const {
     OutputEvent event;
     std::string_view text;
-    output_event_view(index,event,text);
-    auto& used = output_events_.state->borrowed_bytes;
-    constexpr auto node = sizeof(std::pair<const int,OutputEvent>) + 4*sizeof(void*);
+    if (!output_event_view(index, event, text)) return std::nullopt;
     if (event.has_message) event.message.assign(text);
-    auto& result = borrowed.emplace(index,std::move(event)).first->second;
-    used += node + detail::string_bytes(result.message);
-    output_events_.state->pins.excess(used,CacheDefaults::borrowed_output_bytes);
-    return &result;
+    return event;
 }
 
 void BacktestEngine::output_events_clear() {
@@ -1672,7 +1647,7 @@ void BacktestEngine::write_trade_total(
     const double total = trade.open_at_end ? total_at_mark(presented_pnl) : trade.cumulative_pnl;
     struct Row { double total; std::uint64_t closes_before_entry; };
     static_assert(sizeof(Row) == 16);
-    const Row row{report::finite_value(total, "trades.cumulative_pnl"), trade.closes_before_entry};
+    const Row row{report::number(total), trade.closes_before_entry};
     const auto* bytes = reinterpret_cast<const char*>(&row);
     std::size_t done = 0;
     while (done < sizeof row) {
@@ -1968,23 +1943,28 @@ void BacktestEngine::finish_report_sink(ReportC* out) const {
         if (sink.writer && !sink.receipt.complete && last_run_status_ == 0
             && last_error_.empty() && consumer
             && consumer->state_kind() == NativeLifecycleKind::Completed) {
+            const auto publish = [&](const pf_equity_point_t& point) {
+                sink.writer->write_e(point);
+                if (report_replay_state()) write_report_replay_equity(point);
+                ++sink.receipt.count_e;
+            };
             if (sink.equity_scratch) {
                 // Metrics/capture have already staged the presented copy.
                 // region() flushes scratch before a trailer can claim success.
                 const auto region = sink.equity_scratch->region();
-                for (int64_t i = sink.receipt.count_e; i < region.point_count; ++i) {
-                    pf_equity_point_t point{};
-                    report_sink::read_scratch_points(region, i, &point, 1);
-                    sink.writer->write_e(point);
-                    if (report_replay_state()) write_report_replay_equity(point);
-                    ++sink.receipt.count_e;
+                while (sink.receipt.count_e < region.point_count) {
+                    std::array<pf_equity_point_t, 128> block;
+                    const auto n = std::min<std::int64_t>(
+                        block.size(), region.point_count - sink.receipt.count_e);
+                    report_sink::read_scratch_points(region, sink.receipt.count_e, block.data(), n);
+                    for (std::int64_t i = 0; i < n; ++i) publish(block[i]);
                 }
             } else {
-                for (int64_t i = sink.receipt.count_e; i < out->equity_curve_len; ++i) {
-                    sink.writer->write_e(out->equity_curve[i]);
-                    if (report_replay_state()) write_report_replay_equity(out->equity_curve[i]);
-                    ++sink.receipt.count_e;
-                }
+                internal::visit_report_curve(out->equity_curve, out->equity_curve_len,
+                    [&](const auto& curve) {
+                        for (auto i = sink.receipt.count_e; i < out->equity_curve_len; ++i)
+                            publish(curve[i]);
+                    });
             }
             const TradeC* open_rows = out->trades;
             int open_count = out->trades_len;
@@ -2026,6 +2006,8 @@ void BacktestEngine::finish_report_sink(ReportC* out) const {
                 summary.struct_size = sizeof summary;
                 summary.version = 1;
                 summary.complete = 1;
+                for (auto* v : {&summary.best_trade, &summary.worst_trade, &summary.max_drawdown})
+                    *v = report::number(*v);
                 sink.summary = summary;
                 sink.receipt.complete = 1;
             }
@@ -2055,8 +2037,8 @@ void BacktestEngine::finish_report_sink(ReportC* out) const {
         throw;
     }
     internal::ReportTradeRows::release(out->trades);
-    delete[] out->equity_curve;
-    delete[] out->broker_state_hash;
+    internal::ReportArray<pf_equity_point_t>::release(out->equity_curve);
+    internal::ReportArray<std::uint64_t>::release(out->broker_state_hash);
     internal::ReportRows<TraceEntryC>::release(out->trace);
     internal::ReportRows<const char*>::release(out->trace_names);
     out->trades = nullptr; out->trades_len = 0;
@@ -2194,7 +2176,11 @@ void BacktestEngine::fill_report_sink_metrics_section(ReportC* out) const {
     try {
         const auto* held = last_equity_point();
         out->equity_curve_len = held ? 1 : 0;
-        out->equity_curve = held ? new pf_equity_point_t[1]{*held} : nullptr;
+        internal::ReportArray<pf_equity_point_t> rows(out->equity_curve_len,
+            NativeExecutionConsumer::bound(*this).row_stores().bytes,
+            report_scratch_directory(), scratch_io_policy_for_run());
+        if (held) rows.append(*held);
+        out->equity_curve = rows.finish();
         present_report_equity_tail(out);
         stage_report_sink_equity_tail(out);
         compute_report_sink_metrics(out, report_sink_state_.equity_scratch->size(),
@@ -2245,7 +2231,7 @@ void BacktestEngine::reset_report_sink_outputs() {
 }
 
 std::int64_t BacktestEngine::report_sink_output_row() const {
-    return report_sink_state_.output_base + static_cast<std::int64_t>(output_open_ms_.size()) - 1;
+    return report_sink_state_.output_base + output_bars_len() - 1;
 }
 
 void BacktestEngine::write_report_sink_events() const {
@@ -2310,10 +2296,11 @@ void BacktestEngine::write_report_sink_hashes() const {
     // repeated call after fill_report's fold adds nothing twice.
     fold_pending_hashes_into_witness();
     report_sink_record([&] {
-        for (const auto hash : broker_state_hashes_) {
+        const auto hashes = NativeExecutionConsumer::bound(*this).row_stores().hashes.view(broker_state_hashes_);
+        hashes.visit(0, hashes.size(), [&](std::uint64_t hash) {
             sink.writer->write_h(hash);
             ++sink.receipt.count_h;
-        }
+        });
     });
 }
 
@@ -2325,6 +2312,7 @@ void BacktestEngine::retire_report_sink_hashes() {
         // marking-host path.
         write_report_sink_hashes();
         broker_state_hashes_.clear();
+        NativeExecutionConsumer::bound(*this).row_stores().hashes.clear();
         sequence_hash_folded_ = 0;
         sequence_hash_folded_leaf_ = 0;
         return;
@@ -2334,6 +2322,7 @@ void BacktestEngine::retire_report_sink_hashes() {
         // witness and retire it, so the recorded vector stays one leaf deep.
         fold_pending_hashes_into_witness();
         broker_state_hashes_.clear();
+        NativeExecutionConsumer::bound(*this).row_stores().hashes.clear();
         sequence_hash_folded_ = 0;
         sequence_hash_folded_leaf_ = 0;
     }
@@ -2457,10 +2446,27 @@ void BacktestEngine::fold_event_leaf(report_sequence::SequenceWitness& witness,
     if (event.has_message) sequence_fold_text(witness.digest, message);
 }
 
+void BacktestEngine::prepare_recorded_hash() {
+    auto& rows = NativeExecutionConsumer::bound(*this).row_stores();
+    rows.hashes.prepare(broker_state_hashes_, rows.bytes, report_scratch_directory(),
+                        scratch_io_policy_for_run());
+}
+
+void BacktestEngine::fill_recorded_hashes(ReportC* out) const {
+    const auto& stores = NativeExecutionConsumer::bound(*this).row_stores();
+    const auto hashes = stores.hashes.view(broker_state_hashes_);
+    internal::ReportArray<std::uint64_t> rows(hashes.size(), stores.bytes,
+        report_scratch_directory(), scratch_io_policy_for_run());
+    rows.append_range(hashes, 0, hashes.size());
+    out->broker_state_hash = rows.finish();
+    out->broker_state_hash_len = static_cast<std::int64_t>(hashes.size());
+}
+
 void BacktestEngine::fold_pending_hashes_into_witness() const {
+    const auto hashes = NativeExecutionConsumer::bound(*this).row_stores().hashes.view(broker_state_hashes_);
     if (sequence_hash_folded_ != 0
-        && sequence_hash_folded_ <= broker_state_hashes_.size()) {
-        const auto current = broker_state_hashes_[sequence_hash_folded_ - 1];
+        && sequence_hash_folded_ <= hashes.size()) {
+        const auto current = hashes[sequence_hash_folded_ - 1];
         if (sequence_hash_folded_leaf_ != current) {
             sequence_witness_.hashes.digest =
                 sequence_unfold_u64(sequence_witness_.hashes.digest, sequence_hash_folded_leaf_);
@@ -2469,9 +2475,10 @@ void BacktestEngine::fold_pending_hashes_into_witness() const {
             sequence_hash_folded_leaf_ = current;
         }
     }
-    for (std::size_t i = sequence_hash_folded_; i < broker_state_hashes_.size(); ++i)
-        fold_hash_leaf(sequence_witness_.hashes, broker_state_hashes_[i]);
-    sequence_hash_folded_ = broker_state_hashes_.size();
+    if (sequence_hash_folded_ < hashes.size())
+        hashes.visit(sequence_hash_folded_, hashes.size() - sequence_hash_folded_,
+            [&](std::uint64_t hash) { fold_hash_leaf(sequence_witness_.hashes, hash); });
+    sequence_hash_folded_ = hashes.size();
     sequence_hash_folded_leaf_ = broker_state_hashes_.empty() ? 0 : broker_state_hashes_.back();
 }
 
@@ -2765,8 +2772,6 @@ Trade OpenReportRowSource::build_row(
         built.sampled_max_runup = retained.sampled_max_runup;
         built.sampled_max_drawdown = retained.sampled_max_drawdown;
     }
-    if (!internal::closed_row_all_finite(built))
-        throw std::logic_error("non-finite open-position report row");
     built.open_at_end = true;
     // Profit and return allow for an exit at the mark. Only the entry fee was paid.
     built.commission = built.entry_commission;
@@ -2916,7 +2921,7 @@ int BacktestEngine::fill_report_envelope_v1(ReportEnvelopeV1* out) const {
     const std::int64_t output_rows = optional_summary
         ? static_cast<std::int64_t>(witness.rows.count)
         : sink.receipt.count_o + (sink.receipt.complete ? 0
-            : static_cast<std::int64_t>(output_open_ms_.size()));
+            : output_bars_len());
     const std::int64_t output_events = optional_summary
         ? static_cast<std::int64_t>(witness.events.count)
         : sink.receipt.count_v + (sink.receipt.complete ? 0
@@ -2924,7 +2929,8 @@ int BacktestEngine::fill_report_envelope_v1(ReportEnvelopeV1* out) const {
     const std::int64_t hash_count = broker_state_hash_recording_
         ? (optional_summary ? static_cast<std::int64_t>(witness.hashes.count)
             : sink.receipt.count_h + (sink.receipt.complete ? 0
-                : static_cast<std::int64_t>(broker_state_hashes_.size())))
+                : static_cast<std::int64_t>(NativeExecutionConsumer::bound(*this)
+                    .row_stores().hashes.view(broker_state_hashes_).size())))
         : 0;
 
     local.metadata.trades = sequence(local.report.total_trades, true);

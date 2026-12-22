@@ -75,10 +75,12 @@ class Pool {
         return offset <= resident_prefix() && bytes <= resident_prefix() - offset;
     }
 public:
-    explicit Pool(std::size_t bytes) : limit_(bytes) { file_.bound_cache(); }
-    void configure(std::size_t bytes) {
+    explicit Pool(std::size_t bytes, detail::Store id = detail::Store::orders)
+        : limit_(bytes), id_(id) { file_.bound_cache(); }
+    void configure(std::size_t bytes, detail::Store id = detail::Store::orders) {
         if (end_ || held_ || file_.opened()) throw std::logic_error("order cache changed after use");
         limit_ = bytes;
+        id_ = id;
     }
     // Once all ranges have expired, reuse the prefix and file from byte zero.
     void rewind() noexcept { end_ = written_ = line_end_ = 0; }
@@ -101,16 +103,28 @@ public:
             // Keep the standalone read line in one piece, including when
             // allocation fails and the previous piece becomes the last.
             if (remaining - size < line_bytes()) size = remaining;
+            // Once a suffix goes to disk its origin cannot change. Keep
+            // the prefix already granted even if another owner later exits.
+            const auto granted = lease_.resize(id_, held_ + size);
+            if (granted < held_ + size) {
+                limit_ = granted;
+                size = granted - held_;
+                if (!size) break;
+            }
             auto& next = memory_[pieces_];
             next.reset(new (std::nothrow) unsigned char[size]);
             if (!next) {
+                lease_.resize(id_, held_);
                 limit_ = held_;
                 break;
             }
             ++pieces_;
             held_ += size;
         }
-        if (end > resident_prefix()) file_.open("order");
+        if (end > resident_prefix()) {
+            file_.open("order");
+            file_.attribute(id_);
+        }
         end_ = end;
         return offset;
     }
@@ -224,14 +238,37 @@ public:
     }
 
 private:
+    // Power-of-two extents are indexed by the top set bit. Locating a
+    // later row must not walk all the smaller extents on every access.
+    static std::size_t top_bit(std::size_t value) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        return std::numeric_limits<unsigned long long>::digits - 1 - __builtin_clzll(value | 1);
+#else
+        std::size_t bit = 0;
+        for (auto shift = std::numeric_limits<std::size_t>::digits / 2; shift; shift /= 2) {
+            if (value >> shift) {
+                value >>= shift;
+                bit += shift;
+            }
+        }
+        return bit;
+#endif
+    }
     static constexpr std::size_t first_piece = std::size_t{1} << 20;
     static constexpr std::size_t piece_start(std::size_t i) noexcept {
         return i ? first_piece << (i - 1) : 0;
     }
+    template<class Step>
+    std::size_t resident_piece(std::size_t offset, Step step) const {
+        // Piece zero starts at zero, then at 1, 2, 4, ... first pieces.
+        // The last piece can include a short remainder from the next one.
+        step();
+        const auto units = offset / first_piece;
+        return units ? std::min(pieces_ - 1, top_bit(units) + 1) : 0;
+    }
     template<class Copy>
     void transfer(std::size_t offset, std::size_t bytes, Copy copy) const {
-        std::size_t i = 0;
-        while (i + 1 < pieces_ && piece_start(i + 1) <= offset) ++i;
+        auto i = resident_piece(offset, [] {});
         for (std::size_t done = 0; done < bytes; ++i) {
             const auto end = i + 1 == pieces_ ? held_ : piece_start(i + 1);
             const auto n = std::min(bytes - done, end - offset);
@@ -272,6 +309,8 @@ private:
             ? std::min(bytes, resident_prefix() - static_cast<std::size_t>(offset)) : 0;
     }
     std::size_t limit_;
+    detail::Store id_;
+    detail::StoreLease lease_;
     bool shared_ = false;
     bool names_ = false;
     std::uint64_t end_ = 0;
@@ -285,8 +324,9 @@ private:
 
 using Shared = std::shared_ptr<Pool>;
 
-inline Shared make_pool(std::size_t bytes = CacheDefaults::default_order_bytes) {
-    return std::make_shared<Pool>(bytes);
+inline Shared make_pool(std::size_t bytes = CacheDefaults::default_order_bytes,
+                        detail::Store id = detail::Store::orders) {
+    return std::make_shared<Pool>(bytes, id);
 }
 
 // A range header can itself live in another scratch record. Grow by
@@ -434,21 +474,22 @@ private:
 // instead of copying the entire prefix on the bar which fills it.
 template<class T>
 class NameRows {
+    friend struct NameReads;
     static_assert(std::is_trivially_copyable_v<T>);
     Shared pool_;
     std::size_t size_ = 0;
     // Store offset + 1: zero means this extent was not reserved.
     std::array<std::uint64_t, std::numeric_limits<std::size_t>::digits> offsets_{};
 
-    static std::size_t piece(std::size_t i) {
-        std::size_t p = 0;
-        for (++i; i > 1; i >>= 1) ++p;
-        return p;
+    template<class Step>
+    static std::size_t piece(std::size_t i, Step step) {
+        step();
+        return Pool::top_bit(i + 1);
     }
     static std::size_t width(std::size_t p) { return std::size_t{1} << p; }
     std::uint64_t address(std::size_t i) const {
         if (i >= size_) throw std::out_of_range("order row");
-        const auto p = piece(i);
+        const auto p = piece(i, [] {});
         return offsets_[p] - 1 + (i + 1 - width(p)) * sizeof(T);
     }
     void allocate(std::size_t p) {
@@ -491,7 +532,7 @@ public:
     }
     void set(std::size_t i, const T& value) { pool_->write(address(i), &value, sizeof(T)); }
     void push_back(const T& value) {
-        const auto p = piece(size_);
+        const auto p = piece(size_, [] {});
         if (size_ + 1 == width(p)) allocate(p);
         pool_->write(offsets_[p] - 1 + (size_ + 1 - width(p)) * sizeof(T), &value, sizeof(T));
         ++size_;
@@ -541,17 +582,21 @@ template<class T = bool>
 class Index {
     struct Slot {
         std::size_t hash = 0;
+        enum { Free, Used, Deleted } status = Free;
+        T value{};
         Ticket number = 0;
         Ticket part = 0;
         Text text;
-        T value{};
-        enum { Free, Used, Deleted } status = Free;
     };
     Rows<Slot> slots_;
+    // Keep the old range for the next rebuild. Its count stays zero so a
+    // copy of the index never copies or shares writable workspace.
+    Rows<Slot> spare_{slots_.pool()};
     std::size_t size_ = 0, deleted_ = 0;
 
     static std::size_t hash(Key key) {
-        const auto h = std::hash<std::string_view>{}(key.name);
+        static const auto unnamed = std::hash<std::string_view>{}(std::string_view{});
+        const auto h = key.name.empty() ? unnamed : std::hash<std::string_view>{}(key.name);
         return h ^ (key.number * 0x9e3779b97f4a7c15ULL) ^ key.part;
     }
     // Comparing the key can displace the slot from the read window.
@@ -559,16 +604,24 @@ class Index {
     std::pair<std::size_t, Slot> locate(Key key, std::size_t h) const {
         const auto mask = slots_.size() - 1;
         auto vacant = slots_.size();
+        Slot slot{};
+        constexpr auto prefix = sizeof(slot.hash) + sizeof(slot.status);
+        auto* bytes = reinterpret_cast<unsigned char*>(&slot);
         for (auto i = h & mask;; i = (i + 1) & mask) {
-            const auto slot = slots_[i];
+            const auto offset = slots_.rows_.offset + i * sizeof(Slot);
+            pool()->read(offset, bytes, prefix);
             if (slot.status == Slot::Free) {
-                if (vacant != slots_.size()) return {vacant, slots_[vacant]};
-                return {i, slot};
+                if (vacant == slots_.size()) return {i, slot};
+                slot.status = Slot::Deleted;
+                return {vacant, slot};
             }
             if (slot.status == Slot::Deleted) {
                 if (vacant == slots_.size()) vacant = i;
-            } else if (slot.hash == h && slot.number == key.number && slot.part == key.part
-                       && pool()->equal(slot.text, key.name)) return {i, slot};
+            } else if (slot.hash == h) {
+                pool()->read(offset + prefix, bytes + prefix, sizeof(Slot) - prefix);
+                if (slot.number == key.number && slot.part == key.part
+                    && pool()->equal(slot.text, key.name)) return {i, slot};
+            }
         }
     }
     void rebuild() {
@@ -594,10 +647,14 @@ class Index {
             deleted_ = 0;
             return;
         }
-        Rows<Slot> next(pool());
         if (n > std::numeric_limits<std::size_t>::max() / 2)
             throw std::length_error("order index capacity exhausted");
-        next.resize(size_ < n / 2 ? n : n * 2);
+        // Only the local view has a count until all writes succeed.
+        const auto count = size_ < n / 2 ? n : n * 2;
+        spare_.reserve(count);
+        Rows<Slot> next(pool());
+        next.rows_ = spare_.rows_;
+        next.resize(count);
         const auto mask = next.size() - 1;
         for (const auto& slot : slots_) {
             if (slot.status != Slot::Used) continue;
@@ -605,7 +662,9 @@ class Index {
             while (next[i].status == Slot::Used) i = (i + 1) & mask;
             next.set(i, slot);
         }
-        slots_ = std::move(next);
+        spare_.rows_ = slots_.rows_;
+        spare_.clear();
+        slots_.rows_ = next.rows_;
         deleted_ = 0;
     }
     bool put(Key key, const T& value, bool replace) {
@@ -620,7 +679,7 @@ class Index {
             }
             return false;
         }
-        slots_.set(i, {h, key.number, key.part, pool()->save(key.name), value, Slot::Used});
+        slots_.set(i, {h, Slot::Used, value, key.number, key.part, pool()->save(key.name)});
         if (slot.status == Slot::Deleted) --deleted_;
         ++size_;
         return true;
@@ -889,6 +948,7 @@ struct SavedTerms {
     std::optional<double> highest;
 
     static SavedTerms save(Pool& pool, const Instruction& terms) {
+        if (auto* work = order_action::TradeWork::active) work->texts += 3;
         return {pool.save(terms.key), pool.save(terms.lot_id), pool.save(terms.group.name),
                 terms.from, terms.group.kind, terms.highest};
     }
@@ -1395,8 +1455,8 @@ struct Fill {
     double raw_price = 0; // the round's booking before slippage
 };
 
-// Fill headers and text belong to the output pool. The cuts and installed
-// prices are immutable ranges in the match pool, shared with accounting.
+// Fill headers belong to the output pool. Text, cuts and installed
+// prices are immutable ranges in the match pool, retained through delivery.
 class Fills {
     struct Row {
         storage::SavedTerms terms;
@@ -1428,8 +1488,10 @@ protected:
         rows_.append(*output_, batch.rows_.get(*output_, i));
     }
 private:
-    void append(const Fill& f) {
-        rows_.append(*output_, {storage::SavedTerms::save(*output_, f.terms), f.side, f.steps,
+    void append(const Fill& f, storage::SavedTerms terms) {
+        // The receiver can supply a new ceiling at the turn.
+        terms.highest = f.terms.highest;
+        rows_.append(*output_, {terms, f.side, f.steps,
             f.price, f.taken.range(), f.opened, f.lot, f.owner, f.leg, f.margin, f.refused,
             f.place, f.left, f.price_order, f.general_cover, f.team, f.arms.range(), f.trigger, f.raw_price});
     }
@@ -1441,7 +1503,7 @@ public:
     Fill at(std::size_t i) const {
         if (i >= size()) throw std::out_of_range("fill index");
         const auto r = rows_.get(*output_, i);
-        return {r.terms.read(*output_), r.side, r.steps, r.price, {match_, r.taken},
+        return {r.terms.read(*match_), r.side, r.steps, r.price, {match_, r.taken},
                 r.opened, r.lot, r.owner, r.leg, r.margin, r.refused, r.place, r.left, r.order,
                 r.general_cover, r.team, {match_, r.arms}, r.trigger, r.raw_price};
     }
@@ -1637,9 +1699,9 @@ public:
     void set_order_cache_policy(const CacheDefaults& policy, const std::string& directory = {},
                                 const ScratchIoPolicy& io = {}) {
         order_pool()->configure(policy.order_cache_bytes);
-        state_.seen.pool()->configure(policy.name_cache_bytes);
-        match_->configure(policy.match_cache_bytes);
-        output_->configure(policy.output_cache_bytes);
+        state_.seen.pool()->configure(policy.name_cache_bytes, detail::Store::names);
+        match_->configure(policy.match_cache_bytes, detail::Store::matches);
+        output_->configure(policy.output_cache_bytes, detail::Store::output);
         for (const auto& pool : {order_pool(), state_.seen.pool(), match_, output_})
             pool->set_scratch(directory, io);
     }
@@ -1772,6 +1834,11 @@ public:
     // by itself here or with the market orders at the next jump.
     void look(double price);
     void withdraw_call();
+    // The account supplies the side and quantity when it takes this order.
+    std::optional<Instruction> balance_close(Instruction terms) const {
+        if (lots().empty()) return {};
+        return terms;
+    }
     void account_close(Instruction terms); // take the balance at its turn
     Fills margin_call(double price, const AtTurn& = as_placed);
 
@@ -1875,6 +1942,10 @@ protected:
     // order and cover tickets, by opening.
     Outcomes cancel_selected(const storage::Index<>& tickets, const Targets* targets,
                              const Cover* successor = nullptr, const Group& continuing = {});
+    // A null continuing pointer releases only the selected memberships.
+    // An explicit group (even Group{}) applies the command's cancellation rules.
+    Outcomes remove_selected(const storage::Index<>& tickets, const Targets* targets = nullptr,
+                             const Cover* successor = nullptr, const Group* continuing = nullptr);
     virtual storage::Index<> reduced(const Lot&, const Order&) { return storage::Index<>(match_); }
     // After booking the cuts and removing spent lots, before review or opening,
     // the caller may end one cover by ticket. Zero ends none.
@@ -2050,7 +2121,7 @@ private:
     Fills on_close();
     Fills immediate();
     void open(const Fill& fill, Round& round);
-    bool offer(Turn&, Round&, Fills&, const AtTurn&, std::size_t pending);
+    bool offer(Turn&, Round&, Fills&, const AtTurn&, std::size_t pending, const storage::SavedTerms&);
     Fill fill(const Turn& due, Round& round, double raw, double price, const Preferred&,
               const Affected& = {});
     template<class Units>

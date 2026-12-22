@@ -568,8 +568,26 @@ void current_guard_and_price_domain() {
     CHECK(std::holds_alternative<PreparedExecution>(fixture.core.prepare_execution(
         target, proposal, fixture.ordinal)));
     proposal.cursor = context.cursor;
-    proposal.resolved_price = std::numeric_limits<double>::infinity();
-    error_is(fixture.core.prepare_execution(target, proposal, fixture.ordinal), CoreFailure::InvalidProposal);
+    const double infinity = std::numeric_limits<double>::infinity();
+    proposal.resolved_price = infinity;
+    CHECK(std::holds_alternative<PreparedExecution>(fixture.core.prepare_execution(
+        target, proposal, fixture.ordinal))); // moved: an overflow carries on and prints absent
+    auto invalid = proposal;
+    invalid.inspected_closed_units = infinity;
+    error_is(fixture.core.prepare_execution(target, invalid, fixture.ordinal), CoreFailure::InvalidProposal);
+    invalid = proposal;
+    invalid.inspected_opened_units = infinity;
+    error_is(fixture.core.prepare_execution(target, invalid, fixture.ordinal), CoreFailure::InvalidProposal);
+    // Install the opaque preparation in an independent book so the negative
+    // price below still has its original target and observations.
+    Fixture overflow;
+    const auto owner = overflow.put(selected());
+    const auto at = overflow.evaluate(owner, before, true);
+    auto quoted = overflow.proposal(at, before, 1);
+    quoted.resolved_price = infinity;
+    const auto booked = overflow.fill(owner, quoted, observed({})); // moved: an overflow carries on and prints absent
+    CHECK(booked.resolved_price == infinity); // moved: an overflow carries on and prints absent
+    CHECK(booked.closed_units == 1 && booked.opened_units == 0);
     proposal.resolved_price = -1;
     const auto event = fixture.fill(target, proposal, observed({}));
     CHECK(event.resolved_price == -1);

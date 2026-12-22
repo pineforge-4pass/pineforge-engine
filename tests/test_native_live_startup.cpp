@@ -434,9 +434,10 @@ void multi_day_chart_year_ends() {
     // 5D has a short period only where a leap year ends: 31 December 2028.
     CHECK(admits([] { require_chart_calendar("5D", "UTC", utc(2028, 1, 1)); }));
     // A session that opens at 09:30 every day: the year's last 2D bar opens at
-    // 09:30 on 31 December and the next one at 09:30 on 1 January.
+    // 09:30 on 31 December and the next one at 09:30 on 1 January. The session
+    // names all seven days, so "every day" is the input and not a guess.
     CHECK(admits([] {
-        require_chart_calendar("2D", "UTC", utc(2025, 1, 1) + 34200000, "0930-1600");
+        require_chart_calendar("2D", "UTC", utc(2025, 1, 1) + 34200000, "0930-1600:1234567");
     }));
     // Still refused: a short period in the middle of a year. Novosibirsk moved
     // from UTC+6 to UTC+7 on 24 July 2016, a 23-hour day, so that 2D period is

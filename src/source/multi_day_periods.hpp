@@ -3,20 +3,17 @@
 // TradingView's N-day request bars ("2D", "3D", ...) as a generated period
 // partition of bounded memory.
 //
-// The rule (lane TAIL-A, lab tv pf-taila-ndgrid-*, tests/fixtures/
-// multi_day_buckets): N consecutive trading dates of the symbol, counted from
-// the first trading date of each calendar year, the year's last bar cut at its
-// end. The trading dates are the session calendar's: every day on a 24x7
-// symbol, every weekday on OANDA's (a holiday included: the 8D bar of EURUSD
-// opens on 2025-12-25, a date its chart has no bar of), the exchange's
-// sessions on a stock, an index or a future (NYSE:US_EQ_B's 8D bars skip Good
-// Friday). The run knows an exchange's sessions from the bars it holds, the
-// chart's and the auxiliary feed's; a date outside them counts when it is a
-// weekday. A period opens at its first trading date's daily bar on a daily
-// chart (NSE's Muhurat session opens its 8D bar at 13:45 IST), at that date's
-// day stamp otherwise, also when no bar holds the date. The partition runs
-// from the bar holding the first held date through the year after the last,
-// whose dates follow the weekday rule: a stream's bars after the held ones.
+// Count scheduled trading dates from the first such date of each year,
+// excluding listed holidays. Dates 1, 1 + N, 1 + 2N, ... open periods.
+// A session belongs to its trading date even when it opens the night before.
+// Use the hours in force on that date. Without declared days, ordinary
+// hours count Monday through Friday and a continuous midnight grid counts
+// every day. A break within the day does not change a declared day mask.
+//
+// Where held sessions supply the calendar and no holiday is listed, count the
+// feeds' dates in their range. Elsewhere a scheduled date needs no bar.
+// A held daily bar supplies its own timestamp; intraday and unheld dates
+// use the session stamp. Generate through the year after the last held date.
 //
 // The bounded form. The periods are never stored. On ordered feeds a
 // generator walks the feeds once, in time order, turning the sessions it
@@ -180,6 +177,8 @@ public:
         while (index_ < n_) {
             const std::int64_t ts = bars_[index_++];
             if (!own_open_ && cycle_ && origin_ <= ts && ts < next_origin_) continue;
+            if (!own_open_ && !internal::TradingCalendarScope::holds_chart_open(
+                    ts, params_->zone(), params_->schedule().literal())) continue;
             const auto day = native_calendar::session_day_at(
                 params_->schedule(),
                 session_covered_instant_ms(ts, params_->zone(), params_->hours()));
@@ -190,7 +189,7 @@ public:
             out.ordinal = day->ordinal;
             out.value = own_open_
                 ? ts
-                : session_period_open_ms(ts, params_->zone(), params_->hours(), CalendarPeriod::DAY);
+                : session_period_open_ms(ts, params_->zone(), params_->schedule().literal(), CalendarPeriod::DAY);
             return true;
         }
         return false;
@@ -379,6 +378,21 @@ private:
         std::int64_t value = 0;  // its stamp when held
     };
 
+    // The walk is already on trading dates. Select by that date, not by the
+    // civil day of the opening instant. Cache the default mask per active part.
+    bool scheduled(std::int64_t date) {
+        if (const auto filed = internal::TradingCalendarScope::corrected_day(
+                0, params_->zone(), params_->schedule().literal(), date))
+            return filed->date == date;
+        const auto& part = params_->schedule().on_day(date);
+        if (active_ != &part) {
+            active_ = &part;
+            mask_ = part.trading_days();
+        }
+        const auto day = static_cast<unsigned>((date % 7 + 11) % 7) + 1;  // Sunday = 1
+        return (mask_ & (1u << day)) != 0;
+    }
+
     // The opens of every year from the first held day's through the year after
     // the last's: the year's trading dates counted from its first, one in N
     // opening a period.
@@ -404,8 +418,7 @@ private:
             if (p.exchange_calendar && d >= p.first && d <= p.last) {
                 trading = is_held;
             } else {
-                const std::int64_t weekday = ((d % 7) + 7 + 4) % 7;  // 0 Sunday; 1970-01-01 a Thursday
-                trading = p.every_day || (weekday >= 1 && weekday <= 5);
+                trading = scheduled(d);
             }
             if (!trading) continue;
             if (count_++ % p.days == 0) {
@@ -419,6 +432,8 @@ private:
 
     const Params* params_;
     Days held_;
+    const native_calendar::SessionCalendar* active_ = nullptr;
+    std::uint8_t mask_ = 0;
     std::int64_t year_;
     std::int64_t day_;
     std::int64_t year_end_;

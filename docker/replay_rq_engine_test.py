@@ -396,9 +396,11 @@ def test_exact_replay_keeps_signed_totals_when_report_order_changes_a_running_su
 
 @pytest.mark.parametrize("tag,field,label", FINITE_FIELDS)
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf], ids=["nan", "inf", "negative-inf"])
-def test_sink_join_rejects_nonfinite_rq_values_after_a_real_native_capture(
+def test_sink_join_preserves_absent_rq_values_after_a_real_native_capture(
         tmp_path, monkeypatch, tag, field, label, bad):
     """ANSWER JT/JQ finite validation:184-185. Fault only after real decoding."""
+    healthy = rq.invoke(tmp_path / "healthy", monkeypatch, route="sink")
+    rq.successful(healthy)
     original_next = pf_sink.ReplaySinkReader.__next__
     injected = []
 
@@ -414,14 +416,25 @@ def test_sink_join_rejects_nonfinite_rq_values_after_a_real_native_capture(
     monkeypatch.setattr(pf_sink.ReplaySinkReader, "__next__", corrupted_next)
     result = rq.invoke(tmp_path, monkeypatch, route="sink")
     assert injected, "real companion was not decoded; the fault path was not exercised"
-    assert result.status == 1
-    assert result.document["code"] == "report_result_invalid"
-    assert result.document["args"] == {"field": label, "reason": "nonfinite"}
+    assert result.status == 0, result.document  # moved: an overflow carries on and prints absent
+    section, *path, member = label.split(".")
+    assert member == field
+    expected = {key: copy.deepcopy(healthy.document[key]) for key in ("trades", "equity_curve")}
+    rows = result.document[section]
+    assert rows and len(rows) == len(expected[section])
+    for actual, control in zip(rows, expected[section]):
+        for key in path:
+            actual, control = actual[key], control[key]
+        assert math.isfinite(control[field])
+        control[field] = None
+        assert actual[field] is None
+    for key, control in expected.items():
+        assert rq.wire(result.document[key]) == rq.wire(control)
 
 
 @pytest.mark.parametrize("tag,field,label", FINITE_FIELDS)
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf], ids=["nan", "inf", "negative-inf"])
-def test_array_validation_rejects_nonfinite_rq_members_after_real_engine_assembly(
+def test_array_validation_preserves_absent_rq_members_after_real_engine_assembly(
         tmp_path, monkeypatch, tag, field, label, bad):
     """ANSWER:184-185. Fault the native-built array, not an input echo fixture."""
     original_builder = rq.run_json.build_report_dict
@@ -444,9 +457,9 @@ def test_array_validation_rejects_nonfinite_rq_members_after_real_engine_assembl
     monkeypatch.setattr(rq.run_json, "build_report_dict", corrupted_builder)
     result = rq.invoke(tmp_path, monkeypatch, route="array", companion=False)
     assert injected == [field], "real array assembly was not exercised exactly once"
-    assert result.status == 1
-    assert result.document["code"] == "report_result_invalid"
-    assert result.document["args"] == {"field": label, "reason": "nonfinite"}
+    assert result.status == 0, result.document  # moved: an overflow carries on and prints absent
+    first = result.document[label.split(".")[0]][0]
+    assert (first["recut"] if tag == "R" else first)[field] is None
 
 
 def test_guard_extension_off_negotiates_no_companion_or_annotated_fields(tmp_path, monkeypatch):

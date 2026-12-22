@@ -2,15 +2,17 @@
 docker/entrypoint.sh on the selected-window path and docker/bind_compiled_inventory.py.
 
 The entrypoint is driven as a process (bash) inside a private tree
-that holds a stub g++, a stub run_json.py and a FAKE pineforge_codegen package on
-PYTHONPATH. The fake mimics, from the interface text only, what these rows need of
+that holds a stub g++ and a FAKE pineforge_codegen package on PYTHONPATH.
+Forwarding checks use a stub pineforge-run. Refusal checks log the arguments
+and exit status of the built pineforge-run, leaving its output alone.
+The fake mimics, from the interface text only, what these rows need of
 transpile, transpile_with_request_inventory, the allowlist and bind_request_feed_inventory; it is
 not the pinned code, and it does not reproduce the pinned shape check, so these
 rows cannot show the pinned binder agrees.
 
 Every stub appends to one ordered event log, so a row can assert what ran and what
 did not: gxx (the compiler), helper (bind_compiled_inventory.py started), pinned:bind
-(the pinned binder was called), run_json (the harness started), codegen:transpile and
+(the pinned binder was called), run_json (the runner was invoked), codegen:transpile and
 codegen:transpile_with_request_inventory. The entrypoint's exit trap removes its work
 dir, so a row sees that dir only through what the stubs copied while it existed.
 Two more events come from fixtures: cp:fail (the stub cp refused the entrypoint's
@@ -201,10 +203,9 @@ sys.argv[0] = real
 runpy.run_path(real, run_name="__main__")
 '''
 
-RUN_JSON_STUB = r'''
+RUNNER_LOG = r'''#!/usr/bin/env python3
 import json
 import os
-import shutil
 import sys
 
 log = os.environ["STUB_LOG"]
@@ -213,6 +214,22 @@ with open(os.path.join(log, "events"), "a") as handle:
     handle.write("run_json\n")
 with open(os.path.join(log, "run_json.argv.json"), "w") as handle:
     json.dump(argv, handle)
+'''
+
+# The entrypoint maps all runner failures to 4. Record the original status
+# while the runner still has the entrypoint's files, environment and streams.
+RUNNER_SHIM = RUNNER_LOG + r'''
+import subprocess
+
+status = subprocess.run([os.environ["TEST_PINEFORGE_RUN"], *argv], check=False).returncode
+with open(os.path.join(log, "run_json.status.json"), "w") as handle:
+    json.dump(status, handle)
+sys.exit(status)
+'''
+
+RUN_JSON_STUB = RUNNER_LOG + r'''
+import shutil
+
 work = os.path.dirname(argv[argv.index("--so") + 1])
 with open(os.path.join(log, "run_json.work.json"), "w") as handle:
     json.dump(sorted(os.listdir(work)), handle)
@@ -232,10 +249,10 @@ if os.environ.get("STUB_RUN_JSON_VALIDATE"):
         validate(args)
         with open(os.path.join(log, "run_json.lookback.json"), "w") as handle:
             json.dump({"maximum": getattr(args, "ta_lookback", "missing"),
-                       "tv_compat": args.tv_compat}, handle)
+                       "compat_limits": args.compat_limits}, handle)
         raise SystemExit(0)
 
-    # Use the real parser and validator; the compiler still produces a fake library.
+    # Only successful forwarding checks use the Python parser.
     run_json._validate_sink_options = validate_without_loading_library
     try:
         status = run_json.main(argv)
@@ -271,7 +288,7 @@ class Box:
     g++ first on PATH, an input dir, a TMPDIR the entrypoint's work dir is made in,
     a log dir the stubs write to and a work dir for the helper rows."""
 
-    def __init__(self, root):
+    def __init__(self, root, runner_script=RUN_JSON_STUB):
         self.root = root
         self.bin = root / "bin"
         self.prefix = root / "prefix"
@@ -301,7 +318,9 @@ class Box:
         cp = self.bin / "cp"
         cp.write_text(CP_STUB, encoding="utf-8")
         cp.chmod(0o755)
-        (self.prefix / "bin" / "run_json.py").write_text(RUN_JSON_STUB, encoding="utf-8")
+        runner = self.prefix / "bin" / "pineforge-run"
+        runner.write_text(runner_script, encoding="utf-8")
+        runner.chmod(0o755)
         (self.prefix / "bin" / "bind_compiled_inventory.py").write_text(BINDER_SHIM,
                                                                         encoding="utf-8")
         (self.prefix / "lib" / "libpineforge.a").write_bytes(b"")
@@ -342,6 +361,14 @@ class Box:
 @pytest.fixture
 def box(tmp_path):
     return Box(tmp_path)
+
+
+@pytest.fixture
+def runner_box(tmp_path):
+    runner = os.environ.get("TEST_PINEFORGE_RUN")
+    assert runner and os.access(runner, os.X_OK), (
+        f"NOT COMPARED: expected an executable pineforge-run, got TEST_PINEFORGE_RUN={runner!r}")
+    return Box(tmp_path, runner_script=RUNNER_SHIM)
 
 
 # --- Fixtures and drivers --------------------------------------------------------
@@ -653,27 +680,42 @@ def test_helper_source_reimplements_nothing_and_loads_no_library():
 
 # --- The entrypoint ---------------------------------------------------------------
 
-@pytest.mark.parametrize("name,flag", [
+def assert_runner_refusal(box, result):
+    # Usage errors: docs/pages/run-failure-codes.md:509-511, docker/README.md:256-258,924.
+    # The entrypoint maps the status and keeps the failure on stdout (docker/README.md:273,519).
+    assert result.returncode == 4, result
+    assert box.logged("run_json.status.json") == 2, result
+    assert json.loads(result.stdout)["code"] == "run_request_invalid", result
+
+
+RUNNER_LIMITS = [
     ("PINEFORGE_MAX_SYMBOL_FEEDS", "--max-symbol-feeds"),
     ("PINEFORGE_MAX_INVENTORY_BYTES", "--max-inventory-bytes"),
-])
-@pytest.mark.parametrize("value,expected_status", [("0", 0), ("300", 0), ("", 2), ("-1", 2),
-                                                  ("abc", 2)])
-def test_entrypoint_forwards_limits_verbatim_to_runner(box, name, flag, value, expected_status):
+]
+
+
+@pytest.mark.parametrize("name,flag", RUNNER_LIMITS)
+@pytest.mark.parametrize("value", ["0", "300"])
+def test_entrypoint_forwards_limits_verbatim_to_runner(box, name, flag, value):
     put_cpp(box)
     result = run_entrypoint(box, {name: value, "STUB_RUN_JSON_VALIDATE": "1"})
     argv = box.logged("run_json.argv.json")
     assert normalized(argv) == old_argv("false") + [flag, value]
-    assert box.logged("run_json.status.json") == expected_status
-    assert result.returncode == (0 if expected_status == 0 else 4)
-    if expected_status:
-        failure = json.loads(result.stdout)
-        assert (failure["code"], failure["args"]) == (
-            "run_request_invalid", {"option": "arguments"})
-        assert "must be a nonnegative integer (0 means unlimited)" in failure["error"]
+    assert box.logged("run_json.status.json") == 0
+    assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("value,expected", [(None, None), ("15001", 15001), ("0", 0), ("", None)])
+@pytest.mark.parametrize("name,flag", RUNNER_LIMITS)
+@pytest.mark.parametrize("value", ["", "-1", "abc"])
+def test_entrypoint_runner_refuses_invalid_limits(runner_box, name, flag, value):
+    put_cpp(runner_box)
+    result = run_entrypoint(runner_box, {name: value})
+    assert normalized(runner_box.logged("run_json.argv.json")) == old_argv("false") + [flag, value]
+    # docs/pages/public-contract.md:277-283 and docs/pages/run-failure-codes.md:509-511
+    assert_runner_refusal(runner_box, result)
+
+
+@pytest.mark.parametrize("value,expected", [(None, None), ("15001", 15001), ("0", 0)])
 def test_entrypoint_leaves_lookback_to_the_runner_environment(box, value, expected):
     put_cpp(box)
     env = {"PINEFORGE_TV_COMPAT": "true", "STUB_RUN_JSON_VALIDATE": "1"}
@@ -681,17 +723,18 @@ def test_entrypoint_leaves_lookback_to_the_runner_environment(box, value, expect
         env["PINEFORGE_LIMIT_TA_LOOKBACK"] = value
     result = run_entrypoint(box, env)
     assert normalized(box.logged("run_json.argv.json")) == old_argv("false") + ["--tv-compat"]
-    if value == "":
-        assert result.returncode == 4, result.stderr
-        assert box.logged("run_json.status.json") == 2
-        failure = json.loads(result.stdout)
-        assert (failure["code"], failure["args"]) == (
-            "run_request_invalid", {"option": "arguments"})
-        assert "argument --limit-ta-lookback: expected a nonnegative int64 lookback" in failure["error"]
-    else:
-        assert result.returncode == 0, result.stderr
-        assert box.logged("run_json.status.json") == 0
-        assert box.logged("run_json.lookback.json") == {"maximum": expected, "tv_compat": True}
+    assert result.returncode == 0, result.stderr
+    assert box.logged("run_json.status.json") == 0
+    assert box.logged("run_json.lookback.json") == {"maximum": expected, "compat_limits": True}
+
+
+def test_entrypoint_runner_refuses_empty_lookback(runner_box):
+    put_cpp(runner_box)
+    result = run_entrypoint(runner_box, {"PINEFORGE_TV_COMPAT": "true",
+                                         "PINEFORGE_LIMIT_TA_LOOKBACK": ""})
+    assert normalized(runner_box.logged("run_json.argv.json")) == old_argv("false") + ["--tv-compat"]
+    # An empty lookback is a usage error (docker/README.md:777-782,902-903,924).
+    assert_runner_refusal(runner_box, result)
 
 
 @pytest.mark.parametrize("value", ["0", "8388608"])
@@ -780,41 +823,25 @@ def test_entrypoint_forwards_report_sink_fd_verbatim(box, value):
     assert result.stdout == '{"engine":"pineforge","marker":"run_json_stub"}\n', observed
 
 
-@pytest.mark.parametrize("value,error", [
-    pytest.param("", "run_json.py: error: argument --report-sink-fd: invalid int value: ''",
-                 id="empty"),
-    *[pytest.param(value,
-                   "error: --report-sink-fd must be a descriptor number from 3 through INT_MAX",
-                   id=name)
-      for value, name in [("0", "stdin"), ("1", "stdout"), ("2", "stderr"),
-                          ("-1", "negative"), (str(1 << 40), "overflow")]],
-    pytest.param("5", "error: --report-sink-fd 5 collides with PF_SCRATCH_ARENA_FD",
-                 id="scratch-arena"),
-    pytest.param("abc",
-                 "run_json.py: error: argument --report-sink-fd: invalid int value: 'abc'",
-                 id="non-numeric"),
+@pytest.mark.parametrize("value", [
+    pytest.param("", id="empty"),
+    pytest.param("0", id="stdin"),
+    pytest.param("1", id="stdout"),
+    pytest.param("2", id="stderr"),
+    pytest.param("-1", id="negative"),
+    pytest.param(str(1 << 40), id="overflow"),
+    pytest.param("5", id="scratch-arena"),
+    pytest.param("abc", id="non-numeric"),
 ])
-def test_entrypoint_report_sink_fd_refusal_comes_from_run_json(box, value, error):
-    put_cpp(box)
-    result = run_entrypoint(box, {"PINEFORGE_REPORT_SINK_FD": value,
-                                  "STUB_RUN_JSON_VALIDATE": "1"})
-    argv = box.logged("run_json.argv.json")
-    observed = f"observed run_json argv: {argv!r}\n{result!r}"
+def test_entrypoint_runner_refuses_invalid_report_sink_fd(runner_box, value):
+    put_cpp(runner_box)
+    result = run_entrypoint(runner_box, {"PINEFORGE_REPORT_SINK_FD": value})
+    argv = runner_box.logged("run_json.argv.json")
+    observed = f"observed runner argv: {argv!r}\n{result!r}"
     assert normalized(argv) == old_argv("false") + ["--report-sink-fd", value], observed
     assert argv.count("--report-sink-fd") == 1, observed
-    assert box.logged("run_json.status.json") == 2, observed
-    assert result.returncode == 4, observed
-    expected = {"engine": "pineforge", "error": error, "code": "run_request_invalid",
-                "args": {"option": "arguments"}}
-    assert result.stdout == json.dumps(expected, separators=(",", ":")) + "\n", observed
-    assert "[pineforge] backtest failed\n" in result.stderr, observed
-    direct = subprocess.run([sys.executable, str(ROOT / "docker" / "run_json.py"), *argv],
-                            env=box.env(), stdin=subprocess.DEVNULL, capture_output=True,
-                            encoding="utf-8", errors="replace", check=False)
-    observed += f"\ndirect run_json: {direct!r}"
-    assert direct.returncode == 2, observed
-    assert direct.stdout == result.stdout, observed
-    assert direct.stderr in result.stderr, observed
+    # Descriptor limits and failure status: docker/README.md:256-258,515-519.
+    assert_runner_refusal(runner_box, result)
 
 
 @pytest.mark.parametrize("kind", ["pine", "cpp"])

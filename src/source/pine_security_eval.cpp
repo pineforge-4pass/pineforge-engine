@@ -297,7 +297,12 @@ void source::PineStrategyHost::dispatch_requested_slot(
     const bool open = slot >= 0 && pine.last_request_delivery.requested_slot == slot
         && same_requested_bucket(state, bar);
     frame.slot_write = open ? SlotWrite::Rewrite : SlotWrite::Append;
-    state.current_bar = bar;
+    if (foreign_context_ && &state == &foreign_context_->eval) {
+        // Session reads need this stamp, but close[1] still needs the prior close.
+        state.current_bar.timestamp = bar.timestamp;
+    } else {
+        state.current_bar = bar;
+    }
     dispatch_security_eval(state, bar, frame.delivery.publication, slot);
 }
 
@@ -1091,6 +1096,26 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // A bound scalar takes its rows at the chart callback, independently
     // of the first or last available input bar.
     if (pine.no_loaded_bars || pine.uses_native_intrabar_feed()) return;
+    // The previous contributor must see the next held chart opening,
+    // including when an intervening row has no day.
+    if (state.aggregator.calendar_period() == CalendarPeriod::DAY && tf_is_intraday(script_tf_)) {
+        const auto held = [&](int64_t at) {
+            return internal::TradingCalendarScope::holds_chart_open(at, syminfo_.timezone, syminfo_.session);
+        };
+        if (close_ms) {
+            if (!held(*close_ms - static_cast<int64_t>(script_tf_seconds_) * 1000)) return;
+        } else if (security_input_tf_ == script_tf_ && !held(input_bar.timestamp)) {
+            return;
+        }
+        if (security_input_tf_ == script_tf_ && !close_ms && next_ms && !held(*next_ms)) {
+            const auto bars = scheduler_.retained_input();
+            auto it = std::upper_bound(bars.begin(), bars.end(), *next_ms,
+                [](int64_t at, const Bar& row) { return at < row.timestamp; });
+            while (it != bars.end() && !held(it->timestamp)) ++it;
+            if (it == bars.end()) next_ms.reset();
+            else next_ms = it->timestamp;
+        }
+    }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // A site the second auxiliary feed serves takes that feed's bars only.
     if (pine.finer_feed_served && !aux_security_finer_feeding_) return;
@@ -1382,6 +1407,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     const std::string& feed_tf = security_input_tf_.empty() ? input_tf_ : security_input_tf_;
     AggregatedBar ab = aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
         next_ms, close_ms, !pine.lookahead_on, symbol_calendar_, syminfo_.timezone, syminfo_.session);
+    if (!ab.sub_bar_count && state.aggregator.calendar_period() == CalendarPeriod::DAY) return;
     if (ab.current_reached_end && feed_tf == script_tf_ && state.evaluator_input_tf == feed_tf) {
         ab = state.aggregator.complete_boundary_input(ab);
     }
@@ -1733,7 +1759,8 @@ void source::PineStrategyHost::prepare_foreign_security_sites(
     foreign_security_series_.clear();
     const auto& consumer = NativeExecutionConsumer::bound(*this);
     foreign_security_series_.configure_empty(consumer.host_windows().request_window_bytes,
-        consumer.report_scratch_directory(*this), scratch_io_policy_for_run());
+        consumer.report_scratch_directory(*this), scratch_io_policy_for_run(),
+        ::pineforge::detail::Store::requests);
     for (std::size_t i = 0; i < declared.size(); ++i) foreign_security_series_.push_back(-1);
     if (foreign_security_sites_.empty()) return;
     std::map<std::string, std::shared_ptr<const internal::TradingSessions>> calendars;
@@ -1925,6 +1952,7 @@ void source::PineStrategyHost::run_foreign_site_bar(
     const bool publish = site.kind == ForeignSecuritySite::Kind::Scalar
         || site.eval.current_sub_bar_count > 0;
     dispatch_pine_request(site.eval, bar, publish, index, true);
+    site.eval.current_bar = bar;  // Commit after the payload has read close[1].
 }
 
 void source::PineStrategyHost::read_foreign_intrabar_arrays(const Bar& chart_bar) {
@@ -2112,7 +2140,8 @@ bool source::PineStrategyHost::set_symbol_feed(const std::string& key,
 void source::PineStrategyHost::prepare_symbol_view() {
     const auto& consumer = NativeExecutionConsumer::bound(*this);
     symbol_feed_views_.configure_empty(consumer.host_windows().feed_window_bytes,
-        consumer.report_scratch_directory(*this), scratch_io_policy_config());
+        consumer.report_scratch_directory(*this), scratch_io_policy_config(),
+        ::pineforge::detail::Store::instruments);
     symbol_feed_views_.prepare_append();
 }
 

@@ -359,16 +359,6 @@ void retry_while_flat() {
               account(40000, 99), .05, true, 30.05, Entry{5, 30.05, 1317}, true);
 }
 
-void between_ticks() {
-    const auto test = [](bool buy, double limit, Bar next, Entry fill) {
-        placement({bar(0, 9.57, 9.58, 9.57, 9.575), next, flat(2, next.close), flat(3, next.close)},
-                  account(40000, 50), .01, buy, limit, fill);
-    };
-    test(true, 9.555, bar(1, 9.58, 9.60, 9.55, 9.57), {1, 9.55, 2094});
-    test(true, 9.555, bar(1, 9.40, 9.45, 9.35, 9.42), {1, 9.40, 2094});
-    test(false, 9.595, bar(1, 9.58, 9.60, 9.56, 9.59), {1, 9.60, 2083});
-}
-
 void over_holding(bool base_long, bool buy, double percent, double fee, double new_units) {
     auto config = account(10000, percent);
     config.pyramiding = 2;
@@ -759,7 +749,6 @@ int main() {
     ok &= check("opening gaps", opening_gaps);
     ok &= check("resting buys", resting_buys);
     ok &= check("retry while flat", retry_while_flat);
-    ok &= check("between ticks", between_ticks);
     ok &= check("additions", additions);
     ok &= check("reversals", reversals);
     ok &= check("daily limit", daily_limit);

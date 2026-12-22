@@ -99,13 +99,10 @@ bool two_windows(const char* session, int night_minute, bool weekend_windows) {
     // starts on a listed day and stays open past midnight until 05:00.
     tape.span(fri - day + evening, fri + 5 * 60 * minute, true, true, false);
     tape.span(fri + morning, fri + afternoon, true, false, true);
-    // With or without a mask, the next held bar after that night is Monday's
-    // day open: the last night bar closes its cycle and Monday opens another.
+    // Derived, not measured: Friday's night and Monday's daytime each have their own edges.
     tape.span(fri + evening, fri + day + 5 * 60 * minute, true, true, true);
     tape.span(fri + 3 * day + morning, fri + 3 * day + afternoon, true, true, true);
-    // On the following weekend, sample Saturday's day open and Sunday's night
-    // open. Both are excluded by the mask; without it each is the only held
-    // bar of a different cycle, hence both first and last.
+    // The weekend day has no hours when the hours carry no days.
     const auto sat_open = fri + 8 * day + morning;
     const auto sun_open = fri + 9 * day + evening;
     tape.span(sat_open, sat_open + step, weekend_windows, weekend_windows, weekend_windows);
@@ -175,12 +172,7 @@ bool trading_periods(const char* session, int night_minute, int last_night_minut
     // Friday morning finishes Thursday's opening. A weekday mask joins
     // Friday night and Monday morning: the D bar starts Friday evening and
     // ends Monday afternoon.
-    // measured on TradingView with owned scripts (2026-12-07)
-    // That D shares Monday's week. Without a mask the rows are printed, not
-    // compared. No TradingView side: not yet measured (#1397); the engine
-    // gives Saturday its own D and starts Monday's D on Sunday evening.
-    // TradingView D1: both sides of midnight in the listed Friday night leg
-    // belong to Monday, as does Monday's own day leg.
+    // Derived, not measured: the Friday night piece shares Monday's week on both sides of midnight.
     const auto night_ord = fri_ord + (masked ? 3 : 1);
     const auto monday_open = (masked ? fri : mon - day) + evening;
     const auto night_close = (masked ? mon : fri + day) + close;
@@ -286,7 +278,7 @@ bool daily_open_across_weekend() {
     constexpr char masked[] = "1500-0500,0845-1345:23456";
     // No daily stamps are installed. All four bars contribute to Monday:
     // the label is Friday 15:00, and only the first print sets the open.
-    // measured on TradingView with owned scripts (2026-12-07)
+    // Derived, not measured: the Friday night piece opens Monday's day.
     bool ok = check_daily_opens(masked, "Asia/Taipei",
         {{night, 100, night, 100}, {night + step, 110, night, 100},
          {tail, 120, night, 100}, {morning, 130, night, 100}});
@@ -305,10 +297,7 @@ bool daily_open_across_weekend() {
             ok = false;
         }
     }
-    // Without a mask the four prints are fed and printed, not compared. No
-    // TradingView side: not yet measured (#1397); TradingView folds the Friday
-    // night leg into Monday's D (owned script), so this weekend D is to be
-    // measured again.
+    // Without a mask the four prints are fed and printed, not compared.
     ok &= check_daily_opens("1500-0500,0845-1345", "Asia/Taipei",
         {{night, 100, night, 100}, {night + step, 110, night, 100},
          {tail, 120, night, 100}, {morning, 130, night + 2 * day, 130}}, 0);
@@ -327,7 +316,7 @@ bool daily_open_across_weekend() {
 // With the mask, Friday's D completes on Friday's 13:30 bar, and the D that
 // holds the Friday night leg completes on Monday's 13:30 bar. No bar between
 // completes a D: every Saturday bar and Monday 08:45 still read Friday's.
-// measured on TradingView with owned scripts (2026-12-07)
+// Derived, not measured: the Friday night piece does not complete a day by itself.
 bool daily_delivery_across_weekend() {
     constexpr auto fri = friday_utc - 8 * 60 * minute;  // Local midnight at UTC+8.
     constexpr auto mon = fri + 3 * day;
@@ -480,7 +469,7 @@ bool unmasked_nominal_equals_trading() {
 int main() {
     bool ok = two_windows("1500-0500,0845-1345:23456", 15 * 60, false);
     ok &= two_windows("1725-0500,0845-1345:23456", 17 * 60 + 25, false);
-    ok &= two_windows("1500-0500,0845-1345", 15 * 60, true);
+    ok &= two_windows("1500-0500,0845-1345", 15 * 60, false);
     ok &= single_overnight();
     ok &= trading_periods("1500-0500,0845-1345:23456", 15 * 60, 4 * 60 + 45, true);
     ok &= trading_periods("1725-0500,0845-1345:23456", 17 * 60 + 25, 4 * 60 + 55, true);

@@ -1,4 +1,5 @@
 """Real C descriptor/consumer projection and exact ctypes layout."""
+import argparse
 import ctypes
 import importlib.util
 import os
@@ -35,6 +36,50 @@ def test_exact_existing_c_layout(wrapper):
     assert wrapper.CachePolicyEntryC.capacity_bytes.offset == 8
     assert wrapper.CachePolicyC.entries.offset == 16
     assert wrapper.CachePolicyC.reserved.offset == 24
+
+
+def test_run_json_total_memory(runtime, monkeypatch):
+    wrapper = load("memory_limit_run_json", PROJECT_DIR / "docker/run_json.py")
+    key = "PINEFORGE_MEMORY_LIMIT_BYTES"
+    monkeypatch.delenv(key, raising=False)
+    state = runtime.ledger_fixture_create()
+    wrapper._bind_cache_policy(runtime)
+    original = runtime.strategy_set_cache_policy_v1
+    sent = []
+
+    def record(handle, pointer):
+        policy = ctypes.cast(pointer, ctypes.POINTER(wrapper.CachePolicyC)).contents
+        assert policy.entry_count == 1
+        entry = policy.entries[0]
+        sent.append((entry.kind, entry.capacity_bytes))
+        return original(handle, pointer)
+
+    monkeypatch.setattr(runtime, "strategy_set_cache_policy_v1", record)
+
+    def apply(*argv):
+        args = wrapper._parse_output_series_limit(argparse.ArgumentParser(), list(argv))
+        wrapper._apply_memory_limit(runtime, state, args)
+
+    try:
+        apply()
+        assert sent == []
+        apply("--memory-limit", "1000000")
+        monkeypatch.setenv(key, "2000000")
+        apply()
+        monkeypatch.setenv(key, "bad")
+        apply("--memory-limit=3000000")
+        for argv in ([], ["--memory-limit", "1.5"], ["--memory-limit", str(1 << 64)]):
+            with pytest.raises(SystemExit) as bad:
+                apply(*argv)
+            assert bad.value.code == 2
+        assert sent == [(32, 1000000), (32, 2000000), (32, 3000000)]
+        with pytest.raises(wrapper.StrategyLibraryError):
+            wrapper._apply_memory_limit(MissingSetterAPINegativeFixture(), state, args=argparse.Namespace(
+                memory_limit=1000000))
+        with pytest.raises(wrapper.RunFailure, match="minimum_bytes"):
+            apply("--memory-limit=1")
+    finally:
+        runtime.ledger_fixture_free(state)
 
 
 class MissingSetterAPINegativeFixture:

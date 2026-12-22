@@ -1,8 +1,8 @@
-# Public contract for 1.0 {#public_contract}
+# Public contract {#public_contract}
 
 @tableofcontents
 
-1.0.0 was released on 2026-09-30: engine v1.0.0 with pineforge-codegen 1.0.0.
+The rules on this page hold within one major version. 2.0.0 is a new major version: it changes some of these surfaces against 1.16.0, listed in the [CHANGELOG](../../CHANGELOG.md), and the rules count from 2.0.0 for every 2.x release. 1.0.0 was released on 2026-09-30: engine v1.0.0 with pineforge-codegen 1.0.0.
 1.0.1 followed on 2026-10-02: engine v1.0.1, which changes only documentation,
 with pineforge-codegen 1.0.1. 1.1.0 followed on 2026-10-04: engine v1.1.0, which
 adds six functions to the C ABI (the checked settings calls of
@@ -150,15 +150,15 @@ structs and enumerations, and the `PF_*` constants.
   header, requires typed refusals of stamps 4, 5, 6 and 7 before any strategy
   entry point runs, and accepts a module stamped with the current header value.
   <!-- expectation corrected: 9 -> 10, because the order machine, native margin notice and pending order mirror require a rebuild. -->
-- **Functions are append-only.** No `PF_API` function is removed or renamed in
-  1.x; new ones are added. `scripts/check_c_abi_runtime.py` (a source guard of
+- **Functions are append-only.** No `PF_API` function is removed or renamed within
+  a major version; new ones are added. `scripts/check_c_abi_runtime.py` (a source guard of
   every `ci_verify` profile and of `ci_preflight`) pins the exact name sets
   `EXPECTED_RUNTIME` and `EXPECTED_NATIVE_C_API` and the declaration counts, so
   an unrecorded addition, removal or rename fails. It reads names only: a
   signature change that keeps its name is caught only where a test calls the
   function, the frozen v1 closure below among them.
 - **Layouts are frozen.** A field of a published struct never moves, changes
-  type or disappears in 1.x. A size-prefixed native struct (`struct_size`,
+  type or disappears within a major version. A size-prefixed native struct (`struct_size`,
   `version`) grows only by an appended tail, and the runtime keeps accepting
   every length it published (each `*_SIZE` constant). The `static_assert`s in
   `src/c_abi.cpp` pin the size and field offsets of the structs the header
@@ -226,7 +226,9 @@ It excludes a daily session that opened Sunday at 22:00 and includes the one
 opening Monday at 22:00. A label in a break represents the session it covers.
 Weeks and months start at the first session that trades, so a week can start
 on Tuesday after a Monday holiday. Groups of N days count trading dates from
-the beginning of each year.
+the beginning of each year. Once one holiday is given with
+`strategy_add_syminfo_session_holiday`, list all of the run's: requests of two
+or more days then count every other scheduled day, with or without a bar.
 
 Only bars opening at or after that midnight contribute to either lookahead mode
 or to history offsets. The same start applies to another symbol's feed. Earlier
@@ -242,8 +244,8 @@ The selected-window path is **PUBLIC for walk-forward use** through the
 A walk-forward driver such as the HPO native layer may submit successive
 non-overlapping windows over one chart, for example `[T0, T1)` followed by
 `[T1, T2)`. Each window is one independent request. The CLI creates a fresh
-strategy state for its request in `_make_state` (`docker/run_json.py:5336`)
-inside `_selected_run` (`docker/run_json.py:5241`).
+strategy state for its request in `_make_state` (`docker/run_json.py:5445`)
+inside `_selected_run` (`docker/run_json.py:5348`).
 
 ### Public request and capability surface
 
@@ -251,18 +253,18 @@ These are the selected-window options declared by the CLI:
 
 | Option | Contract | Declaration |
 | --- | --- | --- |
-| `--report-policy selected-window/v1` | Opt into the selected-window report policy. | `add_argument` (`docker/run_json.py:5786`) |
-| `--window-start-ms` | Start T in Unix milliseconds. A period cut by T is omitted. | `add_argument` (`docker/run_json.py:5789`) |
-| `--window-end-ms` | End E in Unix milliseconds; T < E. A bounded plan requires a chart open. | `add_argument` (`docker/run_json.py:5791`) |
-| `--preroll-bars` | Requested warm-up N in script bars, from 0 through 5000. | `add_argument` (`docker/run_json.py:5793`) |
-| `--fed-start-ms` | Frozen start F of the supplied primary feed; F <= T. | `add_argument` (`docker/run_json.py:5795`) |
-| `--capabilities-json` | With `--so LIB`, report runtime support without reading OHLCV or running a strategy. | `add_argument` (`docker/run_json.py:5797`) |
-| `--validate-window-only` | Validate and plan the request; return `report_window` with `applied: false`, without executing a strategy. | `add_argument` (`docker/run_json.py:5800`) |
-| `--run-phase-fd` | Inherited AF_UNIX SOCK_STREAM descriptor N >= 3 for phase transport v1. | `add_argument` (`docker/run_json.py:5803`) |
-| `--request-feed-inventory` | Inventory bound to the strategy library, used for selected-window admission. | `add_argument` (`docker/run_json.py:5806`) |
-| `--report-shape` | This build offers `full/v1` for selected-window requests. | `add_argument` (`docker/run_json.py:5809`) |
-| `--curve-point-budget` | Refused by this build, which does not offer a compact shape. | `add_argument` (`docker/run_json.py:5811`) |
-| `--results-digest` | Refused by this build, which does not offer a results digest. | `add_argument` (`docker/run_json.py:5814`) |
+| `--report-policy selected-window/v1` | Opt into the selected-window report policy. | `add_argument` (`docker/run_json.py:5903`) |
+| `--window-start-ms` | Start T in Unix milliseconds. A period cut by T is omitted. | `add_argument` (`docker/run_json.py:5906`) |
+| `--window-end-ms` | End E in Unix milliseconds; T < E. A bounded plan requires a chart open. | `add_argument` (`docker/run_json.py:5908`) |
+| `--preroll-bars` | Requested warm-up N in script bars, from 0 through 5000. | `add_argument` (`docker/run_json.py:5910`) |
+| `--fed-start-ms` | Frozen start F of the supplied primary feed; F <= T. | `add_argument` (`docker/run_json.py:5912`) |
+| `--capabilities-json` | With `--so LIB`, report runtime support without reading OHLCV or running a strategy. | `add_argument` (`docker/run_json.py:5914`) |
+| `--validate-window-only` | Validate and plan the request; return `report_window` with `applied: false`, without executing a strategy. | `add_argument` (`docker/run_json.py:5917`) |
+| `--run-phase-fd` | Inherited AF_UNIX SOCK_STREAM descriptor N >= 3 for phase transport v1. | `add_argument` (`docker/run_json.py:5920`) |
+| `--request-feed-inventory` | Inventory bound to the strategy library, used for selected-window admission. | `add_argument` (`docker/run_json.py:5923`) |
+| `--report-shape` | This build offers `full/v1` for selected-window requests. | `add_argument` (`docker/run_json.py:5926`) |
+| `--curve-point-budget` | Refused by this build, which does not offer a compact shape. | `add_argument` (`docker/run_json.py:5928`) |
+| `--results-digest` | Refused by this build, which does not offer a results digest. | `add_argument` (`docker/run_json.py:5931`) |
 
 An execution request supplies the policy, all four window arguments and
 explicit `--input-tf` and `--script-tf` values, as checked by
@@ -279,7 +281,7 @@ request-feed inventory bytes. `--max-symbol-feeds N` applies N to both counts;
 `--max-inventory-bytes N` bounds the inventory reader. Unset or `0` means
 unlimited; a positive integer sets the limit, and an empty, negative or
 non-integer value is a usage error (exit 2). `--tv-compat` selects defaults of
-256 symbols/feeds and 8 MiB inventory from `TV_COMPAT_LIMITS` in
+256 symbols/feeds and 8 MiB inventory from `COMPAT_LIMITS` in
 `docker/run_json.py`. Explicit parameters, including `0`, always win.
 The inventory binder accepts `--max-inventory-bytes` and `--tv-compat` with
 the same semantics. In the container, the entrypoint forwards
@@ -298,13 +300,13 @@ is absent. `--tv-compat` selects 15,000 when neither is supplied. A value
 of `0` selects unlimited. Older strategy libraries keep their built-in
 lookback policy and must be rebuilt to accept a supplied limit.
 A caller embedding a strategy library can use
-`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2448`)
+`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2454`)
 before creating the strategy.
 
 Before relying on the CLI path, probe the library with
 `docker/run_json.py --so LIB --capabilities-json`. The probe is
-`_capabilities_main` (`docker/run_json.py:5224`); its support decision is
-`_runtime_supports_selected_window` (`docker/run_json.py:5195`), which checks
+`_capabilities_main` (`docker/run_json.py:5331`); its support decision is
+`_runtime_supports_selected_window` (`docker/run_json.py:5302`), which checks
 the selected-window ABI, execution observer, phase transport and planner.
 The capability record is built by
 `capabilities_record` (`docker/selected_window_report.py:762`).
@@ -316,7 +318,7 @@ understands. This tree declares `["1.3"]` on a supported runtime and `[]`
 otherwise; see the [capability table](../../docker/README.md#selected-window-contract-revision)
 for revision history. The revision is declared in the probe, not in each
 report. The probe also sets `selected_window_bars_bin_version`
-(`docker/run_json.py:5237`) to 0: selected-window requests
+(`docker/run_json.py:5344`) to 0: selected-window requests
 require a CSV chart. General binary-feed support does not imply selected-window
 binary-chart support.
 
@@ -378,10 +380,10 @@ does not establish execution success. Request or execution failures have a
 nonzero harness status and the typed `code` / `args` failure line described in
 @ref run_failure_codes. If stdout cannot take a whole report, the harness
 returns 1 with the reason on stderr and no second JSON document, as enforced by
-`_write_report` (`docker/run_json.py:5147`).
+`_write_report` (`docker/run_json.py:5254`).
 
 **Functions and flags are append-only.** No published function or flag above
-is removed or renamed in 1.x; new ones are added. The C layout rules above
+is removed or renamed within a major version; new ones are added. The C layout rules above
 apply to these descriptors. A contract revision changes only by a new revision
 literal in `capabilities.selected_window_contract_revisions`, rather than by
 changing the meaning of an existing literal. The version rule applies here:
@@ -449,8 +451,8 @@ decimal places and an inferred scale of `1e9`, so a buy entry limit at `1.0`
 can round down to tick 511 instead of the exact 512 obtained with
 `pricescale = 512` and `minmove = 1`.
 
-- **Within 1.x it is source-compatible:** a host that compiles against 1.0.0's
-  native headers compiles against every later 1.x release. The top-level
+- **Within a major version it is source-compatible:** a host that compiles against 2.0.0's
+  native headers compiles against every later 2.x release. The top-level
   examples (`examples/native`, 16 C++ and 2 C hosts) build and run as the
   `example_*` CTest rows of the `release` and `kernel` profiles;
   `scripts/check_native_include_independence.py` (the
@@ -462,9 +464,9 @@ can round down to tick 511 instead of the exact 512 obtained with
   `native_c_api.h`'s COVERAGE block; `scripts/check_native_cpp_versions.py`
   pins every native type to its versioned inline namespace and the member
   order of the structs it names. Each of them holds the current tree against
-  itself: no checker yet compiles a host written against 1.0.0's headers
+  itself: no checker yet compiles a host written against 2.0.0's headers
   against a later release, so across releases review holds the promise, until
-  a frozen 1.0.0 native header closure joins these rows the way
+  a frozen 2.0.0 native header closure joins these rows the way
   the private fixture set `native_c_api/v1` does for the C API.
 - **It is not binary-compatible across releases.** Rebuild every C++ object
   that includes an engine header — a native host, a generated strategy —
@@ -553,7 +555,7 @@ surface declares.
   `v1.0.0-rc.1` with codegen `1.0.0-rc.1` (PyPI spells it `1.0.0rc1`), engine
   `v1.0.0` with codegen `1.0.0`, engine `v1.0.1` with codegen `1.0.1`, engine
   `v1.1.0` with codegen `1.1.0`, engine `v1.2.0` with codegen `1.2.0`, engine
-  `v1.3.0` with codegen `1.3.0`. Any
+  `v1.3.0` with codegen `1.3.0`, and engine `v2.0.0` with codegen `2.0.0`. Any
   other pair is unsupported: a release candidate with its final release, two
   minors, or two builds that agree only on `PF_ABI_VERSION`. Generated strategy code compiles against the engine's
   internal C++ headers, which the C ABI does not cover and the script ABI
@@ -562,7 +564,7 @@ surface declares.
 - **The release hub enforces it.** `release.yml` dispatches `engine-release`
   to pineforge-release with `client_payload` `{version: "vX.Y.Z[-rc.N]",
   prerelease: true|false, run_id}`; codegen dispatches its own version. The
-  hub, on the 1.0 line, builds and publishes an image only for an engine and a codegen of the
+  hub builds and publishes an image only for an engine and a codegen of the
   same version, and publishes a prerelease pair under its exact version, never
   a stable or `latest` tag; that check lives in the pineforge-release
   repository, not on this tree.

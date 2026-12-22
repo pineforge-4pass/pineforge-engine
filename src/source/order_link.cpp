@@ -43,8 +43,7 @@ pine::orders::Settings order_settings(const PineStrategyHost& host, const PineSt
     settings.margin_long = config.margin_long;
     settings.margin_short = config.margin_short;
     settings.declare_size(size_kind(config.default_qty_type), config.default_qty_value,
-                          fee_kind(config.commission_type), config.commission_value,
-                          settings.margin_long == 0 && settings.margin_short == 0 ? 100.0 : infinity);
+                          fee_kind(config.commission_type), config.commission_value);
     settings.slippage = config.slippage;
     settings.close_by_id = config.close_entries_rule_any;
     settings.unit = market.unit;
@@ -114,12 +113,12 @@ OrderLink::Snapshot OrderLink::snapshot() const {
         run.margin_decision, run.issued_margin,
         run.machine.accepted_orders, run.pending_children,
         run.borrowed.snapshot(*run.notes.records.pool()), run.notes.records, run.note_numbers,
-        run.texts.rows(), run.text_numbers,
+        run.text_numbers,
         run.fill_bar_opens.snapshot(host_.report_scratch_directory(), host_.scratch_io_policy_for_run()),
         run.fill_bar_digest, run.exit_intent_digest,
         run.bar, run.so_far, run.rate,
         run.held, run.entry_lots,
-        run.openings.snapshot(host_.report_scratch_directory(), host_.scratch_io_policy_for_run()),
+        run.openings,
         run.last_opening, run.closed,
         host_.pyramid_entries_, host_.position_side_, host_.position_entry_price_, host_.position_qty_,
         host_.position_entry_time_, host_.position_cycle_seq_,
@@ -155,7 +154,6 @@ void OrderLink::Run::restore(Snapshot& saved) {
     borrowed.restore(*note_pool, saved.borrowed);
     notes.records = std::move(saved.notes);
     note_numbers = std::move(saved.note_numbers);
-    texts.restore(std::move(saved.texts));
     text_numbers = std::move(saved.text_numbers);
     fill_bar_opens = std::move(saved.fill_bar_opens);
     fill_bar_digest = saved.fill_bar_digest;
@@ -264,8 +262,10 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
       risk(terms.capital),
       fill_bar_opens(host.trade_cache_policy_for_run().fill_bar_pages, host.report_scratch_directory(),
                      host.scratch_io_policy_for_run()),
-      openings(host.trade_cache_policy_for_run().opening_pages, host.report_scratch_directory(),
-               host.scratch_io_policy_for_run()) {
+      openings(window(host.trade_cache_policy_for_run().opening_pages.capacity_bytes,
+                      ::pineforge::detail::Store::opening)) {
+    if (const auto& memory = ::pineforge::detail::StoreMemory::current; memory && memory->limited())
+        machine.set_desk_cache_policy({memory->limit(::pineforge::detail::Store::desk)});
     machine.set_order_cache_policy(host.cache_policy_for_run(), host.report_scratch_directory(),
                                    host.scratch_io_policy_for_run());
     // The call names the position the book shows at it: the held lots after
@@ -599,10 +599,8 @@ void OrderLink::Run::traded(const order_machine::Fill& fill) {
     if (!fill.arms.empty() && journal) {
         const native_order::RequestHandle parent{journal->identity(), machine.incarnation(fill.place)};
         for (const auto& arm : fill.arms) {
-            auto child = child_order(parent, fill.side == order_machine::Side::Buy,
-                                     arm.cover, arm.id, arm.index, arm.leg, arm.level, arm.place);
-            machine.accepted_orders.set(arm.place,
-                std::make_shared<native_order::RequestDefinition>(std::move(child)));
+            machine.accepted_orders.set(child_order(parent, fill.side == order_machine::Side::Buy,
+                arm.cover, arm.index, arm.leg, arm.level, arm.place));
         }
     }
     risk.count_fill(fill.taken.size(), account.state().last);
@@ -655,6 +653,15 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
     deliver(fill, machine.sender(fill));
     // A terminal match also ends any pending legs that did not win a price.
     pending_children.erase_parent(parent);
+
+    // Both books can be ahead of delivery. Keep the selection until every
+    // account cut and grouped child has been published, then keep only
+    // tickets that still belong to at least one book.
+    if (fill.taken.empty() || !rows.empty() || !children.empty()) return;
+    order_machine::storage::Index<> live(machine.match_pool());
+    for (const auto& lot : machine.lots()) live.insert(lot.number);
+    for (const auto& lot : account.state().lots) live.insert(lot.number);
+    openings.erase_if([&](auto ticket) { return !live.count(ticket); });
 }
 
 void OrderLink::Run::deliver(const order_machine::Fill& fill, pine::orders::Sender sender) {
@@ -697,12 +704,6 @@ void OrderLink::Run::finish_children() {
     child_rows = 0;
 }
 
-void OrderLink::Run::record_cut_samples(Trade& row, const order_machine::Account::Closed& cut) const {
-    // The fill may have set a new extreme since the host last saw the lot.
-    row.sampled_max_runup = cut.run_up_percent;
-    row.sampled_max_drawdown = cut.drawdown_percent;
-}
-
 void OrderLink::Run::book_fill(const order_machine::Fill& fill, pine::orders::Sender sender) {
     const auto before = closed;
     auto event = settle(fill, sender);
@@ -713,13 +714,6 @@ void OrderLink::Run::book_fill(const order_machine::Fill& fill, pine::orders::Se
     event.first_trade_index = end - event.closed_trade_count;
     for (auto i = event.first_trade_index; i < end; ++i) {
         if (rows.empty()) broken("The trade list closed a trade the account still holds");
-        // Keep the slice's extremes at the rates in effect when they
-        // occurred. The account has already charged its share of the entry fee.
-        host.trades_.modify(i, [this, row = rows.front()](Trade& trade) {
-            trade.max_runup = row.run_up;
-            trade.max_drawdown = std::abs(row.drawdown);
-            record_cut_samples(trade, row);
-        });
         rows.pop_front();
     }
     publish(std::move(event), fill);
@@ -741,10 +735,17 @@ void OrderLink::Run::publish(native_order::ExecutionAppliedEvent event, const or
             [&](std::size_t i) {
                 const auto& arm = fill.arms[i];
                 const auto waiting = pending_children.find({parent, arm.cover, arm.index});
-                auto child = machine.accepted_orders.child(waiting ? waiting->ticket : arm.place);
+                auto child = machine.accepted_orders.child(waiting ? waiting->ticket : arm.place,
+                    [&](const auto& row) { return row.definition(arm.id, texts.at(row.text)); });
                 if (!child) broken("Missing opening leg");
                 return child;
-            }, call);
+            }, call, [this](const auto& applied, const auto& context) {
+                host.record_settlement(applied, context);
+            }, [&](std::size_t i) {
+                const auto& arm = fill.arms[i];
+                const auto waiting = pending_children.find({parent, arm.cover, arm.index});
+                return waiting ? waiting->birth : native_order::Birth{};
+            });
         opening_starts.deliver(fill.lot, [&](auto start) {
             consumer.publish_activation(host, std::move(start));
         });
@@ -942,9 +943,11 @@ void OrderLink::end() {
     const auto& lots = run.account.state().lots;
     std::size_t unknown = closed > run.closed ? closed - run.closed : 0;
     for (std::size_t i = 0; i < open.size(); ++i) {
+        // The same lot size can round differently at the fill and at run end.
         const bool ours = i < lots.size() &&
             run.openings.at(lots[i].number) == open[i].entry_incarnation &&
-            open[i].qty == order_machine::book_units(std::abs(lots[i].steps), run.market.step);
+            order_action::quantity_count(open[i].qty) == order_action::quantity_count(
+                order_machine::book_units(std::abs(lots[i].steps), run.market.step));
         unknown += !ours;
     }
     if (unknown || closed != run.closed || open.size() != lots.size())

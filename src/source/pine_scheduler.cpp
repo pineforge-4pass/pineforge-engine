@@ -41,6 +41,11 @@ public:
             ? dated_period(dates_, at, *requested_, tz_, session_) : std::nullopt;
     }
 
+    bool holds(std::int64_t at, const std::string& chart) const {
+        return period_ != CalendarPeriod::DAY || !tf_is_intraday(chart)
+            || internal::TradingCalendarScope::holds_chart_open(at, tz_, session_);
+    }
+
     bool changes(std::int64_t from, std::int64_t to) const {
         if (!dates_.empty()) {
             const auto a = scheduled(from), b = scheduled(to);
@@ -65,8 +70,14 @@ public:
         if (const auto bounds = scheduled(last)) return bounds->close - last <= input_ms;
         if (last > std::numeric_limits<std::int64_t>::max() - input_ms) return false;
         if (calendar_ && requested_) {
-            const auto interval = native_calendar::interval_containing(*calendar_, *requested_,
-                session_covered_instant_ms(last, tz_, session_));
+            // The default week dates periods without a bar. When only this default
+            // leaves out the last bar, its period ends by the same hours on any day.
+            const auto& hours = native_calendar::schedule_at(*calendar_, last);
+            std::optional<native_calendar::SessionCalendar> any_day;
+            if (!hours.declared_days() && !native_calendar::in_session(*calendar_, last)
+                && passes_session_filter(session_, tz_, last)) any_day = hours.without_day_mask();
+            const auto interval = native_calendar::interval_containing(any_day ? *any_day : *calendar_,
+                *requested_, session_covered_instant_ms(last, tz_, session_));
             if (interval) return last + input_ms >= interval->last_traded_close_ms;
         }
         return changes(last, last + input_ms);
@@ -79,10 +90,21 @@ public:
         aggregate.volume += child.volume;
     }
 
-    Bar collect(PineScheduler::InputView bars, std::size_t& at) const {
-        Bar aggregate = bars[at++];
-        while (at < bars.size() && !changes(aggregate.timestamp, bars[at].timestamp))
-            merge(aggregate, bars[at++]);
+    // Start on a held child. Leave at on the first held child of the
+    // next group, and last on the last contributor, even across a gap.
+    Bar collect(PineScheduler::InputView bars, std::size_t& at, std::size_t& last,
+                const std::string& chart) const {
+        last = at++;
+        Bar aggregate = bars[last];
+        while (at < bars.size()) {
+            if (!holds(bars[at].timestamp, chart)) {
+                ++at;
+                continue;
+            }
+            if (changes(bars[last].timestamp, bars[at].timestamp)) break;
+            last = at++;
+            merge(aggregate, bars[last]);
+        }
         return aggregate;
     }
 
@@ -147,15 +169,22 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
         return false;
     const HistoricalPeriods periods(cursor.aggregator, seconds, period, cursor.requested_, symbol_calendar_,
                                     cursor.timezone, cursor.session);
-    if (cursor.requested_index >= 0 && !periods.changes(previous_input, bars[at].timestamp))
-        return true;
-    Bar projected = periods.collect(bars, at);
+    if (!periods.holds(bars[at].timestamp, script_tf_)) return true;
+    if (cursor.requested_index >= 0) {
+        auto before = at;
+        while (before && !periods.holds(previous_input, script_tf_))
+            previous_input = bars[--before].timestamp;
+        if (periods.holds(previous_input, script_tf_) && !periods.changes(previous_input, bars[at].timestamp))
+            return true;
+    }
+    std::size_t last;
+    Bar projected = periods.collect(bars, at, last, script_tf_);
     if (const auto bounds = periods.scheduled(projected.timestamp))
         projected.timestamp = bounds->open;
     else if (period != CalendarPeriod::NONE)
         projected.timestamp = cursor.aggregator.bar_label_ms(projected.timestamp);
     const auto step = static_cast<std::int64_t>(script_tf_seconds_) * 1000;
-    deliver(projected, at < bars.size() || periods.closes(bars.back().timestamp, step));
+    deliver(projected, at < bars.size() || periods.closes(bars[last].timestamp, step));
     return true;
 }
 
@@ -247,9 +276,14 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
 #endif
             return input_bars[child].timestamp;
         };
+        const native_calendar::CalendarUse use(chart_clock_.symbol, syminfo_.session, syminfo_.timezone);
+        const auto requested = native_calendar::parse_timeframe(state.tf);
+        const HistoricalPeriods periods(state.aggregator, requested_seconds, period, requested, symbol_calendar_,
+                                        syminfo_.timezone, syminfo_.session);
         int projection_begin = 0;
         while (projection_begin < n_input
-               && request_input_excluded(state, child_instant_ms(projection_begin))) {
+               && (!periods.holds(input_bars[projection_begin].timestamp, script_tf_)
+                   || request_input_excluded(state, child_instant_ms(projection_begin)))) {
             ++projection_begin;
         }
         if (projection_begin >= n_input) continue;
@@ -261,10 +295,6 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
             static_cast<std::size_t>(projection_count / expected_children) + 1 + forming_tail);
         pine.historical_projection_cursor = 0;
         pine.historical_projection_dispatched = false;
-        const native_calendar::CalendarUse use(chart_clock_.symbol, syminfo_.session, syminfo_.timezone);
-        const auto requested = native_calendar::parse_timeframe(state.tf);
-        const HistoricalPeriods periods(state.aggregator, requested_seconds, period, requested, symbol_calendar_,
-                                        syminfo_.timezone, syminfo_.session);
         auto publish_group = [&](int begin, const Bar& aggregate, bool complete) {
             Bar projected = aggregate;
             if (site_default_projection && period != CalendarPeriod::NONE)
@@ -290,20 +320,22 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
         const PineScheduler::InputView confirmed(input_bars,
             static_cast<std::size_t>(n_input - forming_tail));
         Bar tail = input_bars[n_input - 1];
+        const bool held_tail = forming_tail && periods.holds(tail.timestamp, script_tf_);
         for (std::size_t at = projection_begin; at < confirmed.size();) {
             const int begin = static_cast<int>(at);
-            Bar aggregate = periods.collect(confirmed, at);
-            const bool continues = forming_tail && at == confirmed.size()
-                && !periods.changes(aggregate.timestamp, tail.timestamp);
-            const bool complete = at < confirmed.size() || (forming_tail
-                ? !continues : periods.closes(confirmed.back().timestamp, input_ms));
+            std::size_t last;
+            Bar aggregate = periods.collect(confirmed, at, last, script_tf_);
+            const bool continues = held_tail && at == confirmed.size()
+                && !periods.changes(confirmed[last].timestamp, tail.timestamp);
+            const bool complete = at < confirmed.size() || (held_tail
+                ? !continues : periods.closes(confirmed[last].timestamp, input_ms));
             publish_group(begin, aggregate, complete);
             if (continues) {
                 periods.merge(aggregate, tail);
                 tail = aggregate;
             }
         }
-        if (forming_tail && !request_input_excluded(state, child_instant_ms(n_input - 1)))
+        if (held_tail && !request_input_excluded(state, child_instant_ms(n_input - 1)))
             publish_group(n_input - 1, tail, false);
     }
 }

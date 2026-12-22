@@ -57,6 +57,8 @@
 #                        the probes run; full mode delegates to run_corpus.sh
 #                        (subset sink-on default: "$BUILD_DIR/sink_canary.log")
 #   The sink-on subset keeps the first five probes' sinks in "$BUILD_DIR/sink-kept".
+#   A built and run subset then runs test_report_channel_off_identity (Linux only)
+#   on the same libraries; SKIP_BUILD=1 or SKIP_RUN=1 skips it.
 #
 # Exit codes: 0 parity holds, 1 parity drifted, 2 the check could not run.
 
@@ -69,7 +71,7 @@ MODE=full
 while (( $# > 0 )); do
     case "$1" in
         --subset) MODE=subset ;;
-        -h|--help) sed -n '2,61p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,63p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) printf 'check_corpus_parity: unknown argument %s\n' "$1" >&2; exit 2 ;;
     esac
     shift
@@ -157,11 +159,12 @@ fi
 # The sweep's INPUTS must be the pinned ones: generated.cpp, strategy.pine,
 # tv_trades.csv, inputs.json. engine_trades.csv is the sweep's OUTPUT and is
 # expected to be modified after any previous run, so it is excluded here and
-# judged in step 3. data/ is excluded too: the Git-LFS chart feed is routinely
+# judged in step 3. engine_trades_full.csv is written beside it and is excluded
+# too. data/ is excluded too: the Git-LFS chart feed is routinely
 # stat-dirty in a working checkout.
 if [[ "${SKIP_RUN:-0}" != "1" ]]; then
     DIRTY_INPUTS="$(git -C corpus status --porcelain -- validation \
-                      | grep -v "/engine_trades\.csv$" || true)"
+                      | grep -v -E "/engine_trades(_full)?\.csv$" || true)"
     if [[ -n "$DIRTY_INPUTS" ]]; then
         warn "pinned corpus inputs are modified; the sweep would not measure the pin:"
         printf '%s\n' "$DIRTY_INPUTS" | head -n "$DIFF_LINES" >&2
@@ -395,6 +398,37 @@ if [[ "$MODE" == subset ]]; then
                 --directory "$KEPT_DIR" --probes "${KEEP_PROBES[@]}" \
                 || fail "kept sink coverage failed; see $CANARY_LOG"
         )
+    fi
+fi
+
+# --- 6) the report-off identity test, on the subset's own libraries ----
+
+if [[ "$MODE" == subset ]]; then
+    if [[ "${SKIP_BUILD:-0}" == "1" || "${SKIP_RUN:-0}" == "1" ]]; then
+        log "report-off identity: skipped (SKIP_BUILD=1 or SKIP_RUN=1)"
+    elif [[ "$(uname -s)" != "Linux" ]]; then
+        log "report-off identity: skipped (the test exists only on Linux)"
+    else
+        # The test runs the runner of one fixed commit beside this tree's. A
+        # shallow checkout does not have that commit, so fetch it alone.
+        off_base="$(sed -n 's/^BASE = "\([0-9a-f]\{40\}\)"$/\1/p' \
+                      tests/report_channel/test_off_identity.py)"
+        [[ -n "$off_base" ]] || unrunnable "the report-off identity test names no base commit"
+        if ! git cat-file -e "$off_base^{commit}" 2>/dev/null; then
+            [[ "$(git rev-parse --is-shallow-repository)" == "true" ]] \
+                || unrunnable "this clone has no commit $off_base"
+            log "fetching the report-off reference commit $off_base"
+            git fetch --quiet --no-tags --depth 1 origin "$off_base" \
+                || unrunnable "could not fetch the report-off reference commit"
+        fi
+        log "running the report-off identity test"
+        cmake --build "$BUILD_DIR" -j "$JOBS" --target report_off_input_strategy \
+            || unrunnable "could not build the report-off input strategy"
+        off_started=$(date +%s)
+        ctest --test-dir "$BUILD_DIR" -R '^test_report_channel_off_identity$' \
+            --no-tests=error --output-on-failure \
+            || fail "the report-off identity test failed"
+        log "report-off identity holds in $(( $(date +%s) - off_started ))s"
     fi
 fi
 

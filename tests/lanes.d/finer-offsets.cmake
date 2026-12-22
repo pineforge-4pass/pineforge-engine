@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_finer_offsets)
+pineforge_add_unit_test(test_finer_offsets)

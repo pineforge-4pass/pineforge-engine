@@ -62,7 +62,7 @@ other historical execution rules remain separate work. The effective-level
 accessor reports the stop, limit and trail activation together at the
 exit's row index for that lot, regardless of eligibility.
 
-Historical internal object layouts require matching C++ headers/library. L3b
-removes the compatibility order object and projects the frozen pending-row ABI
+Historical internal object layouts require matching C++ headers/library. The
+compatibility order object is gone; the frozen pending-row ABI is projected
 from native requests plus adapter facts. The public C layouts, stream API 1,
 and pending mirror version 1 are preserved; `PF_ABI_VERSION` holds the C ABI version.

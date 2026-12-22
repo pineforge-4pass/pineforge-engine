@@ -246,13 +246,23 @@ def test_bad_sink_never_publishes_summary(tmp_path, monkeypatch, fault):
 
 
 @pytest.mark.parametrize("field", full.TRADE_FLOATS)
-def test_summary_still_refuses_nonfinite_trade_fields(tmp_path, monkeypatch, field):
+def test_summary_retains_count_with_absent_trade_fields(tmp_path, monkeypatch, field):
+    path = tmp_path / "report.ndjson"
+    before = full.invoke(tmp_path, monkeypatch, library=full.without_report_sink(full.SinkLibrary()))
+    assert before[0] == 0 and before[2] == ""
     status, text, stderr, _ = full.invoke(
         tmp_path, monkeypatch, library=SummaryLibrary(bad_field=field),
-        extra=["--report-sink", str(tmp_path / "report.ndjson")])
-    assert status == 1 and stderr == ""
-    assert json.loads(text)["code"] == "report_result_invalid"
-    assert json.loads(text)["args"] == {"field": "trades." + field, "reason": "nonfinite"}
+        extra=["--report-sink", str(path)])
+    assert status == 0 and stderr == ""  # moved: an overflow carries on and prints absent
+    assert json.loads(text)["summary"]["total_trades"] == 2
+    with pf_sink.SinkReader(path) as reader:
+        rows = [record.as_dict() for record in reader if record.tag == "T"]
+        assert reader.complete and len(rows) == 3 and rows[-1][field] is None
+    expected = project_summary(json.loads(before[1]), read_reference(path))
+    # The last row is open. Its P&L contributes only to the drawdown walk.
+    if field == "pnl":
+        expected["summary"]["max_drawdown"] = None
+    assert text == json.dumps(expected, separators=(",", ":"), allow_nan=False) + "\n"
 
 
 def test_bench_only_body_run_writes_named_path(tmp_path, monkeypatch):

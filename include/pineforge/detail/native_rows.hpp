@@ -28,16 +28,46 @@ struct NativeRowPrefix {
         return bytes >= 2 * line_bytes && !ScratchRun::installed() ? bytes - line_bytes : bytes;
     }
     bool grouped = false;
-    mutable std::unique_ptr<std::byte[]> line;
+    class Buffer {
+    public:
+        StoreLease lease;
+        Store id = Store::match;
+        std::unique_ptr<std::byte[]> data;
+    };
+    mutable std::unique_ptr<Buffer> buffer;
     mutable std::size_t first = 0, loaded = 0;
 
-    void configure(const std::string& directory, ScratchIoPolicy io) {
+    void configure(const std::string& directory, ScratchIoPolicy io, Store id = Store::match) {
         file.set_directory(directory);
         file.set_scratch_io_policy(io);
         file.bound_cache();
+        if (StoreMemory::current) {
+            if (!buffer) buffer = std::make_unique<Buffer>();
+            buffer->id = id;
+            buffer->lease.resize(id, 0);
+        }
     }
     void clear() noexcept { count = loaded = 0; }
-    void release() noexcept { clear(); line.reset(); file.clear(); }
+    void release() noexcept { clear(); buffer.reset(); file.clear(); }
+
+    template<class T>
+    std::size_t allowance(std::size_t bytes, std::size_t wanted) {
+        const auto limit = tail_bytes(bytes) / sizeof(T);
+        if (!buffer && StoreMemory::current) buffer = std::make_unique<Buffer>();
+        if (!buffer || (!buffer->lease.attached() && !StoreMemory::current))
+            return std::max<std::size_t>(1, limit);
+        const auto request = std::min(wanted, limit) * sizeof(T);
+        auto& lease = buffer->lease;
+        const auto granted = lease.resize(buffer->id, std::max(request, lease.bytes()));
+        return std::max<std::size_t>(1, lease.limited()
+            ? granted / sizeof(T) : limit);
+    }
+    template<class T>
+    std::size_t granted(std::size_t bytes) const noexcept {
+        return std::max<std::size_t>(1,
+            (buffer && buffer->lease.limited()
+                ? buffer->lease.bytes() : tail_bytes(bytes)) / sizeof(T));
+    }
 
     template<class T>
     static std::uint64_t offset(std::size_t index) {
@@ -50,9 +80,12 @@ struct NativeRowPrefix {
     void prepare(std::vector<T>& tail, std::size_t bytes, bool defer = false) {
         if (count >= tail.max_size() - tail.size())
             throw std::length_error("native sequence capacity exhausted");
-        const auto limit = std::max<std::size_t>(1, tail_bytes(bytes) / sizeof(T));
+        const auto grow = tail.size() == tail.capacity();
+        const auto limit = allowance<T>(bytes, grow ? std::max<std::size_t>(1, tail.size() * 2)
+                                                   : tail.capacity());
         if (tail.size() == limit) {
             file.open("pineforge-native-rows");
+            if (buffer) file.attribute(buffer->id);
             grouped = !file.run_owned() && bytes >= 2 * line_bytes;
             file.write_positional(offset<T>(count), tail.data(), tail.size() * sizeof(T));
             if (defer) return;
@@ -67,7 +100,12 @@ struct NativeRowPrefix {
         if (index >= count) throw std::out_of_range("native sequence index");
         T row{};
         constexpr auto rows = std::max<std::size_t>(1, line_bytes / sizeof(T));
-        if (grouped && rows > 1 && !line) line.reset(new (std::nothrow) std::byte[line_bytes]);
+        if (grouped && rows > 1) {
+            if (!buffer) buffer.reset(new (std::nothrow) Buffer);
+            if (buffer && !buffer->data)
+                buffer->data.reset(new (std::nothrow) std::byte[line_bytes]);
+        }
+        auto* line = buffer ? buffer->data.get() : nullptr;
         if (!line) {
             file.read(offset<T>(index), &row, sizeof(T));
             return row;
@@ -76,10 +114,10 @@ struct NativeRowPrefix {
             loaded = 0;
             first = index - index % rows;
             const auto n = std::min(rows, count - first);
-            file.read(offset<T>(first), line.get(), n * sizeof(T));
+            file.read(offset<T>(first), line, n * sizeof(T));
             loaded = n;
         }
-        std::memcpy(&row, line.get() + (index - first) * sizeof(T), sizeof(T));
+        std::memcpy(&row, line + (index - first) * sizeof(T), sizeof(T));
         return row;
     }
     template<class T>
@@ -90,7 +128,7 @@ struct NativeRowPrefix {
         loaded = 0;
         file.write(offset<T>(index), &row, sizeof(T));
         if (index >= first && index - first < n)
-            std::memcpy(line.get() + (index - first) * sizeof(T), &row, sizeof(T));
+            std::memcpy(buffer->data.get() + (index - first) * sizeof(T), &row, sizeof(T));
         loaded = n;
     }
     template<class T>
@@ -129,9 +167,9 @@ class NativeRows {
     std::size_t bytes_;
 public:
     NativeRows(std::size_t bytes, const std::string& directory, ScratchIoPolicy io,
-               NativeWindowPeak* peak = nullptr)
+               NativeWindowPeak* peak = nullptr, Store id = Store::match)
         : prefix_(backing_), tail_(cache_), bytes_(bytes) {
-        prefix_.configure(directory, io);
+        prefix_.configure(directory, io, id);
         prefix_.peak = peak;
     }
     NativeRows(std::size_t bytes, NativeRowPrefix& prefix, std::vector<T>& tail)
@@ -141,17 +179,37 @@ public:
     std::size_t resident_bytes() const noexcept { return tail_.capacity() * sizeof(T); }
     // A retained directory takes its policy on its first insert. Replacing
     // an empty directory may lower the budget, including to zero.
-    void configure_empty(std::size_t bytes, const std::string& directory, ScratchIoPolicy io) {
+    void configure_empty(std::size_t bytes, const std::string& directory, ScratchIoPolicy io,
+                         Store id = Store::match) {
         if (!empty()) return;
         prefix_.release();
-        prefix_.configure(directory, io);
-        if (tail_.capacity() > NativeRowPrefix::tail_bytes(bytes) / sizeof(T)) std::vector<T>().swap(tail_);
+        prefix_.configure(directory, io, id);
+        if ((StoreMemory::current && StoreMemory::current->limited()) ||
+            tail_.capacity() > NativeRowPrefix::tail_bytes(bytes) / sizeof(T)) std::vector<T>().swap(tail_);
         bytes_ = bytes;
     }
     void clear() noexcept { prefix_.clear(); tail_.clear(); }
     std::size_t size() const noexcept { return prefix_.count + tail_.size(); }
     std::size_t capacity() const noexcept { return tail_.capacity(); }
     bool empty() const noexcept { return !size(); }
+    // Retained inputs can predate admission. Reuse their tail if the new
+    // run can pay for it. Otherwise rebuild in order before replacing it.
+    void admit(Store id, std::size_t bytes, const std::string& directory, ScratchIoPolicy io) {
+        if (!StoreMemory::current || !StoreMemory::current->limited() || empty()) return;
+        const auto held = resident_bytes();
+        StoreLease lease;
+        if (held <= bytes && !prefix_.file.run_owned() && lease.resize(id, held, false) == held) {
+            if (!prefix_.buffer) prefix_.buffer = std::make_unique<NativeRowPrefix::Buffer>();
+            prefix_.buffer->id = id;
+            prefix_.buffer->lease = std::move(lease);
+        } else {
+            NativeRows next(bytes, directory, io, nullptr, id);
+            for (std::size_t i = 0; i < size(); ++i) next.push_back((*this)[i]);
+            prefix_ = std::move(next.backing_);
+            tail_ = std::move(next.cache_);
+        }
+        bytes_ = bytes;
+    }
     T operator[](std::size_t index) const { return prefix_.at(tail_, index); }
     T front() const { return (*this)[0]; }
     struct const_iterator {
@@ -171,7 +229,7 @@ public:
     const_iterator begin() const { return {this, 0}; }
     const_iterator end() const { return {this, size()}; }
     void reserve(std::size_t count) {
-        const auto limit = std::max<std::size_t>(1, NativeRowPrefix::tail_bytes(bytes_) / sizeof(T));
+        const auto limit = prefix_.allowance<T>(bytes_, count);
         tail_.reserve(std::min(count, limit));
     }
     void prepare_append() { prefix_.prepare(tail_, bytes_); }

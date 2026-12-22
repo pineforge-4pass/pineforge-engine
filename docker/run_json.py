@@ -139,7 +139,7 @@ pipe, a full disk) ends with exit status 1 and no line after it (see _main).
 NaN convention: any metric with an empty/zero denominator is null (JSON has no
 NaN); a real computed 0 stays 0. See the report-schema + metrics reference docs
 for the per-field meaning of every metrics.* key. Overflow and other computed
-nonfinite report values fail as report_result_invalid, reason nonfinite.
+nonfinite report values are absent, represented by JSON null.
 
 Selected-window mode (selected-window wire v1.3, full/v1 report, no digest). Opt in
 with --report-policy selected-window/v1, --window-start-ms T, --window-end-ms E,
@@ -2729,15 +2729,28 @@ def _load_bars_bulk(raw: bytes):
     return bars, count, hasher.hexdigest()
 
 
-def _load_bars_legacy(csv_path: Path, raw: bytes | None = None):
+def _aux_timestamp(cell: str) -> int:
+    # Match the host's signed decimal millisecond parser, including beyond 2**53.
+    if cell is None or not re.fullmatch(r"[+-]?[0-9]+", cell.strip()):
+        raise ValueError("invalid auxiliary timestamp")
+    stamp = int(cell)
+    if not -(2**63) <= stamp < 2**63:
+        raise ValueError("auxiliary timestamp outside signed 64-bit range")
+    return stamp
+
+
+def _load_bars_legacy(csv_path: Path, raw: bytes | None = None, *, auxiliary=False):
     """The original DictReader path, optionally replayed from retained bytes."""
+    option = "--aux-security-feed" if auxiliary else "--ohlcv"
+    encoding = "utf-8-sig" if auxiliary else "utf-8"
+    timestamp = _aux_timestamp if auxiliary else int
     rows: list[tuple[float, float, float, float, float, int]] = []
     feed_hasher = _new_source_feed_hasher()
     source = None
     try:
         source = (
-            io.TextIOWrapper(io.BytesIO(raw), newline="", encoding="utf-8")
-            if raw is not None else csv_path.open(newline="", encoding="utf-8")
+            io.TextIOWrapper(io.BytesIO(raw), newline="", encoding=encoding)
+            if raw is not None else csv_path.open(newline="", encoding=encoding)
         )
         with source as f:
             reader = csv.DictReader(f)
@@ -2749,21 +2762,21 @@ def _load_bars_legacy(csv_path: Path, raw: bytes | None = None):
                         float(row["low"]),
                         float(row["close"]),
                         float(row["volume"]),
-                        int(row["timestamp"]),
+                        timestamp(row["timestamp"]),
                     )
                 except KeyError as e:
                     raise _bars_unreadable(
-                        f"--ohlcv: {csv_path}: no column {e.args[0]}", "columns") from None
+                        f"{option}: {csv_path}: no column {e.args[0]}", "columns") from None
                 except (TypeError, ValueError):
                     raise _bars_unreadable(
-                        f"--ohlcv: {csv_path} line {reader.line_num}: not a number",
+                        f"{option}: {csv_path} line {reader.line_num}: not a number",
                         "value") from None
                 _update_source_feed_hash(feed_hasher, parsed)
                 rows.append(parsed)
     except OSError as e:
-        raise _bars_unreadable(f"--ohlcv: {csv_path}: {e.strerror or e}", "io") from None
+        raise _bars_unreadable(f"{option}: {csv_path}: {e.strerror or e}", "io") from None
     except (UnicodeDecodeError, csv.Error) as e:
-        raise _bars_unreadable(f"--ohlcv: {csv_path}: not a UTF-8 CSV ({e})", "value") from None
+        raise _bars_unreadable(f"{option}: {csv_path}: not a UTF-8 CSV ({e})", "value") from None
     n = len(rows)
     bars = (BarC * n)()
     for i, (o, h, l, c, v, ts) in enumerate(rows):
@@ -3063,9 +3076,16 @@ def load_strategy(so_path: Path) -> ctypes.CDLL:
         lib.strategy_set_syminfo_metadata.argtypes = [
             ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double]
         lib.strategy_set_syminfo_metadata.restype = None
-    # Other symbols' data for request.security (engine 1.0.0+, see
-    # load_symbol_feeds). hasattr-guarded: install_symbol_feeds fails by name
-    # on a library without them.
+    if hasattr(lib, "strategy_set_aux_security_feed"):
+        lib.strategy_set_aux_security_feed.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(BarC), ctypes.c_int, ctypes.c_char_p]
+        lib.strategy_set_aux_security_feed.restype = ctypes.c_int
+    # Optional request feeds. install_symbol_feeds checks just the exports
+    # needed by the index. The chart's own bars are always copied.
+    if hasattr(lib, "strategy_set_native_security_feed"):
+        lib.strategy_set_native_security_feed.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(BarC), ctypes.c_int]
+        lib.strategy_set_native_security_feed.restype = ctypes.c_int
     for name in ("strategy_set_symbol_feed", "strategy_set_symbol_feed_borrowed_v1"):
         if hasattr(lib, name):
             setter = getattr(lib, name)
@@ -3139,13 +3159,23 @@ def apply_ledger_cache_policy(lib, state, capacity_bytes: int | None = None) -> 
             raise TypeError("ledger cache capacity must be integer bytes or None")
         if not 0 <= capacity_bytes <= (1 << 64) - 1:
             raise ValueError("ledger cache capacity is outside uint64")
+    _send_cache_policy(lib, state, 1, capacity_bytes, "ledger cache policy")
+
+
+def _apply_memory_limit(lib, state, args):
+    limit = getattr(args, "memory_limit", None)
+    if limit is not None:
+        _send_cache_policy(lib, state, 32, limit, "memory limit")
+
+
+def _send_cache_policy(lib, state, kind, capacity_bytes, label):
     setter = getattr(lib, "strategy_set_cache_policy_v1", None)
     if setter is None:
-        raise StrategyLibraryError("ledger cache policy requires strategy_set_cache_policy_v1",
+        raise StrategyLibraryError(f"{label} requires strategy_set_cache_policy_v1",
                                    {"reason": "setter_missing"})
     _bind_cache_policy(lib)
     entries = ((CachePolicyEntryC * 1)(CachePolicyEntryC(
-        kind=1, reserved=0, capacity_bytes=capacity_bytes))
+        kind=kind, reserved=0, capacity_bytes=capacity_bytes))
         if capacity_bytes is not None else None)
     policy = CachePolicyC(struct_size=ctypes.sizeof(CachePolicyC), version=1,
                           entry_count=1 if entries is not None else 0, entries=entries)
@@ -3721,6 +3751,50 @@ def series_origin_echo(applied, first_bar_ms):
     return echo
 
 
+class _AuxSecurityFeed:
+    """One snapshot of the chart symbol's request bars, reused for every state."""
+
+    def __init__(self, lib, path: Path, input_tf: str):
+        if not hasattr(lib, "strategy_set_aux_security_feed"):
+            raise StrategyLibraryError(
+                "strategy library lacks auxiliary request.security feed support "
+                "(strategy_set_aux_security_feed); rebuild it",
+                {"reason": "setter_missing"})
+        self.input_tf = _utf8_option(input_tf, "--aux-security-input-tf")
+        try:
+            raw = path.read_bytes()
+        except OSError as error:
+            raise _request_invalid(f"--aux-security-feed: {path}: {error.strerror or error}",
+                                   "arguments") from None
+        if not raw:
+            raise _request_invalid(f"auxiliary request.security OHLCV export is empty: {path}",
+                                   "arguments")
+        parsed = _load_bars_bulk(raw)
+        if parsed is None:
+            try:
+                parsed = _load_bars_legacy(path, raw, auxiliary=True)
+            except ChartBarsError as error:
+                raise _request_invalid(str(error), "arguments") from None
+        self.bars, self.count, feed_sha256 = parsed
+        if not self.count:
+            raise _request_invalid("auxiliary request.security OHLCV export contains no bars",
+                                   "arguments")
+        self.record = {"input_tf": input_tf,
+                       "source_file_sha256": hashlib.sha256(raw).hexdigest(),
+                       "source_values_sha256": feed_sha256}
+
+    def install(self, lib, state):
+        if lib.strategy_set_aux_security_feed(state, self.bars, self.count, self.input_tf) != 0:
+            detail = (_c_text(lib.strategy_get_last_error(state))
+                      if hasattr(lib, "strategy_get_last_error") else "")
+            error = _request_invalid("engine rejected auxiliary request.security feed"
+                                     + (f": {detail}" if detail else ""), "arguments")
+            engine = engine_failure_code(lib, state)
+            if engine and engine[0]:
+                error.code, error.code_args = engine
+            raise error
+
+
 # --- Other symbols' bars for request.security (--symbol-feeds) --------------
 #
 # request.security on another symbol reads that symbol's own bars, never the
@@ -4019,31 +4093,32 @@ def _resolve_chart_source(args):
 def load_symbol_feeds(index_path: Path, *, verify_bin="full", max_symbol_feeds=None) -> list:
     """Read all CSV/binary feeds before state construction, relative to the index.
 
-    Each exact symbol key holds facts and feeds as before. Binary feed records
+    Alongside the required "symbols" object, --symbol-feeds accepts e.g.
+    "own_feeds": {"1D": "chart-1D.csv"} for the chart instrument's own bars.
+    Without them a completed day uses the aggregate of the chart's bars.
+    The chart group has no symbol key (None cannot be a JSON object key),
+    so it cannot collide with a named instrument. Binary feed records
     own their views; standalone callers close_symbol_feeds after strategy_free.
     A partially read index closes every map before propagating its refusal.
     """
     doc = _read_symbol_index(index_path)
     _index_chart_path(doc, index_path)
     with ExitStack() as pending:
-        result = _load_index_feeds(index_path, doc["symbols"], verify_bin, pending,
-                                   max_symbol_feeds)
+        result = _load_index_feeds(index_path, doc, verify_bin, pending, max_symbol_feeds)
         pending.pop_all()  # success transfers ownership to the returned records
         return result
 
 
-def _load_index_feeds(index_path, symbols, verify_bin, pending, max_symbol_feeds):
+def _load_index_feeds(index_path, doc, verify_bin, pending, max_symbol_feeds):
+    symbols = doc["symbols"]
     if max_symbol_feeds and len(symbols) > max_symbol_feeds:
         raise SymbolFeedsError(f"--symbol-feeds: more than {max_symbol_feeds} symbols",
                                "too_many_symbols")
     out, total = [], 0
-    for symbol, entry in symbols.items():
-        _symbol_text(symbol, "a symbol")
-        if not isinstance(entry, dict) or set(entry) - {"syminfo", "feeds"}:
-            raise SymbolFeedsError(
-                f'--symbol-feeds: {symbol}: an entry is {{"feeds": {{...}}, "syminfo": {{...}}}}',
-                "entry_shape")
-        feeds = entry.get("feeds", {})
+
+    def load_group(key, feeds, syminfo=None):
+        nonlocal total
+        symbol = key if key is not None else "own_feeds"
         if not isinstance(feeds, dict):
             raise SymbolFeedsError(f"--symbol-feeds: {symbol}: feeds must be an object",
                                    "feeds_not_object")
@@ -4063,7 +4138,7 @@ def _load_index_feeds(index_path, symbols, verify_bin, pending, max_symbol_feeds
                     f"--symbol-feeds: {symbol}@{canonical}: the feed must name a CSV file",
                     "feed_path_invalid")
             named[canonical] = index_path.parent / file
-        facts = _symbol_facts(entry.get("syminfo"), symbol)
+        facts = _symbol_facts(syminfo, symbol)
         loaded = []
         for tf, path in named.items():
             if path.suffix == ".bin":
@@ -4072,7 +4147,18 @@ def _load_index_feeds(index_path, symbols, verify_bin, pending, max_symbol_feeds
             else:
                 feed = _load_symbol_feed(path, symbol, tf)
             loaded.append(feed)
-        out.append({"symbol": symbol, "facts": facts, "feeds": loaded})
+        if key is not None or loaded:
+            out.append({"symbol": key, "facts": facts, "feeds": loaded})
+
+    for symbol, entry in symbols.items():
+        _symbol_text(symbol, "a symbol")
+        if not isinstance(entry, dict) or set(entry) - {"syminfo", "feeds"}:
+            raise SymbolFeedsError(
+                f'--symbol-feeds: {symbol}: an entry is {{"feeds": {{...}}, "syminfo": {{...}}}}',
+                "entry_shape")
+        load_group(symbol, entry.get("feeds", {}), entry.get("syminfo"))
+    if "own_feeds" in doc:
+        load_group(None, doc["own_feeds"])
     return out
 
 
@@ -4105,14 +4191,26 @@ def _release_copied_feeds(symbols):
                 feed["bars"] = feed["close_ms"] = None
 
 
+def _split_feed_groups(groups):
+    """The loader appends the chart group last, only if it has feeds."""
+    if groups and groups[-1]["symbol"] is None:
+        return groups[:-1], groups[-1]["feeds"]
+    return groups, ()
+
+
 def install_symbol_feeds(lib, strat, symbols) -> None:
-    """Install what load_symbol_feeds read: each symbol's facts, then its feeds.
-    CSV arrays are copied. Binary views are borrowed through strategy_free.
+    """Install named instruments' facts and feeds, then the chart's own feeds.
+    Only named instruments borrow binary views through strategy_free.
     A setter's refusal keeps run_json's text, with the engine's code and
     arguments for it when the library reports one (the engine names why it
     refused: a specific symbol_feeds_refused reason, out_of_memory, an engine
     fault), else symbol_feeds_refused{reason: engine_refused}."""
-    missing = [n for n in _SYMBOL_FEED_SETTERS if not hasattr(lib, n)]
+    symbols, own = _split_feed_groups(symbols)
+    if own and not hasattr(lib, "strategy_set_native_security_feed"):
+        raise SymbolFeedsError(
+            "--symbol-feeds: the strategy library has no strategy_set_native_security_feed, "
+            "so the chart's own feeds cannot be installed", "library_without_symbol_feeds")
+    missing = [n for n in _SYMBOL_FEED_SETTERS if not hasattr(lib, n)] if symbols else []
     if (any(isinstance(feed, _MappedBars) for sym in symbols for feed in sym["feeds"])
             and not hasattr(lib, "strategy_set_symbol_feed_borrowed_v1")):
         missing.append("strategy_set_symbol_feed_borrowed_v1")
@@ -4147,6 +4245,15 @@ def install_symbol_feeds(lib, strat, symbols) -> None:
                       feed["bars"], feed["close_ms"], feed["n"]) != 0:
                 refused(f"the feed {sym['symbol']}@{feed['timeframe']}")
 
+    for feed in own:
+        if lib.strategy_set_native_security_feed(
+                strat, feed["timeframe"].encode(), feed["bars"], feed["n"]) != 0:
+            refused(f"the chart's own feed at {feed['timeframe']}")
+
+
+def _feed_records(feeds):
+    return {feed["timeframe"]: feed["record"] for feed in feeds}
+
 
 def symbol_feeds_record(symbols) -> dict:
     """applied_runtime["symbol_feeds"]: what was installed, so a run with other
@@ -4163,8 +4270,16 @@ def symbol_feeds_record(symbols) -> dict:
     return {"canonicalization": SYMBOL_FEED_CANONICALIZATION,
             "symbols": {sym["symbol"]: {
                 "facts": fact_record(sym["facts"]),
-                "feeds": {feed["timeframe"]: feed["record"] for feed in sym["feeds"]},
+                "feeds": _feed_records(sym["feeds"]),
             } for sym in symbols}}
+
+
+def _record_feeds(runtime, groups):
+    symbols, own = _split_feed_groups(groups)
+    if symbols:
+        runtime["symbol_feeds"] = symbol_feeds_record(symbols)
+    if own:
+        runtime["own_feeds"] = _feed_records(own)
 
 
 # --- Recorded outputs (--outputs) --------------------------------------------
@@ -4422,13 +4537,11 @@ def fmt_utc(ms: int) -> str:
         ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def _num(x, *, report_metric=False):
-    """Native metric NaN is the producer's explicit defined-absence sentinel.
-    Preserve infinity until _validate_report_result can raise the typed R.
-    Recorded script outputs have their separate nonfinite-to-null convention."""
+def _num(x):
+    """Publish missing and non-finite report doubles as JSON null."""
+    if x is None:
+        return None
     f = float(x)
-    if report_metric:
-        return None if math.isnan(f) else f
     return f if math.isfinite(f) else None
 
 
@@ -4492,6 +4605,8 @@ def _annualization_diagnostics(curve, metrics, trades=(), window_anchor=False,
                 return {}
             capital = curve[0]["equity"]
         # A fill can leave the last point at a different price from the close.
+        if None in (capital, point["equity"], metrics["equity"]["open_pl"], point.get("open_profit", 0.0)):
+            return {}
         final = point["equity"] + (metrics["equity"]["open_pl"] - point.get("open_profit", 0.0))
         if not (math.isfinite(capital) and capital > 0 and math.isfinite(final) and final > 0):
             return {}
@@ -4519,15 +4634,14 @@ def _annualization_block(curve, metrics, trades=(), window_anchor=False,
 def _stats_dict(s) -> dict:
     """Serialize a pf_trade_stats_t / pf_equity_stats_t ctypes struct to a dict,
     keying off each field's ctype: integer counters stay ints, every double is
-    normalized through _num's metric mode. Computed nonfinite values must
-    already have failed native M checks; infinities also fail the C backstop.
+    normalized through _num.
     Driven by _fields_ so it tracks the struct verbatim;
     an equity struct's two monthly ratios take their EQUITY_REPORT_KEYS."""
     keys = EQUITY_REPORT_KEYS if isinstance(s, EquityStatsC) else {}
     out = {}
     for name, ctype in s._fields_:
         v = getattr(s, name)
-        out[keys.get(name, name)] = _num(v, report_metric=True) if ctype is ctypes.c_double else int(v)
+        out[keys.get(name, name)] = _num(v) if ctype is ctypes.c_double else int(v)
     return out
 
 
@@ -4556,14 +4670,14 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
             "side":         "long" if t.is_long else "short",
             "entry_time":   int(t.entry_time),
             "exit_time":    int(t.exit_time),
-            "entry_price":  float(t.entry_price),
-            "exit_price":   float(t.exit_price),
-            "qty":          float(t.qty),
-            "pnl":          float(t.pnl),
-            "pnl_pct":      float(t.pnl_pct),
-            "max_runup":    float(t.max_runup),
-            "max_drawdown": float(t.max_drawdown),
-            "commission":      float(t.commission),
+            "entry_price":  _num(t.entry_price),
+            "exit_price":   _num(t.exit_price),
+            "qty":          _num(t.qty),
+            "pnl":          _num(t.pnl),
+            "pnl_pct":      _num(t.pnl_pct),
+            "max_runup":    _num(t.max_runup),
+            "max_drawdown": _num(t.max_drawdown),
+            "commission":      _num(t.commission),
             "entry_bar_index": int(t.entry_bar_index),
             "exit_bar_index":  int(t.exit_bar_index),
             "open_at_end":     bool(t.open_at_end),
@@ -4573,7 +4687,7 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
                 if trade_entry_incarnations is not None
                 and i < len(trade_entry_incarnations) else 0
             ),
-            "entry_commission": float(t.entry_commission),
+            "entry_commission": _num(t.entry_commission),
         }
 
     n = int(report.trades_len)
@@ -4583,25 +4697,16 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
     cum, peak, max_dd = 0.0, 0.0, 0.0
     for i in range(n):
         p = float(report.trades[i].pnl)
-        if not math.isfinite(p):
-            raise RunFailure("the report result trades.pnl is not finite",
-                             "report_result_invalid",
-                             {"field": "trades.pnl", "reason": "nonfinite"})
         if not report.trades[i].open_at_end:
             # Start with the first close and keep its sign on zero ties.
-            best = max(best, p) if closed else p
-            worst = min(worst, p) if closed else p
+            best = _extreme(max, best, p) if closed else p
+            worst = _extreme(min, worst, p) if closed else p
             closed += 1
             wins += int(p > 0)
             losses += int(p < 0)
         cum += p
-        peak = max(peak, cum)
-        drawdown = cum - peak
-        if not math.isfinite(cum) or not math.isfinite(drawdown):
-            raise RunFailure("the report result summary.max_drawdown is not finite",
-                             "report_result_invalid",
-                             {"field": "summary.max_drawdown", "reason": "nonfinite"})
-        max_dd = min(max_dd, drawdown)
+        peak = _extreme(max, peak, cum)
+        max_dd = _extreme(min, max_dd, cum - peak)
 
     # Computed trading metrics (ABI v2): all/longs/shorts trade stats + the
     # equity-curve-derived block (sharpe/sortino/cagr/calmar/...). See the
@@ -4618,8 +4723,8 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
     # mid-run exception truncated it (len then 0); guard the pointer deref.
     def point_at(i):
         p = report.equity_curve[i]
-        return {"time_ms": int(p.time_ms), "equity": float(p.equity),
-                "open_profit": float(p.open_profit)}
+        return {"time_ms": int(p.time_ms), "equity": _num(p.equity),
+                "open_profit": _num(p.open_profit)}
 
     points = int(report.equity_curve_len) if report.equity_curve else 0
     equity_curve = _JSONRecordArray(
@@ -4646,11 +4751,11 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
             "wins":           wins,
             "losses":         losses,
             "win_rate_pct":   round((wins / closed * 100.0) if closed else 0.0, 4),
-            "net_pnl":        float(report.net_profit),
-            "avg_trade":      (float(report.net_profit) / closed) if closed else 0.0,
-            "best_trade":     best,
-            "worst_trade":    worst,
-            "max_drawdown":   max_dd,
+            "net_pnl":        _num(report.net_profit),
+            "avg_trade":      _num(float(report.net_profit) / closed) if closed else 0.0,
+            "best_trade":     _num(best),
+            "worst_trade":    _num(worst),
+            "max_drawdown":   _num(max_dd),
             "bars_processed": int(report.input_bars_processed),
         },
         "diagnostics": {
@@ -4668,13 +4773,14 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
     }
 
 
+def _extreme(compare, previous, value):
+    # min/max alone can silently discard an unordered operand.
+    return compare(previous, value) if math.isfinite(previous) and math.isfinite(value) else math.nan
+
+
 def _validate_report_result(out: dict, *, validate_summary: bool = True,
                             equity_only: bool = False) -> None:
-    """Required results are finite; only native metric absence is nullable.
-    Metric keys come from the producer's ctypes descriptors and alias map,
-    after native computation has distinguished absence from computed NaN.
-    Sink read-back validates one trade/point at a time, deferring its first refusal until assembly.
-    Keep the equity guard here for the ownership checker; equity_only skips small-field checks."""
+    """Check the assembled JSON values. Native absences have become null."""
     if "replay" in out:
         _validate_replay_result(out, equity_only=equity_only)
     if not equity_only:
@@ -4687,7 +4793,7 @@ def _validate_report_result(out: dict, *, validate_summary: bool = True,
                 ("max_drawdown", "trades.max_drawdown"),
                 ("commission", "trades.commission"),
             ):
-                if trade[key] is None or not math.isfinite(trade[key]):
+                if trade[key] is not None and not math.isfinite(trade[key]):
                     raise RunFailure(f"the report result {field} is not finite",
                                      "report_result_invalid",
                                      {"field": field, "reason": "nonfinite"})
@@ -4701,7 +4807,7 @@ def _validate_report_result(out: dict, *, validate_summary: bool = True,
             ("worst_trade", "summary.worst_trade"),
             ("max_drawdown", "summary.max_drawdown"),
         ):
-            if not math.isfinite(out["summary"][key]):
+            if out["summary"][key] is not None and not math.isfinite(out["summary"][key]):
                 raise RunFailure(f"the report result {field} is not finite",
                                  "report_result_invalid",
                                  {"field": field, "reason": "nonfinite"})
@@ -4717,7 +4823,7 @@ def _validate_report_result(out: dict, *, validate_summary: bool = True,
             ("equity", "equity_curve.equity"),
             ("open_profit", "equity_curve.open_profit"),
         ):
-            if point[key] is None or not math.isfinite(point[key]):
+            if point[key] is not None and not math.isfinite(point[key]):
                 raise RunFailure(f"the report result {field} is not finite",
                                  "report_result_invalid",
                                  {"field": field, "reason": "nonfinite"})
@@ -4734,8 +4840,9 @@ def _utf8_option(text: str, label: str) -> bytes:
     try:
         return text.encode("utf-8")
     except UnicodeEncodeError:
+        option = label.lstrip("-").replace("-", "_")
         raise _request_invalid(f"error: {label} must hold UTF-8 text",
-                               label.lstrip("-").replace("-", "_")) from None
+                               option if option in _RUN_REQUEST_OPTIONS else "arguments") from None
 
 
 def _json_kind(value) -> str:
@@ -5330,6 +5437,8 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     if args.outputs:
         require_outputs(lib)
     abi = swr.SelectedWindowAbi(lib)
+    aux_feed = (_AuxSecurityFeed(lib, args.aux_security_feed, args.aux_security_input_tf)
+                if args.aux_security_feed else None)
     vw_on = bool(args.magnifier_volume_weighted) and bar_magnifier == 1
     syminfo_applied: dict = {}
 
@@ -5341,6 +5450,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             lib, checked, args)
         sink = None
         try:
+            _apply_memory_limit(lib, st, args)
             apply_settings(lib, st, inputs, overrides, checked)
             if args.syminfo:
                 r = apply_syminfo(lib, st, args.syminfo)
@@ -5353,6 +5463,8 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
                 lib.strategy_set_chart_timezone(st, args.chart_tz.encode())
             if vw_on and hasattr(lib, "strategy_set_magnifier_volume_weighted"):
                 lib.strategy_set_magnifier_volume_weighted(st, 1)
+            if aux_feed:
+                aux_feed.install(lib, st)
             if args.outputs:
                 enable_outputs(lib, st)
             if args.profile == "jailed":
@@ -5447,8 +5559,9 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         }
         if syminfo_applied:
             applied_runtime["syminfo"] = syminfo_applied
-        if symbol_feeds:
-            applied_runtime["symbol_feeds"] = symbol_feeds_record(symbol_feeds)
+        _record_feeds(applied_runtime, symbol_feeds)
+        if aux_feed:
+            applied_runtime["aux_security_feed"] = aux_feed.record
         output_files = binary_inputs.enter_context(ExitStack()) if sink is not None else None
         outputs_block = None
         if args.outputs:
@@ -5677,7 +5790,7 @@ def _legacy_abbreviations(argv, legacy_long, all_long):
 
 # Opt-in compatibility defaults; explicit values, including zero, always win.
 # The binder imports this table so both inventory readers use the same set.
-TV_COMPAT_LIMITS = {"max_symbol_feeds": 256, "max_inventory_bytes": 8 * 1024 * 1024}
+COMPAT_LIMITS = {"max_symbol_feeds": 256, "max_inventory_bytes": 8 * 1024 * 1024}
 
 
 def nonnegative_limit(value):
@@ -5742,6 +5855,10 @@ def _main(argv, binary_inputs) -> int:
                          "Raw samples only — no median/ratio is computed in the image.")
     ap.add_argument("--warmup", type=int, default=3, help="Bench warmup runs (default 3).")
     ap.add_argument("--repeats", type=int, default=20, help="Bench timed repeats (default 20).")
+    ap.add_argument("--aux-security-feed", type=Path,
+                    help="Auxiliary OHLCV CSV for request.security on the chart symbol.")
+    ap.add_argument("--aux-security-input-tf",
+                    help="Timeframe of the bars in --aux-security-feed.")
     ap.add_argument("--symbol-feeds", type=Path, default=None,
                     help="JSON index of other symbols' bars (and syminfo) that "
                          "request.security reads, keyed by the exact symbol string "
@@ -5759,7 +5876,7 @@ def _main(argv, binary_inputs) -> int:
     ap.add_argument("--max-inventory-bytes", type=nonnegative_limit, default=None, metavar="N",
                     help="Maximum request-feed inventory bytes; unset or 0 = unlimited.")
     ap.add_argument("--tv-compat", action="store_true",
-                    help="Use TradingView compatibility limits as defaults; explicit limits win.")
+                    dest="compat_limits", help="Use compatibility limits as defaults; explicit limits win.")
     ap.add_argument("--ohlcv-bin", type=Path, default=None,
                     help="pf_bar_t/v1 binary chart (or the symbol index chart); alternative to --ohlcv.")
     ap.add_argument("--verify-bin", choices=("full", "sidecar"), default="full",
@@ -5838,8 +5955,13 @@ def _main(argv, binary_inputs) -> int:
     if not argv:
         ap.error("the following arguments are required: --so, --ohlcv")
     args = _parse_output_series_limit(ap, argv)
-    if args.tv_compat:
-        for name, limit in TV_COMPAT_LIMITS.items():
+    if args.aux_security_feed is not None or args.aux_security_input_tf is not None:
+        if args.aux_security_feed is None or not args.aux_security_input_tf:
+            raise _request_invalid(
+                "--aux-security-feed and --aux-security-input-tf must be set together",
+                "arguments", exit_status=2)
+    if args.compat_limits:
+        for name, limit in COMPAT_LIMITS.items():
             if getattr(args, name) is None:
                 setattr(args, name, limit)
     if args.profile not in ("unjailed", "jailed"):
@@ -5943,9 +6065,11 @@ def _main(argv, binary_inputs) -> int:
     # The metadata the last _make_state() applied (the body run's), for
     # applied_runtime["syminfo"]; {} when none.
     syminfo_applied: dict = {}
-    # Other symbols' bars, read once before the first state (None without
+    # Request feeds, read once before the first state (None without
     # --symbol-feeds).
     symbol_feeds = None
+    aux_feed = (_AuxSecurityFeed(lib, args.aux_security_feed, args.aux_security_input_tf)
+                if args.aux_security_feed else None)
     metrics = _MetricsOnlyRun(lib, args, checked) if args.metrics_only is not None else None
     def _make_state(*, body=False, metrics_legacy=False):
         """Fully configure a fresh handle outside the timed run_backtest_full call.
@@ -5956,6 +6080,7 @@ def _main(argv, binary_inputs) -> int:
             lib, checked, args)
         sink = None
         try:
+            _apply_memory_limit(lib, st, args)
             apply_settings(lib, st, inputs, overrides, checked)
             if args.syminfo:
                 r = (metrics.apply_syminfo(st) if metrics is not None
@@ -5970,6 +6095,8 @@ def _main(argv, binary_inputs) -> int:
                 lib.strategy_set_chart_timezone(st, args.chart_tz.encode())
             if vw_on and hasattr(lib, "strategy_set_magnifier_volume_weighted"):
                 lib.strategy_set_magnifier_volume_weighted(st, 1)
+            if aux_feed:
+                aux_feed.install(lib, st)
             if args.outputs:
                 enable_outputs(lib, st)
             if args.profile == "jailed":
@@ -6091,8 +6218,9 @@ def _main(argv, binary_inputs) -> int:
         }
         if syminfo_applied:
             applied_runtime["syminfo"] = syminfo_applied
-        if symbol_feeds:
-            applied_runtime["symbol_feeds"] = symbol_feeds_record(symbol_feeds)
+        _record_feeds(applied_runtime, symbol_feeds)
+        if aux_feed:
+            applied_runtime["aux_security_feed"] = aux_feed.record
         if sink is not None:
             sink.verify(lib, state, report)
         output_files = binary_inputs.enter_context(ExitStack()) if sink is not None else None
@@ -8359,7 +8487,8 @@ def _sink_trade(record):
 
 
 def _sink_summary(report, sink, *, records=None):
-    n, closed, wins, losses = 0, 0, 0, 0
+    n, closed = 0, 0
+    wins, losses = int(report.metrics.all.num_wins), int(report.metrics.all.num_losses)
     cum, peak, max_dd = 0.0, 0.0, 0.0
     best, worst = 0.0, 0.0
     fd_mode = getattr(sink, "fd_mode", False)
@@ -8405,32 +8534,25 @@ def _sink_summary(report, sink, *, records=None):
         if trade["n"] != n + 1:
             raise _engine_invariant("the report sink trade rows are out of report order")
         _validate_report_result({"trades": (trade,)}, validate_summary=False)
-        pnl = trade["pnl"]
+        pnl = math.nan if trade["pnl"] is None else trade["pnl"]
         n += 1
         if not trade["open_at_end"]:
-            best = max(best, pnl) if closed else pnl
-            worst = min(worst, pnl) if closed else pnl
+            best = _extreme(max, best, pnl) if closed else pnl
+            worst = _extreme(min, worst, pnl) if closed else pnl
             closed += 1
-            wins += int(pnl > 0)
-            losses += int(pnl < 0)
         cum += pnl
-        peak = max(peak, cum)
-        drawdown = cum - peak
-        if not math.isfinite(cum) or not math.isfinite(drawdown):
-            raise RunFailure("the report result summary.max_drawdown is not finite",
-                             "report_result_invalid",
-                             {"field": "summary.max_drawdown", "reason": "nonfinite"})
-        max_dd = min(max_dd, drawdown)
+        peak = _extreme(max, peak, cum)
+        max_dd = _extreme(min, max_dd, cum - peak)
     return {
         "total_trades": closed,
         "wins": wins,
         "losses": losses,
         "win_rate_pct": round((wins / closed * 100.0) if closed else 0.0, 4),
-        "net_pnl": float(report.net_profit),
-        "avg_trade": (float(report.net_profit) / closed) if closed else 0.0,
-        "best_trade": best,
-        "worst_trade": worst,
-        "max_drawdown": max_dd,
+        "net_pnl": _num(report.net_profit),
+        "avg_trade": _num(float(report.net_profit) / closed) if closed else 0.0,
+        "best_trade": _num(best),
+        "worst_trade": _num(worst),
+        "max_drawdown": _num(max_dd),
         "bars_processed": int(report.input_bars_processed),
     }
 
@@ -9133,7 +9255,7 @@ def read_replay_values(lib, state, initial_capital, pointvalue):
     if hasattr(accessor, "argtypes"):
         accessor.argtypes, accessor.restype = [ctypes.c_void_p], ctypes.c_double
     return {"initial_capital": initial_capital, "pointvalue": pointvalue,
-            "net_profit_sum": float(accessor(state))}
+            "net_profit_sum": _num(accessor(state))}
 
 
 def _replay_array_length(array, sink, tag):
@@ -9149,7 +9271,7 @@ def _replay_array_length(array, sink, tag):
 def _annotate_replay_report(out, replay, replay_rows, sink=None):
     """Add the opt-in operands after the canonical POD report is assembled."""
     if replay is not None:
-        out["replay"] = {key: replay[key] for key in
+        out["replay"] = {key: _replay_finite(replay[key], "replay." + key) for key in
                          ("initial_capital", "pointvalue", "net_profit_sum")}
     if replay_rows is not None:
         replay_rows.join(out, sink)
@@ -9162,9 +9284,6 @@ def _annotate_replay_report(out, replay, replay_rows, sink=None):
 def _build_replay_sink_report(report, ohlcv_path, n_bars, first_ts, last_ts, elapsed,
                               applied_inputs, applied_overrides, applied_runtime, sink,
                               window_anchor, initial_capital, replay, replay_rows):
-    if replay is not None:
-        for key in ("initial_capital", "pointvalue", "net_profit_sum"):
-            _replay_finite(replay[key], "replay." + key)
     out = _build_sink_report(
         report, ohlcv_path, n_bars, first_ts, last_ts, elapsed,
         applied_inputs, applied_overrides, applied_runtime, sink,
@@ -9183,7 +9302,7 @@ def _build_replay_sink_report(report, ohlcv_path, n_bars, first_ts, last_ts, ela
 
 
 def _replay_finite(value, field):
-    if type(value) not in (int, float) or not math.isfinite(value):
+    if value is not None and type(value) not in (int, float):
         # Keep the producer's field vocabulary explicit, as for the canonical
         # report guard. The ownership manifest registers this closed domain.
         for operand, owned_field in (
@@ -9204,6 +9323,7 @@ def _replay_finite(value, field):
                 raise RunFailure(f"the report result {field} is not finite", "report_result_invalid",
                                  {"field": owned_field, "reason": "nonfinite"})
         raise _engine_invariant("unknown replay result field: " + field)
+    return _num(value)
 
 
 def _validate_replay_result(out, *, equity_only=False):
@@ -9211,34 +9331,22 @@ def _validate_replay_result(out, *, equity_only=False):
     # validation loops perform no replay field lookup or extra iteration.
     if not equity_only:
         for key, value in out["replay"].items():
-            _replay_finite(value, "replay." + key)
+            out["replay"][key] = _replay_finite(value, "replay." + key)
         for trade in out["trades"]:
             marker = trade.get("recut")
             if marker is not None:
                 for key in ("transaction_qty", "whole_qty", "whole_pnl", "whole_commission",
                             "whole_max_runup", "whole_max_drawdown", "whole_exit_fee", "transaction_fee"):
                     if marker[key] is not None:
-                        _replay_finite(marker[key], "trades.recut." + key)
+                        marker[key] = _replay_finite(marker[key], "trades.recut." + key)
     for point in out.get("equity_curve", ()):
         for key in ("net_profit_sum", "equity_term"):
             if key in point and point[key] is not None:
-                _replay_finite(point[key], "equity_curve." + key)
+                point[key] = _replay_finite(point[key], "equity_curve." + key)
 
 
 def _replay_record_finite(record):
-    row = record.as_dict()
-    if record.tag == "S":
-        for key, value in row.items():
-            _replay_finite(value, "replay." + key)
-    elif record.tag == "R" and row["parent_id"] is not None:
-        for key in ("transaction_qty", "whole_qty", "whole_pnl", "whole_commission",
-                    "whole_max_runup", "whole_max_drawdown", "whole_exit_fee", "transaction_fee"):
-            if row[key] is not None:
-                _replay_finite(row[key], "trades.recut." + key)
-    elif record.tag == "Q":
-        for key in ("net_profit_sum", "equity_term"):
-            if row[key] is not None:
-                _replay_finite(row[key], "equity_curve." + key)
+    return record._replace(values=tuple(_num(v) if type(v) is float else v for v in record.values))
 
 
 class _ReplayCapture:
@@ -9288,7 +9396,7 @@ class _ReplayCapture:
             raise
 
     def verify(self, lib, state, sink):
-        from pf_sink import ReplaySinkReader, ReplaySinkFormatError
+        from pf_sink import ReplaySinkReader, ReplaySinkFormatError, _replay_bits
         if sink is not None and getattr(sink, "fd_mode", False):
             receipt = ReportSinkReceiptC()
             receipt.struct_size, receipt.version = ctypes.sizeof(receipt), 1
@@ -9298,7 +9406,7 @@ class _ReplayCapture:
         try:
             with ReplaySinkReader(self.path, primary_path=self.primary_path) as reader:
                 for record in reader:
-                    _replay_record_finite(record)
+                    record = _replay_record_finite(record)
                     if record.tag == "S":
                         self.scalars = record.as_dict()
                 if reader.header["run_id"] != self.run_id:
@@ -9316,8 +9424,7 @@ class _ReplayCapture:
             lib, state, _read_strategy_initial_capital(lib, state),
             float(lib.strategy_report_pointvalue(state)))
         for key, value in expected.items():
-            _replay_finite(value, "replay." + key)
-            if struct.pack(">d", float(value)) != struct.pack(">d", float(self.scalars[key])):
+            if _replay_bits(_replay_finite(value, "replay." + key)) != _replay_bits(self.scalars[key]):
                 raise _engine_invariant("replay S differs from its engine accessor: " + key)
 
     def records(self, tag):
@@ -9325,7 +9432,7 @@ class _ReplayCapture:
         try:
             with ReplaySinkReader(self.path) as reader:
                 for record in reader:
-                    _replay_record_finite(record)
+                    record = _replay_record_finite(record)
                     if record.tag == tag:
                         yield record
                 if reader.sha256 != self.sha256:
@@ -9502,7 +9609,7 @@ class _MetricsArgumentParser(_ArgumentParser):
         matches = super()._get_option_tuples(option_string)
         # Formerly ambiguous prefixes (notably --m) retain their exact
         # refusal text; formerly unique ones are expanded before parsing.
-        previous = [match for match in matches if match[1] != "--metrics-only"]
+        previous = [match for match in matches if match[1] not in ("--metrics-only", "--memory-limit")]
         return previous if len(previous) > 1 else matches
 
 
@@ -9858,8 +9965,17 @@ def _ta_lookback_count(text):
     return _nonnegative_int64(text, "lookback")
 
 
-def tv_compat_from_environment() -> bool:
+def compat_limits_from_environment() -> bool:
     return os.environ.get("PINEFORGE_TV_COMPAT") in ("1", "true", "yes", "on")
+
+
+def _memory_bytes(text):
+    if not text.isascii() or not text.isdecimal():
+        raise argparse.ArgumentTypeError("expected a whole number of bytes")
+    digits = text.lstrip("0") or "0"
+    if len(digits) > 20 or int(digits) >= 1 << 64:
+        raise argparse.ArgumentTypeError("byte count exceeds uint64")
+    return int(digits)
 
 
 def _parse_output_series_limit(parser, argv):
@@ -9867,7 +9983,7 @@ def _parse_output_series_limit(parser, argv):
     # argparse converts string defaults with the option's type; explicit flags win.
     parser.set_defaults(
         max_inventory_bytes=os.environ.get("PINEFORGE_MAX_INVENTORY_BYTES"),
-        tv_compat=tv_compat_from_environment(),
+        compat_limits=compat_limits_from_environment(),
     )
     parser.add_argument(
         "--limit-output-series", dest="max_output_series", type=_output_series_count,
@@ -9884,7 +10000,12 @@ def _parse_output_series_limit(parser, argv):
         help="Maximum bars back for series-length TA windows; 0 means unlimited. "
              "Defaults to PINEFORGE_LIMIT_TA_LOOKBACK, then 15000 with --tv-compat "
              "or unlimited without it.")
-    return parser.parse_args(argv)
+    previous = tuple(s for s in parser._option_string_actions if s.startswith("--"))
+    parser.add_argument(
+        "--memory-limit", type=_memory_bytes, metavar="BYTES",
+        default=os.environ.get("PINEFORGE_MEMORY_LIMIT_BYTES"),
+        help="Total run store bytes; overrides PINEFORGE_MEMORY_LIMIT_BYTES.")
+    return parser.parse_args(_legacy_abbreviations(argv, previous, previous + ("--memory-limit",)))
 
 
 def _output_series_limit_functions(lib, maximum):
@@ -9975,7 +10096,7 @@ def _create_strategy_with_ta_lookback(lib, checked, args):
                 {"reason": "symbol_missing"})
         # Older modules already use the original fixed series window limit.
         return create_strategy(lib, checked, *options)
-    if maximum is None and getattr(args, "tv_compat", False):
+    if maximum is None and getattr(args, "compat_limits", False):
         maximum = 15000
     setter.argtypes = [ctypes.POINTER(ctypes.c_int64), ctypes.c_char_p, ctypes.c_size_t]
     setter.restype = ctypes.c_int

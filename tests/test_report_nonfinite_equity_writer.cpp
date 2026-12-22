@@ -1,4 +1,4 @@
-// Native doubles must be refused before an E line changes writer state.
+// Every E line participates in the time order, counts and hash.
 #include <pineforge/run_failure.hpp>
 
 #include <array>
@@ -51,9 +51,7 @@ struct Pipe {
     }
 };
 
-void refusal(double equity, double open_profit, const char* field) {
-    // Mutation: remove either corresponding finite_value() call in write_e.
-    // That field's three rows then reach the missing-refusal assertion below.
+void write_absence(double equity, double open_profit, const char* expected) {
     Pipe pipe;
     const pf_report_sink_fd_v1 sink{sizeof sink, 1, pipe.descriptors[1], "nonfinite-equity-writer"};
     rs::LineWriter writer(sink);
@@ -66,39 +64,14 @@ void refusal(double equity, double open_profit, const char* field) {
             "finite prefix was not written");
     const auto counts = state.counts();
     const auto hash = state.hash.hex_digest();
-    const auto time = state.equity_time;
-    const auto had_time = state.has_equity_time;
-    const std::string scratch(state.scratch.view());
-    const pf_equity_point_t point{1, equity, open_profit};
-    bool refused = false;
-    try {
-        writer.write_e(point);
-    } catch (const std::exception& error) {
-        refused = true;
-        const auto failure = pineforge::classify_run_failure(error);
-        require(failure.code == pineforge::RunFailureCode::report_result_invalid,
-                "wrong failure code");
-        const std::string expected = std::string("{\"field\":\"") + field
-            + "\",\"reason\":\"nonfinite\"}";
-        require(failure.args && *failure.args == expected, "wrong field/reason");
-    }
-    require(refused, "nonfinite E point was accepted");
-    require(state.counts() == counts && counts[0] == 1, "refusal changed counters");
-    require(state.hash.hex_digest() == hash, "refusal hashed a partial E line");
-    require(state.has_equity_time == had_time && state.equity_time == time,
-            "refusal advanced the equity time");
-    require(state.scratch.view() == scratch, "refusal formatted a partial E line");
-    require(state.phase == rs::LineWriter::State::Phase::failed && state.used == 0,
-            "refusal did not poison the writer and discard its pending buffer");
-    require(pipe.drain().empty(), "refusal appended stream bytes");
-    bool trailer_refused = false;
-    try {
-        (void)writer.write_trailer();
-    } catch (const std::exception&) {
-        trailer_refused = true;
-    }
-    require(trailer_refused && state.counts() == counts && pipe.drain().empty(),
-            "failed writer published a trailer or changed counters");
+    writer.write_e({1, equity, open_profit});
+    require(counts[0] == 1 && state.counts()[0] == 2, "missing E count"); // moved: an overflow carries on and prints absent
+    require(state.has_equity_time && state.equity_time == 1, "time did not advance"); // moved: an overflow carries on and prints absent
+    const auto trailer = writer.write_trailer();
+    require(trailer.count_e == 2 && state.hash.hex_digest() != hash, "E not hashed"); // moved: an overflow carries on and prints absent
+    const auto bytes = pipe.drain();
+    require(bytes.find(expected) == 0 && bytes.find("{\"trailer\":") != std::string::npos,
+            "wrong absent field, finite companion or trailer"); // moved: an overflow carries on and prints absent
 }
 
 void finite() {
@@ -130,9 +103,9 @@ int main() {
     for (int field = 0; field < 2; ++field) {
         for (std::size_t i = 0; i < 3; ++i) {
             try {
-                refusal(field == 0 ? values[i] : 10000.0,
+                write_absence(field == 0 ? values[i] : 10000.0,
                         field == 1 ? values[i] : -37.5,
-                        field == 0 ? "equity_curve.equity" : "equity_curve.open_profit");
+                        field == 0 ? "[\"E\",1,null,-37.5]\n" : "[\"E\",1,10000.0,null]\n");
             } catch (const std::exception& error) {
                 ++failures;
                 std::fprintf(stderr, "writer %s-%s: %s\n",
@@ -141,8 +114,7 @@ int main() {
         }
     }
     try {
-        // Mutation: reverse the checks; the both-nonfinite precedence row fails.
-        refusal(values[0], values[1], "equity_curve.equity");
+        write_absence(values[0], values[1], "[\"E\",1,null,null]\n"); // moved: an overflow carries on and prints absent
         finite();
     } catch (const std::exception& error) {
         ++failures;

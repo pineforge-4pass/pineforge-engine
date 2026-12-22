@@ -131,7 +131,8 @@ bool same(const DrawingArena<LabelRec>& arena, const Model& m) {
         const LabelRec& want = entry.second;
         if (order[i++] != id) return false;
         if (arena.access_status(id) != DrawingAccessStatus::present) return false;
-        const LabelRec& got = arena.at(id);
+        auto held = arena.at(id);
+        const LabelRec& got = *held;
         if (got.x != want.x || got.y != want.y || got.xloc != want.xloc || got.yloc != want.yloc
             || got.text != want.text || !got.alive)
             return false;
@@ -169,7 +170,7 @@ std::uint64_t unshared(const DrawingArena<LabelRec>& live, const DrawingArena<La
     std::uint64_t n = 0;
     for (const std::int32_t id : live.order()) {
         const bool shared = before.access_status(id) == DrawingAccessStatus::present
-            && &live.at(id) == &before.at(id);
+            && &*live.at(id) == &*before.at(id);
         if (!shared) ++n;
     }
     return n;

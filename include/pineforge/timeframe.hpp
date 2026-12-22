@@ -8,12 +8,16 @@
 #include <utility>
 #include "bar.hpp"
 #include <pineforge/detail/feed_projection.hpp>
+#include <pineforge/detail/scratch_array.hpp>
 #include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/owned_storage.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/run_failure.hpp>
 
 namespace pineforge {
+struct SymInfo;
+
+namespace detail { template<class T> class NativeRows; }
 inline constexpr int64_t kSecPerDay = 86400;
 inline constexpr int64_t kMsPerDay  = 86400000;
 // TradingView measured 2026-11-28: timeframe.in_seconds("1M") = 2628003, "2M" = 5256006, "12M" = 31536036.
@@ -357,15 +361,93 @@ int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
 // 2025-10-21 opens 13:45 IST, and its one 60-minute bar is stamped 13:45
 // on TradingView, not 13:15 and 14:15 from the 09:15 day stamp (lab tv
 // w14-htf-60-nifty15).
+namespace internal {
+// Trade instants are consumed in index order during grouping only.
+class TradeInstants {
+    std::vector<int64_t> plain_;
+    std::shared_ptr<detail::NativeRows<int64_t>> rows_;
+public:
+    TradeInstants() = default;
+    TradeInstants(std::initializer_list<int64_t> rows) : plain_(rows) {}
+    TradeInstants(std::vector<int64_t> rows) : plain_(std::move(rows)) {}
+    void reserve(std::size_t, const std::string&, ScratchIoPolicy);
+    void push_back(int64_t);
+    std::size_t size() const noexcept;
+    int64_t operator[](std::size_t) const;
+};
+
+// Build in encounter order, then publish an immutable range. Capped
+// readers share the extent (including its lease), never the builder's
+// lifetime. Searches can borrow two adjacent stamps across a page edge.
+class PeriodStamps {
+    std::vector<int64_t> plain_;
+    std::shared_ptr<detail::ScratchArray<int64_t>> extent_;
+    std::size_t used_ = 0;
+    bool ordered_ = true;
+public:
+    PeriodStamps() = default;
+    PeriodStamps(std::initializer_list<int64_t> rows) : PeriodStamps(std::vector<int64_t>(rows)) {}
+    PeriodStamps(std::vector<int64_t> rows) : plain_(std::move(rows)) {
+        for (std::size_t i = 1; i < plain_.size(); ++i)
+            if (plain_[i] <= plain_[i - 1]) { ordered_ = false; break; }
+    }
+    bool ordered() const noexcept { return ordered_; }
+    void reserve(std::size_t n, const std::string& directory = {}, ScratchIoPolicy io = {}) {
+        const auto& memory = detail::StoreMemory::current;
+        if (n && memory && memory->limited()) {
+            std::vector<int64_t>().swap(plain_);
+            used_ = 0;
+            extent_ = std::make_shared<detail::ScratchArray<int64_t>>(
+                n, memory->limit(detail::Store::calendar), directory, io, detail::Store::calendar);
+        } else plain_.reserve(n);
+    }
+    void push_back(int64_t stamp) {
+        if (!empty() && stamp <= back()) ordered_ = false;
+        if (!extent_) return plain_.push_back(stamp);
+        if (used_ >= extent_->size() || !extent_.unique())
+            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                          "invalid period stamp append");
+        (*extent_)[used_++] = stamp;
+    }
+    void clear() noexcept {
+        ordered_ = true;
+        extent_.reset();
+        used_ = 0;
+        plain_.clear();
+    }
+    void discard_pages() const noexcept { if (extent_) extent_->discard_pages(); }
+    std::size_t size() const noexcept { return extent_ ? used_ : plain_.size(); }
+    bool empty() const noexcept { return !size(); }
+    const int64_t* begin() const noexcept {
+        static constexpr int64_t empty_range = 0;
+        return extent_ ? extent_->data() : plain_.empty() ? &empty_range : plain_.data();
+    }
+    const int64_t* end() const noexcept { return begin() + size(); }
+    int64_t operator[](std::size_t i) const noexcept { return begin()[i]; }
+    int64_t front() const noexcept { return (*this)[0]; }
+    int64_t back() const noexcept { return (*this)[size() - 1]; }
+    bool operator==(const std::vector<int64_t>& other) const {
+        return size() == other.size() && std::equal(begin(), end(), other.begin());
+    }
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        pineforge::observe_owned_storage(out, plain_);
+        if (extent_ && out.claim(extent_.get())) {
+            out.metadata(sizeof(*extent_));
+            out.payload(extent_->resident_bytes());
+        }
+    }
+};
+} // namespace internal
+
 struct NativeDayPartition {
     std::string tz;
     std::string session;
-    std::vector<int64_t> stamps;       // native daily stamps, strictly increasing
+    internal::PeriodStamps stamps;     // native daily stamps, strictly increasing
     detail::FeedProjection<int64_t> trade_day;  // per stamp: session-day ordinal
     detail::FeedProjection<int64_t> week_open;  // per stamp: W group's first stamp
     detail::FeedProjection<int64_t> month_open; // per stamp: M group's first stamp
     int64_t last_bound = 0;            // nominal session-day close of the last stamp
-    std::vector<int64_t> late_opens;   // the stamps that open their session-day late
+    internal::PeriodStamps late_opens; // the stamps that open their session-day late
     bool empty() const { return stamps.empty(); }
 };
 
@@ -396,34 +478,69 @@ std::vector<int64_t> native_late_day_opens(const std::string& tz,
 bool build_native_day_partition(NativeDayPartition& out,
                                 const std::string& tz,
                                 const std::string& session,
-                                const std::vector<int64_t>& stamps,
+                                const internal::PeriodStamps& stamps,
                                 const Bar* input_bars, int n_input, const std::string& scratch_directory = {});
+
+// A listed day is borrowed by address (including day[1] and differences
+// between two search results). Keep the installed array stable across
+// searches and share its backing with the chart clock.
+class SessionDates {
+public:
+    using value_type = std::pair<int64_t, int64_t>;
+    using Values = std::vector<value_type>;
+    SessionDates() = default;
+    SessionDates(Values days) : plain_(std::move(days)) {}
+    SessionDates(std::initializer_list<value_type> days) : plain_(days) {}
+
+    void prepare(std::size_t n, const std::string& directory, ScratchIoPolicy io);
+    void emplace_back(int64_t open, int64_t close);
+    void admit(const std::string& directory, ScratchIoPolicy io);
+    void discard_pages() const noexcept;
+    void clear() noexcept { *this = SessionDates{}; }
+    std::size_t size() const noexcept { return extent_ ? used_ : plain_.size(); }
+    bool empty() const noexcept { return !size(); }
+    const value_type* begin() const noexcept;
+    const value_type* end() const noexcept { return begin() + size(); }
+    const value_type& operator[](std::size_t i) const noexcept { return begin()[i]; }
+    const value_type& front() const noexcept { return (*this)[0]; }
+    const value_type& back() const noexcept { return (*this)[size() - 1]; }
+    bool operator==(const SessionDates& other) const {
+        return size() == other.size() && std::equal(begin(), end(), other.begin());
+    }
+    Values take_values() && {
+        if (!extent_) return std::move(plain_);
+        return Values(begin(), end());
+    }
+private:
+    struct Extent;
+    Values plain_;
+    std::shared_ptr<Extent> extent_;
+    std::size_t used_ = 0;
+};
 
 /// As above, with an inclusive optional cache budget for EACH of the three
 /// projection columns. Zero/sub-page budgets read directly from backing.
-/// Stamps, late opens and caller input bars retain their existing ownership.
+/// A capped builder shares its immutable stamps with the partition.
 /// With the trading days `days` of an exchange calendar ({open, close} real
 /// ms, sorted and disjoint), the last stamp, which has no next stamp, takes
 /// calendar_trade_instant() as its trade instant; empty `days`: no dating.
 bool build_native_day_partition(NativeDayPartition& out,
                                 const std::string& tz,
                                 const std::string& session,
-                                const std::vector<int64_t>& stamps,
+                                const internal::PeriodStamps& stamps,
                                 const Bar* input_bars, int n_input,
                                 std::size_t projection_cache_bytes,
                                 const std::string& scratch_directory = {},
-                                const std::vector<std::pair<int64_t, int64_t>>& days = {});
+                                const SessionDates& days = {});
 
 /// The trade instant of a daily stamp under the calendar `days` ({open,
 /// close} real ms, sorted and disjoint): the last instant of the first listed
 /// day that closes after `stamp` -- the day whose session holds it, or the
 /// next one for a stamp between two days (a night window before a non-trading
 /// day). `fallback` when no listed day closes after `stamp`.
-int64_t calendar_trade_instant(const std::vector<std::pair<int64_t, int64_t>>& days,
+int64_t calendar_trade_instant(const SessionDates& days,
                                int64_t stamp, int64_t fallback);
 
-// A dated roster lists whole trading days, including scheduled days with no prints.
-using SessionDates = std::vector<std::pair<int64_t, int64_t>>;
 struct SessionPeriod {
     int64_t open, close;
 };
@@ -636,9 +753,10 @@ public:
     /// Empty vectors (the default) leave every nominal rule bit-identical;
     /// RATIO / PASSTHROUGH ignore the call. Mismatched sizes or
     /// non-increasing stamps install nothing.
-    void set_native_periods(std::vector<int64_t> stamps,
-                            std::vector<int64_t> trade_instants,
-                            CalendarPeriod feed_period);
+    void set_native_periods(const internal::PeriodStamps& stamps,
+                            const internal::TradeInstants& trade_instants,
+                            CalendarPeriod feed_period,
+                            const std::string& directory = {});
 
     /// A period partition generated on demand rather than stored: what
     /// set_native_period_source installs where set_native_periods installs
@@ -703,7 +821,7 @@ public:
     /// keeps the day-stamp grid bit for bit. Empty (the default) changes
     /// nothing; CALENDAR / PASSTHROUGH and a count-only ratio ignore the
     /// call; non-increasing opens install nothing.
-    void set_native_day_opens(std::vector<int64_t> late_opens);
+    void set_native_day_opens(const internal::PeriodStamps& late_opens);
 
     /// Whether an installed native daily feed keys this aggregator's
     /// buckets: its period partition (CALENDAR, set_native_periods or
@@ -815,14 +933,14 @@ private:
     // Native period partition (set_native_periods): the stamps, and per
     // stamp the open of the W / M group it belongs to (the stamp itself
     // for DAY). Empty unless a native feed installed them.
-    std::vector<int64_t> native_stamps_;
-    std::vector<int64_t> native_group_open_;
+    internal::PeriodStamps native_stamps_;
+    internal::PeriodStamps native_group_open_;
     int64_t native_last_bound_ = 0;   // nominal close of the last stamp's period
     // The same partition generated rather than stored (set_native_period_source);
     // native_stamps_ is empty while a source is installed.
     std::shared_ptr<PeriodSource> native_source_;
     // RATIO: the late day opens the grid starts from (set_native_day_opens).
-    std::vector<int64_t> native_late_opens_;
+    internal::PeriodStamps native_late_opens_;
     // set_early_close_completes: the next-input-bar completion applies.
     bool early_close_completes_ = true;
 
@@ -875,18 +993,18 @@ int64_t session_day_stamp_open_ms(int64_t ms, const std::string& tz, const std::
 /// belongs to the next trading day. A day leg with no night leg before it opens its own trading
 /// day. Each stamp is its session-day's day stamp, so no stamp is a late open; one more stamp,
 /// the next session-day's, bounds the chart's last trading day. Empty on every other session.
-std::vector<int64_t> two_leg_trading_day_stamps(const std::string& tz, const std::string& session,
-                                                const Bar* bars, int n);
+PeriodStamps two_leg_trading_day_stamps(const std::string& tz, const std::string& session,
+                                       const Bar* bars, int n, const std::string& directory = {});
 
 // The dates supplied for the symbol being evaluated. A nested evaluation
 // borrows its own calendar and returns the previous one when it finishes.
-using TradingSessions = std::vector<std::pair<int64_t, int64_t>>;
+using TradingSessions = SessionDates;
 int session_trading_date_shift_days(const std::string& session);
 int64_t partition_day_close_ms(const NativeDayPartition& days, std::size_t index);
 class TradingCalendarScope {
 public:
     TradingCalendarScope(const NativeDayPartition* daily, const TradingSessions* days,
-                         const std::string& tz, const std::string& session);
+                         const SymInfo* symbol);
     ~TradingCalendarScope();
     TradingCalendarScope(const TradingCalendarScope&) = delete;
     TradingCalendarScope& operator=(const TradingCalendarScope&) = delete;
@@ -909,12 +1027,26 @@ public:
     static std::optional<int64_t> input_date(int64_t ms);
     static std::optional<SessionPeriod> input_day(int64_t ms, const std::string& tz,
                                                   const std::string& session);
+    // A closed date borrows the next trading date. `at` is the same
+    // local time on that date, for predicates that also check weekdays.
+    struct CorrectedDay {
+        const std::string& hours;
+        SessionPeriod bounds;
+        int64_t date, at;
+    };
+    static std::optional<CorrectedDay> corrected_day(int64_t ms, const std::string& tz,
+                                                     const std::string& session,
+                                                     std::optional<int64_t> trading_date = std::nullopt);
+    static bool holds_chart_open(int64_t ms, const std::string& tz, const std::string& session);
+    // Borrow the schedule without the partition or supplied intervals.
+    static TradingCalendarScope scheduled(const std::string& tz, const std::string& session);
 private:
     friend struct TradingPeriod;
+    bool matches(const std::string& tz, const std::string& session) const;
     const TradingCalendarScope* previous_;
     const NativeDayPartition* daily_;
     const TradingSessions* days_;
-    const std::string &tz_, &session_;
+    const SymInfo* symbol_;
     std::optional<SessionPeriod> input_day_;
 };
 
@@ -930,6 +1062,9 @@ struct TradingPeriod {
     static std::optional<TradingPeriod> at(int64_t ms, const std::string& tz,
                                            const std::string& session, CalendarPeriod unit,
                                            int count, const TradingSessions* dates);
+    // Only when dated hours or a holiday change the last traded endpoint.
+    static std::optional<int64_t> dated_close(int64_t ms, const std::string& tz,
+                                               const std::string& session, CalendarPeriod unit);
 };
 } // namespace internal
 

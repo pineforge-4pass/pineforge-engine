@@ -265,15 +265,9 @@ void compare(const Curve& c, double initial_capital, const std::string& tz) {
     pf_equity_stats_t want = ref::compute_equity_stats(
         data, n, initial_capital, tz, c.first_open, c.last_close, c.in_market, c.net_profit);
     report_failure_checks::apply_proportional_annualization(want, data, n, initial_capital);
-    if (const char* field = report_failure_checks::annualization_overflow(want)) {
-        // Any overflow remaining after the proportional rule is an exact-field fault.
-        CHECK(report_failure_checks::rejects_nonfinite(field, [&] {
-            (void)pineforge::metrics::compute_equity_stats(
-                data, n, initial_capital, tz, c.first_open, c.last_close,
-                c.in_market, c.net_profit);
-        }));
-        return;
-    }
+    // moved: an overflow carries on and prints absent
+    // Keep the complete reference walk, including any overflowing result.
+    // These raw folds precede conversion to an absent report value.
     const pf_equity_stats_t got = pineforge::metrics::compute_equity_stats(
         data, n, initial_capital, tz, c.first_open, c.last_close, c.in_market, c.net_profit);
     const char* differs = ref::first_difference(got, want);

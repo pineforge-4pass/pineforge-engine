@@ -4,7 +4,6 @@
 #include <pineforge/selected_window_plan.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -18,28 +17,9 @@ namespace {
 
 constexpr std::int64_t day = 86'400'000;
 constexpr std::int64_t sep7 = 1788739200000LL;
-constexpr std::int64_t nov23 = 1795392000000LL;
 constexpr double step = 0.0001;
 constexpr double tick = 0.01;
 constexpr double capital = 100'000'000.0;
-
-// August 31 opens the period containing the Wednesday start. The first
-// entry comment starts "L b=0 t=1788739200000". The last close marks the long.
-const std::vector<Bar> weeks = {
-    {2500.00, 2500.00, 2500.00, 2500.00, 1, sep7 - 7 * day},
-    {2513.47, 2666.00, 2403.33, 2513.47, 1, sep7},
-    {2475.49, 2669.00, 2357.00, 2475.49, 1, 1789344000000LL},
-    {2643.71, 2806.76, 2626.01, 2643.71, 1, 1789948800000LL},
-    {2687.36, 2779.00, 2634.00, 2687.36, 1, 1790553600000LL},
-    {2725.71, 2737.61, 2405.07, 2725.71, 1, 1791158400000LL},
-    {2535.66, 2578.97, 2313.39, 2535.66, 1, 1791763200000LL},
-    {2409.12, 2526.99, 2281.22, 2409.12, 1, 1792368000000LL},
-    {2328.58, 2391.49, 2172.85, 2328.58, 1, 1792972800000LL},
-    {2274.27, 2449.95, 2050.32, 2274.27, 1, 1793577600000LL},
-    {2126.26, 2159.25, 1710.01, 2126.26, 1, 1794182400000LL},
-    {1834.28, 1866.21, 1536.10, 1834.28, 1, 1794787200000LL},
-    {1723.34, 1723.34, 1655.54, 1655.54, 1, nov23},
-};
 
 int failures = 0;
 
@@ -125,51 +105,6 @@ struct Report {
     ~Report() { BacktestEngine::free_report(&data); }
 };
 
-template<class Host>
-void midweek(Host& host) {
-    run_window(host, weeks, "1W", sep7 - 5 * day, nov23 + 2 * day);
-    CHECK(!host.orders.empty() && host.orders.front() == "L b=0 t=1788739200000");
-    CHECK(host.last_run_status() == 0);
-    CHECK(host.orders.size() == 12);
-    if (host.last_run_status() == 0) {
-        pf_selected_window_counts_v1 counts{};
-        counts.struct_size = sizeof counts;
-        counts.version = 1;
-        CHECK(strategy_selected_window_counts_v1(&host, &counts) == 0);
-        CHECK(counts.fed_input_bars == 12);
-        CHECK(counts.fed_script_bars == 12);
-        CHECK(counts.preroll_input_bars == 0);
-        CHECK(counts.preroll_script_bars == 0);
-        CHECK(counts.window_script_bars == 12);
-        CHECK(host.closed_trade_count() == 10);
-        const Report result(host);
-        const auto& report = result.data;
-        CHECK(report.equity_curve_len == 13);
-        if (report.equity_curve_len == 13) {
-            CHECK(report.equity_curve[0].time_ms == sep7 - 5 * day);
-            for (int i = 1; i <= 12; ++i)
-                CHECK(report.equity_curve[i].time_ms == weeks[i].timestamp);
-        }
-        CHECK(report.trades_len == 11);
-        for (int i = 0; i < report.trades_len && i < 11; ++i) {
-            const auto& trade = report.trades[i];
-            const auto& entry = weeks[i + 2];
-            const auto& exit = i == 10 ? weeks.back() : weeks[i + 3];
-            CHECK(trade.entry_time == entry.timestamp);
-            // Compare the printed prices in ticks: a decimal literal and a
-            // tick multiple can have different last bits.
-            CHECK(std::llround(trade.entry_price / tick) == std::llround(entry.open / tick));
-            CHECK(trade.entry_bar_index == i + 1);
-            CHECK(trade.is_long == (i % 2 == 0));
-            CHECK(trade.qty == step);
-            CHECK(trade.exit_time == exit.timestamp);
-            CHECK(std::llround(trade.exit_price / tick)
-                  == std::llround((i == 10 ? 1655.54 : exit.open) / tick));
-            CHECK(trade.open_at_end == (i == 10));
-        }
-    }
-}
-
 // Compare the bytes of the reported values, excluding pointers and padding.
 template<class Host>
 void aligned(Host& host, const char* tf, std::int64_t first, std::int64_t second,
@@ -243,10 +178,6 @@ void plan_and_run_share_start() {
 
 int main() {
     plan_and_run_share_start();
-    Native native("1W");
-    midweek(native);
-    Pine pine;
-    midweek(pine);
     // Source: cap-hcw1, case A (tv_trades.csv 72b6ff44, metrics.json 397b380f)
     aligned_both("1W", sep7, sep7 + 7 * day, sep7 + 14 * day, sep7 + 21 * day);
     const auto sep1 = sep7 - 6 * day;

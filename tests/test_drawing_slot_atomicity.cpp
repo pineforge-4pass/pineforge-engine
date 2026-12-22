@@ -13,10 +13,10 @@ void unchanged(const DrawingArena<LabelRec>& arena) {
     assert(arena.order()[0] == 0 && arena.order()[1] == 1);
     assert(arena.access_status(0) == DrawingAccessStatus::present);
     assert(arena.access_status(1) == DrawingAccessStatus::present);
-    assert(arena.at(0).x == 10 && arena.at(0).y == 1010.0);
-    assert(arena.at(0).text == std::string(257, 'a'));
-    assert(arena.at(1).x == 20 && arena.at(1).y == 1020.0);
-    assert(arena.at(1).text == std::string(513, 'b'));
+    assert(arena.at(0)->x == 10 && arena.at(0)->y == 1010.0);
+    assert(arena.at(0)->text == std::string(257, 'a'));
+    assert(arena.at(1)->x == 20 && arena.at(1)->y == 1020.0);
+    assert(arena.at(1)->text == std::string(513, 'b'));
 }
 
 void apply(DrawingArena<LabelRec>& arena, int operation, LabelRec record,
@@ -39,7 +39,8 @@ void fault_positions(int operation) {
         drawing_test::label(arena, 10, 1010.0, std::string(257, 'a'));
         drawing_test::label(arena, 20, 1020.0, std::string(513, 'b'));
         const DrawingArena<LabelRec> checkpoint = arena;
-        const LabelRec& borrowed = std::as_const(arena).at(0);
+        auto held = std::as_const(arena).at(0);
+        const LabelRec& borrowed = *held;
         LabelRec record{30, 1030.0, XLoc::bar_index, YLoc::price,
                         std::string(1025, 'c'), true};
         std::string replacement(2049, 'd');
@@ -54,12 +55,12 @@ void fault_positions(int operation) {
         unchanged(checkpoint);
         if (!refused) {
             if (operation == 0) {
-                assert(arena.size() == 3 && arena.at(2).text == std::string(1025, 'c'));
+                assert(arena.size() == 3 && arena.at(2)->text == std::string(1025, 'c'));
             } else if (operation == 1) {
                 assert(arena.access_status(0) == DrawingAccessStatus::stale);
                 assert(arena.order().size() == 1 && arena.order().front() == 1);
             } else {
-                assert(arena.at(1).text == std::string(2049, 'd'));
+                assert(arena.at(1)->text == std::string(2049, 'd'));
             }
             assert(fail_position > 0); // real storage operations were faulted
             break;

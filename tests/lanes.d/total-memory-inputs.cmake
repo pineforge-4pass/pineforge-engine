@@ -1,0 +1,5 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
+    list(APPEND TEST_SOURCES test_total_memory_inputs)
+    pineforge_add_unit_test(test_total_memory_inputs)
+    set_tests_properties(test_total_memory_inputs PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
+endif()

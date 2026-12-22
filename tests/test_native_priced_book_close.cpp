@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "../src/native_execution_consumer.hpp"
 #include "native_current_fixture.hpp"
+#include <iostream>
 
 namespace {
 using namespace r4_test;
@@ -87,8 +88,20 @@ void market_sale_sleeps_only_its_lot() {
     CHECK(host.lots().empty()); // 1 + 1 - 1 - 1 = 0.
 }
 
+void require_count(const char* what, std::size_t actual, std::size_t expected) {
+    if (actual == expected) return;
+    std::cerr << "NOT COMPARED " << scenario << ": " << what << ' ' << actual << '/' << expected << '\n';
+    ++failures;
+    throw r4_test::Stop{};
+}
+
 void priced_close_before_waiting_market(double side, bool cancel) {
-    Host host;
+    struct Book : Host {
+        std::function<void()> at_cut;
+        void on_native_print_end(const NativeDecisionContext& context) override {
+            if (context.coordinate.interval_index == 2 && lots().size() == 2) at_cut();
+        }
+    } host;
     // Mirror the long path about 100: 103, 105, 106 become 97, 95, 94.
     const double cut = 100 + side * 3, limit = 100 + side * 5, next = 100 + side * 6;
     no::RequestHandle a, b, first, close, market;
@@ -105,10 +118,12 @@ void priced_close_before_waiting_market(double side, bool cancel) {
             first = put(h, one);
         }
     };
-    host.notification = [&](Host& h, const no::ExecutionAppliedEvent& fill) {
-        if (fill.handle() != first) return;
-        market = put(h, tx(-side, "market"));
-        if (cancel) REQUIRE(h.cancel(market).status == no::CancelStatus::Cancelled);
+    host.at_cut = [&] {
+        // The reservation must be in place between the two crossings.
+        const auto point = host.current_execution_point();
+        REQUIRE(!market.incarnation && point && point->price == cut);
+        market = put(host, tx(-side, "market"));
+        if (cancel) REQUIRE(host.cancel(market).status == no::CancelStatus::Cancelled);
     };
     auto setup = spec("priced-before-market");
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
@@ -122,12 +137,9 @@ void priced_close_before_waiting_market(double side, bool cancel) {
     host.run(bars, 4);
     completed(host);
 
-    // Two openings at 100. The nearer limit takes 1 from A, leaving
-    // A = 3 - 1 = 2 and B = 1. Reserve 1 of A until the next open,
-    // or 0 after cancellation. The farther limit gets (2 - reserve) + 1.
-    const int reserve = cancel ? 0 : 1;
+    // The nearer limit takes 1 from A. The farther one sees A = 2 and B = 1.
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 4u + reserve); // two opens, two limits, any waiting market
+    require_count("fills", fills.size(), cancel ? 4 : 5); // two opens, two limits, any waiting market
     const auto fill = [&](std::size_t i, no::RequestHandle id, double price, double opened,
                           double closed, std::size_t rows) {
         CHECK(fills[i].handle() == id && fills[i].resolved_price == price);
@@ -137,12 +149,10 @@ void priced_close_before_waiting_market(double side, bool cancel) {
     fill(0, a, 100, side * 3, 0, 0);
     fill(1, b, 100, side, 0, 0);
     fill(2, first, cut, 0, 1, 1);
-    fill(3, close, limit, 0, 3 - reserve, 2);
-    if (!cancel) fill(4, market, next, 0, 1, 1);
+    fill(3, close, limit, 0, 3, 2); // renewed: rule 15, both held lots supply the close.
+    if (!cancel) fill(4, market, next, -side, 0, 0); // renewed: rule 16, the reply opens against flat.
 
-    // One report row per lot cut. With no fees and point value 1,
-    // each unit gains 3, 5 or 6 on the corresponding exit on either side.
-    REQUIRE(host.rows().size() == 3u + reserve);
+    require_count("rows", host.rows().size(), 3); // renewed: rule 15, one first cut and two cuts by the close.
     const auto row = [&](std::size_t i, no::RequestHandle lot, const char* exit, double qty, double price) {
         const auto trade = host.rows()[i];
         CHECK(trade.entry_incarnation == lot.incarnation && trade.exit_id == exit);
@@ -150,16 +160,22 @@ void priced_close_before_waiting_market(double side, bool cancel) {
         CHECK(trade.pnl == side * (price - 100) * qty);
     };
     row(0, a, "first", 1, cut);
-    row(1, a, "close", 2 - reserve, limit);
+    row(1, a, "close", 2, limit); // renewed: rule 15, both older units precede B.
     row(2, b, "close", 1, limit);
-    if (!cancel) row(3, a, "market", 1, next);
-    // 4 - 1 - (3 - reserve) - reserve = 0.
-    CHECK(host.lots().empty() && host.physical_position().signed_units == 0);
+    require_count("lots", host.lots().size(), cancel ? 0 : 1); // renewed: rule 16, only the reply can open a lot.
+    if (!cancel) CHECK(host.lots()[0].entry_incarnation == market.incarnation); // renewed: rule 16, no fourth cut.
+    CHECK(host.physical_position().signed_units == (cancel ? 0 : -side)); // renewed: rule 16, one opposite unit.
 }
 
 void fully_claimed_turn(double side, bool cancel, bool stops = false) {
     struct Book : Host {
         no::RequestHandle waiting;
+        std::function<void()> reserve;
+        void on_native_tick(const Bar&, const NativeTickContext& tick) override {
+            // The observer's order waits for a later print. On this print,
+            // "first" takes one unit and the older close takes the other.
+            if (tick.sequence == 1) reserve();
+        }
         void on_native_print_end(const NativeDecisionContext&) override {
             if (!waiting.incarnation) return;
             REQUIRE(this->cancel(waiting).status == no::CancelStatus::Cancelled);
@@ -179,30 +195,43 @@ void fully_claimed_turn(double side, bool cancel, bool stops = false) {
         first = put(h, one);
         close = put(h, all);
     };
-    host.notification = [&](Host& h, const no::ExecutionAppliedEvent& e) {
-        if (e.handle() != first) return;
-        market = put(h, tx(-side, "market"));
+    host.reserve = [&] {
+        market = put(host, tx(-side, "market"));
         if (cancel) host.waiting = market;
     };
     auto setup = spec("fully-claimed-turn");
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
-    run(host, setup, {100, 100, price, price});
+    const Bar warmup[] = {{100, 100, 100, 100, 1, T}, {100, 100, 100, 100, 1, T + 60000}};
+    REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
+    REQUIRE(host.stream_begin(warmup, 2, "1", "1"));
+    REQUIRE(host.stream_push_tick({T + 120000, 1, price, 1}));
+    CHECK(host.physical_position().signed_units == 0);
+    CHECK(!host.native_working_request(close).has_value());
+    CHECK(host.native_working_request(market).has_value() == !cancel);
+    REQUIRE(host.stream_push_tick({T + 120001, 2, price, 1}));
+    REQUIRE(host.stream_end(false));
     completed(host);
-    // 2 - 1 = 1. All of it waits for market: close has no turn yet.
-    // At the next equal price exactly one of the two takes the last unit.
+    // The close has its turn at this print, before any market reply.
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 3);
+    require_count("fills", fills.size(), cancel ? 3 : 4); // renewed: rule 13, the close keeps its turn in both cases.
     CHECK(fills[0].handle() == lot && fills[0].opened_units == 2 * side && fills[0].resolved_price == 100);
     CHECK(fills[1].handle() == first && fills[1].closed_units == 1 && fills[1].resolved_price == price);
-    CHECK(fills[2].handle() == (cancel ? close : market) && fills[2].closed_units == 1);
+    CHECK(fills[2].handle() == close && fills[2].closed_units == 1); // renewed: rule 15, close takes the last unit.
     CHECK(fills[2].resolved_price == price && fills[2].ordinal > fills[1].ordinal);
-    REQUIRE(host.rows().size() == 2);
+    CHECK(fills[2].cursor.point.ordinal == fills[1].cursor.point.ordinal); // renewed: rule 13, no returned price.
+    if (!cancel) {
+        CHECK(fills[3].handle() == market && fills[3].resolved_price == price); // renewed: rule 3, reply trades later.
+        CHECK(fills[3].opened_units == -side && fills[3].closed_units == 0); // renewed: rule 16, flat before market.
+    }
+    require_count("rows", host.rows().size(), 2);
     for (std::size_t i = 0; i < 2; ++i) {
         const auto row = host.rows()[i];
         CHECK(row.entry_incarnation == lot.incarnation && row.qty == 1);
         CHECK(row.exit_id == fills[i + 1].request().label && row.exit_price == price);
     }
-    CHECK(host.lots().empty() && host.native_working_requests().empty());
+    CHECK(host.lots().size() == (cancel ? 0u : 1u)); // renewed: rule 16, only the surviving market opens a lot.
+    CHECK(host.physical_position().signed_units == (cancel ? 0 : -side)); // renewed: rule 16, the reply opens short.
+    CHECK(host.native_working_requests().empty());
 }
 
 enum class Next { Market, BelowLimit, CancelMarket, CancelClose };
@@ -216,7 +245,7 @@ void refused_turn_then_sale(double side, Next next = Next::Market) {
     } host;
     const double limit = 100 + side * 5;
     no::RequestHandle close_id, market;
-    bool cancelled = false;
+    auto cancellation = no::CancelStatus::InvalidHandle;
     host.calculation = [&](Host& h) {
         if (h.calculations == 1) {
             put(h, tx(2 * side, "A"));
@@ -230,11 +259,10 @@ void refused_turn_then_sale(double side, Next next = Next::Market) {
             first.trigger = no::Stop{100 + side * 3};
             put(h, first);
         } else if (h.calculations == 3) {
-            // B and add have traded at 105. A sale sent in this calculation
-            // waits for the next open (rule 2 f).
+            // The close has already traded. A market sent here waits for the next open.
             if (next != Next::Market) market = put(h, tx(-side, "market"));
-            if (next == Next::CancelMarket) cancelled = h.cancel(market).status == no::CancelStatus::Cancelled;
-            if (next == Next::CancelClose) cancelled = h.cancel(close_id).status == no::CancelStatus::Cancelled;
+            if (next == Next::CancelMarket) cancellation = h.cancel(market).status;
+            if (next == Next::CancelClose) cancellation = h.cancel(close_id).status;
         }
     };
     host.notification = [&](Host& h, const no::ExecutionAppliedEvent& e) {
@@ -254,54 +282,31 @@ void refused_turn_then_sale(double side, Next next = Next::Market) {
                         {limit,limit,limit,limit,1,T+240000}};
     host.run(bars, next == Next::BelowLimit ? 5 : 4);
     completed(host);
-    // Rule 20: veto at 100 spends nothing, but A's old claim sleeps.
-    // The add at 103/97 opens a third lot, not a look at A. At 105/95
-    // only B and add sell (1 + 1). Market takes 1 of A at 106/94: in the
-    // second round at the high when sent on the add's fill, else at the next
-    // open. That fill wakes the close on A (rule 10), behind market: it takes
-    // the last 2 - 1.
+    // The veto spends nothing. The add leaves A = 2, B = 1 and add = 1
+    // in the account when the single FIFO price trades at 105/95.
     REQUIRE(events<no::MatchRejectedEvent>(host).size() == 1);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    if (next == Next::CancelMarket || next == Next::CancelClose) {
-        REQUIRE(cancelled);
-        // Three openings, one close of B + add and one surviving order.
-        REQUIRE(fills.size() == 5);
-        CHECK(fills[3].handle() == close_id && !fills[3].terminal);
-        CHECK(fills[3].closed_units == 2 && fills[3].resolved_price == limit);
-        CHECK(fills[4].resolved_price == end && fills[4].terminal);
-        if (next == Next::CancelMarket) {
-            // Rules 8 and 10: cancel looks at every lot. A wakes with both
-            // units (veto spent none), and the next open 106 beats 105.
-            CHECK(fills[4].handle() == close_id && fills[4].closed_units == 2);
-            CHECK(host.lots().empty());
-        } else {
-            // Rule 8 removes A's claim with close. Only market takes 1 of 2.
-            CHECK(fills[4].handle() == market && fills[4].closed_units == 1);
-            REQUIRE(host.lots().size() == 1);
-            CHECK(host.lots()[0].entry_incarnation == fills[0].handle().incarnation && host.lots()[0].qty == 1);
-        }
-        CHECK(host.native_working_requests().empty());
-        return;
-    }
-    REQUIRE(fills.size() == 6);
-    CHECK(fills[3].request().label == "close" && fills[3].closed_units == 2 && fills[3].resolved_price == limit);
-    CHECK(fills[3].handle() == close_id && !fills[3].terminal && !fills[3].terminal_reason);
-    CHECK(fills[5].handle() == close_id && fills[5].terminal);
-    if (next == Next::BelowLimit) {
-        // Market wakes the last 2 - 1 at 104. Rule 13: 104 < 105, so the
-        // old touch cannot sell it. The next bar opens right at the limit.
-        CHECK(fills[4].handle() == market && fills[4].closed_units == 1 && fills[4].resolved_price == 104);
-        CHECK(fills[5].closed_units == 1 && fills[5].resolved_price == 105);
-        CHECK(fills[5].cursor.point.interval_index == fills[4].cursor.point.interval_index + 1);
+    require_count("fills", fills.size(), next == Next::CancelMarket ? 4 : 5); // renewed: rule 13, no second close.
+    CHECK(fills[3].handle() == close_id && fills[3].terminal); // renewed: rule 15, all three lots are gone.
+    CHECK(fills[3].terminal_reason == no::AppliedTerminalReason::Flattened); // renewed: rule 15, no tail.
+    CHECK(fills[3].closed_units == 4 && fills[3].resolved_price == limit); // renewed: rule 15, take 2 + 1 + 1.
+    require_count("rows", host.rows().size(), 3); // renewed: rule 15, each opening closes once.
+    CHECK(host.rows()[0].entry_id == "A" && host.rows()[0].qty == 2); // renewed: rule 15, oldest first.
+    CHECK(host.rows()[1].entry_id == "B" && host.rows()[1].qty == 1); // renewed: rule 15, B follows A.
+    CHECK(host.rows()[2].entry_id == "add" && host.rows()[2].qty == 1); // renewed: rule 15, add is newest.
+    if (next == Next::CancelMarket) {
+        REQUIRE(cancellation == no::CancelStatus::Cancelled);
+        CHECK(host.lots().empty());
     } else {
-        CHECK(fills[4].request().label == "market" && fills[4].closed_units == 1 && fills[4].resolved_price == end);
-        CHECK(fills[5].request().label == "close" && fills[5].closed_units == 1 && fills[5].resolved_price == end);
-        CHECK(fills[5].cursor.point.ordinal == fills[4].cursor.point.ordinal);
+        if (next == Next::CancelClose) {
+            REQUIRE(cancellation == no::CancelStatus::NotWorking); // renewed: rule 15, the close is spent.
+        }
+        CHECK(fills[4].handle() == market && fills[4].resolved_price == open && fills[4].terminal);
+        CHECK(fills[4].opened_units == -side && fills[4].closed_units == 0); // renewed: rule 16, open from flat.
+        require_count("lots", host.lots().size(), 1); // renewed: rule 16, the new lot stands even below the limit.
+        CHECK(host.lots()[0].entry_incarnation == market.incarnation); // renewed: rule 16, market owns the lot.
+        CHECK(host.lots()[0].qty == 1 && host.physical_position().signed_units == -side); // renewed: rule 16, opposite.
     }
-    REQUIRE(host.rows().size() == 4);
-    CHECK(host.rows()[0].entry_id == "B" && host.rows()[1].entry_id == "add");
-    CHECK(host.rows()[2].entry_id == "A" && host.rows()[3].entry_id == "A");
-    CHECK(host.lots().empty());
     CHECK(host.native_working_requests().empty());
 }
 
@@ -340,13 +345,21 @@ void refused_turn_then_fixed_close() {
                         {100,105,100,105,1,T+120000}, {106,106,106,106,1,T+180000}};
     host.run(bars, 4);
     completed(host);
-    // Rule 20: the refused sale leaves A asleep with 3. At 105 the close
-    // sells B's 1. Market, sent on that fill, takes 1 of A in the second round
-    // at the high, 105, which wakes the close there.
-    // One balance has 2 - 1 = 1 left; a size for each lot still gives A its
-    // own 1. Both ways A ends with 3 - 1 - 1 = 1 and the close is spent.
     REQUIRE(events<no::MatchRejectedEvent>(host).size() == 1);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
+    if constexpr (Order == no::CloseOrder::OldestFirst) {
+        require_count("fills", fills.size(), 3); // renewed: rule 13, one shared order spends its full balance.
+        CHECK(fills[2].handle() == close_id && fills[2].terminal); // renewed: rule 13, no conditional reply.
+        CHECK(fills[2].closed_units == 2 && fills[2].resolved_price == 105); // renewed: rule 15, A supplies both.
+        require_count("rows", host.rows().size(), 1); // renewed: rule 15, one lot cut.
+        CHECK(host.rows()[0].entry_id == "A" && host.rows()[0].qty == 2); // renewed: rule 15, A precedes B.
+        require_count("lots", host.lots().size(), 2); // renewed: rule 15, neither lot is exhausted.
+        CHECK(host.lots()[0].entry_id == "A" && host.lots()[0].qty == 1); // renewed: rule 15, A has 3 - 2.
+        CHECK(host.lots()[1].entry_id == "B" && host.lots()[1].qty == 1); // renewed: rule 15, B keeps its unit.
+        CHECK(host.native_working_requests().empty());
+        return;
+    }
+    // With separate grants, B trades first. The callback sale wakes A's own grant.
     REQUIRE(fills.size() == 5);
     CHECK(fills[2].handle() == close_id && !fills[2].terminal);
     CHECK(fills[2].closed_units == 1 && fills[2].resolved_price == 105);
@@ -420,19 +433,19 @@ int main() {
     test("FIFO priced book", priced_book_close<no::CloseOrder::OldestFirst>);
     test("ANY priced book", priced_book_close<no::CloseOrder::OwnFirst>);
     test("a market sale leaves the other lot's limit working", market_sale_sleeps_only_its_lot);
-    test("a limit sells the units left by a waiting sale", [] { priced_close_before_waiting_market(1, false); });
-    test("a limit covers the units left by a waiting buy", [] { priced_close_before_waiting_market(-1, false); });
+    test("a limit sells all lots before a waiting sale", [] { priced_close_before_waiting_market(1, false); });
+    test("a limit covers all lots before a waiting buy", [] { priced_close_before_waiting_market(-1, false); });
     test("a cancelled sale leaves every unit for the limit", [] { priced_close_before_waiting_market(1, true); });
-    test("the next offer after a cancelled sale", [] { fully_claimed_turn(1, true); });
-    test("the next bid after a cancelled buy", [] { fully_claimed_turn(-1, true); });
-    test("the waiting sale gets the last unit", [] { fully_claimed_turn(1, false); });
-    test("a collected stop waits through a reservation", [] { fully_claimed_turn(1, true, true); });
-    test("a new sale does not wake a refused play", [] { refused_turn_then_sale(1); });
-    test("a new buy does not wake a refused play", [] { refused_turn_then_sale(-1); });
-    test("the woken close needs its price again", [] { refused_turn_then_sale(1, Next::BelowLimit); });
-    test("cancelling market wakes the full claim", [] { refused_turn_then_sale(1, Next::CancelMarket); });
-    test("cancelling close drops its sleeping claim", [] { refused_turn_then_sale(1, Next::CancelClose); });
-    test("a shared size keeps its balance for the woken lot", refused_turn_then_fixed_close<no::CloseOrder::OldestFirst>);
+    test("the tied offer closes before sale cancellation", [] { fully_claimed_turn(1, true); });
+    test("the tied bid closes before buy cancellation", [] { fully_claimed_turn(-1, true); });
+    test("the waiting sale opens short after the close", [] { fully_claimed_turn(1, false); });
+    test("a collected stop keeps the last unit", [] { fully_claimed_turn(1, true, true); });
+    test("a new sale opens short after the FIFO close", [] { refused_turn_then_sale(1); });
+    test("a new buy opens long after the FIFO close", [] { refused_turn_then_sale(-1); });
+    test("a spent close cannot trade on a retouch", [] { refused_turn_then_sale(1, Next::BelowLimit); });
+    test("cancelling market leaves the book flat", [] { refused_turn_then_sale(1, Next::CancelMarket); });
+    test("a spent close cannot be cancelled", [] { refused_turn_then_sale(1, Next::CancelClose); });
+    test("a shared size spends both units on A", refused_turn_then_fixed_close<no::CloseOrder::OldestFirst>);
     test("each lot keeps its own size through a refused turn", refused_turn_then_fixed_close<no::CloseOrder::OwnFirst>);
     test("each priced share uses the declared step", priced_share_on_whole_lots);
     test("a share keeps the rest of each lot", a_share_keeps_the_rest_of_each_lot);

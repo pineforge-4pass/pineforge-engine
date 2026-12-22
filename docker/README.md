@@ -14,11 +14,11 @@ never leaves the container**. A pre-transpiled `strategy.cpp` is still
 accepted for back-compat. JSON report on stdout, build/transpile noise on
 stderr.
 
-This checkout documents the **1.4.0 release (2026-10-08)**, pairing engine
-1.4.0 with codegen 1.4.0. The release adds typed/unresolved provenance
-and coded failures, and the harness uses checked settings when the strategy
-exports that API. Use the same-version engine/codegen pair,
-regenerate the C++ and relink; an older image keeps its own harness behavior.
+This checkout documents the **2.0.0 release**, pairing engine 2.0.0 with
+codegen 2.0.0. [CHANGELOG.md](../CHANGELOG.md) lists what changed. The
+harness uses checked settings when the strategy exports that API.
+Use the same-version engine/codegen pair, regenerate the C++ and
+relink; an older image keeps its own harness behavior.
 
 ## Pull (prebuilt)
 
@@ -32,7 +32,7 @@ pair; same-version pairing starts at 1.0.0), for Linux `amd64` and `arm64`.
 docker pull ghcr.io/pineforge-4pass/pineforge-release:latest
 # or pin a hub release (its own X.Y.Z) or an engine/codegen pair:
 docker pull ghcr.io/pineforge-4pass/pineforge-release:X.Y.Z
-docker pull ghcr.io/pineforge-4pass/pineforge-release:engine1.0.0-codegen1.0.0
+docker pull ghcr.io/pineforge-4pass/pineforge-release:engine2.0.0-codegen2.0.0
 ```
 
 A stable release is tagged `X.Y.Z`, `X.Y`, `latest`,
@@ -117,6 +117,10 @@ Pine translation, and compiles the copy. The local opt-out skips only the
 digest check. Empty or whitespace-only source, a finding from the allowlist,
 or an allowlist check that cannot run stops the request before compilation.
 
+The container compiles the strategy first, and that needs about 700 MB,
+whatever limit is set for the run (`PINEFORGE_MEMORY_LIMIT_BYTES`). Give it
+1 GB or more.
+
 ### Check the compiled strategy before loading
 
 A trusted parent can set `PINEFORGE_STRATEGY_SO_SHA256` in the engine
@@ -183,7 +187,9 @@ is authoritative.
 | `--generated-cpp`, `--transpiled` | The compiled source path and whether it was translated from Pine in this invocation |
 | `--trade-start-ms`, `--chart-tz` | Nonempty `PINEFORGE_TRADE_START_MS`, `PINEFORGE_CHART_TZ`, in that order |
 | `--magnifier-volume-weighted` | `PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED` is `1`, `true`, `yes` or `on` |
-| `--syminfo`, `--symbol-feeds` | Nonempty `PINEFORGE_SYMINFO`, `PINEFORGE_SYMBOL_FEEDS`, in that order |
+| `--syminfo` | Nonempty `PINEFORGE_SYMINFO` |
+| `--aux-security-feed`, `--aux-security-input-tf` | Nonempty `PINEFORGE_AUX_SECURITY_FEED`, `PINEFORGE_AUX_SECURITY_INPUT_TF`, in that order; both or neither |
+| `--symbol-feeds` | Nonempty `PINEFORGE_SYMBOL_FEEDS` |
 | `--max-symbol-feeds` | `PINEFORGE_MAX_SYMBOL_FEEDS` is set, including empty or `0` |
 | `--tv-compat`, `--max-inventory-bytes` | Compatibility flag when `PINEFORGE_TV_COMPAT` is `1`, `true`, `yes` or `on`; then the inventory value when `PINEFORGE_MAX_INVENTORY_BYTES` is set, including empty or `0`. Neither flag is forwarded on the compile-guard branch; the runner reads those settings from the inherited environment when the flags are absent |
 | `--report-sink-fd`, `--run-id` | Corresponding `PINEFORGE_REPORT_SINK_FD`, `PINEFORGE_RUN_ID` is set; empty strings are retained |
@@ -247,22 +253,22 @@ The launcher observes the engine's own exit status. The engine step returns
 0, 1 or 2, plus death by a signal: 0 means the report was written and the run
 completed; 1 means a failed run, harness fault or report that could not be
 written whole; 2 means argparse refused the command line or explicit request
-validation failed. The module describes failures and incomplete publication
-at `docker/run_json.py:117` and `docker/run_json.py:136`. `main()` documents
-the exit codes at `docker/run_json.py:5544-5552` and returns
-`failure.exit_status` at `docker/run_json.py:5566` or `typed.exit_status`
-at `docker/run_json.py:5575`.
+validation failed. The module docstring of `docker/run_json.py` describes
+failures and incomplete publication. The docstring of `main()` in the same
+file documents the exit codes. `main()` returns `failure.exit_status` for a
+`RunFailure`, or `typed.exit_status` for an error that `_typed_failure()`
+recognizes.
 
-The argument parser calls `self.exit()` with status 2 at `docker/run_json.py:4810`.
-An out-of-range `--report-sink-fd` also sets `exit_status` to 2 at
-`docker/run_json.py:6289`. The standalone `csv2bin` subcommand returns 2 on
-`BarsError` or `RunFailure` (`docker/run_json.py:5531-5534`), but the
+The argument parser calls `self.exit()` with status 2 in `_ArgumentParser.error()`.
+An out-of-range `--report-sink-fd` also sets `exit_status` to 2, in
+`_validate_sink_options()`. The standalone `csv2bin` subcommand returns 2 on
+`BarsError` or `RunFailure`, in `_csv2bin_main()`, but the
 entrypoint never selects it.
 
-If report-channel setup fails, `_host_main()` writes to `stderr` and returns
-1 (`docker/run_json.py:8964-8967`). Otherwise it returns the run's `status`
-at `docker/run_json.py:9000`. The process exits through `sys.exit(_host_main())`
-at `docker/run_json.py:9960`.
+If report-channel setup fails, `_host_main()` writes to `stderr` and returns 1.
+Otherwise it returns the run's `status`. The process exits through
+`sys.exit(_host_main())` in the `if __name__ == "__main__":` block at the end
+of `docker/run_json.py`.
 
 Statuses 3 (compile or bind failure) and 5 (transpile failure) are
 build-phase-only; the engine step never returns them. Status 4 is only the
@@ -509,7 +515,7 @@ header) are configured via separate env vars:
 | ----------------------------- | -------------- | --------------------------------------------------------------------- |
 | `PINEFORGE_INPUT_TF`          | auto-detect    | Chart bar timeframe: `'1'`, `'5'`, `'15'`, `'60'`, `'D'`, `'W'`, ...  |
 | `PINEFORGE_SCRIPT_TF`         | = input_tf     | Strategy timeframe; **must be ≥ input_tf** (engine throws otherwise)  |
-| `PINEFORGE_BAR_MAGNIFIER`     | `false`        | `true` enables intra-bar OHLC path sampling for stop/limit fills      |
+| `PINEFORGE_BAR_MAGNIFIER`     | `false`        | `true` enables intra-bar OHLC path sampling for stop/limit fills; a script that declares `use_bar_magnifier = true` runs with it in any case. In the report, `applied_runtime` shows the setting that was given, `diagnostics` what the run used |
 | `PINEFORGE_MAGNIFIER_SAMPLES` | `4`            | Sub-bar sample count when magnifier is on (≥2)                        |
 | `PINEFORGE_MAGNIFIER_DIST`    | `endpoints`    | `uniform`, `cosine`, `triangle`, `endpoints`, `front_loaded`, `back_loaded` |
 | `PINEFORGE_REPORT_SINK_FD`    | unset          | Raw `--report-sink-fd` value; set-empty is forwarded                    |
@@ -693,6 +699,21 @@ trade. If the feed stops before the end time, a market order placed on the
 previous bar for the next open cannot fill. If it was an order to close a
 position, that position stays open.
 
+### Auxiliary bars for the chart symbol (`PINEFORGE_AUX_SECURITY_FEED`)
+
+For `request.security` on the chart symbol, supply an OHLCV CSV with the
+same columns as `ohlcv.csv` and the timeframe of its bars. The release helper
+copies `aux_security_ohlcv_csv` to `/in/aux_security.csv` and sets
+`PINEFORGE_AUX_SECURITY_FEED=/in/aux_security.csv` and
+`PINEFORGE_AUX_SECURITY_INPUT_TF=<tf>` from `aux_security_input_tf`.
+The entrypoint passes `--aux-security-feed /in/aux_security.csv` and
+`--aux-security-input-tf <tf>` together. A missing partner exits with status 2.
+
+The runner calls `strategy_set_aux_security_feed(state, bars, n, input_tf)`
+before the backtest. The host keeps auxiliary history before the chart
+start and excludes rows at or after the request cutoff, when set. Use
+`--symbol-feeds` separately for requests on other symbols.
+
 ### Other symbols' bars (`PINEFORGE_SYMBOL_FEEDS`)
 
 A script that calls `request.security` on another symbol reads that symbol's
@@ -792,9 +813,19 @@ docker run --rm \
   An invalid `pointvalue` reports `symbol_metadata_rejected` with field `point_value`.
 - What was installed is recorded as `applied_runtime.symbol_feeds` (each
   symbol's facts, and per feed its bar count, first and last open and a hash of
-  its values), so the fingerprint digest differs from a run without it. Unset,
-  or an index naming no symbol: the key is absent and the report is what it was
-  before this variable existed, apart from `elapsed_seconds`.
+  its values), so the fingerprint digest differs from a run without it. The
+  `symbol_feeds` key is absent when the index names no other symbol.
+
+For requests on the chart's own instrument, add `own_feeds` to the
+`--symbol-feeds` index, for example
+`{"symbols": {}, "own_feeds": {"1D": "chart-1D.csv", "1W": "chart-1W.csv"}}`.
+`symbols` is required but may be empty. The same timeframe, CSV or `.bin`
+file and total feed limit rules apply. A completed period uses the matching
+bar's open, high, low, close and volume. Weekly and monthly requests without
+their own feed can use the supplied daily bars. Without a matching daily bar,
+a completed day uses the aggregate of the chart's bars, which can differ from
+the exchange's own daily bar. `applied_runtime.own_feeds` records the count,
+first and last timestamps and values digest for each supplied timeframe.
 
 ### Selected-window contract revision
 

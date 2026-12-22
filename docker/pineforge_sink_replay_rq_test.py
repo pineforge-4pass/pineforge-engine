@@ -140,7 +140,11 @@ def test_r_record_types_bounds_branch_field_list_and_applicable_operands(
     values = objects(result.companion)
     first(values, "R")[position] = bad
     emit_mutation(result.companion, values)
-    typed_error(result.companion, "r_record_invalid")
+    if bad is None and position in (9, 10):  # moved: an overflow carries on and prints absent
+        records, _ = rq.replay_records(result.companion)
+        assert next(r for r in records if r.tag == "R").values[position - 1] is None
+    else:
+        typed_error(result.companion, "r_record_invalid")
 
 
 @pytest.mark.parametrize("position,bad", [
@@ -155,24 +159,34 @@ def test_q_record_types_bounds_closed_basis_set_and_nonanchor_null_refusal(
     values = objects(result.companion)
     first(values, "Q")[position] = bad
     emit_mutation(result.companion, values)
-    typed_error(result.companion, "q_record_invalid")
+    if bad is None and position in (4, 6):  # moved: an overflow carries on and prints absent
+        records, _ = rq.replay_records(result.companion)
+        assert next(r for r in records if r.tag == "Q").values[position - 1] is None
+    else:
+        typed_error(result.companion, "q_record_invalid")
 
 
 @pytest.mark.parametrize("tag,position", [("R", index) for index in range(8, 16)]
                          + [("Q", 4), ("Q", 6)])
-@pytest.mark.parametrize("token", [b"1e400", b"-1e400", b"NaN", b"Infinity"])
-def test_rq_wire_nonfinite_values_are_typed_errors(tmp_path, monkeypatch, tag, position, token):
+@pytest.mark.parametrize("token", [b"null", b"1e400", b"-1e400", b"NaN", b"Infinity"])
+def test_rq_wire_absence_and_non_json_numbers(tmp_path, monkeypatch, tag, position, token):
     """ANSWER:177,184-186. Mutate only a real record's numeric token."""
     result = capture(tmp_path, monkeypatch)
     values = objects(result.companion)
     row = first(values, tag)
     # A string sentinel safely identifies one token; no synthetic native value.
     row[position] = "replay-nonfinite-token"
+    if token == b"null" and tag == "R" and position in (14, 15):
+        row[29 - position] = None
     payload = b"".join(rq.wire(value) for value in values[:-1])
     payload = payload.replace(b'"replay-nonfinite-token"', token, 1)
     values[-1]["sha256"] = hashlib.sha256(payload).hexdigest()
     result.companion.write_bytes(payload + rq.wire(values[-1]))
-    typed_error(result.companion, tag.lower() + "_record_invalid")
+    if token == b"null":  # moved: an overflow carries on and prints absent
+        records, _ = rq.replay_records(result.companion)
+        assert next(r for r in records if r.tag == tag).values[position - 1] is None
+    else:
+        typed_error(result.companion, tag.lower() + "_record_invalid")
 
 
 @pytest.mark.parametrize("ordinal", [(1 << 53) + 1, (1 << 64) - 1])
@@ -328,7 +342,7 @@ def test_any_marker_must_have_null_fee_operands(tmp_path, monkeypatch, position)
 
 @pytest.mark.parametrize("position", [14, 15])
 def test_fifo_fee_operands_are_both_applicable_or_both_null(tmp_path, monkeypatch, position):
-    """ANSWER:213-214; DELTA:154. One null cannot describe the executed fee branch."""
+    """One missing operand cannot describe the fee pair."""
     result = capture(tmp_path, monkeypatch)
     values = objects(result.companion)
     first(values, "R")[position] = None

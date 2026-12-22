@@ -12,18 +12,25 @@ namespace {
 using namespace pineforge::order_machine;
 using pineforge::QuantityIntent;
 
+// What the script sends beside its close of N.
+struct Script {
+    bool cancels = false;    // cancel_all just before that close
+    bool closes_all = false; // everything at the next close, not the distant limit
+};
+
 // Derived from rules 3, 6, 7, 10 and 21 (machine play); no outside check on these bars
 struct Book final : Host {
     Market market{0.0001, 1};
     Account account;
     pine::orders::Desk machine{market, order_words::lot_rank, &account};
     QuantityIntent wish;
+    Script script;
     std::vector<Fill> fills;
     int closes = 0;
     Steps waiting = 0;
 
-    Book(double capital, QuantityIntent size)
-        : account(market, {capital, 1, 0.5, 0.5, Terms::Percent, 0, false}), wish(size) {}
+    Book(double capital, QuantityIntent size, Script calls)
+        : account(market, {capital, 1, 0.5, 0.5, Terms::Percent, 0, false}), wish(size), script(calls) {}
 
     bool passed(double) override { return false; }
     void filled(const Fill& fill) override { fills.push_back(fill); }
@@ -32,7 +39,10 @@ struct Book final : Host {
             const auto& orders = machine.orders();
             if (orders.size() == 1 && orders.front().margin && orders.front().terms.lot_id == "0")
                 waiting = orders.front().steps;
+            if (script.cancels) machine.cancel_all();
             machine.close({"U", "U"}, {"N"}, wish, true);
+        } else if (script.closes_all) {
+            machine.close({"all", "all"}, {}, QuantityIntent::all(), true);
         } else {
             // Give N's sleeping exits a look. This limit is never reached.
             machine.exit({"limit", "limit"}, {"N"}, QuantityIntent::all(), {{Price::Limit, 120}});
@@ -48,8 +58,9 @@ struct Sale {
 };
 
 bool play(const char* name, const std::vector<std::string>& lots, double capital,
-          QuantityIntent wish, const std::vector<Sale>& expected, Steps left, Ticket calls) {
-    Book book(capital, wish);
+          QuantityIntent wish, const std::vector<Sale>& expected, Steps left, Ticket calls,
+          Script script = {}) {
+    Book book(capital, wish, script);
     auto& machine = book.machine;
     Run run(machine, {}, book);
     machine.jump(104);
@@ -98,7 +109,7 @@ bool play(const char* name, const std::vector<std::string>& lots, double capital
             if (entry.terms.lot_id == want.lot) lot = entry.lot;
         if (!lot || f.owner != lot || f.taken.size() != 1 || f.taken.front().lot != lot
             || f.taken.front().steps != want.steps || f.side != Side::Sell || f.opened
-            || f.margin != (want.id != "U") || f.terms.lot_id != want.id
+            || f.margin != (want.id != "U" && want.id != "all") || f.terms.lot_id != want.id
             || f.price != want.price || f.steps != want.steps) {
             std::cerr << name << " FAIL sale " << i << ": expected " << want.id << " on "
                       << want.lot << " (" << lot << ") for " << want.steps << " at " << want.price
@@ -129,5 +140,12 @@ int main() {
     ok &= play("small close, two lots", {"N", "M"}, 1069.9875, QuantityIntent::units(0.4004),
                {{100, "M", "0", 8008}, {101, "N", "U", 4004}, {102, "N", "0", 8008}},
                179980, 1);
+    // Call 1 spends its own exit only. Call 0 and U sleep on N with their
+    // units, so closing everything gets 100000 - 8008 - 8008 - 4004 = 79980.
+    ok &= play("call 0 keeps its units", {"N"}, 529.9875, QuantityIntent::units(0.4004),
+               {{101, "N", "1", 8008}, {103, "N", "all", 79980}}, 12012, 2, {false, true});
+    // cancel_all takes call 0 off N, which leaves 100000 - 8008 - 4004 = 87988.
+    ok &= play("call 0 cancelled", {"N"}, 529.9875, QuantityIntent::units(0.4004),
+               {{101, "N", "1", 8008}, {103, "N", "all", 87988}}, 4004, 2, {true, true});
     return ok ? 0 : 1;
 }

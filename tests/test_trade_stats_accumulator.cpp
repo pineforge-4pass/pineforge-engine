@@ -89,29 +89,7 @@ void check_trade_rows(const std::vector<pineforge::TradeC>& rows,
                       pineforge::metrics::TradeFilter filter, double capital) {
     const int n = static_cast<int>(rows.size());
     const auto check_result = [&](auto compute, const pf_trade_stats_t& expected, int count) {
-        if (std::isfinite(capital)) {
-            CHECK(same_trade_stats(compute(), expected, count, filter));
-        } else {
-            // A nonfinite capital is invalid even for an empty or filtered
-            // prefix; finish must retain that refusal across reads and copies.
-            bool refused = false;
-            try {
-                (void)compute();
-            } catch (const std::exception& error) {
-                const auto failure = pineforge::classify_run_failure(error);
-                CHECK(failure.code == pineforge::RunFailureCode::report_result_invalid);
-                CHECK(pineforge::run_failure_code_class(failure.code)
-                      == pineforge::RunFailureClass::engine_fault);
-                CHECK(!pineforge::run_failure_code_retryable(failure.code));
-                const char* prefix = filter == pineforge::metrics::TradeFilter::ALL
-                    ? "metrics.all" : filter == pineforge::metrics::TradeFilter::LONG
-                    ? "metrics.longs" : "metrics.shorts";
-                CHECK(failure.args && *failure.args == std::string("{\"field\":\"")
-                      + prefix + ".net_profit_pct\",\"reason\":\"nonfinite\"}");
-                refused = true;
-            }
-            CHECK(refused);
-        }
+        CHECK(same_trade_stats(compute(), expected, count, filter)); // moved: an overflow carries on and prints absent
     };
     const pf_trade_stats_t want = trade_stats_reference::compute_trade_stats(
         rows.data(), n, filter, capital);

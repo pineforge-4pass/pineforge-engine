@@ -1,13 +1,9 @@
 {
-  "outcome": "failed",
-  "code": "engine_command_value_invalid",
-  "args": {
-    "field": "fee.commission",
-    "stage": "fee",
-    "reason": "numeric_overflow"
-  },
-  "min_trades": 0,
-  "label": "G",
-  "pinned_by": "EN-132 D6 FINAL row 11; revision 3 section 4 / Appendix B",
+  "outcome": "completed",
+  "code": null,
+  "args": {},
+  "min_trades": 1,
+  "label": "control",
+  "pinned_by": "D6 row 11: two contracts at 1e308 overflow; book the trade and print non-finite values as absent",
   "native_boundary_control": "tests/test_value_invalid_fee_slip_settle.cpp"
 }

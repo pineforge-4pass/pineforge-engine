@@ -618,17 +618,15 @@ def check_selected_curve(curve: Sequence[Mapping[str, Any]], start_ms: int,
     """The serialized selected curve has exactly the three primary fields
     (time_ms, equity, open_profit), plus the four Q members when replay is
     negotiated. There are M + 1 points, position 0 the anchor at T with open
-    profit 0 and finite equity, position i >= 1 the window bar i - 1.
+    profit 0, position i >= 1 the window bar i - 1.
     Nothing is dropped or recomputed.
 
     `initial_capital` is the effective strategy setting of the run's provenance, read as the
     provenance holds it. The native anchor derives from the engine's own initial capital, so a
     provenance that does not establish one (an unresolved capital is null there, as in ordinary
     mode) is no evidence that the anchor is wrong: then ONLY the comparison of the anchor equity
-    with the capital is skipped. No capital is guessed or written back, and every other check
-    above, the finiteness of the actual anchor equity included, is made in both cases. When the
-    provenance does establish a finite capital (a number or text spelling one), the anchor
-    equity must equal it, or the run is an engine invariant failure. The anchor is also the
+    with the capital is skipped. No capital is guessed or written back. When both values
+    are present the anchor equity must equal the established capital. The anchor is also the
     initial capital the report writer recomputes the compounded cagr from, with or without an
     established capital (run_json._annualization_diagnostics, window_anchor)."""
     if len(curve) != window_script_bars + 1:
@@ -660,7 +658,7 @@ def _check_selected_replay_curve(curve: Sequence[Mapping[str, Any]], start_ms: i
                              "time_ms, equity and open_profit with the four replay members")
         count, net = point["settlement_count"], point["net_profit_sum"]
         term, basis = point["equity_term"], point["equity_basis"]
-        if not _finite_actual(term):
+        if term is not None and not _finite_actual(term):
             raise _invariant(f"point {position} of the selected curve has an invalid replay term")
         if position == 0:
             valid = (basis == "anchor" and count is None and net is None
@@ -668,7 +666,7 @@ def _check_selected_replay_curve(curve: Sequence[Mapping[str, Any]], start_ms: i
         else:
             valid = (basis in ("kernel_open", "range_end", "terminal_quote")
                      and type(count) is int and 0 <= count <= I53_MAX
-                     and _finite_actual(net)
+                     and (net is None or _finite_actual(net))
                      and (net != 0.0 or math.copysign(1.0, net) > 0.0))
         if not valid:
             raise _invariant(f"point {position} of the selected curve has invalid replay history")
@@ -701,11 +699,13 @@ def _check_selected_anchor(anchor: Mapping[str, Any], start_ms: int,
     if anchor["time_ms"] != start_ms or anchor["open_profit"] != 0:
         raise _invariant("the selected curve does not start with the window anchor at T with "
                          "open profit 0")
-    if not _finite_actual(anchor["equity"]):
-        raise _invariant(f"the anchor equity {anchor['equity']!r} of the selected curve is "
-                         "not a finite number")
+    equity = anchor["equity"]
+    if equity is None:
+        return
+    if type(equity) not in (int, float):
+        raise _invariant("the anchor equity is not a number")
     capital = _established_number(initial_capital)
-    if capital is not None and anchor["equity"] != capital:
+    if capital is not None and equity != capital:
         raise _invariant(f"the anchor equity {anchor['equity']!r} is not the initial capital "
                          f"{capital!r}")
 

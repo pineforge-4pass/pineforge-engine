@@ -56,7 +56,7 @@
 #   PINEFORGE_MAGNIFIER_SAMPLES  Sub-bar sample count when magnifier=true (>=2, default 4).
 #   PINEFORGE_MAGNIFIER_DIST     Sample distribution: uniform / cosine / triangle /
 #                                endpoints (default) / front_loaded / back_loaded.
-#   PINEFORGE_RUN_ID             Sink header id: raw --run-id, even empty (no limit added here: a wrapper that needs one refuses empty itself); unset keeps default ""; run_json.py validates UTF-8 without NUL.
+#   PINEFORGE_RUN_ID             Sink header id: raw --run-id, even empty; unset keeps default "".
 # Optional env var (instrument metadata):
 #   PINEFORGE_SYMINFO    Path to a syminfo JSON file, a flat object or {"syminfo": {...}}.
 #                        Keys applied: mincontract (the lot size: order quantities are
@@ -64,6 +64,9 @@
 #                        keys are ignored. mincontract absent or null: no lot grid. Any other
 #                        mincontract that is not a positive finite number fails the run
 #                        (exit 4, one {"engine":"pineforge","error":...} line on stdout).
+#   PINEFORGE_AUX_SECURITY_FEED      Auxiliary OHLCV CSV for request.security on the
+#                                    chart symbol (/in/aux_security.csv).
+#   PINEFORGE_AUX_SECURITY_INPUT_TF  Timeframe of that CSV. Supply both or neither.
 #   PINEFORGE_SYMBOL_FEEDS  Path to a JSON index of other symbols' bars for
 #                        request.security on another symbol: {"symbols": {"<symbol string>":
 #                        {"syminfo": {...}, "feeds": {"<timeframe>": "<csv path>"}}}}, the
@@ -78,7 +81,7 @@
 #                        unset or 0 = unlimited; positive integer = limit; empty,
 #                        negative or non-integer = usage error in the receiving tool.
 #   PINEFORGE_TV_COMPAT  1/true/yes/on opts into --tv-compat: defaults of 256
-#                        symbols/feeds and 8 MiB inventory, from run_json.py's one
+#                        symbols/feeds and 8 MiB inventory, from the runner's
 #                        compatibility set. Explicit limits, including 0, win.
 #
 # Optional env vars (selected-window mode; unset PINEFORGE_REPORT_POLICY = the
@@ -89,22 +92,22 @@
 #                        source-bound request-feed inventory are kept in the per-run work dir.
 #                        After g++ links the library, bind_compiled_inventory.py binds that
 #                        inventory to the C++ and library bytes (pinned codegen binder) and the
-#                        bound file goes to run_json.py as --request-feed-inventory. Any other
-#                        non-empty value is forwarded to run_json.py as --report-policy to be
+#                        bound file goes to pineforge-run as --request-feed-inventory. Any other
+#                        non-empty value is forwarded to the runner as --report-policy to be
 #                        refused there; no inventory is read or bound for it.
 #   PINEFORGE_WINDOW_START_MS / PINEFORGE_WINDOW_END_MS / PINEFORGE_PREROLL_BARS /
 #   PINEFORGE_FED_START_MS    forwarded, with the policy set and only when non-empty, as
 #                        --window-start-ms / --window-end-ms / --preroll-bars / --fed-start-ms,
-#                        raw. Nothing is defaulted or checked here: run_json.py validates them.
+#                        raw. Nothing is defaulted or checked here: the runner validates them.
 #   PINEFORGE_REQUEST_FEED_INVENTORY   Path to the source-bound inventory of a pre-transpiled
 #                        /in/strategy.cpp, from the trusted caller; read only on the selected
 #                        path, and not used with a .pine (that run makes its own). Unset: no
-#                        inventory is passed to run_json.py, never an empty one, and run_json.py
+#                        inventory is passed to the runner, never an empty one, and it
 #                        refuses the run. A supplied file that is unreadable, not strict JSON or
 #                        not that of the C++ bytes compiled ends the run (exit 3).
 #                        A mounted /in/strategy.cpp is copied once into the per-run
 #                        work dir, and that private copy is what g++ compiles, the binder reads
-#                        and run_json.py gets as --generated-cpp (--transpiled stays false), so a
+#                        and pineforge-run gets as --generated-cpp (--transpiled stays false), so a
 #                        change the caller makes to its file afterwards cannot change what was
 #                        bound. A copy that fails ends the run (exit 3). The digest the binder
 #                        checks is the inventory's own, never one read from the strategy code.
@@ -131,6 +134,11 @@ IN_DIR="${PINEFORGE_IN_DIR:-/in}"
 PINE="${IN_DIR}/strategy.pine"
 SRC_CPP="${IN_DIR}/strategy.cpp"
 OHLCV="${IN_DIR}/ohlcv.csv"
+if [[ -n "${PINEFORGE_AUX_SECURITY_FEED:-}" && -z "${PINEFORGE_AUX_SECURITY_INPUT_TF:-}" ]] ||
+   [[ -n "${PINEFORGE_AUX_SECURITY_INPUT_TF:-}" && -z "${PINEFORGE_AUX_SECURITY_FEED:-}" ]]; then
+    echo "[pineforge] error: PINEFORGE_AUX_SECURITY_FEED and PINEFORGE_AUX_SECURITY_INPUT_TF must be set together" >&2
+    exit 2
+fi
 BUILD_ONLY=false
 if [[ "${PINEFORGE_BUILD_ONLY:-}" == "1" || "${PINEFORGE_BUILD_ONLY:-}" == "true" ]]; then
     BUILD_ONLY=true
@@ -221,7 +229,7 @@ def artifact(path):
 def manifest(arguments):
     work, cpp, so, ohlcv, inventory, status, *argv = arguments
     if not argv or not os.path.isabs(argv[0]):
-        return failure("the resolved python3 path must be absolute",
+        return failure("the pineforge-run path must be absolute",
                        code="harness_internal_error")
     temporary = None
     try:
@@ -253,7 +261,7 @@ def manifest(arguments):
                 "engine_step_meaning": {
                     "0": "report written, run complete",
                     "1": "failed run, harness fault or a report that could not be written whole",
-                    "2": "a command line argparse refuses or an explicit request validation failure",
+                    "2": "a command line the runner refuses or an explicit request validation failure",
                 },
                 "build_phase_only": [3, 5],
                 "entrypoint_only_codes": {
@@ -535,9 +543,9 @@ g++ -std=c++17 -O2 -ffp-contract=off -fPIC -shared \
 
 # --- Selected path: bind the inventory to the C++ and library just built. ---
 # Reached only after g++ linked (a failed link exited 3 above). A refusal ends the
-# run: there is no fallback to the ordinary path and run_json.py is not started.
+# run: there is no fallback to the ordinary path and pineforge-run is not started.
 # Without an inventory (a .cpp the caller gave none for) nothing is bound and none is
-# invented; run_json.py gets no --request-feed-inventory and refuses the run.
+# invented; pineforge-run gets no --request-feed-inventory and refuses the run.
 inventory_limits=()
 [[ "${PINEFORGE_TV_COMPAT:-}" =~ ^(1|true|yes|on)$ ]] && inventory_limits+=(--tv-compat)
 [[ -n "${PINEFORGE_MAX_INVENTORY_BYTES+x}" ]] && inventory_limits+=(--max-inventory-bytes "${PINEFORGE_MAX_INVENTORY_BYTES}")
@@ -879,6 +887,8 @@ fi
 #   PINEFORGE_CHART_TZ                  IANA tz for date builtins
 #   PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED 1/true → vw magnifier (needs BAR_MAGNIFIER)
 #   PINEFORGE_SYMINFO                   path to a syminfo.json (see the header)
+#   PINEFORGE_AUX_SECURITY_FEED         auxiliary OHLCV CSV for the chart symbol
+#   PINEFORGE_AUX_SECURITY_INPUT_TF     timeframe of the auxiliary bars
 #   PINEFORGE_SYMBOL_FEEDS              path to other symbols' feed index (see the header)
 #   PINEFORGE_BENCH (+_WARMUP/_REPEATS) 1/true → timing mode
 extra=()
@@ -886,15 +896,17 @@ extra=()
 [[ -n "${PINEFORGE_CHART_TZ:-}" ]]       && extra+=(--chart-tz "${PINEFORGE_CHART_TZ}")
 [[ "${PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED:-}" =~ ^(1|true|yes|on)$ ]] && extra+=(--magnifier-volume-weighted)
 [[ -n "${PINEFORGE_SYMINFO:-}" ]]        && extra+=(--syminfo "${PINEFORGE_SYMINFO}")
+[[ -n "${PINEFORGE_AUX_SECURITY_FEED:-}" ]] && extra+=(--aux-security-feed "${PINEFORGE_AUX_SECURITY_FEED}")
+[[ -n "${PINEFORGE_AUX_SECURITY_INPUT_TF:-}" ]] && extra+=(--aux-security-input-tf "${PINEFORGE_AUX_SECURITY_INPUT_TF}")
 [[ -n "${PINEFORGE_SYMBOL_FEEDS:-}" ]]   && extra+=(--symbol-feeds "${PINEFORGE_SYMBOL_FEEDS}")
 [[ -n "${PINEFORGE_MAX_SYMBOL_FEEDS+x}" ]] && extra+=(--max-symbol-feeds "${PINEFORGE_MAX_SYMBOL_FEEDS}")
 extra+=(${inventory_limits[@]+"${inventory_limits[@]}"})
-[[ -n "${PINEFORGE_REPORT_SINK_FD+x}" ]] && extra+=(--report-sink-fd "${PINEFORGE_REPORT_SINK_FD}")  # set values incl. empty; run_json.py validates
-[[ -n "${PINEFORGE_RUN_ID+x}" ]] && extra+=(--run-id "${PINEFORGE_RUN_ID}")  # set values incl. empty; run_json.py validates
+[[ -n "${PINEFORGE_REPORT_SINK_FD+x}" ]] && extra+=(--report-sink-fd "${PINEFORGE_REPORT_SINK_FD}")
+[[ -n "${PINEFORGE_RUN_ID+x}" ]] && extra+=(--run-id "${PINEFORGE_RUN_ID}")
 if [[ "${PINEFORGE_BENCH:-}" =~ ^(1|true|yes|on)$ ]]; then
     extra+=(--bench --warmup "${PINEFORGE_WARMUP:-3}" --repeats "${PINEFORGE_REPEATS:-20}")
 fi
-# Selected-window flags (see the header): raw values for run_json.py to validate, none
+# Selected-window flags (see the header): raw values for pineforge-run to validate, none
 # defaulted here, and the inventory bound above.
 if [[ -n "${PINEFORGE_REPORT_POLICY:-}" ]]; then
     extra+=(--report-policy "${PINEFORGE_REPORT_POLICY}")
@@ -916,11 +928,7 @@ if [[ -n "${BOUND_INVENTORY}" ]]; then
 fi
 
 readonly ENGINE_FAILURE_STATUS=4
-ENGINE_PYTHON=python3
-if [[ "${BUILD_ONLY}" == "true" ]]; then
-    ENGINE_PYTHON="$(command -v python3)"
-fi
-ENGINE_ARGV=("${ENGINE_PYTHON}" "${PREFIX}/bin/run_json.py"
+ENGINE_ARGV=("${PREFIX}/bin/pineforge-run"
     --so "${SO}" \
     --ohlcv "${OHLCV}" \
     --inputs    "${PINEFORGE_INPUTS:-}" \

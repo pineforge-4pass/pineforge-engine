@@ -795,7 +795,7 @@ struct WorkingRequestCore::BookSpill {
         }
         project(core, slot, row);
         if (!row.definition || !core.journal_ || core.journal_->codec) return row;
-        const JournalStore& journal = *core.journal_;
+        JournalStore& journal = *core.journal_;
         // Restrict the existing ordinal bisection to resident events: no cold
         // journal reads or new index. One O(log kMaxResident) lookup per book
         // decode, then O(definition bytes) equality, never a per-child scan.

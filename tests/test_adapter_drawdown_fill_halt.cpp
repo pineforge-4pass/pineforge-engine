@@ -747,10 +747,18 @@ void drawdown_after_order_on_close() {
         const double open = side ? 96.0 : 104.0;
         Tape tape(4, 100.0);
         tape.at(1, close).at(2, open);
+        // docs/order-machine.md, Drawdown: the close size is set once, with the
+        // units held at the look that detects the breach. In TradingView
+        // recordings with an older market order the close keeps that size too.
+        // Here it takes the 5, and the 3 that the limit opens stay to the end.
+        auto left = fill_row("L", side, 3, 2, open, 3, 100);
+        left.trade.exit_id = left.trade.exit_comment = "";
+        left.trade.open_at_end = true;
+        left.cause = execution::CloseCause::RangeEnd;
         run_adapter<AtClose>(side ? "R14 long close" : "R14 short close", tape, side, {
             fill_row("A", side, 30, 0, 100, 1, close, "Close entry(s) order A"), // Entry close.
             fill_row("B", side, 5, 0, 100, 2, open),
-            fill_row("L", side, 3, 2, open, 2, open)}, {{2, 0.0}});
+            left}, {{2, side ? 3.0 : -3.0}});
     }
 }
 

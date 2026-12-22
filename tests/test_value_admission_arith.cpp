@@ -303,12 +303,11 @@ void price_rows() {
     const Bar bars[]{bar(0), bar(1)};
     counts.run(bars, 2, "1", "1", false);
     CHECK(counts.last_error().empty() && counts.filled);
-    row = "nonfinite cost precedes count refusal";
+    row = "nonfinite cost keeps count refusal";
     CountHost cost(1e298);
     cost.run(bars, 1, "1", "1", false);
-    CHECK(cost.failure.code == RunFailureCode::engine_command_value_invalid);
-    CHECK(cost.failure.args && *cost.failure.args ==
-          "{\"field\":\"margin.required\",\"reason\":\"nonfinite\",\"stage\":\"margin\"}");
+    CHECK(cost.failure.code == RunFailureCode::none); // moved: an overflow carries on and prints absent
+    CHECK(cost.last_run_status() == 0 && cost.trade_count() == 0); // moved: an overflow carries on and prints absent
     const Door doors[] = {Door::EntryLimit, Door::EntryStop, Door::OrderLimit, Door::OrderStop};
     const char* decimal[] = {"entry_limit_decimal_overflow", "entry_stop_decimal_overflow",
                             "order_limit_decimal_overflow", "order_stop_decimal_overflow"};

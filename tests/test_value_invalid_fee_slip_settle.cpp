@@ -1,6 +1,5 @@
-// Inject invalid prices, fees and counters through native and Pine runs.
-// Check the reported failure and that no trade was booked. For finite
-// inputs compare the exact bits of the amounts used to size and settle.
+// A fee overflow leaves the fill in the book. For finite inputs compare
+// the exact bits of the amounts used to size and settle.
 //
 // Build both this TU and the archive with PINEFORGE_VALUE_INVALID_FIXTURES.
 // PINEFORGE_VALUE_INVALID_KERNEL_ONLY omits the source-layer half in the
@@ -141,6 +140,7 @@ struct Script {
     int calculations = 0;
     int commands = 0;
     int terms_calls = 0;
+    int first_result = PF_NATIVE_OK;
     int excursions = 0;
 };
 
@@ -168,7 +168,7 @@ int on_bar(void* user, const pf_bar_t*, const pf_native_decision_v1*) {
     auto& script = *static_cast<Script*>(user);
     ++script.calculations;
     if (script.calculations == 1 || (script.two_lots && script.calculations == 2)) {
-        submit(script, PF_NATIVE_INTENT_TRANSACT, script.quantity, "entry");
+        script.first_result = submit(script, PF_NATIVE_INTENT_TRANSACT, script.quantity, "entry");
     } else if (script.calculations == 4) {
         submit(script, PF_NATIVE_INTENT_FLATTEN, 0.0, "close");
     }
@@ -265,38 +265,58 @@ void fee_abi_overflow() {
         auto configuration = spec();
         configuration.fee_kind = PF_NATIVE_FEE_CASH_PER_UNIT;
         configuration.fee_value = std::numeric_limits<double>::max();
-        expect_g(run(script, configuration, bars()), "fee.commission", "fee", "numeric_overflow");
-        CHECK(script.commands == 1);
+        // Two units times the largest finite charge overflow on both fills.
+        const auto out = run(script, configuration, bars());
+        CHECK(out.rc == PF_NATIVE_OK && out.status == 0 && out.code.empty());
+        CHECK(script.commands == 2 && script.calculations == 40);
+        CHECK(out.trades.size() == 1 && std::isnan(out.net_profit));
+        if (out.trades.size() == 1) {
+            CHECK(out.trades[0].qty == 2 && std::isnan(out.trades[0].commission));
+            CHECK(std::isnan(out.trades[0].pnl));
+        }
     }
 }
 
 void fee_injected_rows() {
-    struct Case { const char* name; const char* site; bool fused; double value; const char* reason; int skip = 0; };
+    // A one-unit round trip costs one per ticket. Inject infinity in the
+    // count, ticket or sum, or NaN in a share, without changing the units.
+    struct Case { const char* name; const char* site; bool fused; double value; bool pinned = false; };
     const Case cases[] = {
-        {"d6_11_units_fused", "fee.one_lot.units", true, infinity, "numeric_overflow"},
-        {"d6_11_units_staged", "fee.staged.units", false, infinity, "numeric_overflow"},
-        {"d6_11_ticket_fused", "fee.one_lot.ticket", true, infinity, "numeric_overflow"},
-        {"d6_11_ticket_staged", "fee.staged.ticket", false, infinity, "numeric_overflow"},
-        {"d6_11_pinned_ticket_fused", "fee.one_lot.ticket", true, infinity, "nonfinite", 1},
-        {"d6_11_pinned_ticket_staged", "fee.staged.ticket", false, infinity, "nonfinite", 1},
-        {"d6_11_cost_fused", "fee.one_lot.cost", true, nan, "nonfinite"},
-        {"d6_11_cost_staged", "fee.staged.cost", false, nan, "nonfinite"},
-        {"d6_11_sum_fused", "fee.one_lot.sum", true, infinity, "numeric_overflow"},
-        {"d6_11_sum_staged", "fee.staged.sum", false, infinity, "numeric_overflow"}
+        {"d6_11_units_fused", "fee.one_lot.units", true, infinity},
+        {"d6_11_units_staged", "fee.staged.units", false, infinity},
+        {"d6_11_ticket_fused", "fee.one_lot.ticket", true, infinity},
+        {"d6_11_ticket_staged", "fee.staged.ticket", false, infinity},
+        {"d6_11_pinned_ticket_fused", "fee.one_lot.ticket", true, infinity, true},
+        {"d6_11_pinned_ticket_staged", "fee.staged.ticket", false, infinity, true},
+        {"d6_11_cost_fused", "fee.one_lot.cost", true, nan},
+        {"d6_11_cost_staged", "fee.staged.cost", false, nan},
+        {"d6_11_sum_fused", "fee.one_lot.sum", true, infinity},
+        {"d6_11_sum_staged", "fee.staged.sum", false, infinity}
     };
     for (const auto& test : cases) {
         if (!row(test.name)) continue;
         FixtureScope scope(test.fused);
         injection.site = test.site;
         injection.value = test.value;
-        injection.skip_hits = test.skip;
         Script script;
-        script.preview = test.skip > 0;
+        // Current execution pins its inspected ticket before the machine
+        // hands the fill back. The other cases use ordinary next-bar fills.
+        script.current = script.preview = test.pinned;
+        injection.skip_hits = test.pinned ? 1 : 0;
         auto configuration = spec();
-        configuration.fee_kind = PF_NATIVE_FEE_CASH_PER_EXECUTION;
-        configuration.fee_value = 1.0;
-        expect_g(run(script, configuration, bars()), "fee.commission", "fee", test.reason);
+        configuration.fee_kind = PF_NATIVE_FEE_CASH_PER_UNIT;
+        configuration.fee_value = 1;
+        const auto out = run(script, configuration, bars());
         CHECK(injection.hits > injection.skip_hits);
+        CHECK(out.rc == PF_NATIVE_OK && out.status == 0 && out.code.empty() && out.args.empty());
+        CHECK(script.commands == 2 && script.calculations == 40);
+        CHECK(out.trades.size() == 1 && std::isnan(out.net_profit)); // moved: an overflow carries on and prints absent
+        if (out.trades.size() == 1) {
+            const auto& trade = out.trades[0];
+            CHECK(trade.entry_price == 100 && trade.exit_price == 100 && trade.qty == 1);
+            CHECK(trade.is_long && !trade.open_at_end);
+            CHECK(std::isnan(trade.commission) && std::isnan(trade.pnl)); // moved: an overflow carries on and prints absent
+        }
     }
 }
 
@@ -336,7 +356,11 @@ void current_and_candidate_prices() {
         auto configuration = spec();
         configuration.price_tick = std::numeric_limits<double>::max();
         configuration.slippage_ticks = 2;
-        expect_g(run(script, configuration, bars(1.0)), "slippage.fill_price", "slippage", "nonfinite");
+        // Two ticks at the largest double overflow in either direction.
+        const auto out = run(script, configuration, bars(1.0));
+        CHECK(out.rc == PF_NATIVE_OK && out.code.empty() && script.calculations == 40); // moved: an overflow carries on and prints absent
+        CHECK(script.first_result == PF_NATIVE_EXECUTED_MATCH_REJECTED);
+        CHECK(out.trades.empty() && out.net_profit == 0); // moved: an overflow carries on and prints absent
     }
     if (row("d6_13_current_sell_slippage_overflow")) {
         FixtureScope scope(true);
@@ -347,8 +371,11 @@ void current_and_candidate_prices() {
         // The sale reaches the resolver: (0 - 4) * 2^1022 overflows at execution.
         configuration.price_tick = 0x1p1022;
         configuration.slippage_ticks = 4;
-        expect_g(run(script, configuration, bars(17.0)), "slippage.fill_price", "slippage", "nonfinite");
-        CHECK(script.commands == 1 && script.terms_calls == 1);
+        const auto out = run(script, configuration, bars(17.0));
+        CHECK(out.rc == PF_NATIVE_OK && out.code.empty() && script.calculations == 40); // moved: an overflow carries on and prints absent
+        CHECK(script.first_result == PF_NATIVE_EXECUTED_MATCH_REJECTED);
+        CHECK(script.commands == 2 && script.terms_calls == 1); // moved: an overflow carries on and prints absent
+        CHECK(out.trades.empty() && out.net_profit == 0); // moved: an overflow carries on and prints absent
     }
     if (row("d6_13_current_slippage_bits")) {
         FixtureScope scope(true);
@@ -573,7 +600,22 @@ void adapter_rows() {
         FixtureScope scope(false);
         injection.site = test.site;
         injection.value = infinity;
-        expect_g(source_run(test.mode), test.field, test.stage, "numeric_overflow");
+        // A fee of infinity is carried; a finite budget buys zero units at infinite cost.
+        const auto out = source_run(test.mode);
+        if (std::strcmp(test.stage, "fee") == 0) {
+            CHECK(out.rc == PF_NATIVE_OK && out.status == 0 && out.code.empty());
+            CHECK(out.trades.size() == (test.mode == SourceScript::Mode::GrossFee ? 0u : 1u));
+        } else {
+            CHECK(out.rc == PF_NATIVE_OK && out.status == 0 && out.code.empty()); // moved: an overflow carries on and prints absent
+            if (test.mode == SourceScript::Mode::RecalcClose) {
+                CHECK(out.trades.size() == 1 && std::isnan(out.trades[0].exit_price)); // moved: an overflow carries on and prints absent
+            } else if (test.mode == SourceScript::Mode::Stop) {
+                // With no margin, the ceiling is also infinite. The actual fill uses two ticks.
+                CHECK(out.trades.size() == 1 && std::isfinite(out.trades[0].entry_price)); // moved: an overflow carries on and prints absent
+            } else {
+                CHECK(out.trades.empty()); // moved: an overflow carries on and prints absent
+            }
+        }
         CHECK(injection.hits > 0);
     }
 }

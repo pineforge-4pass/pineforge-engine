@@ -11,9 +11,9 @@ namespace {
 using namespace pineforge::native_order;
 
 constexpr std::vector<RequestHandle> CohortRoster::*members = &CohortRoster::origins;
-constexpr const std::vector<CohortReceipt>& (WorkingRequestCore::*receipts)() const noexcept
+constexpr std::vector<CohortReceipt> (WorkingRequestCore::*receipts)() const noexcept
     = &WorkingRequestCore::cohort_receipts;
-constexpr const std::map<std::uint64_t, CohortRoster>& (WorkingRequestCore::*populated)() const noexcept
+constexpr std::map<std::uint64_t, CohortRoster> (WorkingRequestCore::*populated)() const noexcept
     = &WorkingRequestCore::nonempty_cohorts;
 
 void require(bool ok, const char* message) {
@@ -26,11 +26,18 @@ bool same(const CohortReceipt& a, const CohortReceipt& b) {
 }
 
 void compare(const WorkingRequestCore& core) {
-    const std::vector<CohortReceipt>& r = core.cohort_receipts();
-    const std::map<std::uint64_t, CohortRoster>& m = core.nonempty_cohorts();
+    const auto r = core.cohort_receipts();
+    const auto m = core.nonempty_cohorts();
     const auto view = core.cohort_receipt_view();
     require(std::equal(r.begin(), r.end(), view.begin(), view.end(), same), "retained receipts");
-    require(&(core.*receipts)() == &r && &(core.*populated)() == &m, "stable list references");
+    const auto again = (core.*receipts)();
+    const auto repeated = (core.*populated)();
+    require(std::equal(r.begin(), r.end(), again.begin(), again.end(), same)
+            && std::equal(m.begin(), m.end(), repeated.begin(), repeated.end(),
+                [](const auto& a, const auto& b) {
+                    return a.first == b.first && a.second.handle == b.second.handle
+                        && a.second.origins == b.second.origins;
+                }), "repeated calls return equal lists");
 
     auto entry = m.begin();
     std::size_t index = 0;

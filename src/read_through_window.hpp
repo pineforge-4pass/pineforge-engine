@@ -29,13 +29,13 @@ public:
     using Reader = void (*)(void*, std::uint64_t, void*, std::size_t);
 
     ReadThroughWindow(std::size_t page_size, std::size_t payload_bytes,
-                      void* context, Reader reader) noexcept
+                      void* context, Reader reader, ReadThroughCacheAllocator allocator = {}) noexcept
         : ReadThroughWindow(page_size, CacheCapacity::from_payload(page_size, payload_bytes),
-                            context, reader) {}
+                            context, reader, allocator) {}
     ReadThroughWindow(std::size_t page_size, CacheCapacity capacity,
-                      void* context, Reader reader) noexcept
+                      void* context, Reader reader, ReadThroughCacheAllocator allocator = {}) noexcept
         : context_(context), reader_(reader),
-          cache_(capacity.for_page(page_size), {this, read, nullptr}) {}
+          cache_(capacity.for_page(page_size), {this, read, nullptr}, allocator) {}
 
     void get(std::uint64_t page, void* destination, std::size_t bytes) {
         failure_ = nullptr;

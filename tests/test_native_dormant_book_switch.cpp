@@ -37,8 +37,8 @@ Trace switched(bool enabled, bool prepared) {
 }
 
 // Keep 4095 waiting buys older than both closes. At the gap the dormant
-// index wakes higher buy limits first, but the lower signal limit fills
-// first. Its full fill frees one slot: checking the second bound close
+// index wakes higher buy limits first, but only the signal meets its
+// required depth. Its fill frees one slot: checking the second bound close
 // for expiry spills the first again before the callback.
 class SpilledCloseHost final : public NativeStrategyHost {
 public:
@@ -75,7 +75,7 @@ public:
             // Eager spills the first close and then the signal. Dormant
             // spills the last two buys, which wake ahead of the signal.
             no::Request signal{no::Transact{1.0}, "spilled-close-signal", ""};
-            signal.trigger = no::Limit{98.5};
+            signal.trigger = no::Limit{98.5, false, true};
             put(signal);
             closes_[1] = put(close_request("spilled-close-tail"));
             require(core.live_size() > resident && core.book_spilled(),
@@ -126,7 +126,7 @@ public:
         trace.add(170, native_continuation_hash());
         trace.add(171, broker_state_hash());
         saw_signal = true;
-        // Only one limit trades per turn. The buys at 99 are still working.
+        // The other buys still need 99 - 5 * .25 = 97.75.
         for (const auto& entry : entries_)
             require(cancel(entry).status == no::CancelStatus::Cancelled,
                     "spilled-close cancellation answer differs");
@@ -151,7 +151,9 @@ private:
 
 Trace switched_spilled_close(bool prepared, bool enabled) {
     SpilledCloseHost h(prepared, enabled);
-    require(h.configure_native(specification()).status == NativeSetupStatus::Applied,
+    auto spec = specification();
+    spec.limit_fill_penetration_ticks = 5;
+    require(h.configure_native(spec).status == NativeSetupStatus::Applied,
             "spilled-close run configuration refused");
     const std::array<Bar, 4> bars{{
         {100, 101, 100, 100, 1, start},

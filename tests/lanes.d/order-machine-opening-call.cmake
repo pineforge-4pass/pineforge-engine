@@ -1,0 +1,4 @@
+list(APPEND TEST_SOURCES test_order_machine_opening_call_place)
+pineforge_add_unit_test(test_order_machine_opening_call_place)
+list(APPEND TEST_SOURCES test_order_machine_opening_call_family)
+pineforge_add_unit_test(test_order_machine_opening_call_family)

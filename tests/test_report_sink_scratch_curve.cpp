@@ -1302,43 +1302,39 @@ RemovalPeaks measure_removal(const TestRoot& root, const std::string& name,
     const std::size_t held_bytes = held_size * sizeof(pf_equity_point_t);
     require(held_size == 1 && held_size < oracle->curve().size(),
             "removal fixture does not hold the ordinary one-point tail");
-    // cr150-contracts.md, Report-sink presentation: one copied ordinary tail,
-    // and the observer keeps its presented value inline, with no owning array.
-    // This bare host opens only the Dependency command store (512-byte pages).
-    // Its CachedScratchBacking owns C = the dependency policy's slab bytes,
-    // comprising payload and every set of shared-cache metadata.
-    // Capture temporarily adds
-    // H = sizeof(one point) before the run exit guard releases the cache.
-    // Run peak = C + (observer ? H : 0); largest array = max(C, observer ? H : 0).
-    // Allocations = (C ? one cache : none) + (observer ? one tail : none),
-    // and live bytes at return = 0.
-    // Keep this census separate so C cannot hide an extra array during fill.
-    // Mutation: in native_execution_consumer.cpp capture_presentation, change
-    // new pf_equity_point_t[1]{*held} to new pf_equity_point_t[2]{*held};
-    // observer run peak becomes C + 2H and must fail this equality.
+    // The ledger now holds its fixed rows and equally large text tail in one
+    // array W so a capped run can map the window to disk.
+    // expectation corrected: 0 -> W live bytes, because the host keeps the
+    // window after the dependency slab C and optional observer point H are freed.
+    constexpr std::size_t ledger_window_bytes =
+        2 * pineforge::TradeLedger::kResidentRows * pineforge::TradeLedger::kRecordBytes;
     const auto capacity = pineforge::CacheDefaults{}.dependency_pages;
     const std::size_t command_cache_bytes =
         CachedScratchBacking::cache_allocation_bytes(512, capacity.payload_bytes(512));
     const std::size_t command_cache_arrays = command_cache_bytes != 0 ? 1 : 0;
     const std::size_t capture_arrays = observer ? 1 : 0;
-    require(run_arrays.peak_bytes == command_cache_bytes + capture_arrays * held_bytes
+    // Mutation: in capture_presentation, use points(2) for the ordinary sink
+    // tail. The observer peak becomes C + W + 2H and must fail this equality.
+    require(run_arrays.peak_bytes
+                == command_cache_bytes + ledger_window_bytes + capture_arrays * held_bytes
                 && run_arrays.capacity_bytes
-                    == std::max(command_cache_bytes, capture_arrays * held_bytes)
-                && run_arrays.allocations == command_cache_arrays + capture_arrays,
-            "run census differs from the dependency shared-cache slab "
-            "plus the counted capture tail: peak_bytes="
+                    == std::max({command_cache_bytes, ledger_window_bytes,
+                                 capture_arrays * held_bytes})
+                && run_arrays.allocations == command_cache_arrays + 1 + capture_arrays,
+            "run census differs from the dependency slab, ledger window "
+            "and optional capture tail: peak_bytes="
             + std::to_string(run_arrays.peak_bytes)
             + ", capacity_bytes=" + std::to_string(run_arrays.capacity_bytes)
             + ", allocations=" + std::to_string(run_arrays.allocations));
-    // Mutation: replace capture_presentation's ordinary-tail delete[] with
-    // (void)local.equity_curve; run return must then fail with H live bytes.
-    require(run_arrays.live_bytes == 0,
-            "run retained a command cache or capture curve array: live_bytes="
+    // Mutation: omit the ordinary tail's ReportArray::release in capture_presentation.
+    // The observer run must then fail with W + H live bytes.
+    require(run_arrays.live_bytes == ledger_window_bytes,
+            "run must retain only the ledger window: live_bytes="
             + std::to_string(run_arrays.live_bytes));
     // Ordinary fill allocates H for presentation/metrics, freed by
     // finish_report_sink; frozen observer reads copy scalars and allocate zero.
-    // Mutation: in engine_report.cpp fill_report_sink_metrics_section, change
-    // new pf_equity_point_t[1]{*held} to new pf_equity_point_t[2]{*held};
+    // Mutation: in fill_report_sink_metrics_section, construct the ReportArray
+    // with two points instead of out->equity_curve_len;
     // ordinary fill peak/capacity become 2H and must fail sample().
     const std::size_t report_bytes = observer ? 0 : held_bytes;
     RemovalPeaks peaks;

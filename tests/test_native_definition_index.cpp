@@ -419,7 +419,7 @@ private:
     }
     void verify() {
         if (!membership_.kept) return;
-        const auto& receipts = core().cohort_receipts();
+        const auto receipts = core().cohort_receipt_view();
         CHECK(!receipts.empty());
         if (receipts.empty()) return;
         const auto& receipt = receipts.back();

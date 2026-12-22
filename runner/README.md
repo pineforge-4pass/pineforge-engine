@@ -30,6 +30,29 @@ exchange or ingests venue fills. The consumer owns venue execution,
 reconciliation and risk. The outbound webhook is alert-style delivery of
 computed order actions, not an exchange connection.
 
+## Batch runner feed flags
+
+For `pineforge-run`, supply both flags together or omit both:
+
+- `--aux-security-feed <path>` supplies a CSV for same-symbol `request.security`
+  calls. Use `timestamp` in milliseconds and `open,high,low,close,volume` columns.
+- `--aux-security-input-tf <tf>` gives the CSV bar interval. It must be finer
+  than the chart interval and divide it evenly.
+
+Chart bars still drive fills. A selected window keeps auxiliary rows strictly
+before `--window-end-ms`, including history before the window starts.
+
+For higher timeframe requests on the chart's own instrument, give `pineforge-run`
+a `--symbol-feeds` index such as
+`{"symbols": {}, "own_feeds": {"1D": "chart-1D.csv", "1W": "chart-1W.csv"}}`.
+`symbols` is required but may be empty. Use the same timeframe keys and CSV
+or `.bin` files as for other symbols, with paths relative to the index.
+Both groups count toward `--max-symbol-feeds`. A completed period uses the
+matching bar's open, high, low, close and volume. Weekly and monthly requests
+without their own feed can use the supplied daily bars. A period with no
+matching bar keeps its chart aggregate. `applied_runtime.own_feeds` records
+the count, first and last timestamps and values digest for each supplied timeframe.
+
 ## Cumulative reports
 
 ```sh

@@ -636,9 +636,12 @@ def test_omitted_arrays_are_validated_before_projection(tmp_path, monkeypatch, m
     baseline = ordinary.invoke(tmp_path, monkeypatch, library=library())
     actual = ordinary.invoke(
         tmp_path, monkeypatch, library=library(), extra=["--metrics-only=" + mode])
-    assert baseline[0] == actual[0] == 1
-    assert baseline[1].encode() == actual[1].encode()
-    assert json.loads(actual[1])["code"] == "report_result_invalid"
+    _, full, _ = success(baseline)
+    text, small, _ = success(actual)
+    assert document_bytes(metrics_shape(full)) == text.encode()  # moved: an overflow carries on and prints absent
+    assert "trades" not in small and "equity_curve" not in small
+    assert (full["trades"][0]["entry_price"] if bad_report == "trade"
+            else full["equity_curve"][0]["equity"]) is None
 
 
 def apply_closed_trade_summary(document):

@@ -117,6 +117,44 @@ class TapeTimeTests(unittest.TestCase):
 
 
 class TradeCsvTests(unittest.TestCase):
+    def test_full_trade_csv_preserves_doubles_and_main_csv_bytes(self):
+        trade = dict(is_long=True, entry_time=0, exit_time=60000,
+                     entry_price=10.123456789, exit_price=12.987654321, qty=3.123456789,
+                     pnl=4.123456789, pnl_pct=5.123456789, max_runup=6.123456789,
+                     max_drawdown=0.000000123456789, _engine_total=7.123456789,
+                     entry_incarnation=42, open_at_end=True)
+        original = (
+            b"Trade #,Type,Date and time,Price,Qty,Net PnL,Net PnL %,Favorable excursion USD,"
+            b"Adverse excursion USD,Cumulative PnL,Engine entry incarnation,Engine range-end\r\n"
+            b"1,Exit long,1970-01-01 00:01,12.987654,3.12345679,4.123457,5.1235,"
+            b"6.123457,-0.000000,7.123457,,open\r\n"
+            b"1,Entry long,1970-01-01 00:00,10.123457,3.12345679,4.123457,5.1235,"
+            b"6.123457,-0.000000,7.123457,42,\r\n"
+        )
+        source = Mock(counts={"T": 1})
+        source.records.return_value = [trade]
+        for trades in ([trade], runner._SinkRows(source, "T", dict)):
+            with self.subTest(path=type(trades).__name__), tempfile.TemporaryDirectory() as tmp:
+                main = Path(tmp) / "engine_trades.csv"
+                full = Path(tmp) / "engine_trades_full.csv"
+                runner.write_engine_trades_csv(trades, main)
+                with full.open(newline="") as f, main.open(newline="") as m:
+                    precise, legacy = csv.DictReader(f), csv.DictReader(m)
+                    self.assertEqual(precise.fieldnames, legacy.fieldnames)
+                    rows, original_rows = list(precise), list(legacy)
+                self.assertEqual(main.read_bytes(), original)
+                self.assertEqual(len(rows), len(original_rows))
+                for row, old, price in zip(rows, original_rows, ("exit_price", "entry_price")):
+                    values = {
+                        "Price": trade[price], "Qty": trade["qty"], "Net PnL": trade["pnl"],
+                        "Favorable excursion USD": trade["max_runup"],
+                        "Adverse excursion USD": -trade["max_drawdown"],
+                        "Cumulative PnL": trade["_engine_total"],
+                    }
+                    for key, value in values.items():
+                        self.assertEqual(float(row[key]), value, key)
+                    self.assertEqual(row, {**old, **{k: repr(v) for k, v in values.items()}})
+
     def export(self, *profits, sink=False):
         trades = [
             dict(is_long=True, entry_time=0, exit_time=60000,

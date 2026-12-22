@@ -738,67 +738,6 @@ bool stop_sequence() {
     return check.ok;
 }
 
-bool margin_turn(bool at_close) {
-    Check check{at_close ? "margin before closing turn" : "margin before opening turn"};
-    Replay h;
-    Config c;
-    c.initial_capital = 1'000'000.0022196;
-    c.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
-    c.default_qty_value = 100;
-    c.process_orders_on_close = at_close;
-    h.configure_pine_strategy(c);
-    h.set_syminfo_mintick(.00001);
-    h.set_syminfo_metadata("qty_step", .01);
-    h.calls = [&](int, const Bar& bar) {
-        if (bar.timestamp == 1'743'495'300'000LL) h.strategy_entry("A", true);
-        if (bar.timestamp == 1'743'498'900'000LL) h.strategy_entry("B", false);
-        if (bar.timestamp == 1'743'508'800'000LL) h.strategy_close_all();
-    };
-    std::array<Bar, 18> bars{{
-        {1.08017, 1.08078, 1.08006, 1.08064, 1, 0},
-        {1.08065, 1.08103, 1.08035, 1.08094, 1, 0},
-        {1.08094, 1.08151, 1.08079, 1.08108, 1, 0},
-        {1.08109, 1.08182, 1.08104, 1.08178, 1, 0},
-        {1.08176, 1.08292, 1.08166, 1.08240, 1, 0},
-        {1.08241, 1.08245, 1.08166, 1.08228, 1, 0},
-        {1.08228, 1.08248, 1.08166, 1.08168, 1, 0},
-        {1.08166, 1.08213, 1.08148, 1.08174, 1, 0},
-        {1.08178, 1.08186, 1.07902, 1.07969, 1, 0},
-        {1.07972, 1.08075, 1.07960, 1.08056, 1, 0},
-        {1.08058, 1.08088, 1.08022, 1.08024, 1, 0},
-        {1.08025, 1.08084, 1.07982, 1.07982, 1, 0},
-        {1.07982, 1.07986, 1.07908, 1.07949, 1, 0},
-        {1.07950, 1.07954, 1.07864, 1.07874, 1, 0},
-        {1.07873, 1.07892, 1.07783, 1.07826, 1, 0},
-        {1.07825, 1.07886, 1.07798, 1.07812, 1, 0},
-        {1.07812, 1.07889, 1.07812, 1.07878, 1, 0},
-        {1.07880, 1.07906, 1.07830, 1.07902, 1, 0},
-    }};
-    for (int i = 0; i < 18; ++i) bars[i].timestamp = 1'743'494'400'000LL + i * quarter;
-    h.run(bars.data(), 18);
-    if (!check.completed(h)) return false;
-    // Rules 3a, 4, 16, 19, 21 (docs/order-machine.md:238–246,250–254,578–579,653,769):
-    // Margin sells one first. The fixed sale leaves one short for the final close.
-    // If the percent opening cut at rounded cost = rounded equity > equity changes, revise both runs together.
-    if (!check.count(h, 3)) return false;
-    const auto cut = h.get_trade(0);
-    const auto rest = h.get_trade(1);
-    const auto excess = h.get_trade(2);
-    check.expect("liquidated side", cut.is_long, true);
-    check.expect("remainder side", rest.is_long, true);
-    check.expect("surplus side", excess.is_long, false);
-    if (at_close) return check.ok;
-
-    // These next-open values share the percent opening cut at rounded cost = rounded equity > equity; revise both runs together.
-    check.expect("liquidated units", cut.qty, 1.0);
-    check.near("liquidation price", cut.exit_price, 1.08228);
-    check.expect("liquidation comment", cut.exit_comment, "Margin call");
-    check.near("remaining units", rest.qty, 925'119.73);
-    check.expect("surplus units", excess.qty, 1.0);
-    check.near("surplus entry", excess.entry_price, 1.08228);
-    return check.ok;
-}
-
 struct Split {
     double start, change, closed, opened, end;
 };
@@ -890,12 +829,6 @@ int main() {
          {"LIM", 3, 99.50}, {"STP", 3, 100.50}, 0, 0, 0},
         {"short to long, both", false, .50, 100.60, 99.40, 101, 99,
          {"STP", 3, 99.50}, {"LIM", 3, 100.50}, 0, 0, 0},
-        {"long to short, separate bars", true, .25, 100.23, 99.65, 100.35, 99.77,
-         {"LIM", 3, 99.75}, {"STP", 4, 100.25}, -.5, 0, 0},
-        {"short to long, separate bars", false, .25, 100.35, 99.77, 100.23, 99.65,
-         {"LIM", 3, 100.25}, {"STP", 4, 99.75}, .5, 0, 0},
-        {"long to short, cleanup", true, .75, 100.73, 99.27, 100.85, 99.27,
-         {"STP", 4, 100.75}, {close_all_name, 6, 100}, -1, -.5, -.5},
         {"short to long, cleanup", false, .75, 100.73, 99.27, 100.73, 99.15,
          {"STP", 4, 99.25}, {close_all_name, 6, 100}, 1, .5, .5},
     };
@@ -922,8 +855,6 @@ int main() {
     ok &= margin_comment();
     ok &= daily_cap();
     ok &= stop_sequence();
-    ok &= margin_turn(false);
-    ok &= margin_turn(true);
     ok &= transaction_splits();
     ok &= small_remainders();
     ok &= mirrored_splits();

@@ -87,8 +87,8 @@ enum class NativeOpenDirections : std::uint32_t {
 /// surface: exactly one calculation per script bar, at its close, which is
 /// what every host that drives its own cadence already gets.
 ///
-/// BarCloseAndFills reports each fill immediately and calculates at the
-/// next halt after the fills on a continuous leg. A discrete print is
+/// BarCloseAndFills calculates after the fill hooks at the halt.
+/// A fill on a continuous leg waits for the next halt. A discrete print is
 /// itself a halt. EveryModeledPoint calculates once at each halt whether
 /// or not an order filled. In both modes the chart close supplies the
 /// only calculation for the final return.
@@ -200,9 +200,9 @@ enum class NativeRiskAction : std::uint32_t {
 /// (max_abs_units, max_open_lots, allowed_open_directions) are unchanged and
 /// independent of this block.
 ///
-/// Every limit is measured at three points of each script bar — its open, its
-/// own close calculation, and after each applied drain — against the marked
-/// equity there:
+/// Every limit is measured at every price the account looks at along the bar,
+/// against the marked equity there. It holds the open profit and loss, so a
+/// limit can be reached with no fill at all:
 ///   max_drawdown              equity has fallen from its running peak by at
 ///                             least the limit (percent: of that peak)
 ///   max_intraday_loss         equity has fallen by at least the limit from

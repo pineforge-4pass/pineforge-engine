@@ -113,7 +113,14 @@ private:
     // Unlike a scratch range, a borrowed object cannot be evicted. Charge
     // before constructing its payload. A copy owns another charge; a move,
     // including a ticket transfer, carries the old one.
-    using Budget = std::shared_ptr<OwnedUsage>;
+    class RunUsage : public OwnedUsage {
+    public:
+        pineforge::detail::StoreLease lease;
+        void account() noexcept {
+            lease.resize(pineforge::detail::Store::desk, resident_bytes());
+        }
+    };
+    using Budget = std::shared_ptr<RunUsage>;
     class Charge {
         using Counter = std::size_t OwnedUsage::*;
         Budget budget_;
@@ -126,6 +133,7 @@ private:
             if (!budget_) return;
             (*budget_).*counter_ += bytes;
             budget_->peak_bytes = std::max(budget_->peak_bytes, budget_->resident_bytes());
+            budget_->account();
         }
         Charge(const Charge& other) : Charge(other.budget_, other.counter_, other.bytes_) {}
         Charge(Charge&&) noexcept = default;
@@ -136,7 +144,10 @@ private:
             return *this;
         }
         ~Charge() {
-            if (budget_) (*budget_).*counter_ -= bytes_;
+            if (budget_) {
+                (*budget_).*counter_ -= bytes_;
+                budget_->account();
+            }
         }
     };
 
@@ -178,7 +189,7 @@ private:
         om::storage::Index<om::storage::Text> done;
         om::storage::Index<Ticket> filled;
         // Only an explicitly borrowed client object needs a stable address.
-        Budget budget = std::make_shared<OwnedUsage>();
+        Budget budget = std::make_shared<RunUsage>();
         std::map<Ticket, ReceiptEntry> receipts;
     } records_{order_pool()};
 
@@ -186,6 +197,11 @@ private:
     // Delivery finishes before the next calculation starts.
     om::storage::Index<Sender> delivery_{order_pool()};
     om::storage::Index<> withdrawals_{order_pool()};
+    // Hints only. A collected price can survive its turn, and a lot
+    // can still be needed by the account after leaving the book.
+    enum class Owner { Order, Reservation, Lot };
+    struct Departure { Ticket number; Owner owner; };
+    om::storage::Rows<Departure> departed_{order_pool()};
     PlacedCall pending_;
     PlacedCall balance_;
 
@@ -281,6 +297,7 @@ public:
         om::Machine::restore(std::move(saved.broker));
         records_ = std::move(saved.records);
         delivery_ = om::storage::Index<Sender>(order_pool());
+        departed_ = om::storage::Rows<Departure>(order_pool());
         first_ticket_ = om::storage::Index<Ticket>(order_pool());
         indexed_ = 0;
         withdrawals_ = om::storage::Index<>(order_pool());
@@ -384,11 +401,13 @@ public:
     Results cancel(const std::string& key);
     Results cancel_all();
 
-    om::Instruction balance_close(const Call& call) {
+    std::optional<om::Instruction> balance_close(const Call& call) {
         balance_ = {call.sender(), call_origin(call.sender(), none, none)};
-        return call.terms();
+        return om::Machine::balance_close(call.terms());
     }
-    void account_close(const Call& call) { om::Machine::account_close(balance_close(call)); }
+    void account_close(const Call& call) {
+        if (auto terms = balance_close(call)) om::Machine::account_close(std::move(*terms));
+    }
 
 protected:
     void start_book() {
@@ -436,9 +455,9 @@ private:
         records_.done.set({lot.number, opening.done++}, records_.done.pool()->save(order.terms.key));
         records_.lots.set(lot.number, opening);
         records_.filled.set({lot.number, order.terms.key}, order.place);
-        om::storage::Index<> matches(match_pool());
-        for (const auto& x : lot.exits)
-            if (x.terms.key == order.terms.key) matches.insert(x.number);
+        om::storage::Index<> matches(match_pool()); // The account's calls have no key. Each has its number in lot_id.
+        for (const auto& x : lot.exits) if (x.terms.key == order.terms.key
+            && (!om::is_account_call(x.terms) || x.terms.lot_id == order.terms.lot_id)) matches.insert(x.number);
         return matches;
     }
     Ticket cover_to_end(const om::Order& order, const om::Fill& fill) const override {
@@ -463,6 +482,7 @@ private:
 };
 
 inline void Desk::removing_order(const om::Order& order) {
+    departed_.push_back({order.place, Owner::Order});
     if (indexed_revision_ != order_revision()) return;
     // One key per indexed row proves there are no duplicates or margin
     // rows in that prefix. Otherwise we need the entire queue indexed to
@@ -619,6 +639,8 @@ inline Desk::Results Desk::cancel(const std::string& key) {
 }
 
 inline Desk::Results Desk::cancel_all() {
+    for (const auto& order : orders())
+        if (!order.margin || !order.close) departed_.push_back({order.place, Owner::Order});
     withdrawals_.clear();
     auto result = om::Machine::cancel_all();
     retire([](Ticket) { return true; });
@@ -626,11 +648,13 @@ inline Desk::Results Desk::cancel_all() {
 }
 
 inline void Desk::withdrawn(const om::Cover& c, Results& result) {
+    departed_.push_back({c.number, Owner::Reservation});
     withdrawals_.insert({sender(c).ref, c.terms.key});
     om::Machine::withdrawn(c, result);
 }
 
 inline void Desk::withdrawn(const om::Exit& x, Results& result) {
+    departed_.push_back({x.number, Owner::Reservation});
     if (withdrawals_.insert({sender(x).ref, x.terms.key}))
         om::Machine::withdrawn(x, result);
 }
@@ -658,6 +682,8 @@ inline void Desk::requeued(Ticket old, Ticket place) {
 }
 
 inline void Desk::collected(const om::Exit& x, const om::Working& price) {
+    departed_.push_back({x.number, Owner::Reservation});
+    departed_.push_back({x.cover, Owner::Reservation});
     const auto& h = sender(x, price);
     delivery_.set(price.place, {sender(x).function, h.ref, h.text});
 }
@@ -670,6 +696,8 @@ inline void Desk::executed(const om::Fill& fill) {
         records_.receipts.erase(fill.place);
     }
     if (fill.opened) records_.lots.set(fill.lot, {sender(fill)});
+    for (const auto& cut : fill.taken)
+        if (!cut.remaining) departed_.push_back({cut.lot, Owner::Lot});
 }
 
 inline void Desk::start() {
@@ -692,14 +720,50 @@ inline void Desk::retire(StillHeld held) {
         }
     };
     const bool changed = checked_revision_ != order_revision();
+    // Only a whole cut proves the lot gone. Check uncertain departures
+    // against the live tickets in the count pass, including a cover that
+    // lent its ticket to the first reservation.
+    om::storage::Index<> candidates(match_pool());
+    for (const auto item : departed_) {
+        if (item.owner == Owner::Lot) {
+            const auto lot = records_.lots.find(item.number);
+            if (!lot) continue;
+            for (std::size_t i = 0; i < lot->done; ++i) {
+                const om::storage::Key key{item.number, i};
+                const auto text = records_.done.find(key);
+                if (!text) continue;
+                records_.filled.erase({item.number, records_.done.pool()->load(*text)});
+                records_.done.erase(key);
+            }
+            if (!held(item.number)) records_.lots.erase(item.number);
+        } else if (item.owner != Owner::Order || (changed && records_.orders.count(item.number))) {
+            candidates.insert(item.number);
+        }
+    }
     std::size_t retained = changed ? 0 : records_.orders.size();
-    visit(changed, [&](const auto& entries, Ticket number) { retained += entries.count(number); });
+    visit(changed, [&](const auto& entries, Ticket number) {
+        candidates.erase(number);
+        retained += entries.count(number);
+    });
+    if (!candidates.empty()) {
+        for (const auto item : departed_) {
+            if (!candidates.count(item.number)) continue;
+            records_.orders.erase(item.number);
+            records_.receipts.erase(item.number);
+            records_.covers.erase(item.number);
+            records_.exits.erase(item.number);
+        }
+    }
+    // Snapshots retain the labels, not these hints. The full walk below
+    // also covers a restored book and any departure without a hint.
+    departed_.clear();
     if (retained == records_.orders.size() + records_.covers.size()
                   + records_.lots.size() + records_.exits.size()) {
         checked_revision_ = order_revision();
         return;
     }
 
+    if (auto* work = pineforge::order_action::TradeWork::active) ++work->label_walks;
     om::storage::Index<> live(match_pool());
     visit(true, [&](const auto&, Ticket number) { live.insert(number); });
     const auto retired = [&](Ticket number) { return !live.count(number); };
@@ -741,7 +805,7 @@ struct Settings {
     std::size_t entries = 1;
     SizeKind size_kind = SizeKind::Units;
     double size = 1;
-    double share_limit = infinity;
+    double share_limit = infinity;  // Declaration only; sizing uses the current margins.
     double factor = 1;
     double digits = none;
     double fee_per_unit = 0;
@@ -765,7 +829,6 @@ struct Settings {
         fee_per_unit = kind == SizeKind::PercentOfEquity && charge == om::Terms::PerUnit ? fee : 0;
         fee_per_order = kind == SizeKind::PercentOfEquity && charge == om::Terms::PerOrder ? fee : 0;
         if (kind != SizeKind::PercentOfEquity) return;
-        if (limit != infinity) size = std::min(limit, value);
         if (charge == om::Terms::Percent && fee > 0) {
             factor = 1 + fee / 100;
             digits = 10;
@@ -785,7 +848,7 @@ inline om::Group oca_group(const std::string& name, int type) {
     if (name.empty()) return {};
     if (type == 1) return {om::Group::Cancel, name};
     if (type == 2) return {om::Group::Reduce, name};
-    return {};
+    return {om::Group::None, name}; // joins no group, but tells two calls under one id apart
 }
 
 struct OrderCall {

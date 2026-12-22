@@ -27,9 +27,10 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-# Immutable reference implementation and runtime/feed request-helper pin.
-BASE = "69cddc9d102d2ccf5605231cc508b82c08c7081c"
-CORPUS_BASE = "93d956a2be9e6f7bc359286dcfeda76023176b2a"
+# Immutable reference implementation and runtime/feed request-helper pin. Both
+# sides open the modules of this tree, so the pin must expect their PF_ABI_VERSION:
+# a commit that raises it moves this to a main commit with the new number.
+BASE = "20aa62748fdfa8b371c860d87dab9793fd94f9a2"
 SUBSET = "scripts/corpus_parity_subset.txt"
 SUBSET_SIZE = 54
 ROUTES = ("full", "path-sink", "fd-sink")
@@ -108,17 +109,17 @@ def load_module_bytes(name, path, content):
 
 def load_pinned_module(name, path, expected):
     content = path.read_bytes()
-    require(content == expected, f"BASE69 helper bytes differ: {path}")
+    require(content == expected, f"BASE helper bytes differ: {path}")
     # The guarded bytes themselves are compiled, rather than a second read or
     # an import that could reuse a checkout module or cached bytecode.
     return load_module_bytes(name, path, content)
 
 
 def load_request_helpers(directory, corpus, default_feed):
-    """Load genuine BASE69 helpers, then bind only their real filesystem roots."""
+    """Load genuine BASE helpers, then bind only their real filesystem roots."""
     paths = {}
     sources = {}
-    for filename in ("derive_corpus_feeds.py", "run_strategy.py"):
+    for filename in ("parity_paths.py", "derive_corpus_feeds.py", "run_strategy.py"):
         relative = f"scripts/{filename}"
         content = git_bytes("show", f"{BASE}:{relative}")
         path = directory / relative
@@ -126,40 +127,42 @@ def load_request_helpers(directory, corpus, default_feed):
         path.write_bytes(content)
         path.chmod(0o444)
         paths[filename], sources[filename] = path, content
-    derived = load_pinned_module(
-        "_report_off_base69_derived", paths["derive_corpus_feeds.py"],
-        sources["derive_corpus_feeds.py"])
-    derived.REPO_ROOT = ROOT.resolve()
-    derived.SOURCE_1M = corpus / "data/ohlcv_ETH-USDT-USDT_1m.csv"
-    derived.DERIVED_DIR = default_feed.parent
-    derived.DERIVED_15M = default_feed
-    derived.DERIVED_15M_WINDOW = (
-        default_feed.parent / "ohlcv_ETH-USDT-USDT_15m_window.csv")
-    derived.DERIVATION_STAMP = default_feed.parent / ".derive_corpus_feeds.version"
-
-    # BASE69 imports this one sibling by its ordinary name. Scope that alias to
-    # loading the pinned helper so a checkout import cannot supply its globals.
-    previous = sys.modules.get("derive_corpus_feeds")
-    sys.modules["derive_corpus_feeds"] = derived
+    # BASE imports these two siblings by their ordinary names. Scope the aliases to
+    # loading the pinned helpers so a checkout import cannot supply their globals.
+    previous = {name: sys.modules.get(name) for name in ("parity_paths", "derive_corpus_feeds")}
     try:
+        sys.modules["parity_paths"] = load_pinned_module(
+            "_report_off_base_paths", paths["parity_paths.py"], sources["parity_paths.py"])
+        derived = load_pinned_module(
+            "_report_off_base_derived", paths["derive_corpus_feeds.py"],
+            sources["derive_corpus_feeds.py"])
+        derived.REPO_ROOT = ROOT.resolve()
+        derived.SOURCE_1M = corpus / "data/ohlcv_ETH-USDT-USDT_1m.csv"
+        derived.DERIVED_DIR = default_feed.parent
+        derived.DERIVED_15M = default_feed
+        derived.DERIVED_15M_WINDOW = (
+            default_feed.parent / "ohlcv_ETH-USDT-USDT_15m_window.csv")
+        derived.DERIVATION_STAMP = default_feed.parent / ".derive_corpus_feeds.version"
+        sys.modules["derive_corpus_feeds"] = derived
         requests = load_pinned_module(
-            "_report_off_base69_requests", paths["run_strategy.py"],
+            "_report_off_base_requests", paths["run_strategy.py"],
             sources["run_strategy.py"])
     finally:
-        if previous is None:
-            sys.modules.pop("derive_corpus_feeds", None)
-        else:
-            sys.modules["derive_corpus_feeds"] = previous
+        for name, module in previous.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
     requests.REPO_ROOT = ROOT.resolve()
     require(requests.DERIVED_15M == default_feed
             and requests.DERIVED_DIR == derived.DERIVED_DIR,
-            "BASE69 request helpers must use the explicitly bound real feed paths")
+            "BASE request helpers must use the explicitly bound real feed paths")
     return derived, requests
 
 
 def load_input_contract():
     # Only the shared corpus metadata classifier and strict receipt reader come
-    # from this tree. Runtime/feed resolution above remains pinned to BASE69.
+    # from this tree. Runtime/feed resolution above remains pinned to BASE.
     path = ROOT / "scripts/run_strategy.py"
     previous = sys.path[:]
     try:
@@ -244,6 +247,30 @@ def invoke(runner, request, route, directory, environment):
         sink_path.read_bytes() if sink_path.is_file() else None)
 
 
+def added_usage_options(main, tree):
+    """Options the tree's usage block adds to main's; the rest of stderr must match."""
+    outside, options = [], []
+    for stderr in (main, tree):
+        block = re.search(rb"^usage:.*\n(?:[ \t].*\n)*", stderr, re.MULTILINE)
+        require(block is not None, f"stderr has no usage block: {stderr[:4096]!r}")
+        outside.append((stderr[:block.start()], stderr[block.end():]))
+        # One entry per option, with its brackets, metavar and choices. A new
+        # option moves line breaks and indentation, so those don't count.
+        options.append(re.split(rb" (?=[\[(]?-)", b" ".join(block[0].split())))
+    require(outside[0] == outside[1], "stderr outside the usage block differs: "
+            f"main={outside[0]!r}; tree={outside[1]!r}")
+    added, remaining = [], iter(options[1])
+    for option in options[0]:
+        for candidate in remaining:
+            if candidate == option:
+                break
+            added.append(candidate)
+        else:
+            raise AssertionError(f"usage of main is gone, moved or changed at {option!r}: "
+                                 f"tree={options[1]!r}")
+    return [option.decode("utf-8") for option in (*added, *remaining)]
+
+
 class OffIdentity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -290,7 +317,9 @@ class OffIdentity(unittest.TestCase):
             require(module.is_absolute() and module.suffix == ".so" and module.is_file(),
                     f"build the real corpus strategy target for {probe}: {module}")
         corpus = (ROOT / "corpus").resolve()
-        require(git_bytes("rev-parse", "HEAD", cwd=corpus).decode().strip() == CORPUS_BASE,
+        # The tree's own submodule entry is the pin, so it moves with the corpus.
+        corpus_base = git_bytes("rev-parse", "HEAD:corpus").decode().strip()
+        require(git_bytes("rev-parse", "HEAD", cwd=corpus).decode().strip() == corpus_base,
                 "OFF identity requires the pinned corpus checkout")
 
         default_feed = os.environ.get("PINEFORGE_REPORT_OFF_DEFAULT_OHLCV")
@@ -301,14 +330,14 @@ class OffIdentity(unittest.TestCase):
         # One shared request is built for both real children. These helpers never
         # supply report bytes, materialize feeds or replace a runner function.
         derived, corpus_requests = load_request_helpers(
-            cls.work / "request-base69", corpus, default_feed)
+            cls.work / "request-base", corpus, default_feed)
         cls.input_contract = load_input_contract()
         require(derived.SOURCE_1M.is_file() and derived.SOURCE_1M.stat().st_size >= 1000000,
                 "prepare the pinned full 1m corpus feed, including its LFS content")
         pointer = re.fullmatch(
             rb"version https://git-lfs.github.com/spec/v1\n"
             rb"oid sha256:([0-9a-f]{64})\nsize ([0-9]+)\n",
-            git_bytes("show", f"{CORPUS_BASE}:data/{derived.SOURCE_1M.name}", cwd=corpus))
+            git_bytes("show", f"{corpus_base}:data/{derived.SOURCE_1M.name}", cwd=corpus))
         require(pointer is not None, "the pinned corpus feed must have its Git LFS identity")
         source_digest = hashlib.sha256()
         with derived.SOURCE_1M.open("rb") as source_feed:
@@ -321,7 +350,7 @@ class OffIdentity(unittest.TestCase):
             derived.SOURCE_1M, (derived.DERIVED_15M, derived.DERIVED_15M_WINDOW),
             derived.DERIVATION_STAMP),
             "prepare fresh derived feeds once before starting corpus consumers")
-        tracked = set(git_bytes("ls-tree", "-r", "--name-only", CORPUS_BASE,
+        tracked = set(git_bytes("ls-tree", "-r", "--name-only", corpus_base,
                                 "--", "validation", cwd=corpus).decode().splitlines())
         cls.requests = []
         cls.declared_inputs = {}
@@ -331,11 +360,11 @@ class OffIdentity(unittest.TestCase):
             probe_dir = corpus / probe
             source = probe_dir / "generated.cpp"
             require(source.is_file() and source.read_bytes()
-                    == git_bytes("show", f"{CORPUS_BASE}:{probe}/generated.cpp", cwd=corpus),
+                    == git_bytes("show", f"{corpus_base}:{probe}/generated.cpp", cwd=corpus),
                     f"corpus source is missing or differs from its pin: {source}")
             inputs_path = probe_dir / "inputs.json"
             if f"{probe}/inputs.json" in tracked:
-                raw = git_bytes("show", f"{CORPUS_BASE}:{probe}/inputs.json", cwd=corpus)
+                raw = git_bytes("show", f"{corpus_base}:{probe}/inputs.json", cwd=corpus)
                 require(inputs_path.read_bytes() == raw,
                         f"corpus inputs differ from their pin: {inputs_path}")
                 params = json.loads(raw)
@@ -370,7 +399,7 @@ class OffIdentity(unittest.TestCase):
             cls.declared_inputs[probe] = names
             inputs = cls.input_contract.corpus_input_values(
                 params, declared_input_names=names)
-            # This is BASE69's static filter, using its own immutable key set.
+            # This is BASE's static filter, using its own immutable key set.
             # The current classifier has a separate role and must explain every
             # request delta before either runner is given the shared request.
             base_inputs = {
@@ -381,7 +410,7 @@ class OffIdentity(unittest.TestCase):
             delta = {
                 "probe": probe, "module": str(cls.modules[probe]),
                 "module_sha256": hashlib.sha256(cls.modules[probe].read_bytes()).hexdigest(),
-                "declared": sorted(names), "base69": base_inputs, "bound": inputs,
+                "declared": sorted(names), "base": base_inputs, "bound": inputs,
                 "removed": sorted(base_inputs.keys() - inputs.keys()),
                 "added": sorted(inputs.keys() - base_inputs.keys()),
                 "changed": sorted(key for key in base_inputs.keys() & inputs.keys()
@@ -394,7 +423,7 @@ class OffIdentity(unittest.TestCase):
             print("off_input_binding: " + json.dumps(delta, sort_keys=True), flush=True)
             require(not delta["added"] and not delta["changed"]
                     and delta["removed"] == delta["expected_removed"],
-                    f"unexpected BASE69/current input delta for {probe}: {delta}")
+                    f"unexpected BASE/current input delta for {probe}: {delta}")
             overrides = {str(key): str(value) for key, value
                          in (knobs.get("strategy_overrides") or {}).items()}
             distribution = knobs["magnifier_distribution"]
@@ -450,19 +479,23 @@ class OffIdentity(unittest.TestCase):
             f"main={reference[offset:offset + 96]!r}; "
             f"tree={actual[offset:offset + 96]!r}")
 
-    def assert_identical(self, reference, actual):
+    def assert_identical(self, reference, actual, *, usage_may_grow=False):
         detail = f"main: {reference.detail()}\ntree: {actual.detail()}"
         self.assertEqual(reference.argv, actual.argv, "requests differ\n" + detail)
         self.assertEqual(reference.exit_status, actual.exit_status, detail)
         self.assert_bytes_equal("stdout", reference.stdout, actual.stdout)
-        self.assert_bytes_equal("stderr", reference.stderr, actual.stderr)
+        if usage_may_grow:
+            added = added_usage_options(reference.stderr, actual.stderr)
+            print("off_usage_added: " + json.dumps(added), flush=True)
+        else:
+            self.assert_bytes_equal("stderr", reference.stderr, actual.stderr)
         self.assert_bytes_equal("sink", reference.sink, actual.sink)
 
-    def compare(self, request, route, name):
+    def compare(self, request, route, name, *, usage_may_grow=False):
         directory = self.work / name
         reference = invoke(self.reference, request, route, directory / "main", self.environment)
         actual = invoke(self.runner, request, route, directory / "tree", self.environment)
-        self.assert_identical(reference, actual)
+        self.assert_identical(reference, actual, usage_may_grow=usage_may_grow)
         return reference, actual
 
     def assert_success(self, result, route):
@@ -512,31 +545,23 @@ class OffIdentity(unittest.TestCase):
         self.assertEqual([row["probe"] for row in self.classification_deltas], self.probes)
 
     def test_off_identity_receipts_and_input_call_order(self):
-        # Use CTest's existing modules, pinned source/inputs and real receipts.
-        # A generated declared-metadata fixture still NEEDS a bound codegen pair;
-        # that separate obligation is recorded in REPORT.md.
+        # This module declares both inputs but none of the annotations.
+        # Its receipt and call order must not depend on the corpus subset.
         cache = self.build / "CMakeCache.txt"
         self.assertIn(f"CMAKE_HOME_DIRECTORY:INTERNAL={ROOT}\n", cache.read_text(),
                       "the native seam must use this tree's actual CMake build")
         annotations = {"notes": "annotation", "expected_tier": "annotation",
                        "_comment": "annotation"}
-        candidates = []
-        for probe, request in zip(self.probes, self.requests):
-            inputs = json.loads(request[request.index("--inputs") + 1])
-            names = self.declared_inputs[probe]
-            if inputs and inputs.keys() <= names and not annotations.keys() & names:
-                candidates.append((probe, request, inputs))
-        self.assertTrue(candidates,
-                        "NEEDS an existing OFF module with configured declared inputs "
-                        "and undeclared notes/expected_tier/_comment for native controls")
-        probe, request, inputs = candidates[0]
-        strategy = self.input_contract.Strategy(self.modules[probe])
+        inputs = {"Entry bar": "1", "Enabled": "true"}
+        module = Path(os.environ["PINEFORGE_REPORT_OFF_INPUT_MODULE"])
+        strategy = self.input_contract.Strategy(module)
         library = strategy.lib
         state = library.strategy_create(b"{}")
         self.assertTrue(state)
         try:
             names = self.input_contract.declared_pine_input_names(library, state)
-            self.assertEqual(names, self.declared_inputs[probe])
+            self.assertTrue(inputs and names.isdisjoint(annotations))
+            self.assertEqual(names, frozenset(inputs))
             setter = library.strategy_set_input_checked
             setter.argtypes = [
                 ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p,
@@ -560,8 +585,7 @@ class OffIdentity(unittest.TestCase):
                 self.assertTrue(all(isinstance(value, str) for value in values.values()))
                 return values
 
-            # Apply only real pinned inputs, then round-trip their real
-            # canonical receipt values. No guessed input title/type/value.
+            # Apply the non-default inputs, then round-trip their canonical values.
             for key, value in inputs.items():
                 error = ctypes.create_string_buffer(1024)
                 self.assertEqual(setter(
@@ -600,8 +624,8 @@ class OffIdentity(unittest.TestCase):
                 return observed[name] if name in observed else getattr(library, name)
 
         strategy.lib = ObservedLibrary()
-        feed = Path(request[request.index("--ohlcv") + 1])
-        report = strategy.run(feed, params=annotated, **self.native_run_kwargs[probe])
+        feed = Path(__file__).with_name("off_input_bars.csv")
+        report = strategy.run(feed, params=annotated, input_tf="1", script_tf="1")
         self.assertEqual(events, ["receipt", "receipt"] + ["input"] * len(inputs) + ["bars"])
         self.assertEqual(report["applied_inputs"], inputs)
         self.assertGreater(report["input_bars_processed"], 0)
@@ -624,7 +648,9 @@ class OffIdentity(unittest.TestCase):
         )
         for name, request, status, code in cases:
             with self.subTest(scenario=name):
-                reference, actual = self.compare(request, "full", name)
+                # A rejected argument prints the usage block, so a new option can change it.
+                reference, actual = self.compare(
+                    request, "full", name, usage_may_grow=name == "parse-failure")
                 for result in (reference, actual):
                     self.assertEqual(result.exit_status, status, result.detail())
                     report = json.loads(result.stdout)
@@ -666,13 +692,21 @@ class OffIdentity(unittest.TestCase):
             self.assert_identical(doctored, actual)
 
     def test_off_identity_help_and_legacy_abbreviation(self):
-        reference, actual = self.compare(("--help",), "full", "legacy-help")
+        # A new option adds its own help text, so the two texts are not compared
+        # byte for byte: every option of BASE must still be there.
+        options = []
+        reference, actual = (
+            invoke(runner, ("--help",), "full", self.work / "legacy-help" / side, self.environment)
+            for runner, side in ((self.reference, "main"), (self.runner, "tree")))
         for result in (reference, actual):
+            options.append(set(re.findall(rb"^  (--[a-z0-9-]+)", result.stdout, re.MULTILINE)))
             self.assertEqual(result.exit_status, 0, result.detail())
             self.assertTrue(result.stdout.startswith(b"usage:"), result.detail())
             self.assertIn(b"--magnifier-samples", result.stdout)
             self.assertEqual(result.stderr, b"")
             self.assertIsNone(result.sink)
+        self.assertIn(b"--so", options[0])
+        self.assertLessEqual(options[0], options[1], "an option of main is gone")
         # This prefix identifies exactly one existing main-era argparse option.
         request = (*self.requests[0], "--magnifier-sam", "3")
         reference, actual = self.compare(request, "full", "legacy-abbreviation")

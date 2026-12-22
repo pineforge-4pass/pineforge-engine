@@ -386,7 +386,9 @@ void chart_mark_with_a_sparse_request() {
     const Bar request{110, 120, 109, 114, 20, label};
     const Bar minutes[] = {{120, 123, 117, 121, 2, open}, {124, 130, 121, 129, 8, open + day}};
     Chart host(true, 125, 140, 110);
-    host.set_syminfo_session("1800-1700");
+    // The session names all seven days: the dates here fall on a Friday and
+    // a Saturday, and this test is about the walk, not the weekend.
+    host.set_syminfo_session("1800-1700:1234567");
     CHECK(host.set_native_security_feed("D", &request, 1));
     host.set_chart({{120, 124, 119, 123, 30, label}, {126, 133, 120, 132, 20, label + day}});
     host.run(minutes, 2, "1", "1D", true);
@@ -511,7 +513,9 @@ void dated_history_walk() {
     constexpr auto label = day + 17 * 60 * minute;
     constexpr auto open = label + 60 * minute;
     ChartTicks ticks;
-    ticks.set_syminfo_session("1800-1700");
+    // The session names all seven days: the dates here fall on a Friday and
+    // a Saturday, and this test is about the walk, not the weekend.
+    ticks.set_syminfo_session("1800-1700:1234567");
     const Bar chart{126, 133, 120, 132, 20, label};
     ticks.set_chart({chart});
     const Bar prices[] = {{124, 130, 121, 129, 8, open}};
@@ -542,9 +546,11 @@ void history_and_coverage_share_the_daily_clock() {
     const Bar request{150, 155, 140, 151, 30, label + day};
     // The daily tape dates the bar in the break before the first
     // trade. A request provides that date, not its price or volume.
+    // The session names all seven days: the dates here fall on a Friday and
+    // a Saturday, and this test is about the walk, not the weekend.
     for (bool outer_rows : {false, true}) {
         ChartTicks ticks;
-        ticks.set_syminfo_session("1800-1700");
+        ticks.set_syminfo_session("1800-1700:1234567");
         CHECK(ticks.set_native_security_feed("D", &request, 1));
         if (outer_rows)
             ticks.set_chart({{100, 102, 98, 101, 10, label}, {109, 115, 108, 114, 30, label + 2 * day}});
@@ -572,9 +578,11 @@ void chart_rows_do_not_redate_other_days() {
                           {81, 86, 80, 85, 4, open + day},
                           {85, 88, 84, 86, 5, open + 2 * day}};
     const Bar request{150, 155, 140, 151, 30, middle};
+    // The session names all seven days: the dates here fall on a Friday and
+    // a Saturday, and this test is about the walk, not the weekend.
     for (bool complete : {false, true}) {
         Chart host(true, 200, 210, 190);
-        host.set_syminfo_session("1800-1700");
+        host.set_syminfo_session("1800-1700:1234567");
         CHECK(host.set_native_security_feed("D", &request, 1));
         std::vector<Bar> chart{{80, 83, 78, 82, 6, open}};
         if (complete) chart.push_back({81, 86, 80, 85, 4, middle});

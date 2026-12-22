@@ -92,10 +92,12 @@ set(TEST_SOURCES
     test_native_order_terms_core
     test_native_execution_terms
     test_native_report_truth
+    test_native_report_input_tf
     test_native_host_hash_extension
     test_native_report_truth_twin
     test_native_open_lots
     test_native_market_call_order
+    test_native_group_close_side
     test_native_margin_model
     test_native_fee_admission
     test_native_margin_hooks_twin
@@ -812,6 +814,8 @@ list(APPEND TEST_SOURCES
 # R4-D L4b public native-route policy witness.  Kept as an appended target so
 # the retired owner inventory above remains mechanically intact for merge.
 list(APPEND TEST_SOURCES test_l4b_policy_regressions)
+# A limit or stop entry called again under a position limit.
+list(APPEND TEST_SOURCES test_repeated_entry_position_limit)
 list(APPEND TEST_SOURCES test_stream_report_equivalence)
 # An empty target and a direct close_all keep distinct request labels.
 list(APPEND TEST_SOURCES test_close_all_generated_id)
@@ -2300,6 +2304,11 @@ add_test(NAME test_compile_inventory_pipeline
         ${PROJECT_SOURCE_DIR}/tests/test_compile_inventory_pipeline.py
         ${PROJECT_SOURCE_DIR}/tests/test_entrypoint_build_only.py
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+if(PINEFORGE_BUILD_BATCH_RUNNER)
+    set_tests_properties(test_compile_inventory_pipeline PROPERTIES
+        ENVIRONMENT "TEST_PINEFORGE_RUN=$<TARGET_FILE:pineforge-run>"
+        REQUIRED_FILES "$<TARGET_FILE:pineforge-run>")
+endif()
 
 # Opt-in supervised report channel and compile-step limits: real-process rows (Linux only,
 # /proc and real sockets) that start the supervisor, a producer or the entrypoint and judge
@@ -2347,7 +2356,8 @@ endif()
 # corpus parity subset; needs the corpus strategy modules, so it exists only in a build
 # that has them.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
-   AND PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_CORPUS_STRATEGIES)
+   AND PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_CORPUS_STRATEGIES
+   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
     file(STRINGS "${PROJECT_SOURCE_DIR}/scripts/corpus_parity_subset.txt"
         _pf_report_off_lines)
     set(_pf_report_off_map "")
@@ -2365,8 +2375,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     file(GENERATE
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/report-off-modules-$<CONFIG>.tsv"
         CONTENT "${_pf_report_off_map}")
+
+    # Keep the input receipt subject separate from the ordered corpus map.
+    add_library(report_off_input_strategy MODULE report_channel/off_input_strategy.cpp)
+    target_link_libraries(report_off_input_strategy PRIVATE pineforge)
+    target_link_options(report_off_input_strategy PRIVATE
+        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+
     add_test(NAME test_report_channel_off_identity
         COMMAND ${CMAKE_COMMAND} -E env
+            "PINEFORGE_REPORT_OFF_INPUT_MODULE=$<TARGET_FILE:report_off_input_strategy>"
             "PINEFORGE_REPORT_OFF_MODULE_MAP=${CMAKE_CURRENT_BINARY_DIR}/report-off-modules-$<CONFIG>.tsv"
             "PINEFORGE_REPORT_OFF_DEFAULT_OHLCV=${PROJECT_SOURCE_DIR}/corpus/data/derived/ohlcv_ETH-USDT-USDT_15m.csv"
             ${Python3_EXECUTABLE} -B
@@ -9370,6 +9388,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
 endif()
 # --- lane report-envelope-summary-counts end ---
 
+# --- lane row-stores begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
+    target_sources(test_row_stores PRIVATE "${PROJECT_SOURCE_DIR}/src/live_report.cpp")
+endif()
+# --- lane row-stores end ---
+
 # --- lane calendar-resolution-count begin ---
 # Count calls inside the translation unit without changing the linked library.
 target_sources(test_calendar_resolution_count PRIVATE
@@ -9433,7 +9457,19 @@ endif()
 # release header's inline namespace.
 target_compile_definitions(test_memstop2 PRIVATE engine_script_run_v22=engine_script_run_v23)
 # --- lane memstop2 end ---
-
+# --- lane run-json-own-feeds begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    add_library(own_feeds_strategy MODULE ../docker/own_feeds_strategy.cpp)
+    target_link_libraries(own_feeds_strategy PRIVATE pineforge)
+    if(APPLE)
+        target_link_options(own_feeds_strategy PRIVATE "-Wl,-force_load,$<TARGET_FILE:pineforge>")
+    else()
+        target_link_options(own_feeds_strategy PRIVATE
+            "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+    endif()
+    set_target_properties(own_feeds_strategy PROPERTIES PREFIX "" SUFFIX ".so")
+endif()
+# --- lane run-json-own-feeds end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

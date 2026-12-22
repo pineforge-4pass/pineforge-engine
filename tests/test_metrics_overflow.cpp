@@ -1,5 +1,5 @@
 // CAGR is proportional below one day and on compounded overflow.
-// Every remaining report overflow is R(nonfinite).
+// A non-finite final result is absent. Intermediate values follow binary64.
 #include <pineforge/metrics_stream.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/run_failure.hpp>
@@ -35,22 +35,6 @@ constexpr std::int64_t kTime = 1704067200000LL;
     std::fprintf(stderr, "FAIL [%s] %s:%d %s\n", row, __FILE__, __LINE__, #expr); \
     ++failures;                                                             \
 } } while (0)
-
-void nonfinite(const char* name, const std::string& field,
-               const std::function<void()>& compute) {
-    row = name;
-    try {
-        compute();
-        CHECK(false);  // Returning (including NaN/null/zero) is the base defect.
-    } catch (const std::exception& error) {
-        const auto failure = classify_run_failure(error);
-        CHECK(failure.code == RunFailureCode::report_result_invalid);
-        CHECK(run_failure_code_class(failure.code) == RunFailureClass::engine_fault);
-        CHECK(!run_failure_code_retryable(failure.code));
-        CHECK(failure.args && *failure.args ==
-              "{\"field\":\"" + field + "\",\"reason\":\"nonfinite\"}");
-    }
-}
 
 bool same_bits(double left, double right) {
     std::uint64_t a = 0, b = 0;
@@ -115,19 +99,14 @@ void report_trade_assembly() {
         ReportRowsHost host;
         host.append(trade(1e308));
         host.append(trade(1e308));
-        nonfinite("report_net_profit_sum", "summary.net_pnl", [&] {
-            ReportC out{};
-            try { host.read(out); }
-            catch (...) {
-                CHECK(out.total_trades == 2 && out.trades_len == 2);
-                CHECK(out.trades != nullptr);
-                if (out.trades && out.trades_len == 2)
-                    CHECK(out.trades[0].pnl == 1e308 && out.trades[1].pnl == 1e308);
-                BacktestEngine::free_report(&out);
-                throw;
-            }
-            BacktestEngine::free_report(&out);
-        });
+        row = "report_net_profit_sum";
+        ReportC out{};
+        host.read(out);
+        CHECK(out.total_trades == 2 && out.trades_len == 2 && out.trades); // moved: an overflow carries on and prints absent
+        CHECK(std::isnan(report::number(out.net_profit))); // moved: an overflow carries on and prints absent
+        if (out.trades && out.trades_len == 2)
+            CHECK(out.trades[0].pnl == 1e308 && out.trades[1].pnl == 1e308);
+        BacktestEngine::free_report(&out);
     }
     {
         row = "terminal_mark_outside_realized_sum";
@@ -146,30 +125,24 @@ void report_trade_assembly() {
     auto bad = trade(1);
     bad.max_runup = kNaN;
     corrupted.append(bad, true);
-    nonfinite("report_trade_invariant", "trades.max_runup", [&] {
-        ReportC out{};
-        try { corrupted.read(out); }
-        catch (...) { BacktestEngine::free_report(&out); throw; }
-        BacktestEngine::free_report(&out);
-    });
+    row = "report_trade_invariant";
+    ReportC marked{};
+    corrupted.read(marked);
+    CHECK(marked.trades_len == 1 && marked.trades && std::isnan(marked.trades[0].max_runup)); // moved: an overflow carries on and prints absent
+    BacktestEngine::free_report(&marked);
     ReportRowsHost prefix;
     prefix.append(trade(3));
     prefix.append(bad, true);
-    nonfinite("report_trade_invariant_keeps_initialized_prefix", "trades.max_runup", [&] {
-        ReportC partial{};
-        try {
-            prefix.read(partial);
-        } catch (...) {
-            CHECK(partial.total_trades == 1 && partial.trades_len == 1);
-            CHECK(partial.net_profit == 3);
-            CHECK(partial.trades != nullptr);
-            if (partial.trades && partial.trades_len == 1)
-                CHECK(partial.trades[0].pnl == 3 && partial.trades[0].qty == 0.5);
-            BacktestEngine::free_report(&partial);
-            throw;
-        }
-        BacktestEngine::free_report(&partial);
-    });
+    row = "report_trade_invariant_keeps_initialized_prefix";
+    ReportC partial{};
+    prefix.read(partial);
+    CHECK(partial.total_trades == 2 && partial.trades_len == 2); // moved: an overflow carries on and prints absent
+    CHECK(partial.net_profit == 3 && partial.trades);
+    if (partial.trades && partial.trades_len == 2) {
+        CHECK(partial.trades[0].pnl == 3 && partial.trades[0].qty == 0.5);
+        CHECK(std::isnan(partial.trades[1].max_runup));
+    }
+    BacktestEngine::free_report(&partial);
     row = "report_trade_assembly_finite";
     ReportRowsHost finite;
     finite.append(trade(3));
@@ -202,14 +175,10 @@ void earlier_failure_keeps_its_code() {
     host.append(bad);  // Missed producer invariant in a partial report.
     note_run_failure(host, "earlier strategy stop", RunFailureCode::strategy_runtime_error);
     ReportC out{};
-    try {
-        host.fill_report(&out);
-        CHECK(false);
-    } catch (const std::exception& error) {
-        CHECK(classify_run_failure(error).code == RunFailureCode::strategy_runtime_error);
-        CHECK(std::string(error.what()) == "earlier strategy stop");
-        CHECK(run_failure_value_of(host).code == RunFailureCode::strategy_runtime_error);
-    }
+    host.fill_report(&out); // moved: an overflow carries on and prints absent
+    CHECK(out.trades_len == 1 && out.trades && std::isnan(out.trades[0].max_runup));
+    CHECK(host.last_error() == "earlier strategy stop");
+    CHECK(run_failure_value_of(host).code == RunFailureCode::strategy_runtime_error);
     BacktestEngine::free_report(&out);
 }
 
@@ -256,79 +225,110 @@ void trade_arithmetic() {
     };
     for (auto filter : {metrics::TradeFilter::ALL, metrics::TradeFilter::LONG,
                         metrics::TradeFilter::SHORT}) {
-        const char* block = filter == metrics::TradeFilter::ALL ? "metrics.all." :
-                            filter == metrics::TradeFilter::LONG ? "metrics.longs." :
-                                                                  "metrics.shorts.";
         for (const auto& test : cases) {
             auto trades = test.trades;
             for (auto& t : trades) t.is_long = filter != metrics::TradeFilter::SHORT;
-            nonfinite(test.name, std::string(block) + test.field,
-                      [&] { (void)stats(trades, test.capital, filter); });
+            row = test.name;
+            const auto results = stats(trades, test.capital, filter);
+            const auto wire = live::report_stats(results);
+            CHECK(wire.at(test.field).text() == "NaN"); // moved: an overflow carries on and prints absent
+            CHECK(results.num_trades == static_cast<int>(trades.size()));
         }
     }
 }
 
 void equity_arithmetic() {
-    nonfinite("c18_3_buy_hold_return", "metrics.equity.buy_hold_return", [] {
+    {
+        row = "c18_3_buy_hold_return";
         // The executed account can stay finite: qty .5 * PV 1e300 *
         // (2.5e8 - 1) + capital 1e301 < DBL_MAX. Buy/hold uses all capital.
-        (void)equity({1e301, 1e301}, 1e301, 7 * 60'000, 0, 1, 2.5e8);
-    });
-    nonfinite("buy_hold_ratio", "metrics.equity.buy_hold_return_pct", [] {
-        (void)equity({}, 1, kYear, 0, 1e-308, 1e308);
-    });
-    nonfinite("buy_hold_pct_product", "metrics.equity.buy_hold_return_pct", [] {
-        (void)equity({}, 1, kYear, 0, 1, 1e307);
-    });
-    nonfinite("cagr_pow_and_simple_overflow", "metrics.equity.cagr", [] {
+        const auto e = equity({1e301, 1e301}, 1e301, 7 * 60'000, 0, 1, 2.5e8);
+        CHECK(live::report_equity_stats(e).at("buy_hold_return").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "buy_hold_ratio";
+        const auto e = equity({}, 1, kYear, 0, 1e-308, 1e308);
+        CHECK(live::report_equity_stats(e).at("buy_hold_return_pct").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "buy_hold_pct_product";
+        const auto e = equity({}, 1, kYear, 0, 1, 1e307);
+        CHECK(live::report_equity_stats(e).at("buy_hold_return_pct").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "cagr_pow_and_simple_overflow";
         const double span_years = static_cast<double>(kDay) / (365.25 * 86400.0 * 1000.0);
         const double ratio = 1e305 / 1.0;
         CHECK(!std::isfinite((std::pow(ratio, 1.0 / span_years) - 1.0) * 100.0));
         CHECK(!std::isfinite((ratio - 1.0) * (1.0 / span_years) * 100.0));
-        (void)equity({1, 1e305}, 1, kDay);
-    });
-    nonfinite("cagr_ratio", "metrics.equity.cagr", [] {
+        const auto e = equity({1, 1e305}, 1, kDay);
+        CHECK(live::report_equity_stats(e).at("cagr").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "cagr_ratio";
         // A zero low leaves the run-up percentage undefined. This keeps
         // the extreme ratio in the annualization stage under test.
-        (void)equity({0, 1e308}, 1e-308, 100 * kYear);
-    });
-    nonfinite("sub_day_cagr_ratio", "metrics.equity.cagr", [] {
-        (void)equity({0, 1e308}, 1e-308, 7 * 60'000);
-    });
-    nonfinite("sub_day_cagr_simple_overflow", "metrics.equity.cagr", [] {
-        (void)equity({1, 1e305}, 1, 7 * 60'000);
-    });
-    nonfinite("cagr_pct_product", "metrics.equity.cagr", [] {
-        (void)equity({0, 1e307});
-    });
-    nonfinite("drawdown_subtraction", "metrics.equity.max_equity_drawdown", [] {
-        (void)equity({kMax, -kMax});
-    });
+        const auto e = equity({0, 1e308}, 1e-308, 100 * kYear);
+        CHECK(live::report_equity_stats(e).at("cagr").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "sub_day_cagr_ratio";
+        const auto e = equity({0, 1e308}, 1e-308, 7 * 60'000);
+        CHECK(live::report_equity_stats(e).at("cagr").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "sub_day_cagr_simple_overflow";
+        const auto e = equity({1, 1e305}, 1, 7 * 60'000);
+        CHECK(live::report_equity_stats(e).at("cagr").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "cagr_pct_product";
+        const auto e = equity({0, 1e307});
+        CHECK(live::report_equity_stats(e).at("cagr").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "drawdown_subtraction";
+        const auto e = equity({kMax, -kMax});
+        CHECK(live::report_equity_stats(e).at("max_equity_drawdown").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
     // A fall from a peak at or near zero has no finite percentage, so it
     // sets no drawdown record and is no failure.
     // Dividing the rise by its high leaves the monthly variance to overflow.
-    nonfinite("rebound_monthly_variance", "metrics.equity.sharpe_monthly", [] {
-        (void)equity({1, 1e-308, 0.5});
-    });
-    nonfinite("recovery_ratio", "metrics.equity.recovery_factor", [] {
-        (void)equity({1, 0.75}, 1, kYear, 1e308);
-    });
-    nonfinite("calmar_ratio", "metrics.equity.calmar", [] {
-        (void)equity({1, 1 - 1e-15, 1e306}, 1, kYear / 2);
-    });
-    nonfinite("monthly_variance", "metrics.equity.sharpe_monthly", [] {
-        (void)equity({1, 1e200, 1}, 1, kYear);
-    });
-    nonfinite("monthly_return_ratio", "metrics.equity.sharpe_monthly", [] {
+    {
+        row = "rebound_monthly_variance";
+        const auto e = equity({1, 1e-308, 0.5});
+        CHECK(e.sharpe_monthly == 0.0); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "recovery_ratio";
+        const auto e = equity({1, 0.75}, 1, kYear, 1e308);
+        CHECK(live::report_equity_stats(e).at("recovery_factor").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "calmar_ratio";
+        const auto e = equity({1, 1 - 1e-15, 1e306}, 1, kYear / 2);
+        CHECK(live::report_equity_stats(e).at("calmar").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "monthly_variance";
+        const auto e = equity({1, 1e200, 1}, 1, kYear);
+        CHECK(e.sharpe_monthly == 0.0); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "monthly_return_ratio";
         // The zero base supplies no return. The first eligible ratio
         // still divides 1e308 by 1e-308, without a prior percent overflow.
-        (void)equity({0, 1e-308, 1e308, 1e-308}, 1e-308, kYear);
-    });
-    nonfinite("monthly_return_sum", "metrics.equity.sharpe_monthly", [] {
+        const auto e = equity({0, 1e-308, 1e308, 1e-308}, 1e-308, kYear);
+        CHECK(live::report_equity_stats(e).at("sharpe_monthly").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "monthly_return_sum";
         // The rise divides by its high, so only the sum of monthly returns overflows.
-        (void)equity({1, 1e308, 1, 1e308, 1}, 1, kYear);
-    });
-    nonfinite("monthly_return_sum_isolated", "metrics.equity.sharpe_monthly", [] {
+        const auto e = equity({1, 1e308, 1, 1e308, 1}, 1, kYear);
+        CHECK(live::report_equity_stats(e).at("sharpe_monthly").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "monthly_return_sum_isolated";
         // Each runup percent is 1e308 (finite), but 200 returns of 1e306
         // overflow their shared sum before either deviation is evaluated.
         std::vector<double> values{1};
@@ -336,50 +336,69 @@ void equity_arithmetic() {
             values.push_back(1e306);
             values.push_back(1);
         }
-        (void)equity(values, 1, kYear);
-    });
-    nonfinite("monthly_downside_square", "metrics.equity.sortino_monthly", [] {
+        const auto e = equity(values, 1, kYear);
+        CHECK(live::report_equity_stats(e).at("sharpe_monthly").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "monthly_downside_square";
         // The two admitted returns are identical: variance is zero, but the
         // population downside square overflows. Negative-base steps are
         // skipped by the existing return definition.
-        (void)equity({1, -1e200, 1, -1e200}, 1, kYear);
-    });
-    nonfinite("bar_variance", "metrics.equity.sharpe_bar", [] {
-        (void)equity({1, 1e200, 1}, 1, kDay);
-    });
-    nonfinite("sub_day_bar_variance", "metrics.equity.sharpe_bar", [] {
-        (void)equity({1, 1e200, 1}, 1, 60'000);
-    });
-    nonfinite("bar_return_ratio", "metrics.equity.sharpe_bar", [] {
-        (void)equity({0, 1e-308, 1e308, 1e-308}, 1e-308, kDay);
-    });
+        const auto e = equity({1, -1e200, 1, -1e200}, 1, kYear);
+        CHECK(e.sortino_monthly == 0.0); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "bar_variance";
+        const auto e = equity({1, 1e200, 1}, 1, kDay);
+        CHECK(e.sharpe_bar == 0.0); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "sub_day_bar_variance";
+        const auto e = equity({1, 1e200, 1}, 1, 60'000);
+        CHECK(e.sharpe_bar == 0.0); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "bar_return_ratio";
+        const auto e = equity({0, 1e-308, 1e308, 1e-308}, 1e-308, kDay);
+        CHECK(live::report_equity_stats(e).at("sharpe_bar").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
     // The rise divides by its high, so the sum of bar returns overflows first.
-    nonfinite("bar_return_sum", "metrics.equity.sharpe_bar", [] {
-        (void)equity({1, 1e308, 1, 1e308, 1}, 1, kDay);
-    });
-    nonfinite("bar_return_sum_isolated", "metrics.equity.sharpe_bar", [] {
+    {
+        row = "bar_return_sum";
+        const auto e = equity({1, 1e308, 1, 1e308, 1}, 1, kDay);
+        CHECK(live::report_equity_stats(e).at("sharpe_bar").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "bar_return_sum_isolated";
         std::vector<double> values{1};
         for (int i = 0; i < 200; ++i) {
             values.push_back(1e306);
             values.push_back(1);
         }
         // Exactly one day, all 401 points in January: no monthly returns.
-        (void)equity(values, 1, kDay / 400);
-    });
-    nonfinite("sub_day_bar_return_sum_isolated", "metrics.equity.sharpe_bar", [] {
+        const auto e = equity(values, 1, kDay / 400);
+        CHECK(live::report_equity_stats(e).at("sharpe_bar").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "sub_day_bar_return_sum_isolated";
         std::vector<double> values{1};
         for (int i = 0; i < 200; ++i) {
             values.push_back(1e306);
             values.push_back(1);
         }
-        (void)equity(values, 1, 60'000);
-    });
-    nonfinite("bar_downside_square", "metrics.equity.sortino_bar", [] {
-        (void)equity({1, -1e200, 1, -1e200}, 1, kDay);
-    });
-    nonfinite("sub_day_bar_downside_square", "metrics.equity.sortino_bar", [] {
-        (void)equity({1, -1e200, 1, -1e200}, 1, 60'000);
-    });
+        const auto e = equity(values, 1, 60'000);
+        CHECK(live::report_equity_stats(e).at("sharpe_bar").text() == "NaN"); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "bar_downside_square";
+        const auto e = equity({1, -1e200, 1, -1e200}, 1, kDay);
+        CHECK(e.sortino_bar == 0.0); // moved: an overflow carries on and prints absent
+    }
+    {
+        row = "sub_day_bar_downside_square";
+        const auto e = equity({1, -1e200, 1, -1e200}, 1, 60'000);
+        CHECK(e.sortino_bar == 0.0); // moved: an overflow carries on and prints absent
+    }
 }
 
 void annualization_span_rule() {
@@ -837,32 +856,30 @@ void producer_boundaries() {
         for (const auto& field : fields) {
             auto t = trade(1);
             t.*field.member = bad;
-            const auto path = std::string("trades.") + field.name;
-            nonfinite("native_trade_input", path, [&] { (void)stats({t}); });
+            row = "native_trade_input";
+            CHECK(stats({t}).num_trades == 1); // moved: an overflow carries on and prints absent
             pf_trade_t wire{};
             static_assert(sizeof wire == sizeof t, "report trade ABI size differs");
             std::memcpy(&wire, &t, sizeof wire);
-            nonfinite("runner_trade", path, [&] { (void)live::report_trade(wire); });
+            row = "runner_trade";
+            CHECK(live::report_trade(wire).at(field.name).text() == "NaN"); // moved: an overflow carries on and prints absent
         }
-        nonfinite("native_equity_input", "equity_curve.equity", [&] {
-            (void)equity({1, bad, 1}, 1, kDay);
-        });
-        nonfinite("native_open_profit", "equity_curve.open_profit", [&] {
-            pf_equity_point_t point{kTime, 1, bad};
-            (void)metrics::compute_equity_stats(&point, 1, 1, "UTC", 1, 1, 0, 0);
-        });
-        nonfinite("runner_summary", "summary.net_pnl", [&] {
-            pf_report_t report{};
-            report.net_profit = bad;
-            (void)live::native_report_json(report);
-        });
-        nonfinite("runner_curve", "equity_curve.equity", [&] {
-            pf_equity_point_t point{kTime, bad, 0};
-            pf_report_t report{};
-            report.equity_curve = &point;
-            report.equity_curve_len = 1;
-            (void)live::native_report_json(report);
-        });
+        row = "native_equity_input";
+        CHECK(equity({1, bad, 1}, 1, kDay).cagr == 0); // moved: an overflow carries on and prints absent
+        row = "native_open_profit";
+        pf_equity_point_t point{kTime, 1, bad};
+        auto stats = metrics::compute_equity_stats(&point, 1, 1, "UTC", 1, 1, 0, 0);
+        CHECK(live::report_equity_stats(stats).at("open_pl").text() == "NaN"); // moved: an overflow carries on and prints absent
+        row = "runner_summary";
+        pf_report_t report{};
+        report.net_profit = bad;
+        CHECK(live::native_report_json(report).at("net_profit").text() == "NaN"); // moved: an overflow carries on and prints absent
+        row = "runner_curve";
+        point = {kTime, bad, 0};
+        report.equity_curve = &point;
+        report.equity_curve_len = 1;
+        const auto curve = live::native_report_json(report).at("equity_curve").items.at(0);
+        CHECK(curve.at("equity").text() == "NaN" && curve.at("open_profit").real() == 0); // moved: an overflow carries on and prints absent
     }
     struct Metric { const char* name; double pf_equity_stats_t::*member; };
     const Metric metrics[] = {
@@ -872,8 +889,8 @@ void producer_boundaries() {
         {"max_equity_runup_pct", &pf_equity_stats_t::max_equity_runup_pct},
         {"buy_hold_return", &pf_equity_stats_t::buy_hold_return},
         {"buy_hold_return_pct", &pf_equity_stats_t::buy_hold_return_pct},
-        {"sharpe_tv", &pf_equity_stats_t::sharpe_monthly},
-        {"sortino_tv", &pf_equity_stats_t::sortino_monthly},
+        {"sharpe_monthly", &pf_equity_stats_t::sharpe_monthly},
+        {"sortino_monthly", &pf_equity_stats_t::sortino_monthly},
         {"sharpe_bar", &pf_equity_stats_t::sharpe_bar},
         {"sortino_bar", &pf_equity_stats_t::sortino_bar},
         {"cagr", &pf_equity_stats_t::cagr}, {"calmar", &pf_equity_stats_t::calmar},
@@ -885,8 +902,8 @@ void producer_boundaries() {
         for (double bad : {kInf, -kInf}) {
             pf_equity_stats_t value{};
             value.*metric.member = bad;
-            nonfinite("runner_metric", std::string("metrics.equity.") + metric.name,
-                      [&] { (void)live::report_equity_stats(value); });
+            row = "runner_metric";
+            CHECK(live::report_equity_stats(value).at(metric.name).text() == "NaN"); // moved: an overflow carries on and prints absent
         }
     }
     struct TradeMetric { const char* name; double pf_trade_stats_t::*member; };
@@ -925,8 +942,10 @@ void producer_boundaries() {
             for (double bad : {kInf, -kInf}) {
                 pf_report_t report{};
                 (report.metrics.*block.member).*metric.member = bad;
-                nonfinite("runner_trade_metric", std::string(block.name) + metric.name,
-                          [&] { (void)live::native_report_json(report); });
+                row = "runner_trade_metric";
+                const auto key = std::string(block.name).substr(8);
+                const auto group = live::native_report_json(report).at("metrics").at(key.substr(0, key.size() - 1));
+                CHECK(group.at(metric.name).text() == "NaN"); // moved: an overflow carries on and prints absent
             }
         }
     }
@@ -986,16 +1005,10 @@ static void overflow_matching_plan_row() {
                   == metrics::MetricsStreamingStatusV1::Ok);
         metrics::MetricsStreamingResultV1 got;
         CHECK(fold->finish(got) == metrics::MetricsStreamingStatusV1::Ok);
-        CHECK(got.failure_code && want.failure_code == got.failure_code);
-        CHECK(got.failure_field && want.failure_field == got.failure_field);
-        CHECK(got.failure_reason && want.failure_reason == got.failure_reason);
-        const auto failure = std::find_if(trace.begin(), trace.end(),
-            [](const mt::Trace& t) { return !t.code.empty(); });
-        CHECK(failure != trace.end());
-        if (failure != trace.end()) {
-            CHECK(failure->index == want.failure_index);
-            CHECK(failure->operation == want.failure_operation);
-        }
+        CHECK(!got.failure_code && !got.failure_field && !got.failure_reason); // moved: an overflow carries on and prints absent
+        CHECK(std::none_of(trace.begin(), trace.end(), [](const mt::Trace& t) { return !t.code.empty(); }));
+        CHECK(!std::isfinite(got.centered_sum)); // moved: an overflow carries on and prints absent
+        CHECK(actual_return ? std::isnan(got.sharpe_bar) : got.sharpe_bar == 0.0); // moved: an overflow carries on and prints absent
     }
 }
 

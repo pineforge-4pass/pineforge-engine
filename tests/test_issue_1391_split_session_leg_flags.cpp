@@ -1,3 +1,4 @@
+#include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -15,6 +16,9 @@ constexpr char kSplitSession[] = "1500-0500,0845-1345:23456";
 // Recorded on TradingView: the exchange session's comma splits legs, U joins them.
 constexpr char kMiddayBreakSession[] = "0930-1200U1300-1600:23456";
 constexpr char kOvernightBreakSession[] = "1900-0745U0830-1320:23456";
+// The same hours without named days, joined by U or split by a comma.
+constexpr char kJoinedNightNoDays[] = "1900-0745U0830-1320";
+constexpr char kSplitNightNoDays[] = "1900-0745,0830-1320";
 constexpr char kSingleLegSession[] = "0930-1600";
 constexpr char kLegacySplitSession[] = "1725-0500,0845-1345:23456";
 constexpr std::int64_t kMinute = 60'000;
@@ -228,6 +232,86 @@ bool overnight_break_is_per_day() {
                        {stamp(1, 1315), stamp(2, 1315)});
 }
 
+// Friday (Thursday's evening and Friday's day), then two days over the weekend.
+std::vector<Bar> weekend_bars() {
+    std::vector<Bar> bars;
+    append_overnight_break_day(bars, 3);
+    append_overnight_break_day(bars, 6);
+    append_overnight_break_day(bars, 7);
+    return bars;
+}
+
+bool sunday_evening_opens_monday() {
+    constexpr char row[] = "sunday_evening_opens_monday";
+    FlagScript script(kJoinedNightNoDays, false);
+    if (!run_aligned(row, script, weekend_bars())) return false;
+    return check_flags(row, script, {stamp(3, 1900), stamp(6, 1900), stamp(7, 1900)},
+                       {stamp(4, 1315), stamp(7, 1315), stamp(8, 1315)});
+}
+
+bool evening_days_without_named_days() {
+    constexpr char row[] = "evening_days_without_named_days";
+    struct Case { const char* hours; bool friday, sunday; };
+    bool ok = true;
+    for (const Case& want : {Case{kJoinedNightNoDays, false, true}, Case{kSplitNightNoDays, true, false}}) {
+        const auto calendar = native_calendar::parse_session(want.hours, "UTC");
+        if (!calendar) {
+            std::fprintf(stderr, "ROW %s NOT COMPARED: '%s' does not parse\n", row, want.hours);
+            return false;
+        }
+        const bool friday = native_calendar::in_session(*calendar, stamp(4, 2000));
+        const bool sunday = native_calendar::in_session(*calendar, stamp(6, 2000));
+        const auto evening = native_calendar::session_day_ordinal(*calendar, stamp(want.friday ? 4 : 6, 2000));
+        const auto monday = native_calendar::session_day_ordinal(*calendar, stamp(7, 1000));
+        if (friday == want.friday && sunday == want.sunday && evening && evening == monday) continue;
+        std::fprintf(stderr, "ROW %s FAIL: '%s' expected Friday/Sunday evening=%d/%d filed under Monday, "
+                             "actual=%d/%d, dates %lld and %lld\n",
+                     row, want.hours, want.friday, want.sunday, friday, sunday,
+                     static_cast<long long>(evening.value_or(-1)), static_cast<long long>(monday.value_or(-1)));
+        ok = false;
+    }
+    if (ok) std::printf("ROW %s PASS\n", row);
+    return ok;
+}
+
+class DailyScript final : public source::PineStrategyHost {
+public:
+    DailyScript() {
+        set_syminfo_session(kJoinedNightNoDays);
+        set_syminfo_timezone("UTC");
+    }
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, "D", input_tf_, false, false);
+    }
+    void evaluate_security(int, const Bar& bar, bool complete) override {
+        if (complete) volumes.push_back(bar.volume);
+    }
+    void on_source_bar(const Bar&) override {}
+
+    std::vector<double> volumes;
+};
+
+// One unit a bar: 51 bars of the evening and 20 of the day make 71.
+bool daily_request_holds_sunday_evening() {
+    constexpr char row[] = "daily_request_holds_sunday_evening";
+    const auto bars = weekend_bars();
+    DailyScript script;
+    script.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    if (script.last_run_status() != 0 || !script.last_error().empty() || script.volumes.size() < 2) {
+        std::fprintf(stderr, "ROW %s NOT COMPARED: status=%d error='%s' days=%zu\n",
+                     row, script.last_run_status(), script.last_error().c_str(), script.volumes.size());
+        return false;
+    }
+    for (std::size_t i = 0; i < script.volumes.size(); ++i) {
+        if (script.volumes[i] == 71) continue;
+        std::fprintf(stderr, "ROW %s FAIL: day %zu expected volume 71, actual %g\n", row, i, script.volumes[i]);
+        return false;
+    }
+    std::printf("ROW %s PASS\n", row);
+    return true;
+}
+
 bool legacy_short_and_full_legs_unchanged() {
     constexpr char row[] = "legacy_short_and_full_legs_unchanged";
 
@@ -276,6 +360,11 @@ int main() {
     if (!single_leg_unchanged()) ++failed;
     if (!midday_break_is_per_day()) ++failed;
     if (!overnight_break_is_per_day()) ++failed;
+    // Recorded on TradingView: hours joined by U that name no days open Monday on
+    // Sunday evening. The comma row keeps the rule recorded where days are named.
+    if (!sunday_evening_opens_monday()) ++failed;
+    if (!evening_days_without_named_days()) ++failed;
+    if (!daily_request_holds_sunday_evening()) ++failed;
     // Control, no TradingView side: the leg shapes the earlier #1391 test pins.
     if (!legacy_short_and_full_legs_unchanged()) ++failed;
     return failed == 0 ? 0 : 1;

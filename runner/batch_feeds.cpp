@@ -1,0 +1,528 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "batch.hpp"
+#include "json.hpp"
+#include <cerrno>
+#include <filesystem>
+#include <sstream>
+
+namespace pineforge::batch {
+namespace fs = std::filesystem;
+
+string timeframe(string frame) {
+    const bool suffix = !frame.empty() && string_view("DWMS").find(frame.back()) != string_view::npos;
+    if (suffix && frame.size() == 1) frame.insert(0, "1");
+    const auto digits = string_view(frame).substr(0, frame.size() - suffix);
+    if (digits.empty() || frame.size() > 5 || digits.front() == '0' ||
+        digits.find_first_not_of("0123456789") != digits.npos)
+        throw FeedInputError("invalid timeframe", "timeframe_invalid");
+    return frame;
+}
+
+static fs::path relative_to_index(const Options& o, const Value& name) {
+    if (name.kind != Value::Kind::String || name.value.empty() || name.value.find('\0') != string::npos)
+        throw FeedInputError("invalid feed path", "feed_path_invalid");
+    return fs::path(o.index).parent_path() / fs::path(name.value);
+}
+
+static Failure feed_error(const string& message, const char* reason) {
+    return Failure("--symbol-feeds: " + message, "symbol_feeds_refused", object({{"reason",reason}}));
+}
+
+void resolve_chart(Options& o, Inputs& in) {
+    if (!o.index.empty()) {
+        const auto raw = read_file(o.index);
+        try {
+            in.index = parse(raw, true);
+        } catch (const std::runtime_error&) {
+            // Only a duplicate key can parse when the uniqueness check is relaxed.
+            if (parse(raw).has("own_feeds"))
+                throw feed_error("duplicate key in index", "index_duplicate_key");
+            throw;
+        }
+        if (in.index.has("own_feeds") && in.index.get("symbols").kind != Value::Kind::Object)
+            throw feed_error("the index must contain a symbols object", "index_shape");
+        check(in.index.at("symbols").kind == Value::Kind::Object, "invalid feed index");
+        if (in.index.has("chart")) {
+            const auto& chart = in.index.at("chart");
+            check(chart.keys.size() == 3 && chart.at("symbol").kind == Value::Kind::String &&
+                  chart.at("tf").kind == Value::Kind::String, "invalid chart index");
+            timeframe(chart.at("tf").value);
+            auto path = relative_to_index(o, chart.at("file"));
+            check(path.extension() == ".bin", "index chart requires binary bars");
+            if (!o.chart.empty() && (!o.binary || !fs::equivalent(path, o.chart)))
+                throw Failure("error: --ohlcv requires exactly one chart source", "run_request_invalid",
+                              object({{"option","ohlcv"}}));
+            if (o.chart.empty()) o.chart = path.string();
+            o.binary = true;
+        }
+    }
+    if (o.chart.empty()) {
+        std::fputs("pineforge-run: unsupported mode: missing --ohlcv\n", stderr);
+        throw Failure("missing --ohlcv", "run_request_invalid", object({{"option","ohlcv"}}), 2);
+    }
+    // pathlib drops redundant separators and '.' components, but preserves '..'.
+    fs::path path;
+    for (auto& part : fs::path(o.chart)) if (part != "." && !part.empty()) path /= part;
+    o.chart = path.string();
+}
+
+namespace {
+const Value& unwrap(const Value& doc) {
+    const auto& info = doc.has("syminfo") ? doc.at("syminfo") : doc;
+    check(info.kind == Value::Kind::Object, "expected syminfo object");
+    return info;
+}
+void validate_key(const string& key) {
+    std::size_t n = 0;
+    for (unsigned char c : key) {
+        if (c < 32) throw std::runtime_error("invalid symbol text");
+        n += (c & 0xc0) != 0x80;
+    }
+    check(n > 0 && n <= 256, "invalid symbol length");
+}
+template<class Emit>
+void sessions(const Value& info, Emit emit) {
+    for (const string key : {"session_corrections", "session_holidays"}) {
+        if (!info.has(key)) continue;
+        const auto& rows = info.at(key);
+        check(rows.kind == Value::Kind::Array, "syminfo." + key + " must be an array");
+        const bool correction = key == "session_corrections";
+        for (const auto& row : rows.items) {
+            if (correction) check(row.kind == Value::Kind::Array && row.items.size() == 2 &&
+                                  row.items[1].kind == Value::Kind::String &&
+                                  row.items[1].value.find('\0') == string::npos, "expected [yyyymmdd, session]");
+            const auto& date = correction ? row.items[0] : row;
+            check(date.integral() && date.value.size() == 8 && date.value.front() != '-' &&
+                  date.integer() >= 10000101 && date.integer() <= 99991231, "invalid syminfo." + key + " date");
+            auto day = date.integer();
+            emit(key, static_cast<int>(day), correction ? row.items[1].value.c_str() : nullptr);
+        }
+    }
+}
+
+// Catalog field spelling for the canonical instrument identity.
+constexpr char canonical_key[] = "tick" "erid";
+Value facts(const Value& doc) {
+    auto out = object();
+    if (doc.null()) return out;
+    const auto& info = unwrap(doc);
+    for (const string key : {canonical_key, "type", "timezone", "country", "session", "currency",
+                             "trading_hours", "pro_name", "mintick", "pointvalue"}) {
+        const auto& v = info.get(key);
+        if (v.null() || (v.kind == Value::Kind::String && v.value.empty())) continue;
+        if (key == "mintick" || key == "pointvalue") {
+            check(v.numeric() > 0, "invalid numeric fact");
+            out[key] = v.numeric();
+        } else {
+            check(v.kind == Value::Kind::String, "invalid text fact");
+            validate_key(v.value);
+            out[key == canonical_key ? "canonical" : key] = v;
+        }
+    }
+    sessions(info, [&](const string& key, int date, const char* session) {
+        if (!out.has(key)) out[key] = array();
+        out[key].items.emplace_back(std::to_string(date) + (session ? "=" + string(session) : ""));
+    });
+    return out;
+}
+} // namespace
+
+void load_info(const Options& o, Inputs& in) {
+    if (o.info.empty()) return;
+    string raw;
+    try { raw = read_file(o.info); }
+    catch (const std::runtime_error&) {
+        const auto number = errno;
+        throw Failure("--syminfo: " + o.info + ": " + std::strerror(number), "syminfo_unreadable",
+                      object({{"reason","io"}}));
+    }
+    Value doc;
+    try {
+        doc = live::BasicJsonParser<Value>(raw,false,raw.size(),true).run();
+    } catch (const std::runtime_error& e) {
+        throw Failure("--syminfo: " + o.info + " is not JSON: " + e.what(), "syminfo_unreadable",
+                      object({{"reason","not_json"}}));
+    }
+    const auto& si = doc.has("syminfo") ? doc.at("syminfo") : doc;
+    if (si.kind != Value::Kind::Object)
+        throw Failure("--syminfo: " + o.info + ": the syminfo is not a JSON object", "syminfo_unreadable",
+                      object({{"reason","not_object"}}));
+    in.info = si;
+}
+
+static void load_feed(const Options& o, const string& frame, const fs::path& file,
+                      vector<Feed>& feeds, Value& records) {
+    auto b = load_bars(file.string(), file.extension() == ".bin", o.verify, frame);
+    auto record = object({{"bars",b.count},{"source_values_sha256",b.digest}});
+    if (b.count) {
+        record["first_ts"] = b.data()[0].timestamp;
+        record["last_ts"] = b.data()[b.count-1].timestamp;
+    }
+    records[frame] = std::move(record);
+    feeds.push_back({frame, std::move(b)});
+}
+
+static void load_own_feeds(const Options& o, const Value& table, Inputs& in) {
+    auto& records = in.own_feed_record;
+    records = object();
+    vector<std::pair<string, fs::path>> files;
+    try {
+        // Check aliases before opening any file, so D and 1D cannot overwrite each other.
+        for (const auto& name : table.keys) {
+            auto frame = timeframe(name);
+            if (!records.insert(frame, {}, true))
+                throw feed_error("own_feeds: two feeds at timeframe " + frame, "duplicate_timeframe");
+            files.emplace_back(frame, relative_to_index(o, table.at(name)));
+        }
+        for (const auto& [frame, file] : files)
+            load_feed(o, frame, file, in.own_feeds, records);
+    } catch (const FeedInputError& error) {
+        throw feed_error("own_feeds: " + string(error.what()), error.reason);
+    }
+}
+
+void load_feeds(const Options& o, Inputs& in) {
+    if (in.info.null()) load_info(o, in);
+    const auto& symbols = in.index.get("symbols");
+    if (o.feed_limit && symbols.keys.size() > static_cast<std::size_t>(o.feed_limit))
+        throw Failure("--symbol-feeds: more than " + std::to_string(o.feed_limit) + " symbols",
+                      "symbol_feeds_refused", object({{"reason","too_many_symbols"}}));
+    std::size_t total = 0;
+    auto count_feeds = [&](const Value& feeds) {
+        total += feeds.keys.size();
+        if (o.feed_limit && total > static_cast<std::size_t>(o.feed_limit))
+            throw feed_error("more than " + std::to_string(o.feed_limit) + " feeds", "too_many_feeds");
+    };
+    if (in.index.has("own_feeds")) {
+        const auto& own = in.index.at("own_feeds");
+        if (own.kind != Value::Kind::Object)
+            throw feed_error("own_feeds: feeds must be an object", "feeds_not_object");
+        count_feeds(own);
+        load_own_feeds(o, own, in);
+    }
+    if (symbols.keys.empty()) return;
+    auto records = object();
+    for (const auto& key : symbols.keys) {
+        validate_key(key);
+        const auto& entry = symbols.at(key);
+        check(entry.kind == Value::Kind::Object, "invalid feed entry");
+        for (const auto& field : entry.keys)
+            check(field == "feeds" || field == "syminfo", "unknown feed field");
+        auto& instrument = in.instruments.emplace_back();
+        instrument.key = key;
+        instrument.facts = facts(entry.get("syminfo"));
+        const auto& feeds = entry.get("feeds");
+        check(!entry.has("feeds") || feeds.kind == Value::Kind::Object, "invalid feed table");
+        count_feeds(feeds);
+        auto rows = object();
+        try {
+            for (const auto& name : feeds.keys) {
+                auto frame = timeframe(name);
+                check(!rows.has(frame), "duplicate timeframe");
+                load_feed(o, frame, relative_to_index(o, feeds.at(name)), instrument.feeds, rows);
+            }
+        } catch (const FeedInputError& error) {
+            throw feed_error(key + ": " + error.what(), error.reason);
+        }
+        records[key] = object({{"facts",instrument.facts},{"feeds",rows}});
+    }
+    in.feed_record = object({{"canonicalization","pf-symbol-feed-barc-close-le-v1"},{"symbols",records}});
+}
+
+static double as_number(const Value& v) {
+    if (v.kind == Value::Kind::Bool) return v.yes() ? 1.0 : 0.0;
+    if (v.kind != Value::Kind::String) return v.numeric();
+    const string s = trim(v.value);
+    char* end = nullptr;
+    const double d = std::strtod(s.c_str(), &end);
+    check(!s.empty() && end == s.c_str() + s.size(), "expected a number");
+    return d;
+}
+
+namespace {
+[[noreturn]] void bad_info(const string& message) {
+    throw Failure(message,"syminfo_unreadable",object({{"reason","value_type"}}));
+}
+[[noreturn]] void missing(const string& name, const string& key) {
+    throw Failure("the strategy library has no " + name + ", so syminfo." + key + " cannot be applied",
+                  "strategy_library_incompatible",object({{"reason","setter_missing"},{"missing",name}}));
+}
+bool present(const Value& v) {
+    if (v.kind == Value::Kind::Bool) return v.yes();
+    if (v.kind == Value::Kind::Number) return v.numeric() != 0;
+    return !v.value.empty() || !v.items.empty();
+}
+string as_text(const Value& v) {
+    if (v.kind == Value::Kind::Bool) return v.yes() ? "True" : "False";
+    if (v.null()) return "None";
+    if (v.kind == Value::Kind::String || v.kind == Value::Kind::Number) return v.value;
+    const bool dict = v.kind == Value::Kind::Object;
+    string s = dict ? "{" : "[";
+    for (std::size_t i = 0; i < v.items.size(); ++i) {
+        if (i) s += ", ";
+        if (dict) s += "'" + v.keys[i] + "': ";
+        const auto& item = v.items[i];
+        if (item.kind == Value::Kind::String) s += "'" + item.value + "'";
+        else s += as_text(item);
+    }
+    return s + (dict ? "}" : "]");
+}
+struct TickTable {
+    vector<double> limits, ticks;
+    string shown;
+    explicit TickTable(const Value& source) {
+        if (source.null()) return;
+        auto refuse = [](const string& why) {
+            throw Failure("syminfo.variable_tick_size " + why,"symbol_metadata_rejected",
+                          object({{"field","price_tick_table"}}));
+        };
+        if (source.kind != Value::Kind::String)
+            refuse("must be a string of numbers, got " + source.dump().substr(0,80));
+        std::istringstream input(source.value);
+        vector<string> tokens;
+        for (string s; input >> s;) tokens.push_back(s);
+        if (tokens.size() < 3 || tokens.size()%2 == 0)
+            refuse("must hold a tick, then threshold and tick pairs (an odd count of at least 3 numbers), got "
+                   + std::to_string(tokens.size()));
+        for (std::size_t i = 0; i < tokens.size(); ++i) {
+            const auto& token = tokens[i];
+            const auto dot = token.find('.');
+            if (token.find_first_not_of("0123456789.") != string::npos || token.back() == '.' ||
+                (dot != string::npos && token.find('.',dot+1) != string::npos))
+                refuse("number " + std::to_string(i+1) + " is not a plain decimal number: " + token.substr(0,40));
+            const auto d = as_number(token);
+            if (!std::isfinite(d))
+                refuse("number " + std::to_string(i+1) + " is out of range: " + token.substr(0,40));
+            (i%2 ? limits : ticks).push_back(d);
+            if (i) shown += ' ';
+            shown += token;
+        }
+        for (std::size_t i = 0; i < ticks.size(); ++i)
+            if (ticks[i] <= 0) refuse("tick " + std::to_string(i+1) + " must be positive, got " + tokens[2*i].substr(0,40));
+        for (std::size_t i = 0; i < limits.size(); ++i) {
+            auto name = "threshold " + std::to_string(i+1);
+            if (limits[i] <= 0) refuse(name + " must be positive, got " + tokens[2*i+1].substr(0,40));
+            if (i && limits[i] <= limits[i-1])
+                refuse(name + " must be above threshold " + std::to_string(i) + ", got " +
+                       tokens[2*i+1].substr(0,40) + " after " + tokens[2*i-1].substr(0,40));
+        }
+    }
+};
+
+struct OptionalSetters {
+    vector<string> names, exports;
+    void note(const string& key, const string& symbol) {
+        if (std::find(names.begin(),names.end(),key) == names.end()) names.push_back(key);
+        if (std::find(exports.begin(),exports.end(),symbol) == exports.end()) exports.push_back(symbol);
+    }
+    static string join(const vector<string>& list) {
+        string result;
+        for (const auto& s : list) {
+            if (!result.empty()) result += ", ";
+            result += s;
+        }
+        return result;
+    }
+    void validate() const {
+        if (names.empty()) return;
+        const auto strict = env("PINEFORGE_STRICT_METADATA");
+        if (strict == "1" || strict == "true" || strict == "yes" || strict == "on")
+            throw Failure("syminfo key(s) the image cannot apply: " + join(names) +
+                          "; missing optional export(s): " + join(exports) + "; use --runner ctypes",
+                          "strategy_library_incompatible",object({{"reason","setter_missing"}}));
+        write_all(2,"warning: --runner docker does not apply syminfo key(s): " + join(names)
+                    + "; the results do not apply them.\n");
+    }
+};
+} // namespace
+
+static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in) {
+    const auto& si = in.info;
+    auto applied = object();
+    if (si.null()) return applied;
+    // No partial settings when a later field or missing optional export refuses.
+    vector<std::function<void()>> calls, dates;
+    OptionalSetters optional;
+    auto meta = PF_BATCH_OPTION(lib, strategy_set_syminfo_metadata);
+    auto put = [&](const string& key, Value v) {
+        calls.emplace_back([=] { meta(state,key.c_str(),v.numeric()); });
+        applied[key] = std::move(v);
+    };
+    for (const string key : {"qty_step", "mincontract"}) {
+        const auto& lot = si.get(key);
+        if (lot.null()) continue;
+        if (lot.kind != Value::Kind::Number || !(lot.numeric() > 0))
+            throw Failure("syminfo." + key + " must be a positive finite number, got " +
+                          lot.dump().substr(0,80), "lot_grid_rejected");
+    }
+    const auto& step = si.get("qty_step");
+    const auto& minimum = si.get("mincontract");
+    if (!step.null() || !minimum.null()) {
+        if (!meta) missing("strategy_set_syminfo_metadata",step.null() ? "mincontract" : "qty_step");
+        put("qty_step",(step.null() ? minimum : step).numeric());
+        if (!minimum.null()) put("mincontract",minimum.numeric());
+    }
+    const auto& origin = si.get("series_origin_ms");
+    if (!origin.null()) {
+        if (!origin.integral() || origin.numeric() <= 0)
+            bad_info("syminfo.series_origin_ms must be a positive JSON integer, got " + origin.dump().substr(0,80));
+        if (!meta) missing("strategy_set_syminfo_metadata","series_origin_ms");
+        put("series_origin_ms", origin);
+    }
+    TickTable table(si.get("variable_tick_size"));
+    auto set_ticks = PF_BATCH_OPTION(lib,strategy_set_syminfo_tick_table);
+    if (!table.ticks.empty() && !set_ticks) missing("strategy_set_syminfo_tick_table","variable_tick_size");
+    try {
+        sessions(si, [&](const string& key, int day, const char* session) {
+            auto holiday = PF_BATCH_OPTION(lib,strategy_add_syminfo_session_holiday);
+            auto correction = PF_BATCH_OPTION(lib,strategy_add_syminfo_session_correction);
+            if (!session && !holiday) missing("strategy_add_syminfo_session_holiday",key);
+            if (session && !correction) missing("strategy_add_syminfo_session_correction",key);
+            dates.emplace_back([=] {
+                if (session ? correction(state,day,session) : holiday(state,day))
+                    throw Failure("the engine refused syminfo." + key + " date " + std::to_string(day),
+                                  "symbol_metadata_rejected",object({{"field",key}}));
+            });
+            applied[key] = si.at(key);
+        });
+    } catch (const Failure&) { throw; }
+    catch (const std::runtime_error& e) { bad_info(e.what()); }
+    auto strings = PF_BATCH_OPTION(lib, strategy_set_syminfo_string);
+    auto queue_string = [&](const string& key, const string& value) {
+        calls.emplace_back([=] {
+            if (strings(state,key.c_str(),value.c_str()) && key == "session_kind")
+                throw Failure("the engine refused syminfo.session_kind","symbol_metadata_rejected",
+                              object({{"field","session"}}));
+        });
+    };
+    for (const string key : {"country", "session_kind", canonical_key, "pro_name"}) {
+        const auto& v = si.get(key);
+        if (v.null() || (key != "session_kind" && !present(v))) continue;
+        if (v.kind != Value::Kind::String || v.value.find('\0') != string::npos)
+            bad_info("syminfo." + key + " must be text");
+        if (key == "session_kind" && v.value != "regular" && v.value != "extended")
+            bad_info("syminfo.session_kind must be regular or extended");
+        if (!strings) missing("strategy_set_syminfo_string",key);
+        queue_string(key,v.value);
+        applied[key] = v;
+    }
+    const auto& runner = si.get("_pineforge_runner_syminfo");
+    if (runner.kind == Value::Kind::Object) {
+        write_all(2,"pineforge: runner syminfo protocol=1\n");
+        if (present(runner.get("type"))) {
+            if (auto fn = PF_BATCH_OPTION(lib,strategy_set_syminfo_type)) {
+                auto type = as_text(runner.at("type"));
+                calls.emplace_back([=]{ fn(state,type.c_str()); });
+            } else optional.note("type","strategy_set_syminfo_type");
+        }
+        const auto& extra = runner.get("strings");
+        for (const auto& key : extra.keys) {
+            const auto& member = extra.at(key);
+            if (member.null()) continue;
+            const auto value = as_text(member);
+            if (value.empty()) continue;
+            if (!strings) optional.note(key,"strategy_set_syminfo_string");
+            else {
+                queue_string(key,value);
+                if (key == "country" || key == "session_kind") applied[key] = value;
+            }
+        }
+    }
+    const auto& numbers = si.get("syminfo_metadata");
+    Value submitted = array();
+    if (meta) for (const auto& key : numbers.keys) {
+        if (key == "qty_step" || key == "mincontract") continue;
+        double d;
+        try { d = as_number(numbers.at(key)); }
+        catch (const std::runtime_error&) { continue; }
+        calls.emplace_back([=] { meta(state,key.c_str(),d); });
+        Value echo = std::isfinite(d) ? Value(d) : Value(std::isnan(d) ? "nan" : d < 0 ? "-inf" : "inf");
+        submitted.items.push_back(array({key, echo}));
+    }
+    if (!submitted.items.empty()) applied["syminfo_metadata"] = std::move(submitted);
+    for (const string key : {"mintick", "pointvalue"}) {
+        if (!si.has(key)) continue;
+        double d;
+        try { d = as_number(si.at(key)); }
+        catch (const std::runtime_error&) {
+            bad_info("syminfo." + key + " must be a number, got " + si.at(key).dump().substr(0,80));
+        }
+        if (!(d > 0)) {
+            const auto message = "syminfo." + key + " must be positive, got " + si.at(key).dump().substr(0,80);
+            if (key == "mintick")
+                throw Failure(message,"symbol_feeds_refused",object({{"reason","syminfo_mintick_invalid"}}));
+            throw Failure(message,"symbol_metadata_rejected",object({{"field","point_value"}}));
+        }
+        auto fn = key == "mintick" ? PF_BATCH_OPTION(lib,strategy_set_syminfo_mintick)
+                                   : PF_BATCH_OPTION(lib,strategy_set_syminfo_pointvalue);
+        if (!fn) missing("strategy_set_syminfo_" + key,key);
+        calls.emplace_back([=] { fn(state,d); });
+    }
+    for (const string key : {"timezone","session"}) {
+        const auto& v = si.get(key);
+        if (!present(v)) continue;
+        auto fn = key == "timezone" ? PF_BATCH_OPTION(lib,strategy_set_syminfo_timezone)
+                                    : PF_BATCH_OPTION(lib,strategy_set_syminfo_session);
+        if (!fn) missing("strategy_set_syminfo_" + key,key);
+        calls.emplace_back([=,value=as_text(v)] { fn(state,value.c_str()); });
+    }
+    optional.validate();
+    for (auto& call : calls) call();
+    for (auto& call : dates) call();
+    if (!table.ticks.empty()) {
+        if (set_ticks(state,table.limits.data(),table.ticks.data(),static_cast<int>(table.limits.size())))
+            throw Failure("the engine refused syminfo.variable_tick_size " + table.shown,
+                          "symbol_metadata_rejected",object({{"field","price_tick_table"}}));
+        applied["variable_tick_size"] = table.shown;
+    }
+    if (!origin.null() && in.chart.count) {
+        auto start = in.chart.data()->timestamp;
+        applied["series_origin_first_bar_ms"] = start;
+        applied["series_origin_offset_ms"] = start - origin.integer();
+        if (origin.integer() > start) applied["series_origin_warning"] = "origin_after_first_bar";
+    }
+    return applied;
+}
+
+Value install_feeds(const Library& lib, pf_strategy_t state, const Inputs& in) {
+    auto applied = metadata(lib, state, in);
+    for (const auto& entry : in.instruments) {
+        const auto& facts = entry.facts;
+        const auto set = PF_BATCH_API(lib, strategy_set_symbol_facts);
+        for (const auto& name : facts.keys) {
+            auto apply = [&](const Value& v) {
+                check(!set(state, entry.key.c_str(), name.c_str(), v.value.c_str()), "refused feed fact");
+            };
+            const auto& v = facts.at(name);
+            if (v.kind == Value::Kind::Array) for (const auto& row : v.items) apply(row);
+            else apply(v);
+        }
+        for (const auto& feed : entry.feeds) {
+            const auto& b = feed.bars;
+            // The rows live here until the run ends. Lent, no bar is held twice.
+            const auto lend = PF_BATCH_OPTION(lib, strategy_set_symbol_feed_borrowed_v1);
+            const auto install = lend ? lend : PF_BATCH_API(lib, strategy_set_symbol_feed);
+            handoff(b, true);
+            check(!install(state, entry.key.c_str(), feed.frame.c_str(), b.data(), b.ends(), b.count),
+                  "refused auxiliary feed");
+        }
+    }
+    if (!in.own_feeds.empty()) {
+        const auto install = PF_BATCH_OPTION(lib, strategy_set_native_security_feed);
+        if (!install)
+            throw Failure("--symbol-feeds: the strategy library has no strategy_set_native_security_feed, "
+                          "so the chart's own feeds cannot be installed", "strategy_library_incompatible",
+                          object({{"reason","setter_missing"},{"missing","strategy_set_native_security_feed"}}));
+        for (const auto& feed : in.own_feeds) {
+            const auto& b = feed.bars;
+            handoff(b, true);
+            if (install(state, feed.frame.c_str(), b.data(), b.count)) {
+                const auto refused = feed_error("the engine refused the chart's own feed at " + feed.frame,
+                                                "engine_refused");
+                check_engine_status(lib, state, &refused);
+            }
+        }
+    }
+    return applied;
+}
+} // namespace pineforge::batch

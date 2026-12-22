@@ -88,7 +88,8 @@ public:
     std::vector<std::int64_t> chart_day_stamps() {
         input_tf_ = "15";
         prepare_chart_day_partition(&late, 1);
-        return chart_day_partition_.stamps;
+        const auto& stamps = chart_day_partition_.stamps;
+        return {stamps.begin(), stamps.end()};
     }
 
     void split_daily_chart() {

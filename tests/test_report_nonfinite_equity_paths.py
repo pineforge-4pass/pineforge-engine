@@ -218,10 +218,8 @@ def assert_native_poison(result, field, bad):
 
 
 def assert_written_curve(result, wire, field):
-    """Check writer provenance only when it completed, allowing writer refusal."""
     library = result.library
-    if not library.native_receipt.complete:
-        return
+    assert library.native_receipt.complete  # moved: an overflow carries on and prints absent
     lines = [
         json.loads(line, parse_constant=nonfinite.reject_constant)
         for line in wire.splitlines()
@@ -265,22 +263,16 @@ def convert_fd_capture(tmp_path, result, wire):
 
 @pytest.mark.parametrize("field,bad", CASES)
 def test_non_sink_native_nonfinite(tmp_path, field, bad):
-    # Mutation: for equity, remove ("equity", "equity_curve.equity") at
-    # docker/run_json.py:4372; for open_profit, remove
-    # ("open_profit", "equity_curve.open_profit") at docker/run_json.py:4373.
     result = run_path(tmp_path, field, bad, "array")
     assert_native_poison(result, field, bad)
     assert not any(hasattr(result.library, name) for name in SINK_EXPORTS)
     assert len(result.built) == 1
-    nonfinite.assert_failure(
-        result, "report_result_invalid",
-        {"field": "equity_curve." + field, "reason": "nonfinite"}, mode="selected")
+    assert result.status == 0 and result.stderr == ""  # moved: an overflow carries on and prints absent
+    assert_curve(nonfinite.strict_line(result.stdout), field, result.library)
 
 
 @pytest.mark.parametrize("field,bad", CASES)
 def test_file_sink_native_nonfinite(tmp_path, native_writer, field, bad):
-    # Mutation: remove _validate_report_result(out) in _build_sink_report's
-    # non-fd branch at docker/run_json.py:8054.
     result = run_path(tmp_path, field, bad, "file", writer=native_writer,
                       extra=("--spill-dir", str(tmp_path)))
     assert_native_poison(result, field, bad)
@@ -288,16 +280,12 @@ def test_file_sink_native_nonfinite(tmp_path, native_writer, field, bad):
     assert result.library.path_descriptor is not None
     assert result.library.fd_descriptor is None
     assert_written_curve(result, result.library.wire, field)
-    nonfinite.assert_failure(
-        result, "report_result_invalid",
-        {"field": "equity_curve." + field, "reason": "nonfinite"}, mode="selected")
+    assert result.status == 0 and result.stderr == ""  # moved: an overflow carries on and prints absent
+    assert_curve(nonfinite.strict_line(result.stdout), field, result.library)
 
 
 @pytest.mark.parametrize("field,bad", CASES)
 def test_fd_sink_native_nonfinite(tmp_path, native_writer, field, bad):
-    # Mutation: remove _check_equity(row) from _Sink.records in
-    # docker/pineforge_sink_to_json.py; all six fd cases then see real
-    # run_json/converter statuses 0/0 and fail the status assertion below.
     with fd_sinks.Stream() as stream:
         result = run_path(
             tmp_path, field, bad, "fd", writer=native_writer,
@@ -313,44 +301,20 @@ def test_fd_sink_native_nonfinite(tmp_path, native_writer, field, bad):
         "run_json_stderr": result.stderr, "converter_status": converted.returncode,
         "converter_stdout": converted.stdout, "converter_stderr": converted.stderr,
     }
-    # These are the real harness/CLI statuses, not a test-created exit code:
-    # run_json failure is 1; the converter's unusable-row refusal is 3.
-    status = result.status if result.status else converted.returncode
-    assert status in (1, 3), evidence
-    if result.status:
-        # A native writer refusal is relayed by main's real failure handler.
-        # A completed stream can also be refused later by report assembly.
-        nonfinite.assert_failure(
-            result, "report_result_invalid",
-            {"field": "equity_curve." + field, "reason": "nonfinite"}, mode="selected")
-        if result.library.native_receipt.complete:
-            # A valid retained stream still gets its documented converter
-            # verdict; it cannot override the producer's typed failure.
-            assert converted.returncode in (0, 3), evidence
-            if converted.returncode == 0:
-                nonfinite.strict_line(converted.stdout)
-                assert diagnostic["event"] == "converter_complete", evidence
-            else:
-                assert converted.stdout == "", evidence
-                assert diagnostic["event"] == "sink_refused", evidence
-        else:
-            # Existing converter convention: EOF without a trailer is 6.
-            assert converted.returncode == 6, evidence
-            assert converted.stdout == "", evidence
-            assert diagnostic["event"] == "sink_refused", evidence
-    else:
-        # A converter-side fix retains its existing stderr-only failure
-        # channel. Require typed metadata there, with no report stdout.
-        assert result.status == 0 and result.stderr == "", evidence
-        small = nonfinite.strict_line(result.stdout)
-        assert "equity_curve" not in small and "trades" not in small, evidence
-        assert converted.returncode == 3, evidence
-        assert converted.stdout == "", evidence
-        assert diagnostic["event"] == "sink_refused", evidence
-        assert diagnostic["code"] == "report_result_invalid", evidence
-        assert diagnostic["args"] == {
-            "field": "equity_curve." + field, "reason": "nonfinite",
-        }, evidence
+    assert result.status == converted.returncode == 0, evidence  # moved: an overflow carries on and prints absent
+    small = nonfinite.strict_line(result.stdout)
+    assert "equity_curve" not in small and "trades" not in small, evidence
+    assert diagnostic["event"] == "converter_complete" and diagnostic["sink_verified"], evidence
+    assert_curve(nonfinite.strict_line(converted.stdout), field, result.library)
+
+
+def assert_curve(document, field, library):
+    curve = document["equity_curve"]
+    assert len(curve) == len(library._curve)
+    assert curve[0]["equity"] == selected.CAPITAL
+    assert curve[-1][field] is None  # moved: an overflow carries on and prints absent
+    companion = "open_profit" if field == "equity" else "equity"
+    assert curve[-1][companion] == FINITE[companion]
 
 
 def test_report_schema_documents_e_descriptor():
@@ -360,6 +324,10 @@ def test_report_schema_documents_e_descriptor():
     for clause in (
             "v1 E descriptor keeps the nullable `f64?`",
             "byte compatibility",
-            "writer never emits `null` for E",
-            "converter and finalizer refuse a null E with exit 3 `report_result_invalid`"):
+            # expectation corrected: "writer never emits `null` for E" and "converter and
+            # finalizer refuse a null E with exit 3 `report_result_invalid`" -> the two below,
+            # because docker/pineforge_sink_finalize.py says "Null E and T doubles represent
+            # absent values. Both delivery modes retain the original rows, including their nulls".
+            "writer emits `null` for a missing E value",
+            "converter and finalizer keep a null E in the verified stream"):
         assert clause in paragraph

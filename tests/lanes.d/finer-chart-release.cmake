@@ -1,0 +1,5 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_finer_chart_release)
+    pineforge_add_unit_test(test_finer_chart_release)
+    set_tests_properties(test_finer_chart_release PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
+endif()

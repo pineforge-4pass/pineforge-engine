@@ -1,7 +1,5 @@
-// Completed-curve metrics and streaming refusal have distinct fields.
-// Documentation pin only: swapping write_e's two finite_value calls leaves
-// this earlier-equity/later-open-profit case unchanged. The existing writer
-// test's both-nonfinite point is the witness for that one-line-order mutation.
+// Earlier absent equity and later absent profit both reach the output.
+#include "../src/report_value_invalid.hpp"
 #include <pineforge/engine.hpp>
 #include <pineforge/metrics_fold.hpp>
 #include <pineforge/metrics_stream.hpp>
@@ -27,23 +25,6 @@ using Curve = std::array<pf_equity_point_t, 4>;
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
-}
-
-struct Failure {
-    std::string code;
-    std::string args;
-};
-
-template<class Compute>
-Failure metric_failure(Compute compute) {
-    try {
-        compute();
-    } catch (const std::exception& error) {
-        const auto failure = pineforge::classify_run_failure(error);
-        require(failure.args != nullptr, "metric failure lost its arguments");
-        return {pineforge::run_failure_code_name(failure.code), *failure.args};
-    }
-    throw std::runtime_error("completed curve accepted both nonfinite values");
 }
 
 struct Pipe {
@@ -80,14 +61,13 @@ int on_bar(void* user, const pf_bar_t*, const pf_native_decision_v1*) {
     if (!held || held->time_ms != (*host.curve)[index].time_ms
         || !std::isfinite(held->equity) || !std::isfinite(held->open_profit)) return 1;
     // The next normal recorder call releases this actual native held point.
-    // t3 is deliberately never reached: t1 must refuse at callback three.
     *held = (*host.curve)[index];
     ++host.injected_points;
     if (index == 1) host.poisoned = *held;
     return 0;
 }
 
-Failure fd_failure(const Curve& curve) {
+void fd_capture(const Curve& curve) {
     Pipe pipe;
     Host host;
     host.curve = &curve;
@@ -124,32 +104,34 @@ Failure fd_failure(const Curve& curve) {
             "C host configuration failed");
     const pf_report_sink_fd_v1 sink{sizeof sink, 1, pipe.descriptors[1], "nonfinite-equity"};
     require(strategy_set_report_sink_fd_v1(host.handle, &sink) == 0, "C fd setter refused");
-    std::array<pf_bar_t, 4> bars{};
+    // A fifth calculation releases the fourth injected point.
+    std::array<pf_bar_t, 5> bars{};
     for (std::size_t i = 0; i < bars.size(); ++i)
-        bars[i] = {1.0, 1.0, 1.0, 1.0, 1.0, curve[i].time_ms};
-    // Do not assemble a partial report: observe the execution refusal itself.
-    const int status = strategy_native_run_v1(
-        host.handle, bars.data(), static_cast<int>(bars.size()), nullptr);
-    require(status == PF_NATIVE_E_RUN_FAILED && strategy_last_run_status(host.handle) == 1,
-            "fd execution did not refuse");
-    require(host.callbacks == 3 && host.injected_points == 2,
-            "fd execution did not stop at t1's release");
+        bars[i] = {1.0, 1.0, 1.0, 1.0, 1.0, start + static_cast<std::int64_t>(i) * minute};
+    pf_report_t report{};
+    const int status = strategy_native_run_v1(host.handle, bars.data(), 5, &report);
+    strategy_native_report_free_v1(&report);
+    require(status == PF_NATIVE_OK && strategy_last_run_status(host.handle) == 0, "fd run failed"); // moved: an overflow carries on and prints absent
+    require(host.callbacks == 5 && host.injected_points == 4, "missing held point"); // moved: an overflow carries on and prints absent
     require(host.poisoned.time_ms == curve[1].time_ms && std::isnan(host.poisoned.equity)
             && host.poisoned.open_profit == 0.0, "native t1 poison changed");
     pf_report_sink_receipt_v1 receipt{};
     receipt.struct_size = sizeof receipt;
     receipt.version = 1;
     require(strategy_report_sink_receipt_v1(host.handle, &receipt) == 0, "receipt query failed");
-    require(receipt.count_e == 1 && receipt.complete == 0 && receipt.sha256_hex[0] == '\0',
-            "fd writer accepted the bad point or completed");
+    require(receipt.count_e == 5 && receipt.complete && receipt.sha256_hex[0], "missing receipt"); // moved: an overflow carries on and prints absent
+    std::array<char, 4096> buf{};
+    const auto n = ::read(pipe.descriptors[0], buf.data(), buf.size());
+    require(n > 0, "missing E bytes");
+    const std::string wire(buf.data(), static_cast<std::size_t>(n));
+    require(wire.find(std::to_string(curve[1].time_ms) + ",null,0.0]") != std::string::npos,
+            "first absence missing"); // moved: an overflow carries on and prints absent
+    require(wire.find(std::to_string(curve[3].time_ms) + ",1.0,null]") != std::string::npos,
+            "second absence missing"); // moved: an overflow carries on and prints absent
     pf_native_state_v1 state{};
-    state.struct_size = static_cast<std::uint32_t>(sizeof state);
-    require(strategy_native_state_v1(host.handle, &state) == PF_NATIVE_OK
-            && state.lifecycle == PF_NATIVE_LIFECYCLE_FAILED, "native lifecycle did not fail");
-    const char* code = strategy_get_last_error_code(host.handle);
-    const char* args = strategy_get_last_error_args(host.handle);
-    require(code && args, "fd execution lost typed failure");
-    return {code, args};
+    state.struct_size = sizeof state;
+    require(strategy_native_state_v1(host.handle, &state) == PF_NATIVE_OK &&
+            state.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED, "incomplete lifecycle"); // moved: an overflow carries on and prints absent
 }
 
 void test_report_nonfinite_equity_precedence() {
@@ -159,14 +141,8 @@ void test_report_nonfinite_equity_precedence() {
         {start + 2 * minute, 1.0, 0.0},
         {start + 3 * minute, 1.0, std::numeric_limits<double>::infinity()},
     }};
-    // A C callback sees the preceding held point, not the final t3 point.
-    // Exercise completed array/fold metrics directly, as test_metrics_fold
-    // does, rather than invent a final-point callback or change accounting.
-    const auto array = metric_failure([&] {
-        (void)pineforge::metrics::compute_equity_stats(
-            curve.data(), static_cast<std::int64_t>(curve.size()),
-            1.0, "UTC", 1.0, 1.0, 0, 0.0);
-    });
+    const auto array = pineforge::metrics::compute_equity_stats(
+        curve.data(), static_cast<std::int64_t>(curve.size()), 1.0, "UTC", 1.0, 1.0, 0, 0.0);
     pineforge::metrics::EquityMetricsFold fold;
     for (const auto& point : curve)
         fold.fold(point, pineforge::metrics::equity_month_key(point.time_ms, "UTC"));
@@ -177,18 +153,11 @@ void test_report_nonfinite_equity_precedence() {
     const auto ratios = second.finish();
     require(ratios.matches(first), "metric passes disagree on the curve");
     const pineforge::metrics::EquityMetricInputs inputs{1.0, 1.0, 1.0, 0.0};
-    const auto folded = metric_failure([&] {
-        (void)pineforge::metrics::finalize_equity_metrics(first, inputs, &ratios);
-    });
-    const auto sink = fd_failure(curve);
-    require(array.code == "report_result_invalid" && folded.code == array.code
-            && sink.code == array.code, "routes disagree on failure code");
-    require(array.args == "{\"field\":\"equity_curve.open_profit\",\"reason\":\"nonfinite\"}",
-            "completed array lost final-open-profit precedence");
-    require(folded.args == array.args, "completed fold changed field or reason");
-    require(sink.args == "{\"field\":\"equity_curve.equity\",\"reason\":\"nonfinite\"}",
-            "fd sink lost earliest-released-equity precedence");
-    // Both exact argument assertions above also require the same nonfinite reason.
+    const auto folded = pineforge::metrics::finalize_equity_metrics(first, inputs, &ratios);
+    require(std::isnan(pineforge::report::number(array.open_pl)) &&
+            std::isnan(pineforge::report::number(folded.open_pl)), "missing open profit"); // moved: an overflow carries on and prints absent
+    require(array.cagr == 0 && folded.cagr == array.cagr, "finite ending balance lost");
+    fd_capture(curve);
 }
 } // namespace
 

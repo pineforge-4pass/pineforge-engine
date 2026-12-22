@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pineforge/cache_policy.hpp>
+#include <pineforge/detail/store_memory.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
 #include <pineforge/detail/scratch_arena.hpp>
 #include <pineforge/detail/scratch_directory.hpp>
@@ -229,6 +230,7 @@ public:
         bool mapped = false;
         bool external = false;
         std::uint8_t io_class = 0;
+        StoreMemory::Traffic* traffic = nullptr;
         mutable std::uint16_t cached = 0; // head of this part's cache entries
         // The part keeps its own address when a borrower drops its view.
         int memory = -1;
@@ -245,9 +247,16 @@ public:
         return std::min(CacheDefaults::default_spill_bytes, std::max(budget / 8, budget - owner));
     }
     explicit ScratchRun(std::size_t budget, std::string directory = {},
-                        std::size_t window_bytes = CacheDefaults::default_spill_bytes) noexcept
+                        std::size_t window_bytes = CacheDefaults::default_spill_bytes,
+                        std::shared_ptr<StoreMemory> memory = {}) noexcept
         : directory_(std::move(directory)), budget_(budget),
-          slots_(std::min(share(budget), window_bytes) / sizeof(Line)) {}
+          memory_(std::move(memory)),
+          slots_(std::min(Frames::maximum, std::min(pool_bytes(), window_bytes) / sizeof(Line))) {}
+    const std::shared_ptr<StoreMemory>& memory() const noexcept { return memory_; }
+    bool limited() const noexcept { return memory_ && memory_->limited(); }
+    std::size_t pool_bytes() const noexcept {
+        return limited() ? memory_->limit(Store::pages) : share(budget_);
+    }
 #ifdef PINEFORGE_READ_COUNTERS
     friend struct read_counters::Probe;
     ~ScratchRun() {
@@ -255,10 +264,12 @@ public:
     }
 #endif
     bool funds(std::size_t pages) const noexcept {
-        return share(budget_) >= sizeof(Line) && pages == CacheCapacity{budget_}.lines(page_bytes);
+        return limited() || (pool_bytes() >= sizeof(Line) &&
+                             pages == CacheCapacity{budget_}.lines(page_bytes));
     }
     static std::optional<std::size_t> owning_budget(std::size_t pages) noexcept {
-        if (active_ && active_->funds(pages)) return active_->budget_ - share(active_->budget_);
+        if (active_ && active_->funds(pages))
+            return active_->limited() ? active_->budget_ : active_->budget_ - share(active_->budget_);
         return std::nullopt;
     }
     static std::shared_ptr<ScratchRun> current() noexcept { return active_; }
@@ -266,12 +277,17 @@ public:
     class Scope {
     public:
         explicit Scope(std::shared_ptr<ScratchRun> run) noexcept
-            : previous_(std::exchange(active_, std::move(run))) {}
-        ~Scope() { active_ = std::move(previous_); }
+            : previous_(std::exchange(active_, std::move(run))),
+              prior_memory_(std::exchange(StoreMemory::current, active_ ? active_->memory_ : nullptr)) {}
+        ~Scope() {
+            StoreMemory::current = std::move(prior_memory_);
+            active_ = std::move(previous_);
+        }
         Scope(const Scope&) = delete;
         Scope& operator=(const Scope&) = delete;
     private:
         std::shared_ptr<ScratchRun> previous_;
+        std::shared_ptr<StoreMemory> prior_memory_;
     };
     bool has_directory() const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -309,10 +325,13 @@ private:
     struct Transfer {
         IoScope* scope = observer_;
         IoScope::Owner previous;
-        Transfer(const Part& part, int fd) noexcept {
+        StoreMemory::Traffic* prior;
+        Transfer(const Part& part, int fd) noexcept
+            : prior(std::exchange(StoreMemory::target, part.traffic)) {
             if (scope) previous = std::exchange(scope->owner_, IoScope::Owner{fd, part.io_class});
         }
         ~Transfer() {
+            StoreMemory::target = prior;
             if (scope) scope->owner_ = previous;
         }
     };
@@ -344,7 +363,8 @@ private:
     };
     static_assert(sizeof(Line) == page_bytes + 32);
     struct Frames {
-        static constexpr std::size_t maximum = CacheDefaults::default_spill_bytes / sizeof(Line);
+        static constexpr std::size_t maximum = std::numeric_limits<Index>::max() / 4;
+        static constexpr std::size_t normal = CacheDefaults::default_spill_bytes / sizeof(Line);
         static constexpr std::size_t initial = 15, block = 128;
         // Only a view cutting through the last block can split it. Add
         // the rest in place when the view returns its share of the pool.
@@ -357,7 +377,9 @@ private:
                 return (*more)[i - count];
             }
         };
-        std::array<Piece, 1 + (maximum - initial + block - 1) / block> pieces;
+        // Retain the ordinary inline directory. A larger allowance extends
+        // the final piece, without a second lookup table or wider links.
+        std::array<Piece, 1 + (normal - initial + block - 1) / block> pieces;
         // Used includes the directory frame. Only local pages need a first spill.
         std::size_t held = 0;
         Index issued = 0, base = 1, free = 0, used = 0, internal = 0;
@@ -376,7 +398,8 @@ private:
 #endif
             if (id <= initial) return pieces[0][id - 1];
             const auto i = id - initial - 1;
-            return pieces[1 + i / block][i % block];
+            const auto which = std::min<std::size_t>(i / block, pieces.size() - 2);
+            return pieces[1 + which][i - which * block];
         }
         Index& bucket(const Part& part, std::uint64_t first) noexcept;
         void issue() noexcept;
@@ -400,6 +423,12 @@ private:
     bool attached_ = false;
     Part* head_ = nullptr;
     const std::size_t budget_;
+    std::shared_ptr<StoreMemory> memory_;
+    StoreLease page_charge_;
+    void account_pages() noexcept {
+        if (memory_) page_charge_.resize(Store::pages,
+            lines_.held * sizeof(Line) + view_bytes_ + split_bytes_);
+    }
     std::size_t slots_;
     std::size_t view_bytes_ = 0;
     std::size_t split_bytes_ = 0;
@@ -413,7 +442,7 @@ private:
     }
     void spill();
     std::size_t line_limit() const noexcept {
-        return std::min(slots_, (share(budget_) - view_bytes_ - split_bytes_) / sizeof(Line));
+        return std::min(slots_, (pool_bytes() - view_bytes_ - split_bytes_) / sizeof(Line));
     }
     bool fit_rows(Part& part, std::uint64_t bytes) noexcept;
     void release_rows(Part& part) noexcept;
@@ -544,6 +573,10 @@ public:
         if (slab_) slab_->reset(resource_);
     }
     bool opened() const noexcept { return disk_backed() || arena_ != nullptr; }
+    void attribute(Store id) noexcept {
+        if (StoreMemory::observe && disk_ && disk_->run && disk_->run->memory())
+            disk_->traffic = &disk_->run->memory()->traffic[static_cast<unsigned>(id)];
+    }
     bool arena_backed() const noexcept { return arena_ != nullptr; }
     // Non-borrowing disk-backed file test; descriptor() borrows for real fd use.
     bool disk_backed() const noexcept { return fd_ >= 0 || shared_disk(); }
@@ -695,6 +728,8 @@ public:
             auto part = std::make_unique<ScratchRun::Part>();
             disk_io([&] { run->attach(directory_); });
             part->io_class = ScratchRun::io_class(prefix);
+            if (StoreMemory::observe && run->memory())
+                part->traffic = &run->memory()->transfers[prefix];
             part->run = std::move(run);
 #ifdef PINEFORGE_READ_COUNTERS
             if (read_counters::observer) read_counters::observer->open(part.get(), prefix);
@@ -870,6 +905,7 @@ public:
             prepare_write();
             const auto chunk = write_transfer_size(count);
             const ssize_t written = ::pwrite(fd_, data, chunk, static_cast<off_t>(offset));
+            if (written > 0 && StoreMemory::current) StoreMemory::current->transfer(true, written);
             if (written > 0) account_write(static_cast<std::uint64_t>(written));
             if (reservation && written >= 0) {
                 if (written > 0) reservation->wrote(offset + static_cast<std::uint64_t>(written));
@@ -903,6 +939,7 @@ public:
                 ? kCacheBytes - clean_bytes_read()
                 : static_cast<std::size_t>(std::numeric_limits<ssize_t>::max()));
             const auto received = ::pread(fd_, data, chunk, static_cast<off_t>(offset));
+            if (received > 0 && StoreMemory::current) StoreMemory::current->transfer(false, received);
             if (received > 0 && bounded_cache_enabled()) {
                 add_clean_bytes(static_cast<std::uint32_t>(received));
                 if (clean_bytes_read() == kCacheBytes) discard_clean_cache();
@@ -965,6 +1002,7 @@ public:
                                            static_cast<off_t>(offset + written));
             if (count < 0 && errno == EINTR) continue;
             if (count <= 0) io_error(count < 0 ? errno : EIO, "scratch write");
+            if (StoreMemory::current) StoreMemory::current->transfer(true, count);
             written += static_cast<std::size_t>(count);
             if (reservation) reservation->wrote(offset + written);
             account_write(static_cast<std::uint64_t>(count));
@@ -1000,6 +1038,7 @@ public:
                                           static_cast<off_t>(offset + received));
             if (count < 0 && errno == EINTR) continue;
             if (count <= 0) io_error(count < 0 ? errno : EIO, "scratch read");
+            if (StoreMemory::current) StoreMemory::current->transfer(false, count);
             received += static_cast<std::size_t>(count);
             if (bounded_cache_enabled()) {
                 add_clean_bytes(static_cast<std::uint32_t>(count));
@@ -1366,6 +1405,7 @@ inline void ScratchFile::write_pages(std::uint64_t at, iovec* spans, std::size_t
         const auto n = ::pwritev(fd_, spans, static_cast<int>(count), static_cast<off_t>(at));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) io_error(n < 0 ? errno : EIO, "scratch write");
+        if (StoreMemory::current) StoreMemory::current->transfer(true, n);
         at += static_cast<std::size_t>(n);
         if (reservation) reservation->wrote(at);
         auto done = static_cast<std::size_t>(n);
@@ -1412,12 +1452,14 @@ inline void ScratchRun::spill() {
 inline void ScratchRun::allocate_cache(std::size_t needed) {
     while (lines_.held < needed && lines_.held < line_limit()) {
         const auto at = lines_.held;
-        const auto piece = at < Frames::initial ? 0 : 1 + (at - Frames::initial) / Frames::block;
-        const auto end = Frames::initial + piece * Frames::block;
+        const auto piece = at < Frames::initial ? 0 :
+            std::min(lines_.pieces.size() - 1, 1 + (at - Frames::initial) / Frames::block);
+        const auto end = piece + 1 == lines_.pieces.size()
+            ? Frames::maximum : Frames::initial + piece * Frames::block;
         auto* block = &lines_.pieces[piece];
         while (block->more) block = block->more.get();
         if (block->count) {
-            const auto available = share(budget_) - view_bytes_ - split_bytes_ - at * sizeof(Line);
+            const auto available = pool_bytes() - view_bytes_ - split_bytes_ - at * sizeof(Line);
             if (available < sizeof(Frames::Piece) + sizeof(Line)) return;
             block->more.reset(new (std::nothrow) Frames::Piece);
             if (!block->more) {
@@ -1435,10 +1477,11 @@ inline void ScratchRun::allocate_cache(std::size_t needed) {
         }
         block->count = count;
         lines_.held += count;
+        account_pages();
 #ifdef PINEFORGE_READ_COUNTERS
         if (read_counters::observer)
             read_counters::observer->cache(this, lines_.held * sizeof(Line) + view_bytes_ + split_bytes_,
-                                           share(budget_), sizeof(*this), "pool");
+                                           pool_bytes(), sizeof(*this), "pool");
 #endif
     }
 }

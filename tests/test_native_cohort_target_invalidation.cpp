@@ -225,13 +225,16 @@ void failed_settlement_window(Fault fault) {
     require(injected == 1, "fault was not injected at the real precommit boundary");
     require(Probe::settlements(h.consumer()) == before + 1, "settlement site was not reached");
     const auto state = h.native_state();
-    require(state.kind == NativeLifecycleKind::Failed, "failure window did not latch failure");
-    require(state.failure.operation == NativeFailureOperation::Settlement, "wrong failure operation");
     if (fault == Fault::Settlement) {
-        require(state.failure.code == NativeFailureCode::SettlementFailure
-                && state.failure.discriminator == static_cast<std::uint32_t>(execution::Status::InvalidAccounting),
-                "real settlement did not return InvalidAccounting");
+        require(state.kind == NativeLifecycleKind::Completed, "account overflow stopped settlement"); // moved: an overflow carries on and prints absent
+        require(h.physical_position().lot_count == 0, "overflow left lots open"); // moved: an overflow carries on and prints absent
+        ReportC report{};
+        h.fill_report(&report);
+        require(std::isnan(report.net_profit), "overflowed profit was not absent");
+        BacktestEngine::free_report(&report);
     } else {
+        require(state.kind == NativeLifecycleKind::Failed, "failure window did not latch failure");
+        require(state.failure.operation == NativeFailureOperation::Settlement, "wrong failure operation");
         require(state.failure.code == NativeFailureCode::Contract
                 && state.failure.discriminator == static_cast<std::uint32_t>(no::InstallError::StalePreparation),
                 "real post-settlement install did not reject stale state");
@@ -257,7 +260,7 @@ int main() {
     row("intrabar fill window", intrabar);
     row("observed tick fill window", observed_ticks);
     row("sub-unit refusal then retirement of one unit", applied_host_write);
-    row("non-applied settlement window", [] { failed_settlement_window(Fault::Settlement); });
+    row("overflowing settlement window", [] { failed_settlement_window(Fault::Settlement); });
     row("direct install fails after settlement", [] { failed_settlement_window(Fault::DirectInstall); });
     row("prepared install fails after settlement", [] { failed_settlement_window(Fault::PreparedInstall); });
     return failures ? 1 : 0;

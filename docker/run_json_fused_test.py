@@ -1875,20 +1875,27 @@ def test_fused_competing_failures(tmp_path, monkeypatch, frozen, fault):
                 trailer_edit=lambda trailer: trailer["counts"].__setitem__(
                     "E", trailer["counts"]["E"] + 1))
         _configure_competing(report, fault)
-        expected = support.assemble(frozen, sink, library, report)
-        fired = []
-        original = run_json._BoundedJSONFile.write_ascii
 
-        def fail_on_equity(file, data):
-            if b'"time_ms":' in data and not fired:
-                fired.append(bytes(data))
-                raise OSError(errno.ENOSPC, "early equity spool full")
-            return original(file, data)
+        def attempt(runner, configure=None):
+            fired = []
+            original = runner._BoundedJSONFile.write_ascii
 
-        monkeypatch.setattr(run_json._BoundedJSONFile, "write_ascii", fail_on_equity)
-        actual = support.assemble(run_json, sink, library, report)
-        support.assert_same(actual, expected)
-        assert fired or expected.failure is not None
+            def fail_on_equity(file, data):
+                if b'"time_ms":' in data and not fired:
+                    fired.append(bytes(data))
+                    raise OSError(errno.ENOSPC, "early equity spool full")
+                return original(file, data)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(runner._BoundedJSONFile, "write_ascii", fail_on_equity)
+                outcome = support.assemble(runner, sink, library, report, configure=configure)
+            assert outcome.failure is not None
+            assert fired or outcome.failure[3] == "engine_invariant"
+            return outcome
+
+        expected = attempt(frozen, support.frozen_absences)
+        actual = attempt(run_json)
+        support.assert_same(actual, expected)  # moved: an overflow carries on and prints absent
 
 
 @pytest.mark.parametrize("fault", ("open", "write", "flush", "close"))

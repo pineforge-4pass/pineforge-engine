@@ -52,14 +52,18 @@ struct LiveReportAccumulator::State {
           released(engine) {}
 
     report_sink::ScratchCurveWriter& writer() { return *scratch_curve; }
-    void stage_append(const pf_equity_point_t& point) {
+    void stage_append(const pf_equity_point_t& point, std::size_t limit) {
         if (scratch) writer().append(point);
-        else ratio_curve.push_back(point);
+        else if (points < limit) {
+            if (points == ratio_curve.capacity() && points > limit / 2)
+                ratio_curve.reserve(limit);
+            ratio_curve.push_back(point);
+        } else if (!ratio_curve.empty()) std::vector<pf_equity_point_t>().swap(ratio_curve);
         ++points;
     }
     void stage_last(const pf_equity_point_t& point) {
         if (scratch) writer().replace_last(point);
-        else ratio_curve.back() = point;
+        else if (!ratio_curve.empty()) ratio_curve.back() = point;
     }
 };
 
@@ -116,17 +120,26 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     // Use the report's gross open profit once, with the balance and fees
     // after every fill, even when the curve still shows the previous bar.
     const auto marked_equity = [&engine](double open) {
-        return engine.current_equity() + engine.net_open_profit(open);
+        return report::number(engine.current_equity() + engine.net_open_profit(open));
     };
     const auto fallback = [&] {
         if (state.retired) {
             // A whole-report read needs the whole curve: put the points this
             // reader took back in front of the ones the engine still holds.
-            std::vector<pf_equity_point_t> prefix(state.retired);
-            report_sink::read_scratch_points(state.writer().region(), 0, prefix.data(),
-                                             static_cast<std::int64_t>(prefix.size()));
+            const auto prefix = state.writer().region();
+            auto& stores = NativeExecutionConsumer::bound(engine).row_stores();
             auto& curve = state.released->equity_curve_;
-            curve.insert(curve.begin(), prefix.begin(), prefix.end());
+            const auto suffix = stores.equity.view(curve);
+            internal::RowPrefix<pf_equity_point_t> cold;
+            auto restored = cold.restore(state.retired + suffix.size(), stores.bytes,
+                engine.report_scratch_directory(), engine.scratch_io_policy_for_run(),
+                [&](std::size_t at, pf_equity_point_t* dst, std::size_t n) {
+                    const auto m = at < state.retired ? std::min(n, state.retired - at) : 0;
+                    if (m) report_sink::read_scratch_points(prefix, at, dst, m);
+                    if (m < n) suffix.copy(at + m - state.retired, dst + m, n - m);
+                });
+            curve.swap(restored);
+            stores.equity = std::move(cold);
             state.retired = 0;
         }
         ReportC full{};
@@ -226,7 +239,10 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     const std::size_t closed = engine.trades_.size();
     const std::size_t open = engine.range_end_trades_.size();
     // Report points: the ones this reader took out of the engine, then its own.
-    const std::size_t engine_points = state.retired + engine.equity_curve_.size();
+    auto& stores = NativeExecutionConsumer::bound(engine).row_stores();
+    const auto recorded = stores.equity.view(engine.equity_curve_);
+    const auto hashes = stores.hashes.view(engine.broker_state_hashes_);
+    const std::size_t engine_points = state.retired + recorded.size();
     if (closed > static_cast<std::size_t>(std::numeric_limits<int>::max())
         || open > static_cast<std::size_t>(std::numeric_limits<int>::max()) - closed)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
@@ -247,7 +263,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     } else if (state.owner != &engine || state.consumer != consumer
                || state.generation != generation || input_index < state.cursor
                || closed < state.closed || engine_points < state.points
-               || engine.broker_state_hashes_.size() < state.hashes) {
+               || hashes.size() < state.hashes) {
         throw std::logic_error("carried live report stream or immutable prefix changed");
     }
 
@@ -263,13 +279,12 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     auto sums = state.profit_prefix;
     const auto append = [&](const Trade& row) {
         ++state.work.trade_rows_materialized;
-        report::validate_trade(row);
         staging.append(internal::report_trade_row(row));
     };
     for (std::size_t i = trade_start; i < closed; ++i) {
         const Trade row = engine.trades_.numeric_at(i);
         append(row);
-        (void)report::add_profit(sums, row.pnl);
+        sums.add(row.pnl);
         ++state.work.trade_rows_folded;
     }
     engine.range_end_trades_.visit_marks(append);
@@ -279,23 +294,24 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     const auto old_points = state.points;
     patch.equity.offset = old_points ? old_points - 1 : 0;
     patch.equity.logical_length = engine_points;
-    for (std::size_t i = patch.equity.offset; i < patch.equity.logical_length; ++i) {
-        const auto& point = engine.equity_curve_[i - state.retired];
+    auto point_index = patch.equity.offset;
+    recorded.visit(point_index - state.retired, engine_points - point_index,
+                   [&](const pf_equity_point_t& point) {
         ++state.work.equity_rows_materialized;
         const auto key = metrics::equity_month_key(point.time_ms, engine.chart_timezone_);
-        if (i < old_points) {
+        if (point_index++ < old_points) {
             state.equity_fold.replace_last(point, key);
             // Restore the previous presented tail before it becomes prefix.
             state.stage_last(point);
             ++state.work.ratio_points_supplied;
         } else {
             state.equity_fold.fold(point, key);
-            state.stage_append(point);
+            state.stage_append(point, stores.equity.capacity(stores.bytes));
             ++state.work.ratio_points_supplied;
         }
         ++state.work.equity_rows_folded;
         patch.equity.rows.push_back(point);
-    }
+    });
 
     ReportC presented{};
     presented.total_trades = static_cast<int>(closed + open);
@@ -342,7 +358,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     };
     for (std::size_t i = trade_start; i + 1 < closed; ++i) {
         const auto& row = rows[i - trade_start];
-        (void)report::add_profit(state.profit_prefix, row.pnl);
+        state.profit_prefix.add(row.pnl);
         ++state.work.trade_rows_folded;
         fold_trade(*state.all, *state.longs, *state.shorts, row);
     }
@@ -376,15 +392,31 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         // passes and their validation/NaN rules. Its cost is accounted apart.
         if (input_index == 0) ++state.work.warmup_ratio_recomputations;
         else ++state.work.ratio_recomputations;
-        if (state.scratch && state.points) {
+        if (state.points && state.ratio_curve.empty()) {
             // The same metric body and operation order as the array entry
             // point, reading the scratch curve through its one fixed window.
-            const auto region = state.writer().region();
-            const metrics::SpillCurve ratio_points(region);
-            state.ratios = metrics::compute_equity_stats<metrics::SpillCurve>(
-                ratio_points, region.point_count, state.capital,
-                engine.chart_timezone_, inputs.first_open, inputs.last_close,
-                engine.bars_in_market_, presented.net_profit);
+            const auto ratios = [&](const metrics::SpillCurve& curve) {
+                return metrics::compute_equity_stats<metrics::SpillCurve>(
+                    curve, curve.size(), state.capital, engine.chart_timezone_,
+                    inputs.first_open, inputs.last_close, engine.bars_in_market_, presented.net_profit);
+            };
+            if (state.scratch) {
+                state.ratios = ratios(metrics::SpillCurve(state.writer().region()));
+            } else {
+                // The engine still owns this prefix. Only the presented last
+                // point differs; overlay it in the reader's transfer window.
+                struct Presented {
+                    metrics::ScratchCurveReader source;
+                    pf_equity_point_t last;
+                } view{recorded.reader(), tail};
+                const metrics::ScratchCurveReader reader{&view, view.source.point_count,
+                    [](const void* context, std::int64_t at, std::int64_t n, pf_equity_point_t* dst) {
+                        const auto& v = *static_cast<const Presented*>(context);
+                        v.source.read(v.source.context, at, n, dst);
+                        if (at + n == v.source.point_count) dst[n - 1] = v.last;
+                    }};
+                state.ratios = ratios(metrics::SpillCurve(reader));
+            }
         } else {
             // Only the four return ratios are read from this pass.
             const pf_equity_point_t* ratio_points =
@@ -404,12 +436,15 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     e.sharpe_bar = state.ratios.sharpe_bar;
     e.sortino_bar = state.ratios.sortino_bar;
 
+    report::publish_scalars(presented);
+    for (auto& point : patch.equity.rows) report::publish_point(point);
     const report::PatchWriter writer{patch,state.visitor};
     auto trade_index = patch.trades.offset;
     internal::ReportTradeRows::visit(rows.get(),row_count,[&](const TradeC& row) {
         pf_trade_t value{};
         static_assert(sizeof value == sizeof row, "trade wire layout");
         std::memcpy(&value, &row, sizeof value);
+        report::publish_trade(value);
         writer.trade(trade_index++,value);
         ++state.work.trade_rows_materialized;
     });
@@ -426,13 +461,13 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         presented.security_eval_partial_total += s.eval_partial_count;
     }
     const auto hash_count = engine.optional_report_mode_ == report_sequence::ReportMode::SummaryOnly
-        ? std::size_t{0} : engine.broker_state_hashes_.size();
+        ? std::size_t{0} : hashes.size();
     patch.hashes.offset = state.hashes ? state.hashes - 1 : 0;
     patch.hashes.logical_length = hash_count;
-    for (std::size_t i = patch.hashes.offset; i < hash_count; ++i) {
-        patch.hashes.rows.push_back(engine.broker_state_hashes_[i]);
+    hashes.visit(patch.hashes.offset, hash_count - patch.hashes.offset, [&](std::uint64_t value) {
+        patch.hashes.rows.push_back(value);
         ++state.work.hash_rows_materialized;
-    }
+    });
     const auto name_count = engine.optional_report_mode_ == report_sequence::ReportMode::SummaryOnly
         ? std::size_t{0} : engine.trace_names_.size();
     patch.trace_names.offset = state.names ? state.names - 1 : 0;
@@ -457,7 +492,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     state.names = name_count;
     state.reported_points = patch.equity.logical_length;
     state.cursor = input_index;
-    if (state.released && engine.equity_curve_.size() > 1) {
+    if (state.released && recorded.size() > 1) {
         // Every point below the held one is in this patch and in the scratch
         // curve. Keep only the held point; the vector's own storage stays.
         // Nothing else walks the whole vector in a realtime stream: a
@@ -486,8 +521,9 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         if (!engine.stream_is_realtime())
             throw std::logic_error("live report released equity points before the stream is realtime");
         auto& curve = state.released->equity_curve_;
-        const auto taken = curve.size() - 1;
-        curve.erase(curve.begin(), curve.begin() + static_cast<std::ptrdiff_t>(taken));
+        const auto taken = recorded.size() - 1;
+        curve.erase(curve.begin(), curve.end() - 1);
+        stores.equity.clear();
         state.retired += taken;
     }
     return patch;

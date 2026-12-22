@@ -661,7 +661,7 @@ void repeat_market_group_kind(int) {
     s.link.end();
 }
 
-void change_group_after_market(int) {
+void change_group_after_market(int kind) {
     Strategy s;
     s.step(0.01);
     s.declaration().pyramiding = 3;
@@ -669,7 +669,7 @@ void change_group_after_market(int) {
     s.link.most_units(0.02);
     s.play(flat(0, 100), [&](const Piece&, bool) {
         const auto bid = [&](const char* group) {
-            s.link.entry("A", true, 99, none, 0.01, {}, group, 1);
+            s.link.entry("A", true, 99, none, 0.01, {}, group, kind);
         };
         bid("first");
         const auto& orders = source::OrderLinkTest::orders(s.link);
@@ -1357,8 +1357,8 @@ void declared_size_overrides(int d) {
         double margin, amount, expected;
     };
     const Example examples[] = {
-        // At 40 plus 10 per unit, 150% of 10000 buys 300 with either margin.
-        {QtyType::CASH, QtyType::PERCENT_OF_EQUITY, 0, 150, 300},
+        // At 40 plus 10 per unit, 150% of 10000 buys 300 with margin 1; with both margins 0 the share limit caps it at the 100% size, 200.
+        {QtyType::CASH, QtyType::PERCENT_OF_EQUITY, 0, 150, 200},
         {QtyType::CASH, QtyType::PERCENT_OF_EQUITY, 1, 150, 300},
         // Cash buys 400 / 40 = 10; retaining the default's fee would give 8.
         {QtyType::PERCENT_OF_EQUITY, QtyType::CASH, 0, 400, 10},
@@ -1397,7 +1397,7 @@ void percent_ceiling_on_default_only(int d) {
     });
     s.play(flat(1, 40), [&](const Piece&, bool) { s.enter("default", d); });
     const double first = s.signed_position_size();
-    check("explicit 150 percent", d * 30, first);
+    check("explicit 150 percent", d * 20, first);
     s.play(flat(2, 40));
     check("default capped at 100 percent", d * 20, s.signed_position_size() - first);
     s.link.end();
@@ -3079,6 +3079,7 @@ int main() {
     run("raise a bid's size at a full position", [](int) { repeat_limit_at_full_position(2, 99); }, 1);
     run("repeat market group kind", repeat_market_group_kind, 1);
     run("change group after market", change_group_after_market, 1);
+    run("change group name without a kind", change_group_after_market, 0);
     run("the increase fits beside the projected market order", change_size_with_room, 1);
     run("raise a waiting bid by all the room", [](int) { raise_waiting_bid(3, 3); }, 1);
     run("raise a waiting bid by less than the room", [](int) { raise_waiting_bid(2, 2); }, 1);

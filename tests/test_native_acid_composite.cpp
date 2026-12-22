@@ -10,7 +10,7 @@
 //   F04 a trail in ticks
 //   F05 a maintenance-only margin model, kernel liquidation seen through open lots
 //   F06 an FX curve with a step inside the run
-//   F07 a risk limit (and its refusal: an opening refused with RiskLimit)
+//   F07 a risk limit and an opening refused at submission
 //   F08 calc-on-fills
 //   F09 a 60-minute subscription over 15-minute bars + an auxiliary finer feed
 //       with the interval query
@@ -1461,25 +1461,35 @@ void check_run_features(const Run& run) {
             C(id, nm, e.kind == no::RiskLimitKind::MaxIntradayLoss && same(e.limit, ACID_RISK_LOSS)
                           && e.day_ordinal == ACID_DAY0_ORDINAL + 2,
               "MaxIntradayLoss, limit 2500, Wednesday's session day");
-            // Risk marks the whole short at the resolved fill price after
-            // the drain, so it also sees the first call's slippage and fee.
             const auto& call = h.calls[0];
-            const double settled = call.equity + (ACID_E4A_UNITS + ACID_E4B_UNITS)
-                * ACID_TICK * ACID_POINT_VALUE * ACID_FX_R1 - fee(call.units, call.fill_price, ACID_FX_R1);
-            C(id, nm, at_spike && near_rel(e.observed, at_spike->day_open_equity - settled, 1e-12),
-              fmt("observed %s == day-open equity - equity after the first fill", D(e.observed).c_str()));
-            C(id, nm, e.cursor.point.ordinal == margin_receipts[0]->cursor.point.ordinal,
-              "measured at the liquidation's drain");
+            // expectation corrected: after the first fill -> at the high, because rule 22 (7) marks the loss before the call trades (src/source/order_link.cpp:626).
+            C(id, nm, at_spike && near_rel(e.observed, at_spike->day_open_equity - call.equity, 1e-12),
+              fmt("observed %s == day-open equity - equity at the high", D(e.observed).c_str()));
+            const auto high = std::find_if(run.events.begin(), run.events.end(), [](const auto& row) {
+                return row.driver && row.driver->coordinate.interval_index == G_SPIKE
+                    && row.driver->coordinate.path_phase == NativePathPhase::High;
+            });
+            // expectation corrected: liquidation cursor -> high cursor, because rule 22 (7) gives the account its turn after the look (src/order_run.cpp:42).
+            C(id, nm, high != run.events.end() && e.cursor.point.ordinal == high->ordinal
+                          && e.cursor.point.ordinal < margin_receipts[0]->cursor.point.ordinal,
+              "measured at the high before liquidation");
         }
         const auto* sp = risk_at(h, "SPIKE");
         C(id, nm, sp && sp->blocked && sp->reason && *sp->reason == no::RiskLimitKind::MaxIntradayLoss,
           "blocked at the spike's close");
-        bool refused = false;
-        for (const auto* mr : of<no::MatchRejectedEvent>(run))
-            if (h.h_e5 && mr->handle() == *h.h_e5)
-                refused = mr->reason == no::MatchRejectReason::RiskLimit && mr->cursor.point.interval_index == G_E5REJ;
-        C(id, nm, refused, "RISK REFUSAL: the opening E5 is MatchRejected(RiskLimit) at the next open");
-        C(id, nm, fill_of(h, h.h_e5) == nullptr, "E5 never fills");
+        // expectation corrected: next open -> submit, because the loss already blocks E5.
+        const auto rejected = of<no::RejectedEvent>(run);
+        C(id, nm, !h.h_e5 && std::count_if(rejected.begin(), rejected.end(), [](const auto* row) {
+            return row->request.label == "E5" && row->decision_bar_index == G_SPIKE
+                && row->reason == no::RequestRejectReason::PlacementAdmission;
+        }) == 1, "E5 refused at the call without a handle");
+        const auto matches = of<no::MatchRejectedEvent>(run);
+        C(id, nm, std::none_of(matches.begin(), matches.end(), [](const auto* row) {
+            return row->request().label == "E5";
+        }), "E5 never reaches a match refusal");
+        C(id, nm, std::none_of(h.fills.begin(), h.fills.end(), [](const auto& fill) {
+            return fill.label == "E5";
+        }), "E5 never fills");
         const FillRec* xf = fill_of(h, h.h_xf);
         C(id, nm, xf && xf->gi == G_XFFILL, "a reduction (the flatten) still fills while blocked");
         const auto* d4 = risk_at(h, "D4");

@@ -16,7 +16,7 @@ void test_line_builtins_on_bound_arena() {
     assert(pf_line_get_x2(arena, scalar) == 17);
     assert(pf_line_get_y1(arena, scalar) == 1.5);
     assert(pf_line_get_y2(arena, scalar) == 2.5);
-    assert(arena.at(scalar.id).ext_l && !arena.at(scalar.id).ext_r);
+    assert(arena.at(scalar.id)->ext_l && !arena.at(scalar.id)->ext_r);
 
     const Line points = pf_line_new_pts(
         arena, ChartPoint{23, 1700000000000LL, 3.25},
@@ -33,8 +33,8 @@ void test_line_builtins_on_bound_arena() {
     assert(pf_line_get_x2(arena, copy) == 17);
     assert(pf_line_get_y1(arena, copy) == 1.5);
     assert(pf_line_get_y2(arena, copy) == 2.5);
-    assert(arena.at(copy.id).xloc == XLoc::bar_index);
-    assert(arena.at(copy.id).ext_l && !arena.at(copy.id).ext_r);
+    assert(arena.at(copy.id)->xloc == XLoc::bar_index);
+    assert(arena.at(copy.id)->ext_l && !arena.at(copy.id)->ext_r);
     assert(arena.last_allocation_diagnostic().status == DrawingAllocationStatus::ok);
 }
 
@@ -62,7 +62,7 @@ void test_box_builtins_on_bound_arena() {
     assert(pf_box_get_right(arena, copy) == 9);
     assert(pf_box_get_top(arena, copy) == 20.5);
     assert(pf_box_get_bottom(arena, copy) == 10.25);
-    assert(arena.at(copy.id).xloc == XLoc::bar_index);
+    assert(arena.at(copy.id)->xloc == XLoc::bar_index);
     assert(arena.last_allocation_diagnostic().status == DrawingAllocationStatus::ok);
 }
 
@@ -75,8 +75,8 @@ void test_label_builtins_on_bound_arena() {
     assert(pf_label_get_x(arena, scalar) == 31);
     assert(pf_label_get_y(arena, scalar) == 41.5);
     assert(pf_label_get_text(arena, scalar) == std::string("text\0with bytes", 15));
-    assert(arena.at(scalar.id).xloc == XLoc::bar_time);
-    assert(arena.at(scalar.id).yloc == YLoc::belowbar);
+    assert(arena.at(scalar.id)->xloc == XLoc::bar_time);
+    assert(arena.at(scalar.id)->yloc == YLoc::belowbar);
 
     const Label point = pf_label_new_pt(
         arena, ChartPoint{na<std::int64_t>(), 1700000004000LL, 51.25},
@@ -87,16 +87,16 @@ void test_label_builtins_on_bound_arena() {
     assert(pf_label_get_y(arena, point) == 51.25);
     assert(pf_label_get_text(arena, point) == "point text");
     // TradingView gives the same future-bar error with xloc omitted or set to bar_index (reading rz2m08)
-    assert(arena.at(point.id).xloc == XLoc::bar_index);
-    assert(arena.at(point.id).yloc == YLoc::abovebar);
+    assert(arena.at(point.id)->xloc == XLoc::bar_index);
+    assert(arena.at(point.id)->yloc == YLoc::abovebar);
 
     const Label copy = pf_label_copy(arena, scalar);
     assert(copy.id == 2);
     assert(pf_label_get_x(arena, copy) == 31);
     assert(pf_label_get_y(arena, copy) == 41.5);
     assert(pf_label_get_text(arena, copy) == std::string("text\0with bytes", 15));
-    assert(arena.at(copy.id).xloc == XLoc::bar_time);
-    assert(arena.at(copy.id).yloc == YLoc::belowbar);
+    assert(arena.at(copy.id)->xloc == XLoc::bar_time);
+    assert(arena.at(copy.id)->yloc == YLoc::belowbar);
     assert(arena.last_allocation_diagnostic().status == DrawingAllocationStatus::ok);
 }
 

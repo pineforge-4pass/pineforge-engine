@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pineforge/detail/scratch_backing.hpp>
+#include <pineforge/detail/store_memory.hpp>
 #ifdef PINEFORGE_READ_COUNTERS
 #include <pineforge/detail/read_counters.hpp>
 #endif
@@ -52,6 +53,25 @@ struct ReadThroughCacheAllocator {
     void* context = nullptr;
     void* (*allocate)(void*, std::size_t) noexcept = nullptr;
     void (*deallocate)(void*, void*, std::size_t) noexcept = nullptr;
+
+    // One charge per allocated piece. The owning run may have ended
+    // before a retained reader finally releases its last piece.
+    template<Store id>
+    static ReadThroughCacheAllocator shared() noexcept {
+        if (!StoreMemory::current) return {};
+        return {nullptr, [](void*, std::size_t bytes) noexcept -> void* {
+            if (bytes > std::numeric_limits<std::size_t>::max() - sizeof(StoreLease)) return nullptr;
+            StoreLease lease;
+            if (lease.resize(id, bytes, false) != bytes) return nullptr;
+            auto* block = ::operator new(bytes + sizeof(StoreLease), std::nothrow);
+            if (!block) return nullptr;
+            return ::new (block) StoreLease(std::move(lease)) + 1;
+        }, [](void*, void* block, std::size_t) noexcept {
+            auto* lease = static_cast<StoreLease*>(block) - 1;
+            lease->~StoreLease();
+            ::operator delete(lease);
+        }};
+    }
 };
 
 // The owner supplies journal ordering, rollback-only state and publication.

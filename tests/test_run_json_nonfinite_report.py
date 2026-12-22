@@ -243,6 +243,8 @@ class ReportLib(selected.FakeLib):
             setattr(self._trades[-1], self.trade_field, self.bad_value)
         report.trades = self._trades
         report.trades_len = report.total_trades = len(self.pnls)
+        report.metrics.all.num_wins = sum(t.pnl > 0 for t in self._trades)
+        report.metrics.all.num_losses = sum(t.pnl < 0 for t in self._trades)
         report.net_profit = self.net_profit
         report.metrics.all.profit_factor = 2.0
         report.metrics.equity.sharpe_monthly = 0.5
@@ -362,10 +364,8 @@ def assert_failure(result, code, args, *, serialization=False, phase_fd=True, mo
 @pytest.mark.parametrize("bad", BAD_VALUES)
 def test_trade_leaf_nonfinite(harness, mode, field, bad):
     result = harness.run(mode, trade_field=field.split(".")[1], bad_value=bad)
-    # PnL is consumed during summary assembly and now fails before the real
-    # builder can return. Other leaves fail in canonical-result validation.
-    assert len(result.built) == (0 if field == "trades.pnl" else 1)
-    assert_failure(result, RESULT_INVALID, {"field": field, "reason": NONFINITE_REASON}, mode=mode)
+    assert len(result.built) == 1 and result.status == 0  # moved: an overflow carries on and prints absent
+    assert strict_line(result.stdout)["trades"][-1][field.split(".")[1]] is None
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -384,22 +384,22 @@ def test_summary_leaf_nonfinite(harness, mode, field, bad):
 @pytest.mark.parametrize("bad", BAD_VALUES)
 def test_native_net_profit_nonfinite(harness, mode, bad):
     result = harness.run(mode, net_profit=bad)
-    assert_failure(result, RESULT_INVALID,
-                   {"field": "summary.net_pnl", "reason": NONFINITE_REASON}, mode=mode)
+    assert result.status == 0  # moved: an overflow carries on and prints absent
+    assert strict_line(result.stdout)["summary"]["net_pnl"] is None
 
 
 @pytest.mark.parametrize("mode", MODES)
 def test_finite_pnls_overflow_summary_drawdown(harness, mode):
     result = harness.run(mode, pnls=(-1e308, -1e308), net_profit=0.0)
-    assert_failure(result, RESULT_INVALID,
-                   {"field": "summary.max_drawdown", "reason": NONFINITE_REASON}, mode=mode)
+    assert result.status == 0  # moved: an overflow carries on and prints absent
+    assert strict_line(result.stdout)["summary"]["max_drawdown"] is None
 
 
 @pytest.mark.parametrize("bad", BAD_VALUES)
 def test_ordinary_typed_leaf_failure_without_phase_fd(harness, bad):
     result = harness.run("ordinary", phase_fd=False, trade_field="max_runup", bad_value=bad)
-    assert_failure(result, RESULT_INVALID,
-                   {"field": "trades.max_runup", "reason": NONFINITE_REASON}, phase_fd=False)
+    assert result.status == 0 and not result.records  # moved: an overflow carries on and prints absent
+    assert strict_line(result.stdout)["trades"][-1]["max_runup"] is None
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -485,8 +485,6 @@ def test_validation_document_writer_backstop(harness, bad):
     (("equity", "sharpe_monthly"), "sharpe_tv"),
 ), ids=("all", "longs", "shorts", "equity"))
 def test_metric_defined_nan_stays_null(harness, mode, metric, key):
-    # Only a native producer's defined absence can reach this representation.
-    # Computed NaN and infinities are rejected by test_metrics_overflow.cpp.
     result = harness.run(mode, metric=metric, bad_value=float("nan"))
     document = strict_line(result.stdout)
     assert (result.status, result.stderr) == (0, "")
@@ -509,8 +507,8 @@ METRIC_FIELDS = [
 def test_metric_overflow_is_typed(harness, mode, block, name, key, bad):
     assert len(METRIC_FIELDS) == 87
     result = harness.run(mode, metric=(block, name), bad_value=bad)
-    assert_failure(result, RESULT_INVALID,
-                   {"field": f"metrics.{block}.{key}", "reason": NONFINITE_REASON}, mode=mode)
+    assert result.status == 0  # moved: an overflow carries on and prints absent
+    assert strict_line(result.stdout)["metrics"][block][key] is None
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -900,8 +898,9 @@ def test_a_losing_curve_never_names_an_overflow(days, final_equity):
 @pytest.mark.parametrize("bad", BAD_VALUES)
 def test_executed_equity_nonfinite_is_typed(harness, mode, bad):
     result = harness.run(mode, curve_value=bad)
-    assert_failure(result, RESULT_INVALID,
-                   {"field": "equity_curve.equity", "reason": NONFINITE_REASON}, mode=mode)
+    assert result.status == 0  # moved: an overflow carries on and prints absent
+    point = strict_line(result.stdout)["equity_curve"][-1]
+    assert point["equity"] is None and point["open_profit"] is None
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -913,23 +912,19 @@ def test_cumulative_summary_overflow_cannot_hide_in_min_max(harness, mode, pnls,
     # Every trade and supplied net profit are finite. cum and cum-peak used
     # to overflow, then min/max silently discarded the resulting NaN.
     result = harness.run(mode, pnls=pnls, net_profit=net_profit)
-    assert_failure(result, RESULT_INVALID,
-                   {"field": "summary.max_drawdown", "reason": NONFINITE_REASON}, mode=mode)
+    assert result.status == 0  # moved: an overflow carries on and prints absent
+    assert strict_line(result.stdout)["summary"]["max_drawdown"] is None
 
 
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("bad", BAD_VALUES)
 @pytest.mark.parametrize("field", ("equity", "open_profit"))
 def test_one_curve_field_nonfinite_is_typed(harness, mode, bad, field):
-    # The native curve is poisoned in ONE field (its companion stays finite), so
-    # only that field's entry in _validate_report_result can raise. Mutation:
-    # remove ("equity", ...) or ("open_profit", ...) from its curve loop in
-    # docker/run_json.py (the pair near :4220/:4221): that field's rows turn red.
-    # (An injection into the document after build_report_dict cannot work: the
-    # curve is a _JSONRecordArray whose items are rebuilt from native memory.)
     result = harness.run(mode, curve_value=bad, curve_field=field)
-    assert_failure(result, RESULT_INVALID,
-                   {"field": "equity_curve." + field, "reason": NONFINITE_REASON}, mode=mode)
+    assert result.status == 0  # moved: an overflow carries on and prints absent
+    point = strict_line(result.stdout)["equity_curve"][-1]
+    assert point[field] is None
+    assert math.isfinite(point["equity" if field == "open_profit" else "open_profit"])
 
 
 @pytest.mark.parametrize("token", ("NaN", "Infinity", "-Infinity", "1e9999"))
@@ -1032,9 +1027,7 @@ def test_native_process_excursion(harness, native_host_library, value):
     assert finite["trades"][0]["max_drawdown"] == 0.0
     assert phases == ["preflight", "execution", "result_assembly", "serialization", "completed"]
 
-    done, failure, phases = run(value)
-    assert (done.returncode, done.stderr) == (1, "")
-    assert set(failure) == {"engine", "error", "code", "args"}
-    assert (failure["code"], failure["args"]) == (
-        RESULT_INVALID, {"field": "trades.max_runup", "reason": NONFINITE_REASON})
-    assert phases == ["preflight", "execution", "result_assembly"]
+    done, report, phases = run(value)
+    assert (done.returncode, done.stderr) == (0, "")  # moved: an overflow carries on and prints absent
+    assert report["trades"] == [dict(finite["trades"][0], max_runup=None)]
+    assert phases == ["preflight", "execution", "result_assembly", "serialization", "completed"]

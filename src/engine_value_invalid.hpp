@@ -1,11 +1,7 @@
 #pragma once
 
-// Engine-derived invalid execution values (revision 3 section 4): the generic
-// kernel-side throw for engine_command_value_invalid (engine_fault, not
-// retryable). A value the engine derived from its own book, equity, margin,
-// sizing, fee, slippage or settlement state is invalid when it is not finite
-// or a checked operation overflowed; the stage names where. Header only, no
-// durable state, no hash input. Engine-internal, not installed API.
+// Failures at order admission and sizing. An overflow in the account itself
+// does not prevent a fill, a mark or settlement.
 
 #include <pineforge/run_failure.hpp>
 
@@ -23,12 +19,6 @@ double fixture_execution_value(const char* site, double value);
 
 enum class EngineValueStage { sizing, margin, fee, slippage, relative_price, risk, settlement };
 enum class EngineValueReason { nonfinite, invalid_unicode, numeric_overflow };
-
-// A relative level overflowing on arm is a settlement failure. A later
-// grid conversion can report the same field without failing the arm.
-struct RelativeLevelOverflow final : coded<std::runtime_error> {
-    using coded<std::runtime_error>::coded;
-};
 
 inline const char* engine_value_stage_name(EngineValueStage stage) noexcept {
     switch (stage) {
@@ -52,11 +42,7 @@ inline const char* engine_value_reason_name(EngineValueReason reason) noexcept {
     return "nonfinite";
 }
 
-/// `field` is an engine-owned literal naming the derived value (for example
-/// "sizing.quantity", "margin.required", "fee.commission",
-/// "slippage.fill_price", "relative_price.level", "risk.threshold",
-/// "settlement.row"); a lane that needs another name lists it in its report,
-/// and the ownership manifest enumerates the set.
+/// `field` names the rejected input to the order, for example "sizing.basis".
 template<class Failure = coded<std::runtime_error>>
 [[noreturn]] inline void throw_engine_command_value_invalid(
         const char* field, EngineValueStage stage, EngineValueReason reason) {
@@ -84,20 +70,6 @@ inline void engine_command_value_invalid_or_count(
 #else
     throw_engine_command_value_invalid<Failure>(field, stage, reason);
 #endif
-}
-
-inline double checked_slippage_fill_price(double value) {
-    if (!std::isfinite(value))
-        engine_command_value_invalid_or_count("slippage.fill_price", EngineValueStage::slippage,
-                                              EngineValueReason::numeric_overflow);
-    return value;
-}
-
-inline double checked_execution_fee(double value) {
-    if (!std::isfinite(value))
-        engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
-                                              EngineValueReason::numeric_overflow);
-    return value;
 }
 
 }  // namespace pineforge

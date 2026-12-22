@@ -2090,6 +2090,10 @@
      "kind": "pine_source",
      "optional": true
     },
+    "minimum_bytes": {
+     "kind": "string",
+     "optional": true
+    },
     "reason": {
      "kind": "vocab",
      "optional": true,

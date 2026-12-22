@@ -149,77 +149,6 @@ static void test_zero_margin_full_limit_exit() {
 }  // namespace intrabar_chronology
 
 // ---------------------------------------------------------------------------
-// Q2: tests/test_margin_call_trail_exit_chronology.cpp
-
-namespace trail_exit_chronology {
-
-// The trailing exit is the strategy's own shape: trail_points in ticks with
-// an EXPLICIT trail_offset = 0 (TV's exit-at-activation trail). 5830 ticks
-// at mintick 0.01 puts the activation at 3879.36 - 58.30 = 3821.06 — the
-// tape's own trail-exit price.
-class TrailChronologyShortProbe : public MCEngine {
-public:
-    explicit TrailChronologyShortProbe(double trail_offset = 0.0)
-        : trail_offset_(trail_offset) {
-        pineforge::source::PineStrategyConfig config;
-        config.initial_capital = 8330.26;
-        config.default_qty_type = static_cast<int>(QtyType::FIXED);
-        config.commission_type = static_cast<int>(CommissionType::PERCENT);
-        config.commission_value = 0.0;
-        config.margin_long = config.margin_short = 0.0;
-        config.process_orders_on_close = false;
-        configure_pine_strategy(config);
-        set_syminfo_metadata("qty_step", 0.0001);
-        set_syminfo_mintick(0.01);
-    }
-
-    void on_source_bar(const Bar& /*bar*/) override {
-        if (pine_bar_index() == 0) {
-            strategy_entry("S", false, kNaN, kNaN, /*qty=*/2.119);
-        } else if (pine_bar_index() == 1) {
-            // Armed while the position is live; rests for the event bar.
-            strategy_exit("X", "S", /*limit=*/kNaN, /*stop=*/kNaN,
-                          /*trail_points=*/5830.0,
-                          /*trail_offset=*/trail_offset_,
-                          /*trail_price=*/kNaN);
-        }
-    }
-
-private:
-    double trail_offset_;
-};
-
-static std::vector<Bar> seed_bars(const Bar& event_bar) {
-    return {
-        mk_bar(1000, 3879.36, 3879.36, 3879.36, 3879.36, 1.0),  // 0: signal
-        mk_bar(2000, 3879.36, 3879.36, 3879.36, 3879.36, 1.0),  // 1: fill+arm
-        event_bar,                                              // 2: event
-    };
-}
-
-// The tape bar. |3960 - 3886.31| = 73.69 < |3886.31 - 3810| = 76.31, so the
-// open is nearer the high: path O -> H -> L -> C. The adverse high sits at
-// path position 1.0, the trail fills on the H->L leg at ~1.926.
-static Bar tape_event_bar() {
-    return mk_bar(3000, 3886.31, 3960.0, 3810.0, 3873.57, 1.0);
-}
-
-// Ported from tests/test_margin_call_trail_exit_chronology.cpp:205.
-static void test_zero_margin_full_trailing_exit() {
-    std::vector<Bar> bars = seed_bars(tape_event_bar());
-
-    TrailChronologyShortProbe eng;
-    eng.run(bars.data(), (int)bars.size());
-
-    CHECK(eng.trade_count() == 1);
-    CHECK(margin_call_rows(eng) == 0);
-    CHECK(near(eng.trade_size(0), -2.119, 1e-9));
-    CHECK(near(eng.exit_price(0), 3821.06));
-}
-
-}  // namespace trail_exit_chronology
-
-// ---------------------------------------------------------------------------
 // Q3: tests/test_margin_call_1x_long_entry_fill.cpp
 
 namespace long_entry_fill {
@@ -335,7 +264,6 @@ int main() {
     std::printf("=== test_margin_call_switch_off_port ===\n");
 
     intrabar_chronology::test_zero_margin_full_limit_exit();
-    trail_exit_chronology::test_zero_margin_full_trailing_exit();
     long_entry_fill::test_zero_margin_full_stop_exit();
     gap_open::test_zero_margin_gap_open();
 

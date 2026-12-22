@@ -65,12 +65,12 @@ void check_print(std::initializer_list<const char*> labels, const char* expected
 } // namespace
 
 int main() {
-    // native-engine.md:32: after each applied execution, before the next order sees the book.
+    // renewed: rules 2 and 3, terms see each turn; replies see the whole round.
     r4_test::test("two collected orders", [] {
-        check_print({"A", "B"}, "terms A:0 applied A:1 terms B:1 applied B:2 end:2");
+        check_print({"A", "B"}, "terms A:0 terms B:1 applied A:2 applied B:2 end:2");
     });
     r4_test::test("three collected orders", [] {
-        check_print({"A", "B", "C"}, "terms A:0 applied A:1 terms B:1 applied B:2 terms C:2 applied C:3 end:3");
+        check_print({"A", "B", "C"}, "terms A:0 terms B:1 terms C:2 applied A:3 applied B:3 applied C:3 end:3");
     });
     return r4_test::failures ? 1 : 0;
 }

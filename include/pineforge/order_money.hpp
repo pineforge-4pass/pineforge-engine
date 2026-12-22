@@ -72,6 +72,13 @@ struct Terms {
     }
 };
 
+// Only the first look after a fill took units marks the peak and drawdown.
+inline std::optional<double> mark_drawdown(std::size_t& cuts, double& peak, double equity) {
+    if (!std::exchange(cuts, 0)) return {};
+    peak = std::max(peak, equity);
+    return peak - equity;
+}
+
 // A loss is measured between completed days, before the next opening gap.
 // Once the count reaches the limit, the stop is final for this run.
 class LossStreak {
@@ -134,7 +141,7 @@ public:
     // Use the same equity as the margin look, including open fees.
     // A flat book or parallel slopes give no price.
     std::optional<double> liquidation_price() const;
-    // First adverse tick with a margin shortfall, or the raw level without a tick.
+    // The level per unit, rounded down for a long and up for a short; uncut without a tick.
     std::optional<double> liquidation_tick() const;
 
     Allowed asked(const Asked& call) override {

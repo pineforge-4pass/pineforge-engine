@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_money_overflow_report)
+pineforge_add_unit_test(test_money_overflow_report)

@@ -11,6 +11,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import time
 
 import pytest
@@ -87,9 +88,12 @@ class Box:
         for destination, source in (
                 (self.tools / "g++", "compiler.py"),
                 (self.tools / "mktemp", "mktemp.py"),
-                (self.prefix / "bin/run_json.py", "runner.py"),
+                (self.prefix / "bin/pineforge-run", "runner.py"),
                 (self.prefix / "bin/bind_compiled_inventory.py", "binder.py")):
-            destination.write_bytes((FIXTURES / source).read_bytes())
+            body = (FIXTURES / source).read_bytes()
+            if source == "runner.py":
+                body = b"#!" + os.fsencode(sys.executable) + b"\n" + body
+            destination.write_bytes(body)
             destination.chmod(destination.stat().st_mode | stat.S_IXUSR)
         fixture = (FIXTURES / "strategy.cpp").read_bytes()
         (self.indir / "strategy.cpp").write_bytes(fixture)
@@ -180,9 +184,12 @@ class Box:
 @pytest.fixture(scope="session")
 def reference(tmp_path_factory):
     path = tmp_path_factory.mktemp("entrypoint-reference") / "entrypoint.sh"
-    result = subprocess.run(["git", "show", f"{BASE}:docker/entrypoint.sh"],
+    result = subprocess.run(["git", "--no-optional-locks", "show", f"{BASE}:docker/entrypoint.sh"],
                             cwd=ROOT, capture_output=True, check=True)
-    path.write_bytes(result.stdout)
+    # Change only the frozen shell's runner command, keeping the full exec trace comparable.
+    old_command = b'python3 "${PREFIX}/bin/run_json.py"'
+    assert result.stdout.count(old_command) == 1
+    path.write_bytes(result.stdout.replace(old_command, b'"${PREFIX}/bin/pineforge-run"'))
     return path
 
 
@@ -282,6 +289,7 @@ def test_off_argv_environment_descriptors_and_success_bytes_match_frozen_main(bo
     before_execs, after_execs = (re.findall(executions, run.syscalls) for run in (before, after))
     driver = str(box.tools / "g++")
     assert driver in before_execs and driver in after_execs, (before_execs, after_execs)
+    assert after_execs.count(str(box.prefix / "bin/pineforge-run")) == 1, after_execs
     # The entrypoint now has copy and policy processes before g++; the
     # compiler and subsequent program launches still match the frozen run.
     assert before_execs[before_execs.index(driver):] == after_execs[after_execs.index(driver):]

@@ -230,57 +230,83 @@ void compare_runs(const FollowupHost& batch, const FollowupHost& ticks) {
     }
 }
 
-// The entry, opening look, risk checks and rejects are shared. The live
-// call uses the decision at the open and trades on the next print.
-void compare_shared(const FollowupHost& batch, const FollowupHost& ticks, const TradeTick& next) {
-    CHECK(ticks.bars == batch.bars);
-    REQUIRE(ticks.bar_opens.size() == batch.bar_opens.size());
-    for (std::size_t i = 0; i < batch.bar_opens.size(); ++i) {
-        CHECK(ticks.bar_opens[i].interval_index == batch.bar_opens[i].interval_index);
-        CHECK(ticks.bar_opens[i].effective_time_ms == batch.bar_opens[i].effective_time_ms);
-        near(ticks.bar_opens[i].bar_open, batch.bar_opens[i].bar_open);
+// Both drivers breach at the opening look. The batch sale trades at that open,
+// the live sale at the next print.
+void compare_sale_turns(const FollowupHost& batch, const FollowupHost& ticks,
+                        const TradeTick& next, std::int64_t period, double close) {
+    for (const auto* host : {&batch, &ticks}) {
+        CHECK(host->bars == 3);
+        REQUIRE(host->bar_opens.size() == 3);
+        for (int i = 0; i < 3; ++i) {
+            CHECK(host->bar_opens[i].interval_index == i);
+            CHECK(host->bar_opens[i].effective_time_ms == T + i * period);
+        }
+        near(host->bar_opens[0].bar_open, 100.0);
+        near(host->bar_opens[1].bar_open, 90.0);
+        near(host->bar_opens[2].bar_open, close);
     }
     const auto batch_fills = events<no::ExecutionAppliedEvent>(batch);
     const auto ticks_fills = events<no::ExecutionAppliedEvent>(ticks);
     REQUIRE(batch_fills.size() == 2);
     REQUIRE(ticks_fills.size() == 2);
-    for (std::size_t i = 0; i < 2; ++i) {
-        CHECK(ticks_fills[i].request().label == batch_fills[i].request().label);
-        CHECK(ticks_fills[i].definition->origin == batch_fills[i].definition->origin);
-        CHECK(ticks_fills[i].interval_index() == batch_fills[i].interval_index());
-        near(ticks_fills[i].closed_units, batch_fills[i].closed_units);
+    for (const auto* fills : {&batch_fills, &ticks_fills}) {
+        const auto& entry = (*fills)[0];
+        CHECK(entry.request().label == "entry");
+        CHECK(entry.definition->origin == no::RequestOrigin::Host);
+        CHECK(entry.interval_index() == 0 && entry.effective_time_ms() == T + period);
+        near(entry.resolved_price, 100.0);
+        near(entry.opened_units, 20.0);
+        near(entry.closed_units, 0.0);
+        const auto& sale = (*fills)[1];
+        CHECK(sale.request().label == "Margin call 0");
+        CHECK(sale.definition->origin == no::RequestOrigin::KernelLiquidation);
+        CHECK(sale.interval_index() == 1);
+        near(sale.closed_units, 8.88888888);
     }
-    CHECK(ticks_fills[0].effective_time_ms() == batch_fills[0].effective_time_ms());
-    near(ticks_fills[0].resolved_price, batch_fills[0].resolved_price);
+    CHECK(batch_fills[1].effective_time_ms() == T + period);
+    near(batch_fills[1].resolved_price, 90.0);
     CHECK(ticks_fills[1].effective_time_ms() == next.timestamp);
     near(ticks_fills[1].resolved_price, next.price);
-    const auto batch_rejects = events<no::MatchRejectedEvent>(batch);
-    const auto ticks_rejects = events<no::MatchRejectedEvent>(ticks);
-    REQUIRE(ticks_rejects.size() == batch_rejects.size());
-    for (std::size_t i = 0; i < batch_rejects.size(); ++i) {
-        CHECK(ticks_rejects[i].request().label == batch_rejects[i].request().label);
-        CHECK(ticks_rejects[i].reason == batch_rejects[i].reason);
-        CHECK(ticks_rejects[i].cursor.point.effective_time_ms
-              == batch_rejects[i].cursor.point.effective_time_ms);
+    near(ticks.physical_position().signed_units, 11.11111112);
+
+    // The block stands from the opening look on, so both drivers refuse both probes at the call.
+    for (const auto* host : {&batch, &ticks}) {
+        CHECK(events<no::MatchRejectedEvent>(*host).empty());
+        const auto rejected = events<no::RejectedEvent>(*host);
+        REQUIRE(rejected.size() == 2);
+        for (int i = 0; i < 2; ++i) {
+            CHECK(rejected[i].request.label == (i == 0 ? "close_probe" : "open_probe"));
+            CHECK(rejected[i].reason == no::RequestRejectReason::PlacementAdmission);
+            CHECK(rejected[i].decision_bar_index == i + 1);
+            CHECK(rejected[i].decision_time_ms == T + 2 * period);
+        }
     }
+
     const auto batch_margin = events<no::MarginCallReceipt>(batch);
     const auto ticks_margin = events<no::MarginCallReceipt>(ticks);
     REQUIRE(batch_margin.size() == 1);
     REQUIRE(ticks_margin.size() == 1);
+    CHECK(batch_margin[0].applied.ordinal == batch_fills[1].ordinal);
+    CHECK(ticks_margin[0].applied.ordinal == ticks_fills[1].ordinal);
     CHECK(ticks_margin[0].cursor.point.effective_time_ms == next.timestamp);
     near(ticks_margin[0].call.fill_price, next.price);
-    near(ticks_margin[0].call.equity, batch_margin[0].call.equity);
-    near(ticks_margin[0].call.required, batch_margin[0].call.required);
-    near(ticks_margin[0].call.units, batch_margin[0].call.units);
-    const auto batch_risk = events<no::NativeRiskEvent>(batch);
-    const auto ticks_risk = events<no::NativeRiskEvent>(ticks);
-    REQUIRE(ticks_risk.size() == batch_risk.size());
-    for (std::size_t i = 0; i < batch_risk.size(); ++i) {
-        CHECK(ticks_risk[i].kind == batch_risk[i].kind);
-        CHECK(ticks_risk[i].cursor.point.effective_time_ms
-              == batch_risk[i].cursor.point.effective_time_ms);
-        near(ticks_risk[i].observed, batch_risk[i].observed);
+    for (const auto* receipt : {&batch_margin[0], &ticks_margin[0]}) {
+        near(receipt->call.equity, 800.0);
+        near(receipt->call.required, 900.0);
+        near(receipt->call.units, 8.88888888);
     }
+    // 20 held from 100 are down 200 at 90 against a limit of 150, before either sale.
+    for (const auto* host : {&batch, &ticks}) {
+        const auto risk = events<no::NativeRiskEvent>(*host);
+        REQUIRE(risk.size() == 1);
+        CHECK(risk[0].kind == no::RiskLimitKind::MaxDrawdown);
+        CHECK(risk[0].cursor.point.interval_index == 1);
+        CHECK(risk[0].cursor.point.effective_time_ms == T + period);
+        near(risk[0].limit, 150.0);
+        near(risk[0].observed, 200.0);
+        CHECK(risk[0].ordinal < (host == &batch ? batch_fills : ticks_fills)[1].ordinal);
+    }
+    CHECK(events<no::NativeRiskEvent>(batch)[0].cursor.point.path_phase == NativePathPhase::Open);
 }
 
 // Item 1: an order submitted from on_native_bar_open at a tick-formed open
@@ -591,21 +617,13 @@ void row_2b_margin_mark_open_breaches_deeper_low() {
     near(ticks.balance(), 780);
 }
 
-// Item 3a: script timeframe above input timeframe (script "5" over input "1"),
-// aligned warm-up boundary, comparing bar-open calls, margin events, risk
-// events, orders, rejects, fills, trades, position, and balance against batch.
-// Setup: 24x7 UTC, input_tf = "1", script_tf = "5", capital = 1000,
-// initial = maintenance = 0.5 (L = 100),
-// max_drawdown = 150 (BlockOpenings), AfterCalculation.
-// Script bar 0 [T, T+5m) (warmup): 5 flat 100 bars -> enters long 20 @ 100.
-// Script bar 1 [T+5m, T+10m) (realtime): opens at T+5m @ 90 -> the open's look
-//   finds the account short; the batch call (four times the restore) trades
-//   8.88888888 @ 90, and PreOpen risk fires MaxDrawdown
-//   (observed 200 >= 150, BlockOpenings). Close rule submits "close_probe",
-//   rejected by RiskLimit at AfterCalculationClose (T+10m).
-// Script bar 2 [T+10m, T+15m) (realtime): on_native_bar_open at T+10m submits
-//   "open_probe", rejected by RiskLimit at bar 2's opening print (T+10m).
-//   Fails on c1450b10 because "open_probe" is deferred to T+11m.
+// The look at the open 90 has blocked openings by the close of bar 1.
+void blocked_close_probe(FollowupHost& h, int index) {
+    if (index == 0) (void)put(h, tx(20.0, "entry"));
+    if (index == 1) expect_placement_refusal(h, tx(5.0, "close_probe"));
+}
+
+// The live sale trades one print after the batch sale; the breach and the refusals are shared.
 void row_3a_higher_script_tf_bar_open_checks() {
     std::vector<Bar> inputs;
     inputs.reserve(15);
@@ -617,12 +635,8 @@ void row_3a_higher_script_tf_bar_open_checks() {
         inputs.push_back(flat_bar(T + i * kMinute, 95.0, 1.0));
     }
 
-    auto rule = [](FollowupHost& h, int index) {
-        if (index == 0) (void)put(h, tx(20.0, "entry"));
-        if (index == 1) (void)put(h, tx(5.0, "close_probe"));
-    };
     auto open_rule = [](FollowupHost& h, const NativeDecisionContext& ctx) {
-        if (ctx.coordinate.interval_index == 2) (void)put(h, tx(5.0, "open_probe"));
+        if (ctx.coordinate.interval_index == 2) expect_placement_refusal(h, tx(5.0, "open_probe"));
     };
 
     auto s = base_spec("1193-p3a-htf-5m", "1", "5", 1000.0,
@@ -637,14 +651,14 @@ void row_3a_higher_script_tf_bar_open_checks() {
     s.margin->shortfall_multiple = 4.0;
 
     FollowupHost batch;
-    batch.rule = rule;
+    batch.rule = blocked_close_probe;
     batch.open_rule = open_rule;
     REQUIRE(batch.configure_native(s).status == NativeSetupStatus::Applied);
     batch.run(inputs.data(), static_cast<int>(inputs.size()));
     completed(batch);
 
     FollowupHost ticks;
-    ticks.rule = rule;
+    ticks.rule = blocked_close_probe;
     ticks.open_rule = open_rule;
     REQUIRE(ticks.configure_native(s).status == NativeSetupStatus::Applied);
     REQUIRE(ticks.stream_begin(inputs.data(), 5, "1", "5"));
@@ -682,48 +696,44 @@ void row_3a_higher_script_tf_bar_open_checks() {
     near(br[0].limit, 150.0);
     near(br[0].observed, 200.0);
     const auto brej = events<no::MatchRejectedEvent>(batch);
-    REQUIRE(brej.size() == 2);
-    CHECK(brej[0].request().label == "close_probe");
-    CHECK(brej[0].reason == no::MatchRejectReason::RiskLimit);
-    CHECK(brej[0].cursor.point.interval_index == 1);
-    CHECK(brej[0].cursor.point.effective_time_ms == T + 10 * kMinute);
-    CHECK(brej[1].request().label == "open_probe");
-    CHECK(brej[1].reason == no::MatchRejectReason::RiskLimit);
-    CHECK(brej[1].cursor.point.interval_index == 2);
-    CHECK(brej[1].cursor.point.effective_time_ms == T + 10 * kMinute);
+    // expectation corrected: 2 match refusals -> 0, because openings are already blocked when each
+    // probe is placed, so neither one rests to be matched; printed by the box run for case
+    // 3a-higher-script-tf-bar-open-checks.
+    CHECK(brej.empty());
+    // expectation corrected: 2 refusals at the match -> 2 at the call, because the look at the bar
+    // open 90 has already blocked openings; printed by the box run for case
+    // 3a-higher-script-tf-bar-open-checks.
+    const auto bcall = events<no::RejectedEvent>(batch);
+    CHECK(bcall.size() == 2);
+    if (bcall.size() == 2) {
+        CHECK(bcall[0].request.label == "close_probe");
+        CHECK(bcall[0].reason == no::RequestRejectReason::PlacementAdmission);
+        CHECK(bcall[0].decision_bar_index == 1);
+        CHECK(bcall[0].decision_time_ms == T + 10 * kMinute);
+        CHECK(bcall[1].request.label == "open_probe");
+        CHECK(bcall[1].reason == no::RequestRejectReason::PlacementAdmission);
+        CHECK(bcall[1].decision_bar_index == 2);
+        CHECK(bcall[1].decision_time_ms == T + 10 * kMinute);
+    }
     // expectation corrected: 0 / 800 -> 20 - 8.88888888 / 1000 - 8.88888888 * 10, the call above.
     near(batch.physical_position().signed_units, 11.11111112);
     near(batch.balance(), 911.1111112);
 
     // expectation corrected: open @ 90 -> +1s @ 95, because rule 21f
     // takes the same 8.88888888 units at the next print.
-    compare_shared(batch, ticks, recovery);
+    compare_sale_turns(batch, ticks, recovery, 5 * kMinute, 95.0);
     near(ticks.balance(), 955.5555556);
 }
 
-// Item 3b: a bar whose open is neither its high nor its low (open strictly
-// inside (low, high)), comparing bar-open calls, margin events, risk events,
-// orders, rejects, fills, trades, position, and balance against batch.
-// Bar 0 (warmup): flat 100 -> enters long 20 @ 100 (L = 100, peak = 1000).
-// Bar 1 (ticks): 90, 96, 82, 94 -> formed {90, 96, 82, 94} (low 82 < open 90
-//   < high 96). Opening print 90 breaches maintenance (the batch call, four
-//   times the restore, trades 8.88888888 @ 90) and PreOpen MaxDrawdown
-//   (observed 200 >= 150, BlockOpenings). Close rule
-//   submits "close_probe", rejected at AfterCalculationClose (T+2m).
-// Bar 2 (ticks): 94 at T+2m, 94 at T+2m+1s; on_native_bar_open submits
-//   "open_probe", rejected at T+2m (fails on c1450b10 where it lands at T+2m+1s).
+// The live sale trades one print after the batch sale; the breach and the refusals are shared.
 void row_3b_open_not_adverse_extreme() {
     const std::vector<Bar> formed = {
         flat_bar(T, 100.0, 1.0),
         {90.0, 96.0, 82.0, 94.0, 4.0, T + kMinute},
         flat_bar(T + 2 * kMinute, 94.0, 2.0),
     };
-    auto rule = [](FollowupHost& h, int index) {
-        if (index == 0) (void)put(h, tx(20.0, "entry"));
-        if (index == 1) (void)put(h, tx(5.0, "close_probe"));
-    };
     auto open_rule = [](FollowupHost& h, const NativeDecisionContext& ctx) {
-        if (ctx.coordinate.interval_index == 2) (void)put(h, tx(5.0, "open_probe"));
+        if (ctx.coordinate.interval_index == 2) expect_placement_refusal(h, tx(5.0, "open_probe"));
     };
 
     auto s = base_spec("1193-p3b-open-not-extreme", "1", "1", 1000.0,
@@ -738,14 +748,14 @@ void row_3b_open_not_adverse_extreme() {
     s.margin->shortfall_multiple = 4.0;
 
     FollowupHost batch;
-    batch.rule = rule;
+    batch.rule = blocked_close_probe;
     batch.open_rule = open_rule;
     REQUIRE(batch.configure_native(s).status == NativeSetupStatus::Applied);
     batch.run(formed.data(), static_cast<int>(formed.size()));
     completed(batch);
 
     FollowupHost ticks;
-    ticks.rule = rule;
+    ticks.rule = blocked_close_probe;
     ticks.open_rule = open_rule;
     REQUIRE(ticks.configure_native(s).status == NativeSetupStatus::Applied);
     REQUIRE(ticks.stream_begin(&formed[0], 1, "1", "1"));
@@ -779,22 +789,32 @@ void row_3b_open_not_adverse_extreme() {
     near(br[0].limit, 150.0);
     near(br[0].observed, 200.0);
     const auto brej = events<no::MatchRejectedEvent>(batch);
-    REQUIRE(brej.size() == 2);
-    CHECK(brej[0].request().label == "close_probe");
-    CHECK(brej[0].reason == no::MatchRejectReason::RiskLimit);
-    CHECK(brej[0].cursor.point.interval_index == 1);
-    CHECK(brej[0].cursor.point.effective_time_ms == T + 2 * kMinute);
-    CHECK(brej[1].request().label == "open_probe");
-    CHECK(brej[1].reason == no::MatchRejectReason::RiskLimit);
-    CHECK(brej[1].cursor.point.interval_index == 2);
-    CHECK(brej[1].cursor.point.effective_time_ms == T + 2 * kMinute);
+    // expectation corrected: 2 match refusals -> 0, because openings are already blocked when each
+    // probe is placed, so neither one rests to be matched; printed by the box run for case
+    // 3b-open-not-adverse-extreme.
+    CHECK(brej.empty());
+    // expectation corrected: 2 refusals at the match -> 2 at the call, because the look at the bar
+    // open 90 has already blocked openings; printed by the box run for case
+    // 3b-open-not-adverse-extreme.
+    const auto bcall = events<no::RejectedEvent>(batch);
+    CHECK(bcall.size() == 2);
+    if (bcall.size() == 2) {
+        CHECK(bcall[0].request.label == "close_probe");
+        CHECK(bcall[0].reason == no::RequestRejectReason::PlacementAdmission);
+        CHECK(bcall[0].decision_bar_index == 1);
+        CHECK(bcall[0].decision_time_ms == T + 2 * kMinute);
+        CHECK(bcall[1].request.label == "open_probe");
+        CHECK(bcall[1].reason == no::RequestRejectReason::PlacementAdmission);
+        CHECK(bcall[1].decision_bar_index == 2);
+        CHECK(bcall[1].decision_time_ms == T + 2 * kMinute);
+    }
     // expectation corrected: 0 / 800 -> 20 - 8.88888888 / 1000 - 8.88888888 * 10, the call above.
     near(batch.physical_position().signed_units, 11.11111112);
     near(batch.balance(), 911.1111112);
 
     // expectation corrected: open @ 90 -> +1s @ 96, because rule 21f
     // takes the same 8.88888888 units at the next print.
-    compare_shared(batch, ticks, recovery);
+    compare_sale_turns(batch, ticks, recovery, kMinute, 94.0);
     near(ticks.balance(), 964.44444448);
 }
 
@@ -826,7 +846,7 @@ void row_3b_open_not_adverse_extreme() {
 //   then runs bar 1's bar-open checks at the first realtime print T+7m+1s (90):
 //     - on_native_bar_open at T+7m+1s, open 90, ObservedPrint;
 //     - BarOpen marks 90 -> the next print fills 4.44444444 at 95 (bal 1027.7777778);
-//     - PreOpen risk sees price 90 (equity 850, drawdown 200 >= 150) -> 1 MaxDrawdown.
+//     - the look at 90 finds equity 850 against the peak 1050: one MaxDrawdown.
 // Script bar 2 [T+10m, T+15m): 5 realtime 1m bars flat at 95, opening cleanly
 // at its own first tick T+10m+1s.
 void row_4_warmup_ends_mid_script_bar() {
@@ -881,14 +901,13 @@ void row_4_warmup_ends_mid_script_bar() {
     CHECK(ticks.bar_opens[1].effective_time_ms == first_live_ms);
     near(ticks.bar_opens[1].bar_open, 90.0);
     CHECK(ticks.bar_opens[1].provenance == NativePriceProvenance::ObservedPrint);
-    // expectation corrected: one notice -> none yet, because rule 21f
-    // delays the trade, not the opening risk check.
     CHECK(ticks.margin_calls.empty());
     REQUIRE(events<no::NativeRiskEvent>(ticks).size() == 1);
 
     // Remaining prints of script bar 1 must not re-fire bar-open checks.
     REQUIRE(ticks.stream_push_tick(TradeTick{T + 7 * kMinute + 2000, 2, 95.0, 1.0}));
     REQUIRE(ticks.margin_calls.size() == 1);
+    CHECK(events<no::NativeRiskEvent>(ticks).size() == 1);
     REQUIRE(ticks.stream_push_tick(TradeTick{T + 8 * kMinute + 1000, 3, 95.0, 1.0}));
     REQUIRE(ticks.stream_push_tick(TradeTick{T + 9 * kMinute + 1000, 4, 95.0, 1.0}));
     REQUIRE(ticks.stream_advance_time(T + 10 * kMinute));

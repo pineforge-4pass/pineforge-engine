@@ -123,10 +123,24 @@ struct Json {
     }
 };
 
-class JsonParser {
+template<class Json>
+class BasicJsonParser {
     std::string_view s_;
     std::size_t p_ = 0;
-    [[noreturn]] void fail() const {
+    [[noreturn]] void fail(const char* description = "Expecting value",
+                           std::size_t position = std::string_view::npos) const {
+        if (describe_) {
+            const auto end = position == s_.npos ? p_ : position;
+            std::size_t line = 1, column = 1, chars = 0;
+            for (std::size_t i = 0; i < end; ++i) {
+                if ((static_cast<unsigned char>(s_[i]) & 0xc0) == 0x80) continue;
+                ++chars;
+                if (s_[i] == '\n') { ++line; column = 1; }
+                else ++column;
+            }
+            throw std::runtime_error(std::string(description) + ": line " + std::to_string(line)
+                + " column " + std::to_string(column) + " (char " + std::to_string(chars) + ")");
+        }
         throw std::runtime_error("invalid JSON at byte " + std::to_string(p_));
     }
     void ws() {
@@ -177,15 +191,16 @@ class JsonParser {
         }
     }
     std::string str() {
+        const auto start = p_;
         if (!take('"'))
-            fail();
+            fail("Expecting property name enclosed in double quotes");
         std::string out;
         while (p_ < s_.size()) {
             unsigned char c = s_[p_++];
             if (c == '"')
                 return out;
             if (c < 32)
-                fail();
+                fail("Invalid control character at", p_-1);
             if (c != '\\') {
                 if (c < 128) {
                     out += static_cast<char>(c);
@@ -212,7 +227,7 @@ class JsonParser {
                 continue;
             }
             if (p_ == s_.size())
-                fail();
+                fail("Unterminated string starting at", start);
             char e = s_[p_++];
             switch (e) {
             case '"':
@@ -250,10 +265,10 @@ class JsonParser {
                 break;
             }
             default:
-                fail();
+                fail("Invalid \\escape", p_-2);
             }
         }
-        fail();
+        fail("Unterminated string starting at", start);
     }
     Json parse(unsigned depth) {
         if (depth >= 32)
@@ -274,15 +289,15 @@ class JsonParser {
                 auto key = str();
                 ws();
                 if (!take(':'))
-                    fail();
+                    fail("Expecting ':' delimiter");
                 auto v = parse(depth + 1);
-                if (!j.members.emplace(std::move(key), std::move(v)).second)
+                if (!insert(j, std::move(key), std::move(v)))
                     fail();
                 ws();
                 if (take('}'))
                     return j;
             } while (take(','));
-            fail();
+            fail("Expecting ',' delimiter");
         }
         if (take('[')) {
             Json j;
@@ -296,7 +311,7 @@ class JsonParser {
                 if (take(']'))
                     return j;
             } while (take(','));
-            fail();
+            fail("Expecting ',' delimiter");
         }
         for (auto lit : {"null", "true", "false"}) {
             std::string_view v = lit;
@@ -333,19 +348,30 @@ class JsonParser {
         return Json::number(std::string(s_.substr(begin, p_ - begin)));
     }
 
+    bool insert(pineforge::live::Json& j, std::string key, pineforge::live::Json v) {
+        return j.members.emplace(std::move(key), std::move(v)).second;
+    }
+    template<class Node>
+    bool insert(Node& j, std::string key, Node v) {
+        return j.insert(std::move(key), std::move(v), unique_);
+    }
+    bool unique_, describe_;
   public:
-    explicit JsonParser(std::string_view s) : s_(s) {
-        if (s.size() > 1024 * 1024)
+    explicit BasicJsonParser(std::string_view s, bool unique = true,
+                             std::size_t limit = 1024 * 1024, bool describe = false)
+        : s_(s), unique_(unique), describe_(describe) {
+        if (s.size() > limit)
             throw std::runtime_error("JSON frame exceeds 1 MiB");
     }
     Json run() {
         auto j = parse(0);
         ws();
         if (p_ != s_.size())
-            fail();
+            fail("Extra data");
         return j;
     }
 };
+using JsonParser = BasicJsonParser<Json>;
 inline Json parse_json(std::string_view s) { return JsonParser(s).run(); }
 inline void only_fields(const Json &j, std::initializer_list<std::string> allowed) {
     if (j.kind != Json::Kind::Object)

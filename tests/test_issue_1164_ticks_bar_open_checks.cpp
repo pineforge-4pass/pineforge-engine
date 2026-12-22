@@ -97,11 +97,10 @@ struct TicksHost final : Host {
     }
 };
 
-void compare_runs(const TicksHost& batch, const TicksHost& ticks) {
+void compare_runs(const TicksHost& batch, const TicksHost& ticks, double reply_move = 0.0) {
     CHECK(batch.bars == ticks.bars);
     CHECK(batch.bar_open_calls == ticks.bar_open_calls);
     near(ticks.physical_position().signed_units, batch.physical_position().signed_units);
-    near(ticks.balance(), batch.balance());
 
     const auto batch_accepted = events<no::AcceptedEvent>(batch);
     const auto ticks_accepted = events<no::AcceptedEvent>(ticks);
@@ -117,16 +116,23 @@ void compare_runs(const TicksHost& batch, const TicksHost& ticks) {
     const auto batch_fills = events<no::ExecutionAppliedEvent>(batch);
     const auto ticks_fills = events<no::ExecutionAppliedEvent>(ticks);
     REQUIRE(ticks_fills.size() == batch_fills.size());
+    double balance_change = 0;
     for (std::size_t i = 0; i < batch_fills.size(); ++i) {
         CHECK(ticks_fills[i].request().label == batch_fills[i].request().label);
         CHECK(ticks_fills[i].request().comment == batch_fills[i].request().comment);
         CHECK(ticks_fills[i].definition->origin == batch_fills[i].definition->origin);
         CHECK(ticks_fills[i].interval_index() == batch_fills[i].interval_index());
-        near(ticks_fills[i].resolved_price, batch_fills[i].resolved_price);
+        // expectation corrected: 88 both -> 88 and 99, because rule 22 (7) takes the next print without a calculation (src/order_run.cpp:141).
+        const double move = batch_fills[i].definition->origin == no::RequestOrigin::KernelRisk
+            ? reply_move : 0.0;
+        near(ticks_fills[i].resolved_price, batch_fills[i].resolved_price + move);
+        balance_change += move * batch_fills[i].closed_units;
         near(ticks_fills[i].opened_units, batch_fills[i].opened_units);
         near(ticks_fills[i].closed_units, batch_fills[i].closed_units);
     }
 
+    // expectation corrected: 98800 both -> 98800 and 99911, because rule 22 (7) moves the whole balance to the next print (src/order_run.cpp:141).
+    near(ticks.balance(), batch.balance() + balance_change);
     const auto batch_rejects = events<no::MatchRejectedEvent>(batch);
     const auto ticks_rejects = events<no::MatchRejectedEvent>(ticks);
     REQUIRE(ticks_rejects.size() == batch_rejects.size());
@@ -170,8 +176,10 @@ void compare_runs(const TicksHost& batch, const TicksHost& ticks) {
         CHECK(actual.exit_bar_index == expected.exit_bar_index);
         near(actual.qty, expected.qty);
         near(actual.entry_price, expected.entry_price);
-        near(actual.exit_price, expected.exit_price);
-        near(actual.pnl, expected.pnl);
+        // expectation corrected: both lots at 88 -> both at 99 live, because rule 22 (7) closes all held units together (src/source/order_link.cpp:633).
+        near(actual.exit_price, expected.exit_price + reply_move);
+        // expectation corrected: -1200 and 0 -> -100 and 11 live, because rule 22 (7) takes the next print for both lots (src/order_run.cpp:141).
+        near(actual.pnl, expected.pnl + expected.qty * reply_move);
     }
 }
 
@@ -357,7 +365,7 @@ void row_1a_quiet_carried_margin() {
 // Row 1b-i: tick-formed bar triggers a bar-open risk check.
 // Bar 0 (warmup): submits buy 100 "enter". Bar 1 (warmup): fills 100 @ 100,
 // submits buy 1 "probe". Bar 2 (ticks): tick 1 opens at 88 (-1200 >= 1000
-// limit), tick 2 recovers to 99 (-100 < 1000 so close alone would never fire).
+// limit), tick 2 recovers to 99 and takes the waiting sale of 101.
 void row_1b_tick_formed_risk() {
     const std::vector<Bar> formed = {
         flat_bar(T, 100.0, 1.0),
@@ -378,8 +386,9 @@ void row_1b_tick_formed_risk() {
     const Variant variants[] = {
         {"1164-r-intraday", true, NativeRiskAction::FlattenAndBlock,
          no::RiskLimitKind::MaxIntradayLoss, 0.0},
+        // expectation corrected: 100 -> 101, because rule 22 (7) finishes the opening round before the look (src/source/order_link.cpp:612).
         {"1164-r-drawdown", false, NativeRiskAction::BlockOpenings,
-         no::RiskLimitKind::MaxDrawdown, 100.0},
+         no::RiskLimitKind::MaxDrawdown, 101.0},
     };
     for (const auto& v : variants) {
         auto s = base_spec(v.key, "60", 100000.0, NativeCloseExecution::NextEligiblePoint);
@@ -411,11 +420,22 @@ void row_1b_tick_formed_risk() {
         CHECK(fired[0].kind == v.expected_kind);
         CHECK(fired[0].cursor.point.interval_index == 2);
         const auto rejects = events<no::MatchRejectedEvent>(ticks);
-        REQUIRE(rejects.size() == 1);
-        CHECK(rejects[0].reason == no::MatchRejectReason::RiskLimit);
-        CHECK(rejects[0].request().label == "probe");
+        // expectation corrected: 1 -> 0, because rule 22 (7) lets the waiting order trade before the block (src/source/order_link.cpp:347).
+        CHECK(rejects.empty());
+        const auto fills = events<no::ExecutionAppliedEvent>(ticks);
+        REQUIRE(fills.size() == (v.intraday ? 3u : 2u));
+        // expectation corrected: rejected -> one bought at 88, because rule 22 (7) counts the fill before checking the balance (src/source/order_link.cpp:608).
+        CHECK(fills[1].opened_units == 1.0 && fills[1].resolved_price == 88.0);
+        // expectation corrected: rejected probe -> filled probe, because rule 22 (7) leaves the opening round intact (src/source/order_link.cpp:596).
+        CHECK(fills[1].request().label == "probe");
         near(ticks.physical_position().signed_units, v.expected_pos);
-        compare_runs(batch, ticks);
+        if (v.intraday) {
+            near(fills.back().closed_units, 101.0);
+            near(fills.back().resolved_price, 99.0);
+            near(batch.balance(), 98800.0);
+            near(ticks.balance(), 99911.0);
+        }
+        compare_runs(batch, ticks, v.intraday ? 99.0 - 88.0 : 0.0);
     }
 }
 
@@ -578,9 +598,8 @@ void row_4_ticks_refusals_preserved() {
 //   Leg (a), day 2 opens with a print (deliver_tick): long 20, initial =
 //   maintenance = 0.5. The print at 09:30:00 is 90: equity 800 < required
 //   0.5 * 20 * 90 = 900, so the bar-open margin check sizes four restores
-//   (8.88888888 units), and the loss of 200 is over the limit, so the bar-open risk
-//   evaluation fires MaxDrawdown. A second print at 95 fills the call and completes the
-//   day's prices. The quiet tail contributes no further prices.
+//   (8.88888888 units), and the loss of 200 is over the limit, so the same
+//   look records MaxDrawdown. The batch sale trades at 90, the live one at 95.
 //   Leg (b) supplies no day 2 ticks. Only the batch has a second day:
 //   the served flat bars at 100 give its open a margin check.
 // Fails on b854fa621800e2259d095cc9702c789d01a6cf6a because day 2's first
@@ -588,6 +607,7 @@ void row_4_ticks_refusals_preserved() {
 // slot's contribution then seals day 1, whose calculation clears the partial
 // bar, and the 09:31 slot opens day 2 again: three bar-open calls against two,
 // and the margin call at 09:31 (in leg (a) at mark 95, with no risk event).
+// Both drivers are right on their own feed, so this row pins the difference.
 void row_5_session_daily_stale_seal() {
     struct DailyHost final : Host {
         struct OpenCall {
@@ -695,33 +715,36 @@ void row_5_session_daily_stale_seal() {
         }
         const auto batch_risk = events<no::NativeRiskEvent>(batch);
         CHECK(batch_risk.size() == leg.risk_events);
-        if (batch_risk.size() == 1) {
+        if (batch_risk.size() == 1 && batch_margin.size() == 1) {
+            CHECK(batch_risk[0].ordinal < batch_margin[0].applied.ordinal);
             CHECK(batch_risk[0].kind == no::RiskLimitKind::MaxDrawdown);
             CHECK(batch_risk[0].cursor.point.interval_index == 1);
+            CHECK(batch_risk[0].cursor.point.path_phase == NativePathPhase::Open);
             CHECK(batch_risk[0].cursor.point.effective_time_ms == day2);
+            near(batch_risk[0].limit, 150.0);
+            near(batch_risk[0].observed, 200.0);
         }
         near(batch.physical_position().signed_units, leg.entry_units - leg.liquidated_units);
 
         // Source: derived: rules :224, no day 2 print in leg (b): only day 1 opens
         // and closes. All 390 absent minutes add zero checks and zero trades.
-        const std::size_t opens = leg.opens_with_print ? batch.open_calls.size() : 1;
-        CHECK(ticks.bars == (leg.opens_with_print ? batch.bars : 1));
+        const std::size_t opens = leg.opens_with_print ? 2 : 1;
+        CHECK(ticks.bars == (leg.opens_with_print ? 2 : 1));
         CHECK(ticks.open_calls.size() == opens);
-        for (std::size_t i = 0; i < opens && i < batch.open_calls.size() && i < ticks.open_calls.size(); ++i) {
-            CHECK(ticks.open_calls[i].bar_index == batch.open_calls[i].bar_index);
-            CHECK(ticks.open_calls[i].time_ms == batch.open_calls[i].time_ms);
+        for (std::size_t i = 0; i < opens && i < ticks.open_calls.size(); ++i) {
+            CHECK(ticks.open_calls[i].bar_index == static_cast<std::int64_t>(i));
+            CHECK(ticks.open_calls[i].time_ms == (i == 0 ? day1_last : day2));
         }
         const auto ticks_margin = events<no::MarginCallReceipt>(ticks);
         // Source: derived: rules :224, no second open means no second-day liquidation.
-        CHECK(ticks_margin.size() == (leg.opens_with_print ? batch_margin.size() : 0));
-        for (std::size_t i = 0; i < batch_margin.size() && i < ticks_margin.size(); ++i) {
-            CHECK(ticks_margin[i].cursor.point.interval_index
-                  == batch_margin[i].cursor.point.interval_index);
+        CHECK(ticks_margin.size() == (leg.opens_with_print ? 1u : 0u));
+        for (std::size_t i = 0; i < ticks_margin.size(); ++i) {
+            CHECK(ticks_margin[i].cursor.point.interval_index == 1);
             // expectation corrected: day2 @ 90 -> day2 + 30s @ 95,
             // because the opening look sizes the call and rule 21f delays its fill.
             CHECK(ticks_margin[i].cursor.point.effective_time_ms == day2 + 30000);
             near(ticks_margin[i].call.fill_price, 95.0);
-            near(ticks_margin[i].call.units, batch_margin[i].call.units);
+            near(ticks_margin[i].call.units, leg.liquidated_units);
         }
         const auto ticks_risk = events<no::NativeRiskEvent>(ticks);
         CHECK(ticks_risk.size() == batch_risk.size());
@@ -736,7 +759,7 @@ void row_5_session_daily_stale_seal() {
         }
         // Source: derived: rules :224, the unprinted day leaves the full entry in place.
         near(ticks.physical_position().signed_units,
-             leg.opens_with_print ? batch.physical_position().signed_units : leg.entry_units);
+             leg.opens_with_print ? leg.entry_units - leg.liquidated_units : leg.entry_units);
         std::printf("5-session-daily-stale-seal leg %s: %d failures\n", leg.name,
                     failures - failures_before);
     }

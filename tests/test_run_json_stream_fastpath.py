@@ -823,6 +823,8 @@ def _exercise_sink(monkeypatch, builder, sink_type, rows, *, named=False,
     report = run_json.ReportC()
     report.total_trades = sink.expected_counts["T"]
     report.metrics.all.num_trades = report.total_trades
+    report.metrics.all.num_wins = sum(r.values[7] > 0 for r in rows if r.tag == "T")
+    report.metrics.all.num_losses = sum(r.values[7] < 0 for r in rows if r.tag == "T")
     report.input_bars_processed = report.script_bars_processed = sink.expected_counts["E"]
     report.net_profit = sum(row.as_dict()["pnl"] for row in rows if row.tag == "T")
     report.metrics.equity.cagr, report.metrics.equity.calmar = 25.0, 2.0
@@ -996,20 +998,27 @@ def test_sink_nonfinite_equity_error_order(monkeypatch, named, value, field, pos
     points = [_equity(0, 100.0, 3.0), _equity(_DAY_MS, 101.0),
               _equity(2 * _DAY_MS, 1e300)]
     point = points[position].as_dict()
-    point[field] = value
+    # Feed the reader the wire form emitted by the writer for all four inputs.
+    point[field] = run_json._num(value)
+    assert point[field] is None  # moved: an overflow carries on and prints absent
     points[position] = Record("E", _E_FIELDS, tuple(point[key] for key in _E_FIELDS))
     rows = [*points, _trade(1)]
     _, _, old_bytes, old_failure = _exercise_sink(
         monkeypatch, _build_sink_report, _OldSink, rows, named=named, writer=_stream_json)
     sink, _, actual_bytes, failure = _exercise_sink(
         monkeypatch, run_json._build_sink_report, _StubSink, rows, named=named)
-    assert old_failure is not None
-    assert failure == old_failure
-    assert failure[2:] == (
+    assert old_failure is not None and old_bytes == b""
+    assert old_failure[2:] == (
         "report_result_invalid", {"field": f"equity_curve.{field}", "reason": "nonfinite"},
     )
-    assert actual_bytes == old_bytes == b""
-    assert sink.exhausted == 1  # trailer verification still finishes first
+    assert failure is None and sink.exhausted == sink.opens  # moved: an overflow carries on and prints absent
+    document = json.loads(actual_bytes)
+    if named:
+        assert document["report_sink"]["sha256"] == sink.expected_sha256
+        assert document["report_sink"]["counts"] == sink.expected_counts
+    else:
+        assert document["equity_curve"] == [record.as_dict() for record in points]
+        assert document["equity_curve"][position][field] is None
 
 
 def _capture_sink_build_failure(monkeypatch, builder, sink_type, rows, *, before_build=None):
@@ -1143,9 +1152,14 @@ def test_sink_preserves_competing_error_priority(monkeypatch, conflict, order):
     _, _, actual_bytes, failure = _exercise_sink(
         monkeypatch, run_json._build_sink_report, _StubSink, rows,
         configure=configure, **options)
-    assert old_failure is not None
-    assert failure == old_failure
+    assert old_failure is not None and failure is not None
     assert actual_bytes == old_bytes == b""
+    if conflict in ("trailer", "receipt", "trade-order", "equity-point-order"):
+        assert failure == old_failure
+    else:
+        # A real invalid token after a legal null still has its original type.
+        expected = "trades.exit_price" if conflict == "trade-field" else "equity_curve.open_profit"
+        assert failure[2:] == ("report_result_invalid", {"field": expected, "reason": "nonfinite"})
 
 
 @pytest.mark.parametrize("writer_pass", (2, 3), ids=("trade-writer", "equity-writer"))

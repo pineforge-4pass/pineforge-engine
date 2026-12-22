@@ -1,5 +1,7 @@
 #pragma once
 
+#include <pineforge/detail/store_memory.hpp>
+
 #include <cstddef>
 #include <limits>
 #include <memory>
@@ -47,8 +49,12 @@ template <class T>
 class TailWindowStorage {
     static_assert(std::is_trivially_copyable_v<T>, "tail windows contain fixed records");
 public:
-    explicit TailWindowStorage(std::size_t rows)
-        : rows_(rows > 1 ? optional_window<T>(rows) : OptionalWindow<T>{}) {}
+    explicit TailWindowStorage(std::size_t rows, Store id = Store::events) {
+        if (rows <= 1 || rows > std::numeric_limits<std::size_t>::max() / sizeof(T)) return;
+        const auto count = lease_.resize(id, rows * sizeof(T)) / sizeof(T);
+        if (count > 1) rows_ = optional_window<T>(count);
+        lease_.resize(id, cache_bytes());
+    }
     std::size_t size() const noexcept { return rows_ ? rows_.get_deleter().count : 1; }
     std::size_t cache_bytes() const noexcept { return rows_ ? size() * sizeof(T) : 0; }
     T* data() noexcept { return rows_ ? rows_.get() : &pending_; }
@@ -59,6 +65,7 @@ public:
     const T& operator[](std::size_t index) const noexcept { return data()[index]; }
 
 private:
+    StoreLease lease_;
     OptionalWindow<T> rows_;
     T pending_{};
 };

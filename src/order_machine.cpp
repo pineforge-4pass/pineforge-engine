@@ -21,6 +21,8 @@ namespace {
 using What = Outcome::What;
 using Why = Outcome::Why;
 
+constexpr double no_order_level = 0.0; // The walk rule's level of no order.
+
 // A wrong value from the caller would look like a wrong rule.
 template<class Value>
 void check(bool valid, const char* name, const char* requirement, Value value) {
@@ -262,19 +264,11 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Slice<Leg>& legs, co
                 next.offset = leg.offset;
             }
             const double value = leg.from_opening ? lot.opened_at + d * leg.level : leg.level;
-            // Check each distance before a nearer absolute price can hide an overflow.
-            if (leg.from_opening && std::isfinite(leg.level) && std::isfinite(lot.opened_at)
-                && !std::isfinite(value))
-                engine_command_value_invalid_or_count<RelativeLevelOverflow>("relative_price.level",
-                    EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
             // Count a start toward zero, one tick farther out for a rising price.
             // Reflect only a negative fraction so whole counts keep their signed range.
             const double ticks = kind == Price::Trail && tick > 0 ? value / tick : 0;
             const double candidate = ticks < std::trunc(ticks)
                 ? 0.0 - project_level(-value) : project_level(value);
-            if (!project && leg.from_opening && !std::isfinite(candidate))
-                engine_command_value_invalid_or_count("relative_price.level",
-                    EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
             // Compare working levels: a wrapped product can reverse their order.
             if (!p.level || d * (candidate - *p.level) < 0)
                 p = {kind, candidate, i};
@@ -808,9 +802,35 @@ struct Machine::Round {
         return tick;
     }
 
+    void begin_move(Machine& machine, double print) {
+        const double origin = leg ? leg->from : machine.state_.here;
+        machine.begin_tick(print);
+        // A step across the hidden level can cross limits without visiting them.
+        // Remember only prices working before the first fill at this point.
+        if (inside() || (leg && leg->passage == Passage::Jump)
+            || std::min(origin, price) >= no_order_level || std::max(origin, price) <= no_order_level)
+            return;
+        const double tick = machine.market_.tick;
+        const auto meet = [&](Ticket place, Price order, Side side, const Instruction& terms) {
+            if (order.kind != Price::Limit) return;
+            const auto due = machine.trigger(order, side, terms);
+            if (!due.reached(side, origin, tick) && due.reached(side, price, tick)) met.insert(place);
+        };
+        for (const auto& order : machine.orders())
+            meet(order.place, order.working_price(), order.side, order.terms);
+        if (!machine.exits_) return;
+        for (const auto& lot : machine.lots()) {
+            for (const auto& x : lot.exits) {
+                if (x.asleep) continue;
+                for (const auto& p : x.work)
+                    if (working(p)) meet(p.place, {p.kind, *p.level}, exit_side(lot), machine.working_terms(x, p));
+            }
+        }
+    }
+
     void between(Machine& machine, Fills& fills, const AtTurn& receive = as_placed,
                  const TieRank& rank = queue_order) {
-        machine.begin_tick(price);
+        begin_move(machine, price);
         machine.drain(*this, fills, receive, rank);
         machine.made_here(*this, fills, receive, rank);
     }
@@ -1623,7 +1643,11 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
     if (room && same_member && old->side == side) {
         const Steps opening = std::max<Steps>(0, old->steps - to_close);
         const Steps max_increase = std::numeric_limits<Steps>::max() - to_close - opening;
-        *room = opening + std::clamp<Steps>(*room, 0, max_increase);
+        // A priced order opens at most the whole limit, whatever already waits.
+        constexpr Steps most = std::numeric_limits<Steps>::max();
+        const Steps held = std::max<Steps>(0, on_side);
+        const Steps limit = next.price.kind == Price::Market || *room > most - held ? most : *room + held;
+        *room = std::min(limit, opening + std::clamp<Steps>(*room, 0, max_increase));
     }
     // Refuse an order the book cannot count. It takes no place and
     // leaves any standing order under the same name alone.
@@ -1953,6 +1977,11 @@ Outcomes Machine::cancel_index(const storage::Index<>& tickets, const Cover* suc
 
 Outcomes Machine::cancel_selected(const storage::Index<>& tickets, const Targets* targets,
                                   const Cover* successor, const Group& continuing) {
+    return remove_selected(tickets, targets, successor, &continuing);
+}
+
+Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets* targets,
+                                  const Cover* successor, const Group* continuing) {
     ++book_revision_;
     Outcomes result(output_);
     Withdrawals withdrawals{result, state_.here};
@@ -2002,7 +2031,7 @@ Outcomes Machine::cancel_selected(const storage::Index<>& tickets, const Targets
     }
     for (const auto& [kind, name, team] : groups) {
         const Group group{kind, match_->load(name)};
-        if (group.kind == Group::Cancel && team != continuing_team && !(group == continuing))
+        if (continuing && group.kind == Group::Cancel && team != continuing_team && !(group == *continuing))
             removed |= act(group, nullptr, nullptr, &withdrawals);
         else leave(group, team);
     }
@@ -2488,7 +2517,7 @@ Fill Machine::take_current(Order order, double price, const Preferred& first) {
 }
 
 bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive,
-                    std::size_t pending) {
+                    std::size_t pending, const storage::SavedTerms& terms) {
     auto& order = due.order;
     // The last lot after earlier turns gives a scoped market its side
     // before slippage, even if the position turned at this print.
@@ -2503,7 +2532,6 @@ bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
         price = internal::fixture_execution_value("slippage.fill", price);
 #endif
-        checked_slippage_fill_price(price);
     }
     const auto first = [&](const Lot& lot) {
         if (due.owner) return lot.number == due.owner;
@@ -2540,7 +2568,7 @@ bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
                 portion.ticket_steps = preferred ? amount : cut.steps;
                 const auto part = fill(portion, round, raw, at, std::cref(own), affected);
                 if (!fills.output_) fills = Fills(output_, match_);
-                fills.append(part);
+                fills.append(part, terms);
                 if (part.refused) return part;
                 if (part.taken.size() != 1 || part.taken.front().lot != cut.lot
                     || part.taken.front().steps != cut.steps)
@@ -2558,7 +2586,7 @@ bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
         auto settled = fill(due, round, raw, at, preferred, affected);
         // Retain both pools on the first published row, even for a refusal.
         if (!fills.output_) fills = Fills(output_, match_);
-        fills.append(settled);
+        fills.append(settled, terms);
         traded = !settled.refused;
         return settled;
     };
@@ -2729,17 +2757,26 @@ std::optional<double> Machine::next_to_tick(double from, double to, double end) 
     const auto reachable = may_reach(end);
     if (!reachable && !exits_) return {};
     from = mark(from);
-    std::optional<double> first;
+    std::optional<double> stop, limit, other;
     const auto consider = [&](Price price, Side side, const Instruction& terms) {
         const auto due = trigger(price, side, terms);
-        // Shorten the move to the nearest crossing found so far.
+        auto& nearest = due.kind == Price::Stop ? stop : due.kind == Price::Limit ? limit : other;
         if (!due.reached(side, from, market_.tick)
-            && due.reached(side, first.value_or(end), market_.tick))
-            first = due.level;
+            && due.reached(side, nearest.value_or(end), market_.tick))
+            nearest = due.level;
+    };
+    const auto next_point = [&] {
+        // Decide visibility only after the nearest of each kind has hidden the rest.
+        auto first = other;
+        for (const auto& level : {stop, limit}) {
+            if (!level || *level == no_order_level) continue;
+            if (!first || (end > from ? *level < *first : *level > *first)) first = level;
+        }
+        return first;
     };
     if (reachable)
         for (const auto& order : orders()) consider(order.working_price(), order.side, order.terms);
-    if (!exits_) return first;
+    if (!exits_) return next_point();
     for (const auto& lot : lots()) {
         const auto side = exit_side(lot);
         for (const auto& x : lot.exits) {
@@ -2751,7 +2788,7 @@ std::optional<double> Machine::next_to_tick(double from, double to, double end) 
                 if (p.steps && p.level) consider({p.kind, *p.level}, side, working_terms(x, p));
         }
     }
-    return first;
+    return next_point();
 }
 
 void Machine::begin_tick(double price) {
@@ -2812,7 +2849,7 @@ Fills Machine::move_to(double price, Visit visit, const AtTurn& receive, const E
         crossing.between(*this, fills, receive, rank);
     }
     Round round{match_, tick, visit == Visit::OnTheWay ? tick : price, From::NextPoint, visit};
-    begin_tick(price);
+    round.begin_move(*this, price);
     trade(round, fills, receive, rank, eligible);
     return fills;
 }
@@ -3007,7 +3044,7 @@ Machine::Round Machine::arrive(double price, Visit visit, const PriceLeg& leg,
     }
     round.chart = price;
     round.visit = visit;
-    begin_tick(price);
+    round.begin_move(*this, price);
     return round;
 }
 
@@ -3242,7 +3279,7 @@ std::pair<bool, std::size_t> Machine::rounds(Round& round, Fills& fills, const A
             Turn due = round.load(row);
             row.order.place = 0; // no longer pending when its fill frees the name
             turn.set(i, row);
-            traded |= offer(due, round, fills, receive, --round.pending);
+            traded |= offer(due, round, fills, receive, --round.pending, row.order.terms);
         }
         // A fill may have withdrawn a later turn. Compact only after the
         // entire pass, reading each survivor with its final quantity.

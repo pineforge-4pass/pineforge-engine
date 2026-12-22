@@ -610,23 +610,24 @@ void flatten_from_first_notification() {
     };
     host.notification = [](Host& h, const no::ExecutionAppliedEvent& event) {
         if (event.request().label != "first") return;
-        // expectation corrected: 3 -> 1, because the first fill's callback
-        // runs before the two-unit order trades (native-engine.md:32).
-        CHECK(h.physical_position().signed_units == 1);
-        CHECK(apply(h, put(h, flat())).closed_units == 1);
+        // renewed: rules 2 and 3, both buys traded before the first reply.
+        CHECK(h.physical_position().signed_units == 3);
+        // renewed: rules 2 and 3, the reply closes the whole book.
+        CHECK(apply(h, put(h, flat())).closed_units == 3);
     };
-    run(host, spec("reply between fills"), {100});
+    run(host, spec("reply after both fills"), {100});
     completed(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 3);
     CHECK(fills[0].opened_units == 1);
-    CHECK(fills[1].closed_units == 1);
-    CHECK(fills[2].opened_units == 2);
-    // expectation corrected: two closed rows and no lots -> one of each,
-    // because the second order opens its lot after the synchronous close.
-    CHECK(host.rows().size() == 1);
-    REQUIRE(host.lots().size() == 1);
-    CHECK(host.lots().front().entry_id == "second" && host.lots().front().qty == 2);
+    // renewed: rules 2 and 3, the second buy keeps its turn.
+    CHECK(fills[1].opened_units == 2);
+    // renewed: rules 2 and 3, the flatten trades last.
+    CHECK(fills[2].closed_units == 3);
+    // renewed: rules 2 and 3, each opening has its own closed row.
+    CHECK(host.rows().size() == 2);
+    // renewed: rules 2 and 3, neither lot survives the flatten.
+    CHECK(host.lots().empty());
     REQUIRE(host.notified.size() == fills.size());
     for (std::size_t i = 0; i < fills.size(); ++i) CHECK(host.notified[i] == fills[i].ordinal);
 }

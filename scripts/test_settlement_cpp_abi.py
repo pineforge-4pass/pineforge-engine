@@ -427,6 +427,42 @@ class OrderRebuildComparison(unittest.TestCase):
         with self.assertRaisesRegex(PairingError, "line 1: .*non-hash word"):
             checker.compare_order_transcripts(before, rebuilt, "alpha", "beta")
 
+    def timeframe_pair(self, before, rebuilt, *, before_script=300, rebuilt_script=300):
+        def line(input_seconds, script_seconds, hashes):
+            report = [0] * 10 + [input_seconds, script_seconds] + [0] * 6
+            return self.row("sample", *report, len(hashes), *hashes)
+
+        return line(before, before_script, (20, 21)), line(rebuilt, rebuilt_script, (30, 31))
+
+    def test_new_identity_accepts_input_timeframe_from_script(self):
+        before, rebuilt = self.timeframe_pair(0, 300)
+        checker.compare_order_transcripts(before, rebuilt, "alpha", "beta")
+
+    def test_new_identity_takes_input_timeframe_from_the_configured_input(self):
+        # The report fixture configures a five-minute input. With both script words at
+        # zero, only the configured input can give word 11 its 300 seconds.
+        before, rebuilt = self.timeframe_pair(0, 300, before_script=0, rebuilt_script=0)
+        checker.compare_order_transcripts(before, rebuilt, "alpha", "beta")
+
+    def test_new_identity_refuses_wrong_input_timeframe(self):
+        before, rebuilt = self.timeframe_pair(0, 60)
+        with self.assertRaisesRegex(PairingError, "non-hash word 11 violates the input timeframe rule"):
+            checker.compare_order_transcripts(before, rebuilt, "alpha", "beta")
+
+    def test_new_identity_refuses_replacing_nonzero_input_timeframe(self):
+        before, rebuilt = self.timeframe_pair(5, 300)
+        with self.assertRaisesRegex(PairingError, "non-hash word 11 violates the input timeframe rule"):
+            checker.compare_order_transcripts(before, rebuilt, "alpha", "beta")
+
+    def test_new_identity_refuses_input_timeframe_when_script_timeframe_changes(self):
+        before, rebuilt = self.timeframe_pair(0, 300, rebuilt_script=60)
+        with self.assertRaisesRegex(PairingError, "non-hash word 11 violates the input timeframe rule"):
+            checker.compare_order_transcripts(before, rebuilt, "alpha", "beta")
+
+    def test_new_identity_accepts_equal_input_timeframes(self):
+        before, rebuilt = self.timeframe_pair(5, 5)
+        checker.compare_order_transcripts(before, rebuilt, "alpha", "beta")
+
     def test_new_identity_refuses_changed_hash_length(self):
         before = self.row("entry", 8, 2, 20, 21)
         rebuilt = self.row("entry", 8, 1, 30, 31)

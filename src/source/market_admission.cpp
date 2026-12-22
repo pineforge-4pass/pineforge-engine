@@ -147,7 +147,6 @@ struct Journal::CodecState final : detail::ScratchReadback {
     // previously committed relation.
     std::uint64_t abandoned = 0;
     std::uint64_t failed_sequence = 0;
-    mutable bool snapshot_valid = false;
     detail::ScratchStatus failure = detail::ScratchStatus::ok;
 
     explicit CodecState(detail::CommandScratchStore& source) : store(source), page(source.page_size()) {}
@@ -314,8 +313,6 @@ detail::ScratchStatus append_journal_record(Journal& journal,
         codec.failed_sequence = 0;
         ++codec.count;
         --journal.outstanding_count_;
-        codec.snapshot_valid = false;
-        std::vector<Event>().swap(journal.events_);
         if (summary.sequence <= journal.folded_window_.last_sequence) journal.fold_valid_ = false;
         if (summary.rejected && journal.rejection_gate_.valid
             && summary.sequence > journal.rejection_gate_.sequence)
@@ -351,8 +348,8 @@ void Journal::visit_events(std::size_t bytes, const PartVisitor& visit) const {
     if (status != detail::ScratchStatus::end) CodecState::check(status,codec_.get());
 }
 
-const std::vector<Event>& Journal::events() const {
-    if (!codec_ || codec_->snapshot_valid) return events_;
+std::vector<Event> Journal::events() const {
+    if (!codec_) return events_;
     std::vector<Event> result;
     detail::ScratchHandle handle = detail::scratch_no_handle;
     auto status = codec_->store.first(handle);
@@ -368,9 +365,7 @@ const std::vector<Event>& Journal::events() const {
         status = codec_->store.next(handle,handle);
     }
     if (status != detail::ScratchStatus::end) CodecState::check(status, codec_.get());
-    events_.swap(result);
-    codec_->snapshot_valid = true;
-    return events_;
+    return result;
 }
 
 Journal::Prefix Journal::folded_window() const {
@@ -693,8 +688,6 @@ void Journal::retain(const std::vector<uint64_t>& retained) {
         CodecState::check(detail::journal_codec::finish(store,status), codec_.get());
         if (removed) {
             codec_->count -= removed;
-            codec_->snapshot_valid = false;
-            std::vector<Event>().swap(events_);
             filtered_ = filtered_ || fold_valid_;
             rejection_gate_.valid = false;
         }
@@ -716,7 +709,7 @@ void Journal::reset() {
     if (codec_) {
         CodecState::check(codec_->failure, codec_.get());
         CodecState::check(detail::journal_codec::clear(codec_->store), codec_.get());
-        codec_->count = 0; codec_->snapshot_valid = false;
+        codec_->count = 0;
         codec_->abandoned = codec_->failed_sequence = 0;
     }
     std::vector<Event>().swap(events_);
@@ -743,7 +736,7 @@ void Journal::retire_prefix(std::size_t count, uint64_t digest, uint64_t last_se
     if (retain_full_observation_history_) return;
     if (codec_) {
         codec_->retire_through(expected.last_sequence);
-        codec_->count = 0; codec_->snapshot_valid = false;
+        codec_->count = 0;
         if (codec_->abandoned <= expected.last_sequence) codec_->abandoned = 0;
     }
     retired_prefix_ = expected;

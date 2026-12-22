@@ -1,17 +1,10 @@
-// EN-134: full runs through the public C ABI, including report production.
-// Written before the guards. Fault rows must answer PF_NATIVE_E_RUN_FAILED,
-// engine_invariant and zero report trades. On the base they complete and
-// carry the supplied non-finite excursion (or overflowed pnl_pct).
-//
-// Closing runs open TWO independent lots: a one-lot full close takes the
-// fused settlement, which bypasses prepare_native_settlement_commit. That
-// separate gap is reported in the lane handoff, not changed here.
+// A non-finite excursion or return leaves just that report value absent.
+// The two-lot rows exercise staged settlement and the one-lot rows exercise
+// the fused path. A mark at the end leaves the open position in the book.
 //
 // No private headers, engine casts, direct guard calls or book injection.
 // --controls emits every scalar report field and its array payloads as
 // explicit binary64/integer words for a same-host base/head comparison.
-// Round-b fixtures below add one-lot and adapter witnesses. The two-lot
-// round-a fixtures and the historical description above are retained intact.
 #include <pineforge/native_c_api.h>
 #include <pineforge/pineforge.h>
 
@@ -60,7 +53,7 @@ struct Row {
     bool percentage_overflow = false;
     bool flat_tape = false;
 
-    bool expects_failure() const {
+    bool has_absence() const {
         return percentage_overflow
             || (owns_excursions && (!std::isfinite(runup) || !std::isfinite(drawdown)));
     }
@@ -341,26 +334,12 @@ void run_row(const Row& row, bool emit_snapshot) {
     if (row.owns_excursions) {
         CHECK(host.excursion_calls > 0);
         if (row.range_end) CHECK(host.excursion_calls == 1);
-        if (row.expects_failure()) CHECK(host.bad_answers > 0);
+        if (row.has_absence()) CHECK(host.bad_answers > 0);
     } else {
         CHECK(host.excursion_calls == 0);
     }
 
-    if (row.expects_failure()) {
-        CHECK(rc == PF_NATIVE_E_RUN_FAILED);
-        CHECK(strategy_last_run_status(host.handle) == 1);
-        CHECK(state.lifecycle == PF_NATIVE_LIFECYCLE_FAILED);
-        CHECK(error_code == "engine_invariant");
-        CHECK(report.total_trades == 0 && report.trades_len == 0 && report.trades == nullptr);
-        CHECK(report.net_profit == 0.0);
-        CHECK(host.closed == 0);
-        CHECK(state.failure_code == (row.range_end ? PF_NATIVE_FAILURE_UNEXPECTED
-                                                   : PF_NATIVE_FAILURE_SETTLEMENT_FAILURE));
-        CHECK(state.failure_operation == (row.range_end ? PF_NATIVE_OPERATION_INPUT
-                                                        : PF_NATIVE_OPERATION_SETTLEMENT));
-        std::printf("%s: rc=%d code=%s trades=%d\n", row.name, rc, error_code.c_str(),
-                    report.trades_len);
-    } else {
+    {
         CHECK(rc == PF_NATIVE_OK);
         CHECK(strategy_last_run_status(host.handle) == 0);
         CHECK(state.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED);
@@ -369,6 +348,7 @@ void run_row(const Row& row, bool emit_snapshot) {
         CHECK(report.input_bars_processed == kBars && report.script_bars_processed == kBars);
         CHECK(report.equity_curve_len == kBars && report.broker_state_hash_len == kBars);
         CHECK(host.closed == (row.range_end ? 0 : 1));
+        CHECK(report.trades != nullptr && host.calculations == kBars);
         if (report.trades) {
             for (int i = 0; i < report.trades_len; ++i) {
                 const auto& trade = report.trades[i];
@@ -376,16 +356,19 @@ void run_row(const Row& row, bool emit_snapshot) {
                 CHECK(trade.exit_price == (row.range_end ? bars.back().close : bars[3].open));
                 CHECK(trade.qty == 1.0 && trade.commission == 0.0 && trade.is_long == 1);
                 CHECK(trade.pnl == trade.exit_price - trade.entry_price);
-                CHECK(trade.pnl_pct == (trade.pnl / trade.entry_price) * 100.0);
+                CHECK(row.percentage_overflow ? std::isnan(trade.pnl_pct)
+                    : trade.pnl_pct == (trade.pnl / trade.entry_price) * 100.0);
                 CHECK(trade.open_at_end == (row.range_end ? 1 : 0));
                 CHECK(std::isfinite(trade.entry_price) && std::isfinite(trade.exit_price));
                 CHECK(std::isfinite(trade.qty) && std::isfinite(trade.pnl));
-                CHECK(std::isfinite(trade.pnl_pct) && std::isfinite(trade.commission));
-                CHECK(std::isfinite(trade.max_runup) && std::isfinite(trade.max_drawdown));
+                CHECK(std::isfinite(trade.commission));
                 if (row.owns_excursions) {
-                    CHECK(trade.max_runup == row.runup && trade.max_drawdown == row.drawdown);
+                    CHECK(std::isfinite(row.runup) ? trade.max_runup == row.runup : std::isnan(trade.max_runup));
+                    CHECK(std::isfinite(row.drawdown) ? trade.max_drawdown == row.drawdown : std::isnan(trade.max_drawdown));
                 } else if (row.flat_tape) {
                     CHECK(trade.max_runup == 0.0 && trade.max_drawdown == 0.0);
+                } else {
+                    CHECK(std::isfinite(trade.max_runup) && std::isfinite(trade.max_drawdown));
                 }
             }
         }
@@ -474,24 +457,11 @@ void run_one_lot_row(const Row& row, bool emit_snapshot) {
     CHECK(host.opened == 1 && host.live_lots == 1 && host.live_units == 1.0);
     if (row.owns_excursions) {
         CHECK(host.excursion_calls > 0);
-        CHECK(row.expects_failure() ? host.bad_answers > 0 : host.bad_answers == 0);
+        CHECK(row.has_absence() ? host.bad_answers > 0 : host.bad_answers == 0);
     } else {
         CHECK(host.excursion_calls == 0);
     }
-    if (row.expects_failure()) {
-        // Pinned by the brief before execution: old two-field OneLot guards
-        // admit the row; the settlement safety guard must fail before commit.
-        CHECK(rc == PF_NATIVE_E_RUN_FAILED);
-        CHECK(strategy_last_run_status(host.handle) == 1);
-        CHECK(state.lifecycle == PF_NATIVE_LIFECYCLE_FAILED);
-        CHECK(error_code == "engine_invariant");
-        CHECK(state.failure_code == PF_NATIVE_FAILURE_SETTLEMENT_FAILURE);
-        CHECK(state.failure_operation == PF_NATIVE_OPERATION_SETTLEMENT);
-        CHECK(report.total_trades == 0 && report.trades_len == 0 && report.trades == nullptr);
-        CHECK(report.net_profit == 0.0 && host.closed == 0);
-        std::printf("%s: rc=%d code=%s trades=%d\n", row.name, rc, error_code.c_str(),
-                    report.trades_len);
-    } else {
+    {
         CHECK(rc == PF_NATIVE_OK && strategy_last_run_status(host.handle) == 0);
         CHECK(state.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED && error_code.empty());
         CHECK(host.closed == 1 && host.calculations == kBars);
@@ -503,11 +473,15 @@ void run_one_lot_row(const Row& row, bool emit_snapshot) {
             const auto& trade = report.trades[0];
             CHECK(trade.entry_price == bars[1].open && trade.exit_price == bars[3].open);
             CHECK(trade.qty == 1.0 && trade.is_long == 1 && trade.open_at_end == 0);
-            CHECK(trade.pnl == 2.0 && trade.pnl_pct == (2.0 / 101.0) * 100.0);
+            CHECK(trade.pnl == bars[3].open - bars[1].open);
+            CHECK(row.percentage_overflow ? std::isnan(trade.pnl_pct)
+                                          : trade.pnl_pct == (2.0 / 101.0) * 100.0);
             CHECK(trade.commission == 0.0);
-            CHECK(std::isfinite(trade.max_runup) && std::isfinite(trade.max_drawdown));
             if (row.owns_excursions) {
-                CHECK(trade.max_runup == row.runup && trade.max_drawdown == row.drawdown);
+                CHECK(std::isfinite(row.runup) ? trade.max_runup == row.runup : std::isnan(trade.max_runup));
+                CHECK(std::isfinite(row.drawdown) ? trade.max_drawdown == row.drawdown : std::isnan(trade.max_drawdown));
+            } else {
+                CHECK(std::isfinite(trade.max_runup) && std::isfinite(trade.max_drawdown));
             }
         }
         if (emit_snapshot && report.trades && report.equity_curve && report.broker_state_hash)
@@ -562,19 +536,6 @@ void check_finite_source_trade(const pineforge::Trade& trade) {
     CHECK(std::isfinite(trade.qty) && std::isfinite(trade.pnl));
     CHECK(std::isfinite(trade.pnl_pct) && std::isfinite(trade.commission));
     CHECK(std::isfinite(trade.max_runup) && std::isfinite(trade.max_drawdown));
-}
-
-void check_source_failure(pineforge::source::PineStrategyHost& host,
-                          const char* message, const pineforge::ReportC& report) {
-    CHECK(host.last_run_status() == 1);
-    CHECK(host.native_state().kind == pineforge::NativeLifecycleKind::Failed);
-    const char* code = strategy_get_last_error_code(source_handle(host));
-    CHECK(code != nullptr && std::strcmp(code, "engine_invariant") == 0);
-    CHECK(host.last_error() == message);
-    CHECK(report.total_trades == 0 && report.trades_len == 0 && report.trades == nullptr);
-    CHECK(report.equity_curve == nullptr && report.equity_curve_len == 0);
-    std::printf("%s: code=%s trades=%d\n", current_row, code ? code : "<null>",
-                report.trades_len);
 }
 
 enum class QuoteCase { Finite, PercentageOverflow, PriceOverflow };
@@ -675,11 +636,7 @@ void run_terminal_quote_row(const char* name, QuoteCase which, bool emit_snapsho
         CHECK(original.pnl == 0.0 && original.pnl_pct == 0.0);
         CHECK(original.commission == 0.0);
     }
-    if (fault) {
-        check_source_failure(host, "non-finite terminal-quote report row", report);
-        CHECK(host.native_state().failure.code == pineforge::NativeFailureCode::Unexpected);
-        CHECK(host.native_state().failure.operation == pineforge::NativeFailureOperation::Input);
-    } else {
+    {
         CHECK(host.last_run_status() == 0 && host.last_error().empty());
         CHECK(host.native_state().kind == pineforge::NativeLifecycleKind::Completed);
         CHECK(report.trades_len == 1 && report.trades != nullptr);
@@ -687,10 +644,15 @@ void run_terminal_quote_row(const char* name, QuoteCase which, bool emit_snapsho
         if (report.trades && report.trades_len == 1 && report.equity_curve) {
             CHECK(host.report_terminal_quote_applied(report));
             auto projected = report.trades[0];
-            CHECK(projected.entry_price == 100.0 && projected.qty == 1.0);
+            CHECK(projected.entry_price == entry && projected.qty == 1.0);
             CHECK(projected.open_at_end == 1 && projected.is_long == 1);
-            CHECK(projected.exit_time == quote_time && projected.exit_price == quote);
-            CHECK(projected.pnl == 12.0 && projected.pnl_pct == 12.0);
+            CHECK(projected.exit_time == quote_time);
+            if (which == QuoteCase::PriceOverflow) {
+                CHECK(std::isnan(projected.exit_price) && std::isnan(projected.pnl));
+            } else {
+                CHECK(projected.exit_price == quote && projected.pnl == quote - entry);
+            }
+            CHECK(fault ? std::isnan(projected.pnl_pct) : projected.pnl_pct == 12.0);
             CHECK(projected.commission == 0.0);
             projected.exit_time = 0;
             projected.exit_price = entry;
@@ -797,17 +759,17 @@ void run_amended_trade_row(const char* name, bool overflow, bool emit_snapshot) 
         CHECK(std::isfinite((b_gross - fee - step) / b_base * 100.0));
         CHECK(std::isfinite((4.0 * a_per_unit - 2.0 * step - 2.0 * step) / (2.0 * step) * 100.0));
         CHECK(!std::isfinite((3.0 * a_per_unit - step - fee) / step * 100.0));
-        check_source_failure(host, "non-finite amended trade row", report);
-        CHECK(host.native_state().failure.code == pineforge::NativeFailureCode::CallbackException);
-        CHECK(host.native_state().failure.operation == pineforge::NativeFailureOperation::Callback);
-        // Failure must preserve the TWO finite, already committed rows. A
-        // guard after resize/push would expose three rows or a partial rewrite.
-        CHECK(host.trade_count() == 2);
-        for (int index = 0; index < host.trade_count(); ++index)
-            check_finite_source_trade(host.get_trade(index));
-        if (host.trade_count() == 2) {
+        CHECK(host.last_run_status() == 0 && host.last_error().empty());
+        CHECK(host.native_state().kind == pineforge::NativeLifecycleKind::Completed);
+        CHECK(host.trade_count() == 3 && report.trades_len == 3 && report.trades);
+        if (host.trade_count() == 3 && report.trades_len == 3 && report.trades) {
             CHECK(host.get_trade(0).entry_id == "B" && host.get_trade(0).qty == 3.0 * scale);
-            CHECK(host.get_trade(1).entry_id == "A" && host.get_trade(1).qty == 7.0 * scale);
+            CHECK(host.get_trade(1).entry_id == "A" && host.get_trade(1).qty == 4.0 * scale);
+            CHECK(host.get_trade(2).entry_id == "A" && host.get_trade(2).qty == 3.0 * scale);
+            check_finite_source_trade(host.get_trade(0));
+            check_finite_source_trade(host.get_trade(1));
+            CHECK(std::isinf(host.get_trade(2).pnl_pct));
+            CHECK(std::isnan(report.trades[2].pnl_pct) && std::isfinite(report.trades[2].pnl));
         }
     } else {
         CHECK(host.last_run_status() == 0 && host.last_error().empty());
@@ -892,13 +854,13 @@ int main(int argc, char** argv) {
     }
     int ran = 0;
     for (const auto& row : rows()) {
-        if (controls ? row.expects_failure() : argc == 2 && std::strcmp(argv[1], row.name) != 0)
+        if (controls ? row.has_absence() : argc == 2 && std::strcmp(argv[1], row.name) != 0)
             continue;
         run_row(row, controls);
         ++ran;
     }
     for (const auto& row : one_lot_rows()) {
-        if (controls ? row.expects_failure() : argc == 2 && std::strcmp(argv[1], row.name) != 0)
+        if (controls ? row.has_absence() : argc == 2 && std::strcmp(argv[1], row.name) != 0)
             continue;
         run_one_lot_row(row, controls);
         ++ran;

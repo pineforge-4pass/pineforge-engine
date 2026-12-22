@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <string>
@@ -33,8 +34,14 @@
 namespace pineforge {
 namespace internal {
 
-std::vector<int64_t> late_day_opens(const std::string&, const std::string&,
-                                    const std::vector<int64_t>&, detail::FeedTimes, int);
+// A copied quote keeps its identity even for NaN. The two zero signs
+// compare equal, just as they do when the account compares prices.
+inline bool same_quote(double a, double b) noexcept {
+    return a == b || std::memcmp(&a, &b, sizeof a) == 0;
+}
+
+PeriodStamps late_day_opens(const std::string&, const std::string&,
+                            const PeriodStamps&, detail::FeedTimes, int, const std::string&);
 
 // Trading date of the period boundary used by crosses_boundary (Monday for weeks).
 int64_t session_period_key(int64_t ms, const std::string& tz, const std::string& session,
@@ -44,7 +51,7 @@ int64_t session_period_key(int64_t ms, const std::string& tz, const std::string&
 // exclusive close. The caller supplies a nonempty calendar.
 void build_calendar_day_partition(
     NativeDayPartition& out, const std::string& tz, const std::string& session,
-    const std::vector<std::pair<int64_t, int64_t>>& days,
+    const SessionDates& days,
     std::size_t projection_cache_bytes, const std::string& scratch_directory);
 
 // A transaction spends the booked close first. Whole steps already
@@ -218,10 +225,6 @@ void set_fused_settlement(bool enabled) noexcept;
 // entry by the path it took; disabled, stops counting.
 void count_settlement_paths(bool enabled) noexcept;
 SettlementPathCounts settlement_path_counts() noexcept;
-
-// Numeric values shared by settlement close rows and range-end mark rows
-// (defined beside the row builder in engine_orders.cpp).
-bool closed_row_all_finite(const Trade& trade) noexcept;
 
 // The row's P&L is net of both fees. Only its entry share belongs in the
 // cost, and that share is already in account currency, even for a split lot.

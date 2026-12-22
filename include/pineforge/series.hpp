@@ -280,6 +280,7 @@ private:
         if constexpr (text_slot) {
             const auto limit = capacity_.private_pages();
             spilled_ = size_ && !text_fits(initial_, limit - std::min(limit, occupied));
+            if (StoreMemory::current && StoreMemory::current->limited()) spilled_ = size_ != 0;
         }
         if constexpr (host_slot)
             spilled_ = size_ && capacity_.pages != WindowCacheCapacity::kKeepResident;
@@ -371,8 +372,15 @@ public:
         if constexpr (text_slot) {
             if (!spilled_ && !text_fits(value, capacity_.private_pages())) spill_records();
         }
+        StoreLease lease;
         if constexpr (can_spill) {
-            if (!spilled_ && slot == pages_.size()) {
+            bool room = slot != pages_.size();
+            if (!spilled_ && room && StoreMemory::current &&
+                (!pages_[slot] || !pages_[slot].unique())) {
+                const auto bytes = page_size(page) * sizeof(T) + 256;
+                room = lease.resize(Store::history, bytes, false) == bytes;
+            }
+            if (!spilled_ && !room) {
                 make_writable_backing();
                 std::vector<std::shared_ptr<Page>>{}.swap(pages_);
                 spilled_ = true;
@@ -398,6 +406,7 @@ public:
                 OwnedAllocator<Page> allocation;
                 stored = std::allocate_shared<Page>(allocation, allocation, page_size(page), initial_,
                                                     static_cast<const WindowPin<T>&>(*this));
+                stored->lease = std::move(lease);
 #ifdef PINEFORGE_READ_COUNTERS
                 if constexpr (can_spill) {
                     if (read_counters::observer) {
@@ -412,6 +421,7 @@ public:
             } else if (!stored.unique()) {
                 OwnedAllocator<Page> allocation;
                 stored = std::allocate_shared<Page>(allocation, allocation, *stored);
+                stored->lease = std::move(lease);
             }
             if constexpr (host_slot) {
                 stored->values[offset] = resident_record(value);
@@ -505,6 +515,7 @@ public:
 
 private:
     struct Page : WindowPin<T> {
+        StoreLease lease;
         OwnedAllocator<Page> allocation;
         std::vector<ResidentValue> values;
         Page(const OwnedAllocator<Page>& owner, std::size_t size, const ResidentValue& initial,
@@ -534,6 +545,7 @@ private:
             file.bound_cache();
             file.set_scratch_io_policy(policy);
             file.open("pineforge-window-");
+            file.attribute(Store::history);
         }
     };
     std::size_t page_count() const noexcept { return size_ / kChunk + (size_ % kChunk != 0); }

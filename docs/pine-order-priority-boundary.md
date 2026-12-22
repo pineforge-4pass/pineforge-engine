@@ -1,7 +1,7 @@
 # Explicit Pine execution attachment and order priority
 
 `PineStrategyHost::attach_pine_execution_adapter`
-(`src/source/pine_strategy_host.cpp:1494-1501`) attaches the adapter and
+(`src/source/pine_strategy_host.cpp:1566-1573`) attaches the adapter and
 enables the intraday cap. Calling `enable_pine_intraday_cap` alone only
 enables the cap.
 
@@ -15,7 +15,7 @@ The old two-order predicate and its incarnation tie-break substitution were
 removed. For orders compared in the same round, `priority`
 (`src/order_machine.cpp:234-240`) builds a key from the limit flag, side,
 stop flag, price ordering and place. The round compares these keys in
-`rounds` (`src/order_machine.cpp:1366-1377`).
+`rounds` (`src/order_machine.cpp:1358-1369`).
 
 ## Pairing and regeneration
 

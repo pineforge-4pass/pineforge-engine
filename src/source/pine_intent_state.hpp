@@ -152,7 +152,7 @@ struct PineIntentRow {
 class PineIntentRows {
 public:
     explicit PineIntentRows(const CacheDefaults::LinkWindows& policy)
-        : bytes_(policy.intent_window_bytes) {}
+        : bytes_(policy.intent_window_bytes, ::pineforge::detail::Store::intent) {}
     void configure(const std::string& directory, const ScratchIoPolicy& io) {
         bytes_.configure(directory, io);
     }

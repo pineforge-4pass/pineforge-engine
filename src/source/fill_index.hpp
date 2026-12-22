@@ -25,6 +25,9 @@ class FillIndex {
     };
     static_assert(sizeof(Cell) == 16);
     using Key = std::uint64_t;
+    using Store = ::pineforge::detail::Store;
+    Store id_;
+    ::pineforge::detail::StoreLease lease_;
     ::pineforge::detail::ScratchFile file_;
     std::unique_ptr<Cell[]> window_;
     std::size_t capacity_ = 0, used_ = 0, count_ = 0;
@@ -47,11 +50,14 @@ class FillIndex {
     void write(Key key, const Cell* cells, std::size_t count) {
         read_count_ = 0;
         file_.open("pineforge-fill-index");
+        file_.attribute(id_);
         file_.write_positional(offset(key), cells, count * sizeof(Cell));
         extent_ = std::max(extent_, key + count);
     }
 
     void store(Key key, Cell cell) {
+        if (capacity_ && !window_)
+            capacity_ = lease_.resize(id_, capacity_ * sizeof(Cell)) / sizeof(Cell);
         if (!capacity_ || (used_ && key < first_)) {
             // A resting order can fill after a later ticket.
             write(key, &cell, 1);
@@ -79,8 +85,9 @@ class FillIndex {
     }
 
 public:
-    FillIndex(CacheCapacity capacity, const std::string& directory, ScratchIoPolicy policy)
-        : capacity_(capacity.capacity_bytes / sizeof(Cell)) {
+    FillIndex(CacheCapacity capacity, const std::string& directory, ScratchIoPolicy policy,
+              Store id = Store::fill)
+        : id_(id), capacity_(capacity.capacity_bytes / sizeof(Cell)) {
         file_.set_directory(directory);
         file_.set_scratch_io_policy(policy);
         file_.bound_cache();
@@ -94,7 +101,7 @@ public:
     // absent cells. Preserve the unflushed interval so a late fill still
     // updates the right side of the boundary after restore.
     FillIndex snapshot(const std::string& directory, ScratchIoPolicy policy) const {
-        FillIndex saved(CacheCapacity{capacity_ * sizeof(Cell)}, directory, policy);
+        FillIndex saved(CacheCapacity{capacity_ * sizeof(Cell)}, directory, policy, id_);
         Cell block[256];
         for (Key first = 0; first < extent_;) {
             const auto n = static_cast<std::size_t>(std::min<Key>(256, extent_ - first));
@@ -102,7 +109,10 @@ public:
             saved.write(first, block, n);
             first += n;
         }
-        if (used_) {
+        if (used_ && !saved.lease_.resize(id_, capacity_ * sizeof(Cell), false)) {
+            saved.capacity_ = 0;
+            saved.write(first_, window_.get(), used_);
+        } else if (used_) {
             saved.window_.reset(new Cell[capacity_]);
             std::copy_n(window_.get(), used_, saved.window_.get());
             saved.first_ = first_;
@@ -153,7 +163,10 @@ public:
     }
 
     void assign(Key key, Value value) {
-        if (!emplace(key, value)) store(key, {value, 1});
+        const auto previous = find(key);
+        if (previous && *previous == value) return;
+        store(key, {value, 1});
+        if (!previous) ++count_;
     }
 };
 

@@ -445,8 +445,8 @@ typedef enum pf_native_arm_visibility_e {
  *  print — `native_order::NativeArmFirstMatch`. AT_ARM_PRINT (the default) is
  *  the established book: the armed child is a candidate at that very cursor,
  *  so a level the print already satisfies matches there. AFTER_ARM_PRINT
- *  gives it the birth rule of a request submitted from the owner's own
- *  `on_applied`: on the point that armed it, it sees only the path after the
+ *  lets the leg work after its owner's print: on the point that
+ *  armed it, it sees only the path after the
  *  print. It governs a priced trigger's level test; a market trigger has no
  *  level. Both are broker models. */
 typedef enum pf_native_arm_first_match_e {
@@ -1976,7 +1976,7 @@ typedef struct pf_native_risk_state_v1 {
     uint32_t has_reason;    /**< 0/1: `reason` is meaningful. */
     uint32_t reason;        /**< #pf_native_risk_limit_t that blocked. */
     uint32_t has_day;       /**< 0/1: the ledger has reached a day. */
-    uint32_t consecutive_loss_days; /**< Days that closed with a realized loss. */
+    uint32_t consecutive_loss_days; /**< Days that closed with less equity than the day before. */
     uint32_t reserved0;
     int64_t  day_ordinal;   /**< The risk day, on the spec's day basis. */
     uint64_t fills_today;   /**< Applied fills counted in that day. */
@@ -2370,8 +2370,8 @@ typedef struct pf_native_run_spec_ext_v1 {
  *  `on_applied` alone.
  *
  *  `on_bar` is also the recalculation hook: with a calculation trigger above
- *  #PF_NATIVE_CALC_TRIGGER_BAR_CLOSE the kernel calls it again at each fill
- *  cursor or modeled point, which is exactly what the C++
+ *  #PF_NATIVE_CALC_TRIGGER_BAR_CLOSE the kernel calls it again at a fill
+ *  halt or modeled point, which is exactly what the C++
  *  `on_native_recalculate` default does. */
 typedef struct pf_native_callbacks_v1 {
     uint32_t struct_size;  /**< sizeof(pf_native_callbacks_v1). */
@@ -2383,6 +2383,9 @@ typedef struct pf_native_callbacks_v1 {
     int (*on_bar_open)(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at);
     int (*on_bar)(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at);
     int (*on_tick)(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at);
+    /** Once per fill in order, after the round and account look, before any
+     *  calculation. For a crossing, `applied` keeps the fill price and `at`
+     *  gives the next halt, where an eligible reply can trade. */
     int (*on_applied)(void* user, const pf_native_applied_v1* applied,
                       const pf_native_decision_v1* at);
     /** One completed bucket of a declared series. `completion` is a
@@ -2391,7 +2394,7 @@ typedef struct pf_native_callbacks_v1 {
      *  covers it), LAZY_COMPLETE when a later input revealed the close. */
     int (*on_timeframe_bar)(void* user, const pf_bar_t* bar, uint32_t subscription,
                             uint32_t completion, int64_t delivered_at_ms);
-    /** Read-only notice after on_applied. The machine has already decided
+    /** Read-only notice at settlement. The machine has already decided
      *  and booked the liquidation. */
     void (*on_margin_call)(void* user, const pf_margin_call_event_v1* call);
 
@@ -2698,15 +2701,15 @@ PF_API int strategy_native_cancel_v1(pf_strategy_t s, uint64_t incarnation);
  *  @return The number cancelled (>= 0), or PF_NATIVE_E_STATE. */
 PF_API int strategy_native_cancel_all_v1(pf_strategy_t s);
 
-/** Cancel exactly the live requests whose @p field equals @p text.
+/** Cancel the live requests whose @p field equals @p text.
  *
  *  The C spelling of `NativeStrategyHost::cancel_where`. With
- *  #PF_NATIVE_FIELD_LABEL it is the one call that withdraws every live
- *  request a host issued under one of its own order ids; with
- *  #PF_NATIVE_FIELD_COMMENT it is the established comment predicate. A
- *  dependant of a cancelled owner still leaves the book, but it is counted
- *  only when its own field matched. Text that matches nothing is not a
- *  command.
+ *  #PF_NATIVE_FIELD_LABEL it is the one call that withdraws every live request
+ *  a host issued under one of its own order ids; with #PF_NATIVE_FIELD_COMMENT
+ *  it is the established comment predicate. A dependant of a cancelled owner
+ *  still leaves the book, but it is counted only when its own field matched.
+ *  Unselected members of a selected order's cancel group end too, each with its
+ *  own event, and are not counted. Text that matches nothing is not a command.
  *
  *  @param s      The host this run is driving, from #strategy_create.
  *  @param text   Borrowed for the call only; "" matches the requests that
@@ -2940,9 +2943,9 @@ PF_API int strategy_native_declare_auxiliary_feed_v1(pf_strategy_t s, const char
  *  Open of the script bar's first modeled point, running high/low, close at
  *  the last path point the walk has consumed: the cursor itself at a discrete
  *  point (the open of the bar or of a sub-bar, a distribution sample, an
- *  observed print), and the segment's origin at a fill inside a segment,
- *  whose `on_applied` and ORDER_FILL recalculation read the bar before the
- *  fill price is folded in. Volume is the activity actually consumed so far.
+ *  observed print). For a fill inside a segment, `on_applied` and the
+ *  ORDER_FILL recalculation see the bar through the destination.
+ *  Volume is the activity actually consumed so far.
  *  Valid in the bar-open, applied, tick, sub-bar and recalculation callbacks.
  *  @return PF_NATIVE_OK when @p out was written, #PF_NATIVE_ABSENT outside a
  *  path walk — including in the bar's own close calculation, where the

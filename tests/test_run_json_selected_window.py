@@ -786,17 +786,19 @@ class ReportWindowTests(unittest.TestCase):
                     self.refused_curve(bad, bars, capital, fragment)
 
     def test_a_malformed_actual_anchor_is_refused_whatever_the_capital(self):
-        # The anchor the engine produced must be a finite number: not null,
-        # not a bool, not text, not NaN or an infinity, and not an int
-        # beyond binary64. An unresolved capital never excuses it, and neither does an equal-
-        # looking value: True == 1.0 must not pass for a capital of 1.
-        malformed = (None, float("nan"), float("inf"), float("-inf"), True, False, "1000000",
-                     10 ** 400, [CAPITAL], {"equity": CAPITAL})
+        # Only a number or the report's absence is an amount. In particular
+        # True == 1.0 must not pass for a capital of 1.
+        malformed = (True, False, "1000000", [CAPITAL], {"equity": CAPITAL})
         for equity in malformed:
             for capital in (CAPITAL, "1000000", None, "lots", 1, 0):
                 with self.subTest(anchor=repr(equity)[:30], capital=repr(capital)):
                     self.refused_curve(self.selected_curve(equity), 1, capital,
-                                       "not a finite number")
+                                       "not a number")
+        for capital in (CAPITAL, "1000000", None, "lots", 1, 0):
+            curve = self.selected_curve(None)
+            swr.check_selected_curve(curve, T, 1, capital)  # moved: an overflow carries on and prints absent
+            self.assertIsNone(curve[0]["equity"])
+        self.refused_curve(self.selected_curve(10 ** 400), 1, CAPITAL, "not the initial capital")
 
     def test_the_three_placements_the_version_and_the_hashed_bytes_are_checked(self):
         window = expected_window(full_plan(), ("a" * 64, "b" * 64, "c" * 64))
@@ -1623,8 +1625,7 @@ class SelectedRunTests(unittest.TestCase):
 
     def test_a_malformed_actual_anchor_is_refused_even_when_the_capital_is_unresolved(self):
         plan = full_plan()
-        # The canonical-result guard types a nonfinite anchor as R
-        # before selected-window consistency checks or serialization.
+        # The unrepresentable anchor is absent even with known initial capital.
         for anchor in (float("nan"), float("inf"), float("-inf")):
             for unresolved in (False, True):
                 with self.subTest(anchor=anchor, unresolved=unresolved):
@@ -1633,16 +1634,16 @@ class SelectedRunTests(unittest.TestCase):
                     patches = [mock.patch.object(run_json, "normalize_release_provenance",
                                                  unresolved_capital_normalizer())
                                ] if unresolved else []
-                    status, out, _ = self.run_selected(lib, plan, patches=patches)
-                    self.assertEqual(status, 1)
-                    line = last_line(out)
-                    self.assertEqual(line["code"], "report_result_invalid")
-                    self.assertEqual(line["args"],
-                                     {"field": "equity_curve.equity", "reason": "nonfinite"})
-                    self.assertEqual(len(out.strip().splitlines()), 1)  # no report, no 2nd line
-                    self.assertNotIn("report_window", out)
-                    self.assertNotIn("advance:serialization", self.events)
-                    self.assertNotIn("advance:completed", self.events)
+                    status, out, err = self.run_selected(lib, plan, patches=patches)
+                    self.assertEqual((status, err), (0, ""))  # moved: an overflow carries on and prints absent
+                    self.assertEqual(len(out.strip().splitlines()), 1)
+                    document = json.loads(out)
+                    self.assertIn("report_window", document)
+                    self.assertEqual(len(document["equity_curve"]), plan["window_script_bars"] + 1)
+                    self.assertEqual(document["equity_curve"][0],
+                                     {"time_ms": T, "equity": None, "open_profit": 0.0})
+                    self.assertIn("advance:serialization", self.events)
+                    self.assertIn("advance:completed", self.events)
                     self.assertEqual([c[0] for c in lib.calls][-2:],
                                      ["report_free", "strategy_free"])
 

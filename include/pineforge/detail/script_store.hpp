@@ -8,6 +8,8 @@
 
 namespace pineforge::detail {
 
+inline constexpr std::size_t script_store_minimum = 2 * 4096 + o1::kStoreReadCacheBytes;
+
 // Compatibility owner for map.new() without an explicit run Store scope.
 // Uses the existing scratch-file medium selection, with no logical byte cap.
 // Run owners should instead bind their one shared o1::Store with MapStoreScope.
@@ -57,6 +59,11 @@ struct MapStoreHolder {
 
     void open_run(const std::shared_ptr<MapStoreHolder>& owner) {
         if (!run_shape || objects) return;
+        if (budget->pending_store.load(std::memory_order_relaxed)) {
+            const auto limit = budget->policy.resident_bytes;
+            const auto used = budget->used.load(std::memory_order_relaxed);
+            *run_shape = ElementStore::shape({limit - std::min(used, limit)});
+        }
         auto medium = make_script_scratch_backing();
         auto opened = o1::Store::open(*run_shape, *medium);
         auto next = std::make_unique<ScriptElements>(*opened, budget);
@@ -65,6 +72,8 @@ struct MapStoreHolder {
         owned_store = std::move(opened);
         store = owned_store.get();
         objects = std::move(next);
+        // The graph's actual workspace charge now replaces the reservation.
+        budget->pending_store.store(0, std::memory_order_relaxed);
     }
 
     ElementStore& elements() {

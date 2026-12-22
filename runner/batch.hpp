@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "strategy_library.hpp"
+#include "sha256.hpp"
+#include <pineforge/pineforge.h>
+#include <pineforge/report_sink.h>
+#include <pineforge/execution_observer.h>
+#include <pineforge/selected_window.h>
+#include <pineforge/selected_window_plan.h>
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace pineforge::batch {
+using runner::Library;
+using report_sink::Sha256;
+using std::string;
+using std::string_view;
+using std::int64_t;
+using std::vector;
+
+// Resolve even the runtime functions on the module that owns the handle.
+#define PF_BATCH_API(lib, name) (lib).require<decltype(&name)>(#name)
+#define PF_BATCH_OPTION(lib, name) (lib).optional<decltype(&name)>(#name)
+
+inline void check(bool condition, const string& message) {
+    if (!condition) throw std::runtime_error(message);
+}
+inline string env(const char* name, const char* fallback = "") {
+    const auto p = std::getenv(name);
+    return p ? p : fallback;
+}
+inline string text(const char* p) { return p ? p : ""; }
+string trim(string_view s);
+string lowercase(string s);
+string read_file(const string& path);
+string sha(string_view bytes);
+string real(double value);
+double round4(double value);
+void write_all(int fd, string_view bytes);
+
+// Parallel key/value vectors keep insertion order and store array items without keys.
+struct Value {
+    enum class Kind { Null, Bool, Number, String, Array, Object };
+    Kind kind = Kind::Null;
+    std::string value;
+    vector<std::string> keys;
+    vector<Value> items;
+    Value() = default;
+    Value(const char* s) : kind(Kind::String), value(s) {}
+    Value(std::string s) : kind(Kind::String), value(std::move(s)) {}
+    Value(bool b) : kind(Kind::Bool), value(b ? "true" : "false") {}
+    Value(double d) : kind(Kind::Number), value(real(d)) {}
+    template<class T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
+    Value(T n) : kind(Kind::Number), value(std::to_string(n)) {}
+    static Value boolean(bool b) { return b; }
+    static Value string(std::string s) { return s; }
+    static Value number(std::string token);
+    bool insert(std::string key, Value item, bool unique);
+    Value& operator[](const std::string& key);
+    const Value& get(const std::string& key) const;
+    const Value& at(const std::string& key) const;
+    bool has(const std::string& key) const;
+    bool null() const { return kind == Kind::Null; }
+    bool yes() const { return kind == Kind::Bool && value == "true"; }
+    bool integral() const { return kind == Kind::Number && value.find_first_of(".eE") == std::string::npos; }
+    int64_t integer() const;
+    double numeric() const;
+    // A calculated number: null means it was too large for a double and reads as NaN.
+    double reported() const;
+    std::string dump(bool canonical = false) const;
+};
+// The same convention on the way out: a number that is not finite becomes null.
+Value reported(double value);
+Value object(std::initializer_list<std::pair<string, Value>> entries = {});
+Value array(std::initializer_list<Value> entries = {});
+Value parse(string_view data, bool unique = false);
+struct Failure : std::runtime_error {
+    string code;
+    Value args;
+    int status;
+    Failure(string message, string name, Value fields = object(), int exit_status = 1)
+        : std::runtime_error(message), code(std::move(name)), args(std::move(fields)), status(exit_status) {}
+};
+struct Unsupported : std::runtime_error { using std::runtime_error::runtime_error; };
+
+// A supervised writer is owned even before parsing. An ordinary borrowed
+// descriptor becomes ours only once the sink ABI has been admitted.
+struct SinkWriter {
+    int fd;
+    explicit SinkWriter(int descriptor) : fd(descriptor) {}
+    SinkWriter(const SinkWriter&) = delete;
+    ~SinkWriter();
+    void finish();
+};
+struct Options {
+    string so, chart, cpp, info, index, input_tf, script_tf, zone, distribution = "endpoints";
+    string aux_feed, aux_input_tf;
+    string sink, replay_path, identity, directory;
+    bool magnify = false, weighted = false, transpiled = false, replay = false;
+    bool binary = false, verify = true, compat = false, bench = false;
+    int samples = 4, dist = 3, warmup = 3, repeats = 20;
+    int64_t feed_limit = 0;
+    std::optional<int64_t> start, series_limit, map_limit, lookback;
+    Value inputs = object(), overrides = object();
+    Value window = object();
+    string inventory;
+    std::optional<int64_t> inventory_limit;
+    int phase_fd = -1;
+    bool selected = false, validate_only = false;
+    string metrics;
+    bool outputs = false;
+    bool jailed = false, capabilities = false, supervised = false;
+    std::optional<std::uint64_t> live_limit, memory_limit;
+    int sink_fd = -1;
+    std::shared_ptr<SinkWriter> private_writer;
+};
+
+// A script holds tagged absolute readings, never durations or report fields.
+class Clock {
+    vector<std::pair<string, string>> readings_;
+    std::size_t cursor_ = 0;
+    string next(const char* tag);
+public:
+    Clock();
+    double wall();
+    double monotonic();
+    int64_t counter();
+    void finish() const;
+};
+
+struct Bars {
+    vector<pf_bar_t> rows;
+    vector<int64_t> closes;
+    std::shared_ptr<void> mapped, mapped_closes;
+    string digest, raw_digest;
+    int count = 0;
+    std::size_t offset = 0;
+    pf_bar_t* data() {
+        auto* p = mapped ? static_cast<pf_bar_t*>(mapped.get()) : rows.data();
+        return offset ? p + offset : p;
+    }
+    const pf_bar_t* data() const {
+        auto* p = mapped ? static_cast<const pf_bar_t*>(mapped.get()) : rows.data();
+        return offset ? p + offset : p;
+    }
+    const int64_t* ends() const {
+        return mapped_closes ? static_cast<const int64_t*>(mapped_closes.get()) : closes.data();
+    }
+};
+struct Feed { string frame; Bars bars; };
+struct Instrument { string key; Value facts; vector<Feed> feeds; };
+struct FeedInputError : std::runtime_error {
+    const char* reason;
+    FeedInputError(const string& message, const char* why) : std::runtime_error(message), reason(why) {}
+};
+struct Inputs {
+    Bars chart;
+    Bars aux_security;
+    Value info, feed_record, own_feed_record, index;
+    vector<Instrument> instruments;
+    vector<Feed> own_feeds;
+    Value window;
+};
+Bars load_bars(const string& path, bool binary, bool verify, const string& frame = {}, bool raw_hash = false);
+Bars load_aux_security_bars(const string& path, std::optional<int64_t> before_ms);
+string bar_digest(const Bars& bars, bool auxiliary);
+string timeframe(string frame);
+int convert(int argc, char** argv);
+void handoff(const Bars& bars, bool auxiliary);
+void diagnostic(const string& message);
+void resolve_chart(Options&, Inputs&);
+void load_feeds(const Options&, Inputs&);
+void load_info(const Options&, Inputs&);
+Value install_feeds(const Library&, pf_strategy_t, const Inputs&);
+
+// Disk-backed columns allow validation, replay joins and native cleanup before
+// the first report byte is committed, without retaining the curve in a DOM.
+class Column {
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> file_{nullptr, &std::fclose};
+    string memory_;
+public:
+    std::size_t size = 0;
+    explicit Column(const string& directory);
+    void append(string_view row);
+    void rewind();
+    Value read();
+    void publish(int fd);
+};
+struct Report {
+    string start, middle, end;
+    Column trades, equity;
+    explicit Report(const string& dir) : trades(dir), equity(dir) {}
+    void publish(int fd);
+};
+struct Capture {
+    string primary, companion;
+    std::shared_ptr<SinkWriter> writer;
+    bool own_primary = false, own_companion = false;
+    Capture() = default;
+    Capture(const Capture&) = delete;
+    ~Capture();
+    void configure(const Options&, const Library&, pf_strategy_t, bool body);
+};
+void check_engine_status(const Library&, pf_strategy_t, const Failure* fallback = nullptr);
+struct Wire {
+    Value header, trailer;
+    std::array<int64_t, 256> counts{};
+};
+Wire scan(const string& path, const string& schema, const string& identity,
+          const std::function<void(char, Value&&)>& consume);
+struct Replay {
+    Column trades, equity;
+    Value scalars;
+    string binding;
+    explicit Replay(const string& dir) : trades(dir), equity(dir) {}
+    void verify(const string&, const Options&, const Library&, pf_strategy_t);
+    void join_trade(Value& trade, std::size_t index);
+    void join_equity(Value& point, std::size_t index);
+};
+struct Rows {
+    Report& report;
+    Replay* replay;
+    Value reference;
+    Value recorded = array(), events = array(), constants;
+    int64_t closed = 0, wins = 0, losses = 0;
+    double best = 0, worst = 0, cumulative = 0, peak = 0, drawdown = 0;
+    bool early = false;
+    bool external = false;
+    pf_equity_point_t first{}, last{};
+    Rows(Report& result, Replay* companion) : report(result), replay(companion) {}
+    void trade(Value row);
+    void point(Value row);
+    void load(const Capture&, const Options&, const Library&, pf_strategy_t, const pf_report_t&);
+    Value summary(const pf_report_t&) const;
+};
+struct Run {
+    const Library& lib;
+    pf_strategy_t state = nullptr;
+    pf_report_t report{};
+    Capture capture;
+    Value info, settings;
+    std::optional<std::pair<int64_t,int64_t>> extent;
+    explicit Run(const Library& library) : lib(library) {}
+    Run(const Run&) = delete;
+    ~Run();
+    void release();
+    void check_status() const;
+};
+
+struct Phases {
+    Clock& clock;
+    int fd;
+    bool enabled;
+    std::array<double, 5> times{};
+    unsigned entered = 0;
+    std::exception_ptr failure;
+    Phases(Clock& clock, const Options& o);
+    unsigned advance(unsigned phase);
+    Value timing() const;
+    static int boundary(void*, const pf_execution_boundary_v1*, pf_boundary_receipt_v1*) noexcept;
+};
+struct Window {
+    static bool available();
+    int64_t start = 0, end = 0, fed_start = 0, preroll = 0, seconds = 0;
+    string primary;
+    pf_selected_plan_result_v1 plan{};
+    explicit Window(const Options&);
+    void admit(const Options&) const;
+    void prepare(const Options&, Inputs&);
+    void verify(const Run&) const;
+};
+Value report_shape(std::size_t points, std::size_t trades);
+Value outputs_document(const Run&, const Rows&, bool summary);
+void check_window(const Value&, const Value&, const Value&, const Rows&);
+Value fingerprint(const Options&, const Inputs&, const Run&, const Value& runtime);
+Report assemble(const Options&, const Inputs&, const Run&, double elapsed, const Value& samples, Phases&);
+Report execute(Options&, Clock&, Phases&, Window&);
+} // namespace pineforge::batch

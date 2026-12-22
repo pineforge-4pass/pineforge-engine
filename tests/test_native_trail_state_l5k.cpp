@@ -207,25 +207,29 @@ void trail_start_near_tick() {
 // The order at 105 is a crossing, not a look. The trail starts at
 // 103 and improves when the walk reaches the high.
 void callback_trail_waits_for_a_halt() {
-    Host host;
-    no::RequestHandle trail;
-    std::optional<NativeTrailState> crossing;
-    std::optional<NativeTrailState> close;
-    host.beginning = [](Host& h) {
-        put(h, {no::Transact{1}, "first", "", no::Stop{102}});
-        put(h, {no::Transact{1}, "later", "", no::Stop{105}});
-    };
-    host.notification = [&](Host& h, const no::ExecutionAppliedEvent& fill) {
-        if (fill.request().label == "first") {
-            auto order = reduce(1, "trailing");
-            order.owner = no::BindOpening{fill.handle(), fill.cycle_after};
-            order.trigger = no::Trail{20, 103};
-            trail = put(h, order);
-        } else {
-            crossing = h.trail_state(trail);
+    struct Book final : Host {
+        no::RequestHandle first, trail;
+        std::optional<NativeTrailState> crossing;
+        void on_native_run_begin() override {
+            first = put(*this, {no::Transact{1}, "first", "", no::Stop{102}});
+            put(*this, {no::Transact{1}, "later", "", no::Stop{105}});
         }
-    };
-    host.calculation = [&](Host& h) { close = h.trail_state(trail); };
+        void on_native_print_end(const NativeDecisionContext&) override {
+            const auto point = current_execution_point();
+            REQUIRE(point);
+            if (point->price == 102) {
+                auto order = reduce(1, "trailing");
+                order.owner = no::BindOpening{first, cycle()};
+                order.trigger = no::Trail{20, 103};
+                trail = put(*this, order);
+            } else if (point->price == 105) {
+                crossing = trail_state(trail);
+            }
+        }
+    } host;
+    const auto& crossing = host.crossing;
+    std::optional<NativeTrailState> close;
+    host.calculation = [&](Host& h) { close = h.trail_state(host.trail); };
     REQUIRE(host.configure_native(spec("trail-at-halt")).status == NativeSetupStatus::Applied);
     const Bar bar{100, 110, 99, 108, 1, T};
     host.run(&bar, 1);

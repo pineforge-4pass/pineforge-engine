@@ -1,0 +1,507 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "batch.hpp"
+#include <pineforge/timeframe.hpp>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <filesystem>
+#include <fcntl.h>
+#include <sstream>
+#include <set>
+#include <sys/stat.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <sys/vfs.h>
+#endif
+
+namespace pineforge::batch {
+void write_all(int fd, string_view bytes) {
+    while (!bytes.empty()) {
+        const auto written = ::write(fd, bytes.data(), bytes.size());
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) throw std::runtime_error("short report write");
+        bytes.remove_prefix(static_cast<std::size_t>(written));
+    }
+}
+void diagnostic(const string& message) {
+    if (const auto fd = std::getenv("PF_BATCH_DIAGNOSTIC_FD"))
+        write_all(std::stoi(fd), message + "\n");
+}
+
+Clock::Clock() {
+    const auto script = std::getenv("PF_BATCH_CLOCK");
+    if (!script) return;
+    std::istringstream stream(script);
+    string tag, value;
+    while (stream >> tag) {
+        check(bool(stream >> value), "missing clock value");
+        readings_.emplace_back(tag, value);
+    }
+    check(!readings_.empty(), "empty clock script");
+}
+string Clock::next(const char* tag) {
+    check(cursor_ < readings_.size() && readings_[cursor_].first == tag, "clock sequence mismatch");
+    const auto& reading = readings_[cursor_++];
+    diagnostic("clock " + reading.first + " " + reading.second);
+    return reading.second;
+}
+void Clock::finish() const { check(cursor_ == readings_.size(), "unused clock readings"); }
+double Clock::wall() {
+    if (!readings_.empty()) return std::stod(next("wall"));
+    return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+double Clock::monotonic() {
+    if (!readings_.empty()) return std::stod(next("phase"));
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+int64_t Clock::counter() {
+    if (!readings_.empty()) return std::stoll(next("counter"));
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+namespace {
+bool truth(const string& raw) {
+    const auto s = lowercase(trim(raw));
+    return s == "true" || s == "1" || s == "on" || s == "yes";
+}
+Value pairs(const string& s, const string& option) {
+    if (trim(s).empty()) return object();
+    Value doc = parse(s);
+    const string label = "--" + option;
+    if (doc.kind != Value::Kind::Object)
+        throw Failure("error: " + label + " must be a JSON object", "run_request_invalid",
+                      object({{"option", option}}));
+    for (std::size_t i = 0; i < doc.items.size(); ++i) {
+        auto& v = doc.items[i];
+        if (v.kind == Value::Kind::Number) v = Value(v.value);
+        if (v.kind != Value::Kind::String) {
+            const auto kind = v.null() ? "null" : v.kind == Value::Kind::Bool ? "boolean" :
+                              v.kind == Value::Kind::Array ? "array" : "object";
+            throw Failure("error: " + label + ": " + Value(doc.keys[i]).dump() +
+                          " must be a string or a number, got " + kind,
+                          "run_request_invalid", object({{"option", option}}));
+        }
+    }
+    return doc;
+}
+string scratch() {
+    for (const string& dir : {env("TMPDIR", "/tmp"), string("/var/tmp")}) {
+        if (::access(dir.c_str(), W_OK | X_OK)) continue;
+#ifdef __linux__
+        struct statfs fs{};
+        if (::statfs(dir.c_str(), &fs) || fs.f_type == 0x01021994 || fs.f_type == 0x858458f6)
+            continue;
+#endif
+        return std::filesystem::absolute(dir).string();
+    }
+    throw Failure("no disk directory for report sink", "run_request_invalid",
+                  object({{"option", "spill_dir"}}));
+}
+
+[[noreturn]] void invalid_request(const string& message, int status = 1) {
+    throw Failure(message,"run_request_invalid",object({{"option","arguments"}}),status);
+}
+int64_t integer(const string& option, string_view s, bool nonnegative = true) {
+    // from_chars accepts a minus sign but needs us to handle a single leading plus.
+    if (s.size() > 1 && s.front() == '+' && s[1] >= '0' && s[1] <= '9') s.remove_prefix(1);
+    int64_t n{};
+    const auto end = s.data() + s.size();
+    const auto parsed = std::from_chars(s.data(), end, n);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || (nonnegative && n < 0))
+        invalid_request("error: " + option + (nonnegative ? " requires a nonnegative decimal integer"
+                                                         : " requires a decimal integer"), 2);
+    return n;
+}
+std::optional<int64_t> env_limit(const char* name) {
+    if (const auto value = std::getenv(name)) return integer(name, value);
+    return std::nullopt;
+}
+std::uint64_t memory_bytes(const string& option, string_view s) {
+    std::uint64_t n{};
+    const auto end = s.data() + s.size();
+    const auto parsed = std::from_chars(s.data(), end, n);
+    if (parsed.ec != std::errc{} || parsed.ptr != end)
+        invalid_request("error: " + option + " requires a whole number of bytes up to 18446744073709551615", 2);
+    return n;
+}
+// Digits only, like the memory limit. A count below the smallest is raised to it.
+int run_count(const string& option, string_view s, int smallest) {
+    std::uint32_t n{};
+    const auto end = s.data() + s.size();
+    const auto parsed = std::from_chars(s.data(), end, n);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || n > INT32_MAX) {
+        string field = option.substr(2);
+        std::replace(field.begin(), field.end(), '-', '_');
+        throw Failure("error: " + option + " requires a whole number up to 2147483647",
+                      "run_request_invalid", object({{"option", field}}), 2);
+    }
+    return std::max(smallest, static_cast<int>(n));
+}
+bool aliases(int left, int right) {
+    struct stat a{}, b{};
+    return left == right || (!::fstat(left,&a) && !::fstat(right,&b) &&
+                            a.st_dev == b.st_dev && a.st_ino == b.st_ino);
+}
+int private_fd(const char* name) {
+    auto s = env(name);
+    int result = -1;
+    auto p = std::from_chars(s.data(),s.data()+s.size(),result);
+    if (s.size() > 10 || p.ec != std::errc{} || p.ptr != s.data()+s.size() ||
+        result < 3 || result == 5) return -1;
+    return result;
+}
+
+// The public channel belongs to the installed supervisor. Its child is this
+// same executable with private writers, never a second backtest implementation.
+int dispatch_channel(int argc, char** argv) {
+    static const std::set<string_view> controls = {
+        "--report-channel","--terminal-status-fd","--report-max-bytes","--diagnostic-max-bytes",
+        "--channel-wall-ms","--channel-stall-ms","--post-exit-drain-ms","--stop-grace-ms",
+        "--planned-sink-bytes","--attempt-id","--host-attestation-fd","--test-only-host-attestation-fd"};
+    bool requested = false;
+    for (auto name : {"PINEFORGE_REPORT_CHANNEL","PINEFORGE_TERMINAL_STATUS_FD",
+                      "PINEFORGE_REPORT_MAX_BYTES","PINEFORGE_DIAGNOSTIC_MAX_BYTES","PINEFORGE_CHANNEL_WALL_MS",
+                      "PINEFORGE_CHANNEL_STALL_MS","PINEFORGE_CHANNEL_POST_EXIT_DRAIN_MS","PINEFORGE_CHANNEL_STOP_GRACE_MS",
+                      "PINEFORGE_REPORT_PLANNED_SINK_BYTES","PINEFORGE_REPORT_ATTEMPT_ID","PINEFORGE_REPORT_HOST_ATTESTATION_FD"})
+        if (std::getenv(name)) requested = true;
+    for (int i = 1; !requested && i < argc; ++i) {
+        string_view arg(argv[i]);
+        if (arg == "--") break;
+        requested = controls.count(arg.substr(0,arg.find('='))) != 0;
+    }
+    if (!requested) return -1;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    auto self = fs::read_symlink("/proc/self/exe",ec);
+    if (ec) self = fs::absolute(argv[0]);
+    vector<string> command{"python3","-B",(self.parent_path()/"pineforge_report_supervise.py").string()};
+    vector<string> producer{"--",self.string()};
+    for (int i = 1; i < argc; ++i) {
+        const string_view arg(argv[i]);
+        if (arg == "--") {
+            for (; i < argc; ++i) producer.emplace_back(argv[i]);
+            break;
+        }
+        const auto eq = arg.find('=');
+        const auto key = arg.substr(0,eq);
+        if (controls.count(key) || key == "--report-sink" || key == "--report-sink-fd" || key == "--run-phase-fd") {
+            command.emplace_back(arg);
+            if (eq == arg.npos) command.emplace_back(++i < argc ? argv[i] : "");
+        } else producer.emplace_back(arg);
+    }
+    vector<char*> args;
+    for (auto& token : command) args.push_back(token.data());
+    for (auto& token : producer) args.push_back(token.data());
+    args.push_back(nullptr);
+    ::execvp(args.front(),args.data());
+    std::perror("pineforge-run: cannot start report supervisor");
+    return 1;
+}
+Options options(int argc, char** argv, int output, bool supervised,
+                const std::shared_ptr<SinkWriter>& sink) {
+    Options o;
+    string profile = env("PINEFORGE_RUN_JSON_PROFILE", "unjailed");
+    o.supervised = supervised;
+    if (sink) {
+        o.private_writer = sink;
+        o.sink_fd = sink->fd;
+    }
+    bool format_two = false;
+    string chart, binary, inputs, overrides;
+    std::optional<int64_t> feed_limit;
+    constexpr auto aux_pair = "error: --aux-security-feed and --aux-security-input-tf must be set together";
+    o.compat = truth(env("PINEFORGE_TV_COMPAT"));
+    for (int i = 1; i < argc; ++i) {
+        string token = argv[i];
+        const auto equals = token.find('=');
+        const string key = token.substr(0, equals);
+        auto arg = [&]() -> string {
+            if (equals != token.npos) return token.substr(equals + 1);
+            if (++i >= argc) throw Unsupported("missing value for " + key);
+            return argv[i];
+        };
+        // A missing count is refused like an empty one.
+        auto count = [&](int smallest) {
+            return run_count(key, equals == token.npos && i+1 == argc ? string() : arg(), smallest);
+        };
+        if (key == "--so") o.so = arg();
+        else if (key == "--ohlcv") chart = arg();
+        else if (key == "--ohlcv-bin") binary = arg();
+        else if (key == "--verify-bin") {
+            auto mode = arg();
+            if (mode != "full" && mode != "sidecar") throw Unsupported(key);
+            o.verify = mode == "full";
+        }
+        else if (key == "--inputs") inputs = arg();
+        else if (key == "--overrides") overrides = arg();
+        else if (key == "--input-tf") o.input_tf = trim(arg());
+        else if (key == "--script-tf") o.script_tf = trim(arg());
+        else if (key == "--chart-tz") o.zone = arg();
+        else if (key == "--generated-cpp") o.cpp = arg();
+        else if (key == "--transpiled") o.transpiled = truth(arg());
+        else if (key == "--syminfo") o.info = arg();
+        else if (key == "--symbol-feeds") o.index = arg();
+        else if (key == "--aux-security-feed" || key == "--aux-security-input-tf") {
+            if (equals == token.npos && i+1 == argc) invalid_request(aux_pair, 2);
+            auto& value = key == "--aux-security-feed" ? o.aux_feed : o.aux_input_tf;
+            value = arg();
+            if (value.empty()) invalid_request(aux_pair, 2);
+        }
+        else if (key == "--trade-start-ms") o.start = integer(key, arg(), false);
+        else if (key == "--bar-magnifier") o.magnify = truth(arg());
+        else if (key == "--magnifier-samples") o.samples = count(2);
+        else if (key == "--magnifier-dist") {
+            o.distribution = lowercase(trim(arg()));
+            const vector<string> modes = {"uniform","cosine","triangle","endpoints","front_loaded","back_loaded"};
+            const auto found = std::find(modes.begin(), modes.end(), o.distribution);
+            const auto dist = found == modes.end() ? integer(key, o.distribution) : found - modes.begin();
+            if (dist >= static_cast<int64_t>(modes.size()))
+                invalid_request("error: invalid --magnifier-dist", 2);
+            o.dist = static_cast<int>(dist);
+        }
+        else if (key == "--magnifier-volume-weighted") o.weighted = true;
+        else if (key == "--tv-compat") o.compat = true;
+        else if (key == "--max-symbol-feeds") feed_limit = integer(key, arg());
+        else if (key == "--max-inventory-bytes") o.inventory_limit = integer(key, arg());
+        else if (key == "--request-feed-inventory") o.inventory = arg();
+        else if (key == "--run-phase-fd") {
+            auto n = integer(key, arg());
+            if (n < 3 || n > INT32_MAX)
+                invalid_request("error: --run-phase-fd: invalid phase descriptor", 2);
+            o.phase_fd = static_cast<int>(n);
+        }
+        else if (key == "--validate-window-only") o.validate_only = o.selected = true;
+        else if (key == "--report-policy" || key == "--window-start-ms" || key == "--window-end-ms" ||
+                 key == "--fed-start-ms" || key == "--preroll-bars") {
+            o.selected = true;
+            o.window[key] = arg();
+        }
+        else if (key == "--report-shape" || key == "--curve-point-budget" || key == "--results-digest")
+            o.window[key] = arg();
+        else if (key == "--limit-output-series") o.series_limit = integer(key, arg());
+        else if (key == "--limit-map-pairs") o.map_limit = integer(key, arg());
+        else if (key == "--limit-ta-lookback") o.lookback = integer(key, arg());
+        else if (key == "--memory-limit") {
+            if (equals == token.npos && i+1 == argc) invalid_request("error: " + key + " requires a value", 2);
+            o.memory_limit = memory_bytes(key, arg());
+        }
+        else if (key == "--profile") profile = arg();
+        else if (key == "--bench") o.bench = true;
+        else if (key == "--outputs") o.outputs = true;
+        else if (key == "--limit-live-order-ids") {
+            const string raw = arg();
+            std::uint64_t n{};
+            auto p = std::from_chars(raw.data(),raw.data()+raw.size(),n);
+            if (p.ec != std::errc{} || p.ptr != raw.data()+raw.size()) throw Unsupported(key);
+            o.live_limit = n;
+        }
+        else if (key == "--report-sink-fd") {
+            auto n = integer(key, arg(), false);
+            if (n < 3 || n > INT32_MAX)
+                invalid_request("error: --report-sink-fd must be a descriptor number from 3 through INT_MAX",2);
+            if (sink && n != sink->fd) invalid_request("error: conflicting private sink descriptor",2);
+            o.sink_fd = static_cast<int>(n);
+        }
+        else if (key == "--capabilities-json") o.capabilities = true;
+        else if (key == "--metrics-only") {
+            o.metrics = equals != token.npos || (i+1 < argc && argv[i+1][0] != '-') ? arg() : "auto";
+            if (o.metrics != "auto" && o.metrics != "legacy") throw Unsupported(key);
+        }
+        else if (key == "--warmup") o.warmup = count(0);
+        else if (key == "--repeats") o.repeats = count(1);
+        else if (key == "--report-sink") o.sink = arg();
+        else if (key == "--report-replay") o.replay = true;
+        else if (key == "--report-replay-sink") { o.replay = true; o.replay_path = arg(); }
+        else if (key == "--spill-dir") o.directory = std::filesystem::absolute(arg()).string();
+        else if (key == "--run-id") o.identity = arg();
+        else if (key == "--report-mode") {
+            auto mode = arg();
+            if (mode != "FULL") throw Unsupported(mode);
+        }
+        else if (key == "--report-sink-format") {
+            auto format = arg();
+            if (format != "1" && format != "2") throw Unsupported(key);
+            format_two = format == "2";
+        }
+        else throw Unsupported(key);
+    }
+    if (o.aux_feed.empty() != o.aux_input_tf.empty()) invalid_request(aux_pair, 2);
+    if (!o.aux_input_tf.empty()) {
+        int seconds;
+        try {
+            seconds = internal::tf_to_clock_seconds(o.aux_input_tf);
+        } catch (...) {
+            seconds = 0;
+        }
+        if (seconds <= 0)
+            invalid_request("error: --aux-security-input-tf " + o.aux_input_tf +
+                            " is not a fixed positive timeframe", 2);
+    }
+    if (profile != "unjailed" && profile != "jailed")
+        invalid_request("PINEFORGE_RUN_JSON_PROFILE must be unjailed or jailed");
+    o.jailed = profile == "jailed";
+    if (!o.jailed && o.live_limit) invalid_request("--limit-live-order-ids requires the jailed profile");
+    auto separate = [&](int fd, const string& option) {
+        if (fd >= 3 && aliases(output,fd))
+            invalid_request("error: " + option + " collides with the reserved report descriptor",2);
+    };
+    separate(o.sink_fd,"--report-sink-fd");
+    separate(o.phase_fd,"--run-phase-fd");
+    separate(5,"PF_SCRATCH_ARENA_FD");
+    if (o.jailed && !o.sink.empty())
+        invalid_request("error: --profile jailed refuses --report-sink paths; use --report-sink-fd");
+    if (o.jailed && !o.directory.empty())
+        invalid_request("error: --profile jailed refuses --spill-dir; supply the inherited scratch arena");
+    if (o.sink_fd >= 0) {
+        if (o.capabilities) invalid_request("error: --report-sink-fd requires execution, not --capabilities-json",2);
+        if (o.sink_fd == 5) invalid_request("error: --report-sink-fd 5 collides with PF_SCRATCH_ARENA_FD",2);
+        if (!o.sink.empty())
+            invalid_request("error: --report-sink-fd and --report-sink are mutually exclusive",2);
+        if (o.bench) invalid_request("error: --report-sink-fd requires one run; --bench reuses the stream",2);
+        if (o.validate_only)
+            invalid_request("error: --report-sink-fd requires execution, not --validate-window-only",2);
+        if (o.phase_fd == o.sink_fd)
+            invalid_request("error: --report-sink-fd and --run-phase-fd require different descriptors",2);
+    }
+    if (format_two)
+        invalid_request("error: --report-sink-format 2 uses the external transcoder; "
+                        "the jailed --report-sink-fd route writes format 1",2);
+    if (!o.metrics.empty() && (o.selected || o.bench || o.outputs || o.capabilities || o.sink_fd >= 0 ||
+        !o.index.empty() || !o.sink.empty() ||
+        !o.inventory.empty() || o.phase_fd >= 0 || !o.window.keys.empty()))
+        throw Unsupported("--metrics-only combination");
+    o.feed_limit = feed_limit.value_or(o.compat ? 256 : 0);
+    if (!o.lookback) o.lookback = env_limit("PINEFORGE_LIMIT_TA_LOOKBACK");
+    if (!o.inventory_limit) o.inventory_limit = env_limit("PINEFORGE_MAX_INVENTORY_BYTES");
+    if (!o.inventory_limit && o.compat) o.inventory_limit = 8 * 1024 * 1024;
+    constexpr auto memory_name = "PINEFORGE_MEMORY_LIMIT_BYTES";
+    // The flag wins: beside it the variable is not even checked.
+    if (const auto value = std::getenv(memory_name); value && !o.memory_limit)
+        o.memory_limit = memory_bytes(memory_name, value);
+    if (o.so.empty()) {
+        // Like run_json.py, the record says "arguments" when the chart bars are missing too.
+        const bool no_chart = !o.capabilities && chart.empty() && binary.empty() && o.index.empty();
+        std::fputs("pineforge-run: unsupported mode: missing --so\n", stderr);
+        throw Failure("missing --so", "run_request_invalid",
+                      object({{"option", no_chart ? "arguments" : "so"}}), 2);
+    }
+    if (!chart.empty() && !binary.empty()) throw Unsupported("--ohlcv and --ohlcv-bin");
+    o.binary = !binary.empty();
+    o.chart = o.binary ? binary : chart;
+    o.inputs = pairs(inputs, "inputs");
+    o.overrides = pairs(overrides, "overrides");
+    o.weighted = o.weighted && o.magnify;
+    if (o.directory.empty() && !o.jailed && !o.capabilities && o.sink_fd < 0) o.directory = scratch();
+    return o;
+}
+} // namespace
+} // namespace pineforge::batch
+
+int main(int argc, char** argv) {
+    using namespace pineforge::batch;
+    const bool supervised = env("PINEFORGE_REPORT_PRODUCER") == "supervised/v1";
+    if (!supervised) {
+        int rc = dispatch_channel(argc,argv);
+        if (rc >= 0) return rc;
+    }
+    std::signal(SIGPIPE, SIG_IGN);
+    if (argc > 1 && string_view(argv[1]) == "csv2bin") {
+        try { return convert(argc,argv); }
+        catch (const std::exception& e) {
+            const auto* failure = dynamic_cast<const Failure*>(&e);
+            const auto line = object({{"engine","pineforge"},{"error",e.what()},
+                {"code",failure ? failure->code : "run_request_invalid"},
+                {"args",failure ? failure->args : object({{"option","arguments"}})}}).dump() + "\n";
+            std::fputs(line.c_str(),stderr);
+            return 2;
+        }
+    }
+    int output = -1;
+    std::shared_ptr<SinkWriter> private_writer;
+    if (supervised) {
+        auto fail = [](const char* message) {
+            std::fprintf(stderr,"run_json: %s\n",message);
+            return 1;
+        };
+        if (!std::getenv("PINEFORGE_REPORT_CANDIDATE_FD")) return fail("missing private candidate destination");
+        output = private_fd("PINEFORGE_REPORT_CANDIDATE_FD");
+        if (std::getenv("PINEFORGE_REPORT_NATIVE_SINK_FD")) {
+            int fd = private_fd("PINEFORGE_REPORT_NATIVE_SINK_FD");
+            if (fd < 0) return fail("invalid private native sink descriptor");
+            private_writer = std::make_shared<SinkWriter>(fd);
+        }
+        ::unsetenv("PINEFORGE_REPORT_PRODUCER");
+        ::unsetenv("PINEFORGE_REPORT_CANDIDATE_FD");
+        ::unsetenv("PINEFORGE_REPORT_NATIVE_SINK_FD");
+        if (output < 0) return fail("report channel setup failed: invalid private candidate descriptor");
+        if (::fcntl(output,F_SETFD,FD_CLOEXEC) < 0)
+            return fail("report channel setup failed: [Errno 9] Bad file descriptor");
+        if (aliases(output,1) || aliases(output,2))
+            return fail("report channel setup failed: candidate aliases producer diagnostics");
+        if (private_writer) {
+            int fd = private_writer->fd;
+            if (::fcntl(fd,F_SETFD,FD_CLOEXEC) < 0)
+                return fail("report channel setup failed: [Errno 9] Bad file descriptor");
+            if (aliases(fd,output) || aliases(fd,1) || aliases(fd,2))
+                return fail("report channel setup failed: native sink aliases another producer channel");
+        }
+    } else output = ::fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 6);
+    if (output < 0 || (!supervised && ::dup2(STDERR_FILENO, STDOUT_FILENO) < 0)) {
+        std::fputs("pineforge-run: report channel setup failed\n", stderr);
+        return 1;
+    }
+    bool publishing = false;
+    int status = 1;
+    try {
+        auto o = options(argc,argv,output,supervised,private_writer);
+        Clock clock;
+        Window window(o);
+        Phases phases(clock, o);
+        Report result = execute(o, clock, phases, window);
+        if (private_writer) private_writer->finish();
+        if (!phases.enabled) clock.finish();
+        publishing = true;
+        result.publish(output);
+        phases.advance(4);
+        if (phases.enabled) clock.finish();
+        status = 0;
+    } catch (const Unsupported& error) {
+        std::fprintf(stderr, "pineforge-run: unsupported mode: %s\n", error.what());
+        status = 2;
+    } catch (const std::exception& error) {
+        private_writer.reset();
+        if (publishing) {
+            std::fprintf(stderr, "pineforge-run: report write failed: %s\n", error.what());
+        } else {
+            try {
+                auto failure = dynamic_cast<const Failure*>(&error);
+                if (failure) status = failure->status;
+                auto doc = object({{"engine", "pineforge"}, {"error", error.what()}});
+                if (!failure || !failure->code.empty()) {
+                    doc["code"] = failure ? failure->code : "harness_internal_error";
+                    doc["args"] = failure ? failure->args : object();
+                    if (failure && failure->code == "report_sink_failed") {
+                        for (auto name : {"reason","high_water_bytes","arena_bytes"})
+                            if (failure->args.has(name)) doc[name] = failure->args.at(name);
+                    }
+                    if (failure && failure->code == "run_aborted") {
+                        if (failure->args.has("bars_count"))
+                            doc["bars"] = object({{"count",failure->args.at("bars_count")}});
+                        if (failure->args.has("strategy_started"))
+                            doc["strategy_started"] = failure->args.at("strategy_started");
+                    }
+                }
+                write_all(output, doc.dump() + "\n");
+                // An unreadable chart names its path and the system's error on stderr too.
+                if (failure && failure->code == "chart_bars_unreadable"
+                    && failure->args.get("reason").value == "io")
+                    std::fprintf(stderr, "run_json: %s\n", failure->what());
+            } catch (...) {
+                std::fputs("pineforge-run: failure publication failed\n", stderr);
+            }
+        }
+    }
+    if (::close(output) < 0) return 1;
+    return status;
+}

@@ -113,11 +113,11 @@ void check_later_sections_empty(const pf_report_t& report) {
     CHECK(report.security_complete_total == 0 && report.security_partial_total == 0);
     CHECK(report.trace == nullptr && report.trace_len == 0);
     CHECK(report.trace_names == nullptr && report.trace_names_len == 0);
-    CHECK(report.broker_state_hash == nullptr && report.broker_state_hash_len == 0);
 }
 
 void check_arrays_empty(const pf_report_t& report) {
     check_later_sections_empty(report);
+    CHECK(report.broker_state_hash == nullptr && report.broker_state_hash_len == 0);
     CHECK(report.trades == nullptr && report.trades_len == 0);
     CHECK(report.equity_curve == nullptr && report.equity_curve_len == 0);
 }
@@ -199,22 +199,22 @@ void run_case(bool fail_callback) {
         CHECK(report.metrics.all.num_trades == 1);
         CHECK(report.metrics.all.net_profit == pnl);
     } else {
-        CHECK(rc == PF_NATIVE_E_STATE);
+        CHECK(rc == PF_NATIVE_OK); // moved: an overflow carries on and prints absent
         CHECK(state.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED);
-        CHECK(text(strategy_get_last_error_code(host.handle)) == "report_result_invalid");
-        CHECK(text(strategy_get_last_error_args(host.handle))
-              == "{\"field\":\"metrics.equity.buy_hold_return\",\"reason\":\"nonfinite\"}");
-        CHECK(report.total_trades == 0 && report.net_profit == 0);
-        CHECK(report.input_bars_processed == 0 && report.script_bars_processed == 0);
-        CHECK(report.metrics.all.num_trades == 0 && report.metrics.all.net_profit == 0);
-        check_arrays_empty(report);
+        CHECK(text(strategy_get_last_error_code(host.handle)).empty()); // moved: an overflow carries on and prints absent
+        CHECK(text(strategy_get_last_error_args(host.handle)).empty()); // moved: an overflow carries on and prints absent
+        CHECK(report.total_trades == 1 && report.net_profit == pnl); // moved: an overflow carries on and prints absent
+        CHECK(report.input_bars_processed == kBars && report.script_bars_processed == kBars); // moved: an overflow carries on and prints absent
+        CHECK(report.metrics.all.num_trades == 1 && report.metrics.all.net_profit == pnl); // moved: an overflow carries on and prints absent
+        CHECK(report.trades_len == 1 && report.trades && report.trades[0].pnl == pnl);
+        CHECK(report.equity_curve_len == kBars && report.equity_curve);
+        CHECK(report.broker_state_hash_len == kBars && report.broker_state_hash);
     }
-    // This block was never assigned because buy/hold throws before the
-    // equity-statistics value can be returned; its local starts at zero.
-    CHECK(report.metrics.equity.buy_hold_return == 0);
-    CHECK(report.metrics.equity.cagr == 0 && report.metrics.equity.calmar == 0);
-    CHECK(report.metrics.equity.sharpe_bar == 0 && report.metrics.equity.sortino_bar == 0);
-    CHECK(report.metrics.equity.sharpe_monthly == 0 && report.metrics.equity.sortino_monthly == 0);
+    CHECK(std::isnan(report.metrics.equity.buy_hold_return)); // moved: an overflow carries on and prints absent
+    CHECK(std::isfinite(report.metrics.equity.cagr) && report.metrics.equity.cagr > 0); // moved: an overflow carries on and prints absent
+    CHECK(std::isnan(report.metrics.equity.calmar)); // moved: an overflow carries on and prints absent
+    CHECK(std::isfinite(report.metrics.equity.sharpe_bar) && std::isfinite(report.metrics.equity.sortino_bar)); // moved: an overflow carries on and prints absent
+    CHECK(std::isnan(report.metrics.equity.sharpe_monthly) && std::isnan(report.metrics.equity.sortino_monthly)); // moved: an overflow carries on and prints absent
     check_later_sections_empty(report);
 
     // Always use the public free, including after a failed CHECK. Garbage

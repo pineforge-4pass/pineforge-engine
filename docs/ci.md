@@ -327,8 +327,8 @@ registry-name or exclusion-name fields; the default exclusion still adds
 selected discovery and strict `ctest-exclusion` checks.
 
 **Slow-label bound, 2026-11-08:** `PINNED_SLOW_TEST_ROWS` in
-`scripts/ci_verify.py` pins all 168 source-labelled names: 105 from the
-`PINEFORGE_PR_SLOW_TESTS` loop and 63 direct CMake `LABELS` names across 47 assignment sites. Release runs the script checks shared by Debug and sanitizers. Direct CTest selectors remain available in each build; the report, resident map and command-after covers remain outside the slow set.
+`scripts/ci_verify.py` pins all 171 source-labelled names: 105 from the
+`PINEFORGE_PR_SLOW_TESTS` loop and 66 direct CMake `LABELS` names across 47 assignment sites. Release runs the script checks shared by Debug and sanitizers. Direct CTest selectors remain available in each build; the report, resident map and command-after covers remain outside the slow set.
 Every name listed by `ctest -N -L slow` must belong to that set; conditional
 registration may omit names. An unpinned name fails `ctest-exclusion` on
 plain and 1/1 runs, or `ctest-shard-discovery` for multiple shards, with the
@@ -1241,6 +1241,12 @@ The subset job checks the submodule out with `GIT_LFS_SKIP_SMUDGE=1`, fetches
 the ~176 MB feed directly and checks every byte against the sha256 in the
 corpus's own Git-LFS pointer before running the probes.
 
+After the probes, the subset runs `test_report_channel_off_identity` on the
+strategy libraries it has just built. That test runs `docker/run_json.py` of one
+fixed older commit and of the tree on the same requests, with the report channel
+off, and compares every output byte. A shallow checkout fetches that one commit
+first.
+
 ## Documentation guards
 
 The documentation guards run fail-closed. Source-only `ci_preflight` stages include
@@ -1536,9 +1542,9 @@ fewer of the 105 than Release does. `live-sanitizers`, `live-tsan` and the
 parity subset keep their existing selections.
 
 **The slow-label inventory also includes rows with direct labels:**
-The timing list contains 105 names, and 63 additional names are pinned for
+The timing list contains 105 names, and 66 additional names are pinned for
 direct `LABELS` names across 47 assignment sites in `tests/CMakeLists.txt` and
-`tests/lanes.d/*.cmake`, making 168 distinct pinned slow names.
+`tests/lanes.d/*.cmake`, making 171 distinct pinned slow names.
 `PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli` and bounds the discovered exclusion by those names,
 independent of the registered count; each profile may register a subset.
 

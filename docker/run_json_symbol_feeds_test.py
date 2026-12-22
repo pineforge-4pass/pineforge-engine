@@ -459,6 +459,41 @@ def test_main_bench_installs_feeds_on_every_state(harness, tmp_path):
     assert count(lib, "strategy_set_symbol_feed") == 2 * states
 
 
+def test_own_and_other_feeds_share_a_limit_but_use_separate_setters(harness, tmp_path):
+    setter = "strategy_set_native_security_feed"
+    lib = fake_lib(FEED_SETTERS + (setter,), {setter: 0})
+    path = index(tmp_path, json.dumps({
+        "symbols": {"other": {"feeds": {"240": "bars.csv"}}},
+        "own_feeds": {"240": "bars.csv", "W": "week.csv"},
+    }), {"bars.csv": GOOD, "week.csv": csv_text(bars(T0, 7 * DAY, 2))})
+    status, out = harness(lib, "--symbol-feeds", str(path), "--max-symbol-feeds", "3",
+                          "--bench", "--warmup", "1", "--repeats", "1")
+    assert status == 0, out
+    calls = [call for call in lib.calls if call[0] == setter]
+    assert [(tf, n) for _, _, tf, _, n in calls] == [(b"240", 2), (b"1W", 2)] * 3
+    assert count(lib, "strategy_set_symbol_feed") == 3
+    report = json.loads(out)
+    runtime = report["applied_runtime"]
+    assert set(runtime["symbol_feeds"]["symbols"]) == {"other"}
+    assert runtime["own_feeds"]["240"] == runtime["symbol_feeds"]["symbols"]["other"]["feeds"]["240"]
+    assert report["fingerprint"]["provenance"]["runtime"] == runtime
+
+
+def test_own_feed_setter_preserves_the_engine_failure(harness, tmp_path):
+    returns = {"strategy_set_native_security_feed": -1, "strategy_get_last_error": b"refused",
+               "strategy_get_last_error_code": b"symbol_feeds_refused",
+               "strategy_get_last_error_args": b'{"reason":"times_not_increasing"}'}
+    lib = fake_lib(tuple(returns), returns)
+    path = index(tmp_path, '{"symbols": {}, "own_feeds": {"240": "bars.csv"}}',
+                 {"bars.csv": GOOD})
+    status, out = harness(lib, "--symbol-feeds", str(path))
+    assert status == 1 and out.count("\n") == 1
+    line = json.loads(out)
+    assert (line["code"], line["args"]) == ("symbol_feeds_refused", {"reason": "times_not_increasing"})
+    assert "240" in line["error"] and "refused" in line["error"]
+    assert count(lib, "strategy_free") == 1 and count(lib, "run_backtest_full") == 0
+
+
 def test_main_installs_every_pro_name_before_the_run(harness, tmp_path):
     # End to end on another listing's chart: a script requesting the bare
     # ticker "LISTING" reads the bars of the listing whose pro_name is its own

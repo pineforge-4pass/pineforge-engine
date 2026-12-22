@@ -1281,7 +1281,8 @@ private:
     // once and release it with the pool, not with each individual roster.
     struct CountPool : order_machine::storage::Pool {
         detail::RosterCharge prefix;
-        CountPool(std::size_t bytes, const detail::RosterBudget& budget) : Pool(bytes), prefix(budget) {}
+        CountPool(std::size_t bytes, const detail::RosterBudget& budget)
+            : Pool(bytes, ::pineforge::detail::Store::roster), prefix(budget) {}
     };
     order_machine::storage::Index<std::size_t> counts_{
         std::make_shared<CountPool>((charge_.budget->window_bytes - page_.bytes) / 2, charge_.budget)};
@@ -1816,7 +1817,9 @@ private:
             bool first = false, second = false;
         };
         struct State {
-            explicit State(std::size_t bytes) : slots(bytes / 2) {}
+            explicit State(std::size_t bytes)
+                : slots(bytes / 2, ::pineforge::detail::Store::pending) {}
+            ::pineforge::detail::StoreLease lease;
             std::vector<Row> prefix;
             std::size_t payload_bytes = 0;
             detail::MemlinkRows<Slot> slots;
@@ -1850,7 +1853,7 @@ private:
             auto& prefix = state_->prefix;
             // Reserve a quarter for row objects and a quarter for their
             // variable fields. Copy the values, not spare string capacity.
-            const auto room = bytes_ / 4;
+            const auto room = state_->lease.resize(::pineforge::detail::Store::pending, bytes_ / 2) / 2;
             if (state_->slots.empty() && size <= room - state_->payload_bytes) {
                 if (!prefix.capacity() && room >= sizeof(Row)) {
                     try {

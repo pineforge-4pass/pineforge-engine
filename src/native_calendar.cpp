@@ -309,9 +309,8 @@ bool day_allowed(const SessionCalendar& cal, const CivilDate& trading_date) {
     return (cal.day_mask() & static_cast<std::uint8_t>(1u << day_of_week_sun1)) != 0;
 }
 
-bool masks_window_opens(const SessionCalendar& cal) {
+bool has_window_break(const SessionCalendar& cal) {
     const auto& declared_windows = cal.windows();
-    if (declared_windows.size() < 2 || cal.day_mask() == 0xFE) return false;
     // Touching or overlapping declarations can spell a single continuous
     // session. A separate leg starts after an uncovered minute inside the cycle.
     for (const auto& w : declared_windows) {
@@ -328,10 +327,27 @@ bool masks_window_opens(const SessionCalendar& cal) {
     return false;
 }
 
+// Named days, or a comma between two sessions, choose the days on which a
+// window opens. Hours joined by U that name no days are one trading day: its
+// date decides, so Sunday evening trades as Monday and Friday evening is shut.
+bool masks_window_opens(const SessionCalendar& cal) {
+    if (cal.day_mask() == 0xFE || !has_window_break(cal)) return false;
+    const auto& windows = cal.windows();
+    return cal.declared_days() || std::any_of(windows.begin(), windows.end(),
+        [](const SessionWindow& w) { return w.separator_before() == ','; });
+}
+
 // Every nominal date after the previous allowed date rolls into this
 // boundary or beyond it. The same inverse applies to both ends of D/W/M.
-CivilDate first_nominal_date(const SessionCalendar& cal, CivilDate boundary) {
-    while (!day_allowed(cal, add_days(boundary, -1))) boundary = add_days(boundary, -1);
+// Each date is read from the schedule in force on it, and a date without one
+// allows nothing. With no allowed date in a year the boundary stays.
+CivilDate first_nominal_date(const SessionCalendar& cal, const CivilDate& boundary) {
+    CivilDate first = boundary;
+    for (int step = 0; step < 366; ++step) {
+        const CivilDate before = add_days(first, -1);
+        if (day_allowed(cal.on_day(days_from_civil(before.year, before.month, before.day)), before)) return first;
+        first = before;
+    }
     return boundary;
 }
 
@@ -539,11 +555,11 @@ bool resolve_day_from_open(const SessionCalendar& schedule, const CivilDate& ope
     day.origin_ms = cycle_start;
     day.next_origin_ms = cycle_end;
     day.nominal_date = trading;
-    if (mask_by_window && extends_past_midnight(cal)) {
+    if (!mask_by_window && !day_allowed(cal, trading)) spans.clear();
+    else if (extends_past_midnight(cal)) {
         while (!day_allowed(cal, trading)) trading = add_days(trading, 1);
     }
     day.trading_date = trading;
-    if (!mask_by_window && !day_allowed(cal, trading)) spans.clear();
     day.last_traded_ms = last_span_end(spans, day.origin_ms);
     return true;
 }
@@ -882,9 +898,8 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     const auto& active = cal.on_day(days_from_civil(first_trading.year, first_trading.month,
                                                    first_trading.day));
     if (masks_window_opens(active) && extends_past_midnight(active)) {
-        first_trading = first_nominal_date(active, first_trading);
-        next_trading = first_nominal_date(cal.on_day(days_from_civil(next_trading.year,
-            next_trading.month, next_trading.day)), next_trading);
+        first_trading = first_nominal_date(cal, first_trading);
+        next_trading = first_nominal_date(cal, next_trading);
     }
     const auto nominal_day = [&](int64_t ordinal) -> decltype(read_day(ordinal)) {
         const CivilDate date = civil_from_days(ordinal);
@@ -1680,6 +1695,13 @@ std::optional<CivilResolution> resolve_civil(std::string_view timezone,
                          CivilStamp{year, month, day, hour, minute, second});
 }
 
+std::uint8_t SessionCalendar::trading_days() const noexcept {
+    if (!valid_ || day_mask_) return day_mask_;
+    // Only an uninterrupted midnight grid has no weekly break by default.
+    return origin_minutes_ == 0 && session_grid_policy::regular_end(*this) == 1440
+        && !has_window_break(*this) ? 0xFE : weekdays();
+}
+
 bool SessionCalendar::valid() const noexcept {
     if (!valid_) return false;
     if (timezone_.empty()) return false;
@@ -2058,12 +2080,19 @@ bool in_session(const SessionCalendar& calendar, int64_t ms) {
     return ms_in_spans(day->spans, ms);
 }
 
+// The cached cycle is reusable across symbols. File its date only for the active reader.
+static int64_t filed_ordinal(const SessionCalendar& calendar, int64_t ms, const SessionDay& day) {
+    if (const auto filed = internal::TradingCalendarScope::corrected_day(ms, calendar.timezone(), calendar.literal()))
+        return filed->date;
+    const auto& date = day.trading_date;
+    return native_civil_days(date.year, date.month, date.day);
+}
+
 std::optional<int64_t> session_day_ordinal(const SessionCalendar& calendar, int64_t ms) {
     if (!calendar.valid()) return std::nullopt;
     auto day = session_day_containing(calendar, ms);
     if (!day) return std::nullopt;
-    return days_from_civil(day->trading_date.year, static_cast<unsigned>(day->trading_date.month),
-                           static_cast<unsigned>(day->trading_date.day));
+    return filed_ordinal(calendar, ms, *day);
 }
 
 std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar, int64_t ms) {
@@ -2073,9 +2102,7 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar, 
     NativeSessionDay out;
     out.origin_ms = day->origin_ms;
     out.next_origin_ms = day->next_origin_ms;
-    out.ordinal = days_from_civil(day->trading_date.year,
-                                  static_cast<unsigned>(day->trading_date.month),
-                                  static_cast<unsigned>(day->trading_date.day));
+    out.ordinal = filed_ordinal(calendar, ms, *day);
     out.spans.reserve(day->spans.size());
     for (const EpochSpan& span : day->spans) out.spans.emplace_back(span.start_ms, span.end_ms);
     return out;
@@ -2151,7 +2178,9 @@ std::optional<NativeInterval> interval_containing(const SessionCalendar& calenda
         if (successor >= next) break;
         if (successor <= cycle->origin_ms) return std::nullopt;
         cycle = session_day_containing(calendar, successor);
-        if (!cycle) return std::nullopt;
+        // Before a date without hours the same cycle can come back. No later
+        // one follows then, and the walk must stop.
+        if (!cycle || cycle->next_origin_ms <= successor) return std::nullopt;
     }
     const auto next_input = first_tradable_open(calendar, input_tf, close);
     if (!next_input) return std::nullopt;
@@ -3084,9 +3113,7 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar,
     NativeSessionDay out;
     out.origin_ms = day->origin_ms;
     out.next_origin_ms = day->next_origin_ms;
-    out.ordinal = days_from_civil(day->trading_date.year,
-                                  static_cast<unsigned>(day->trading_date.month),
-                                  static_cast<unsigned>(day->trading_date.day));
+    out.ordinal = filed_ordinal(calendar, ms, *day);
     out.spans.reserve(day->spans.size());
     for (const EpochSpan& span : day->spans) out.spans.emplace_back(span.start_ms, span.end_ms);
     return out;
@@ -3134,9 +3161,7 @@ std::optional<CycleCertificate> cycle_certificate(const SessionCalendar& calenda
     CycleCertificate out;
     out.origin_ms = day->origin_ms;
     out.next_origin_ms = day->next_origin_ms;
-    out.ordinal = days_from_civil(day->trading_date.year,
-                                  static_cast<unsigned>(day->trading_date.month),
-                                  static_cast<unsigned>(day->trading_date.day));
+    out.ordinal = filed_ordinal(calendar, ms, *day);
     out.spans.reserve(day->spans.size());
     for (const EpochSpan& span : day->spans) out.spans.emplace_back(span.start_ms, span.end_ms);
     return out;

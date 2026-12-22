@@ -52,19 +52,19 @@ need to know the script host's layout.
 
 | Scenario | Outcome |
 | --- | --- |
-| A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:2968`); probe a newer symbol with `dlsym` first. |
+| A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:2981`); probe a newer symbol with `dlsym` first. |
 | A consumer built for ABI 8 loads a strategy library stamped 7. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.15.0 consumer loads a strategy library stamped 5. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.8.0 consumer loads a strategy library stamped 4. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | Consumer and library from different majors, or from different 0.x minors. | **No guarantee.** Check `pf_abi_version()` and rebuild. |
 | A generated strategy or native host is compiled with headers from one release and linked with the archive from another. | **Not supported.** The host's private layout can change between releases. Rebuild the C++ object with the headers that match the archive. |
 
-`pineforge-live` opens the module (`runner/main.cpp:588`), checks the C ABI,
-and requires `strategy_stream_api_version()` to return 1 (`runner/main.cpp:609-614`).
+`pineforge-live` opens the module (`runner/main.cpp:606`), checks the C ABI,
+and requires `strategy_stream_api_version()` to return 1 (`runner/main.cpp:628-633`).
 Before creating a strategy, it compares the module's optional layout stamp
-with `PF_STREAM_ENGINE_LAYOUT_VERSION` (`runner/main.cpp:619-623`).
+with `PF_STREAM_ENGINE_LAYOUT_VERSION` (`runner/main.cpp:638-642`).
 A different nonzero stamp is refused. If the stamp is absent or zero, the
-runner uses the module's C report function (`runner/main.cpp:948`).
+runner uses the module's C report function (`runner/main.cpp:980`).
 A matching stamp lets the runner read the engine base and its execution
 consumer directly. Build the module and runner from the same release for
 that path: the runner trusts the module's declaration of its layout.
@@ -194,7 +194,7 @@ the mark and returns -1, as do a NULL handle and a call made once
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
 and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:4939`). For a supported pair of different
+(`src/source/pine_strategy_host.cpp:5484`). For a supported pair of different
 currencies, they use the supplied scalar or the curve point in effect at the
 chart bar's open. The lookup never substitutes the ledger's 1.0 fallback for a
 missing rate. If the lookup fails, the direct conversion helpers stop the run
@@ -481,13 +481,13 @@ start at +0.0; each row adds its P&L, updates the peak, then takes the
 minimum of prior drawdown and cumulative minus peak. This nonpositive
 trade-sequence drawdown is independent of the equity metrics.
 
-`nonfinite_t_field` is 0 for finite canonical trade fields. Otherwise it
-records the first field of the first offending T row, using wire indices
-5 entry_price, 6 exit_price, 7 qty, 8 pnl, 9 pnl_pct, 10 max_runup,
-11 max_drawdown, 12 commission. Consumers must raise
-`report_result_invalid` with `field: "trades.<name>"`, `reason: "nonfinite"`
-before publishing the summary. Trailer completion attests stream
-completion; this field separately preserves report-result validation.
+`nonfinite_t_field` keeps its offset for layout compatibility and is
+always 0. A trade value that is not finite is written as `null` in its T
+row, and the run goes on. The fold uses the original doubles, so wins and
+losses still count the sign of such a P&L. A best, worst or drawdown that
+is not finite is NaN in the summary; consumers show it as absent and
+publish the summary. Trailer completion attests stream
+completion.
 
 ## What's *not* guaranteed
 
@@ -503,18 +503,18 @@ notice:
 - The shape of internal log lines (use them for humans, not parsers).
 
 Rebuild generated and native C++ objects against matching engine headers and
-runtime. R4-D advanced `BacktestEngine`, `NativeStrategyHost`, and the
+runtime. An earlier step advanced `BacktestEngine`, `NativeStrategyHost`, and the
 private consumer to `engine_script_run_v17`; the higher-timeframe update advanced the same three to <!-- verified HEAD -->
 `engine_script_run_v18` for the native higher-timeframe host surface <!-- verified HEAD -->
 (`on_native_timeframe_bar`, `native_series_bar`), joined by the margin
-surface (`resolve_margin_call_units`, `on_native_margin_call`,
-`native_liquidation_price`) and the calculation-timing surface
-(`on_native_recalculate`, `on_native_sub_bar`, `current_partial_bar`) and R5
-L7b's anchored-leg hook (`resolve_anchored_level` over
-`NativeAnchoredLevelView`) and R5 N5's generic host hash extension
+surface (`native_liquidation_price` and two hooks that 2.0.0 removed), the
+calculation-timing surface
+(`on_native_recalculate`, `on_native_sub_bar`, `current_partial_bar`), the
+anchored-leg hook (`resolve_anchored_level` over
+`NativeAnchoredLevelView`) and the generic host hash extension
 (`BacktestEngine::hash_host_extension`, with `BrokerStateHashSink` a
 complete public type and `hash_source_extension` kept as the deprecated
-spelling the default forwards to). N5 landed inside v18 rather than opening an
+spelling the default forwards to). That extension landed inside v18 rather than opening an
 epoch, and moved no fingerprint: a host that overrides nothing folds the same
 `"source:none"` marker, and the source host folds the same bytes through the
 generic hook. The v19 value epoch advances the same three to
@@ -524,8 +524,8 @@ generic hook. The v19 value epoch advances the same three to
 `relocation-manifest-v18-v19.json` beside it records that transition: no host
 virtual was added or removed, the request values moved from `native_order_v6` <!-- verified HEAD -->
 to the previous `native_order_v7` inside the epoch, and later work changed <!-- verified HEAD -->
-layouts inside v19. L3b removes the source compatibility
-order type; the source extension hashes adapter and scheduler state instead
+layouts inside v19. The source compatibility
+order type is gone; the source extension hashes adapter and scheduler state instead
 (under `pineforge-source-adapter/v3`, advanced to v4). <!-- verified HEAD -->
 Native request/core/event values are `native_order_v9`, the private
 consumer identity is
@@ -658,7 +658,7 @@ Stream layout 25 also stores `session_kind` in `SymInfo` and `NativeRunSpec`.
 Rebuild C++ callers and the live runner with matching headers for
 `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` and layout 25. The C structures
 and setter signatures are unchanged.
-2.0.0 uses ABI 10 and stream layout 27 for the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset.
+2.0.0 uses ABI 10 and stream layout 31. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset.
 
 Stream layout 26 also introduced the unfilled order cap.
 `NativeRunSpec` gains `max_unfilled_orders`, a 64-bit word after
@@ -691,8 +691,8 @@ The verifier prepares seven immutable historical archives with the profile's
 compiler/settings and authenticates every receipt against the real archive and
 header bytes. The active transition control is deliberately narrower and
 executable: callers compiled against `host-fc7aad6` v18 link to its archive,
-callers compiled against live v22 link to the live archive, and both v18→v22
-and v22→v18 links must reject the exact epoch-qualified
+callers compiled against live v23 link to the live archive, and both v18→v23
+and v23→v18 links must reject the exact epoch-qualified
 `BacktestEngine::broker_state_hash` symbol. Settlement, script-host, and
 aggregate controls each exercise that pair; no caller executable is run. The
 `host-ab9714b` v16 archive stays the runtime-budget baseline
@@ -709,7 +709,7 @@ The C host always uses the kernel's fill admission.
 The shared-library export change adds four `BacktestEngine` virtuals inside v19, beside
 `set_aux_security_feed`: `set_symbol_feed`, `set_symbol_feed_column`,
 `set_symbol_facts` and `set_recorded_series`, the source host's doors for
-`strategy_set_symbol_feed` and its three siblings. Like N5's
+`strategy_set_symbol_feed` and its three siblings. Like
 `hash_host_extension` inside v18, they land without an epoch; they change the
 vtable, so a generated or native C++ object compiled against an earlier v19
 header is rebuilt with the library (the subclass contract is internal, as

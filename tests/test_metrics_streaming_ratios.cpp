@@ -150,10 +150,7 @@ struct Provider {
 };
 void compare_result(const mt::LegacyRatios& want, const MetricsStreamingResultV1& got,
                     MetricsNeedMaskV1 needed) {
-    const std::string code = got.failure_code ? got.failure_code : "";
-    STREAM_CHECK(code == want.failure_code);
-    STREAM_CHECK(std::string(got.failure_field ? got.failure_field : "") == want.failure_field);
-    STREAM_CHECK(std::string(got.failure_reason ? got.failure_reason : "") == want.failure_reason);
+    STREAM_CHECK(!got.failure_code && !got.failure_field && !got.failure_reason); // moved: an overflow carries on and prints absent
     if (!want.failure_code.empty()) return;
     // The Streaming route is the ordered replay: the legacy fold over the same
     // returns in the same order, so every route compares bit for bit.
@@ -218,16 +215,11 @@ bool candidate(const mt::PointSource& points, MetricsExtentPlanV1 planned,
     if (required != MetricsRatioRouteV1::LegacyRerun)
         compare_result(a.old, got, cfg.metrics_needed);
     if (!a.old.failure_code.empty()) {
-        const auto failure = std::find_if(a.candidate_trace.begin(), a.candidate_trace.end(),
-            [](const mt::Trace& t) { return !t.code.empty(); });
-        STREAM_CHECK(failure != a.candidate_trace.end());
-        if (failure != a.candidate_trace.end()) {
-            STREAM_CHECK(failure->stage == "bar");
-            STREAM_CHECK(failure->index == a.old.failure_index);
-            STREAM_CHECK(failure->operation == a.old.failure_operation);
-            STREAM_CHECK(failure->field == a.old.failure_field);
-            STREAM_CHECK(failure->reason == a.old.failure_reason);
-        }
+        STREAM_CHECK(std::none_of(a.candidate_trace.begin(), a.candidate_trace.end(),
+            [](const mt::Trace& t) { return !t.code.empty(); })); // moved: an overflow carries on and prints absent
+        STREAM_CHECK(std::count_if(a.candidate_trace.begin(), a.candidate_trace.end(),
+            [](const mt::Trace& t) { return t.operation == "return.second_pass"; })
+            == static_cast<std::int64_t>(a.old.m)); // moved: an overflow carries on and prints absent
     }
     MetricsStreamingResultV1 again;
     if (!implemented(fold->finish(again, cfg.curve_available ? provider.view()
@@ -900,9 +892,16 @@ void overflow_rows() {
         STREAM_CHECK(want.failure_index == (return_overflow ? 1 : 0));
         STREAM_CHECK(want.failure_operation == (return_overflow
             ? "promote.return.first_pass" : "variance.add_square"));
-        // Matching extent is mandatory here: a downside check moved into
-        // the first pass must not outrank the old variance failure.
-        candidate(points, mt::plan(points), mt::config(), MetricsRatioRouteV1::Streaming);
+        // The old oracle locates the overflow. Compare the completed replay
+        // with an independent full curve, including finite division by infinity.
+        if (candidate(points, mt::plan(points), mt::config(), MetricsRatioRouteV1::Streaming)) {
+            std::vector<pf_equity_point_t> all;
+            for (std::int64_t i = 0; i < points.count; ++i) all.push_back(points[i]);
+            const auto full = equity_stats_reference::compute_equity_stats(
+                all.data(), points.count, 1., "UTC", 1., 1., 0, 0.);
+            STREAM_CHECK(mt::same(active->candidate->sharpe_bar, full.sharpe_bar)); // moved: an overflow carries on and prints absent
+            STREAM_CHECK(mt::same(active->candidate->sortino_bar, full.sortino_bar)); // moved: an overflow carries on and prints absent
+        }
     }
 }
 

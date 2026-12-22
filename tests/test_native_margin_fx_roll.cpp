@@ -308,11 +308,12 @@ void short_side_and_mark_check() {
     host.open_units = -10.0;
     run_bars(host, spec, curve, gap);
     REQUIRE(host.native_risk_state().reason == no::RiskLimitKind::MaxDrawdown);
-    REQUIRE(!host.fills.empty());
+    REQUIRE(host.fills.size() == 2);
     const auto& cover = host.fills.back();
     REQUIRE(cover.definition != nullptr);
     CHECK(cover.definition->origin == no::RequestOrigin::KernelRisk);
-    CHECK(cover.closed_units == 10.0);
+    near(cover.closed_units, 10.0);
+    near(cover.resolved_price, 110.0);
     CHECK(cover.interval_open_ms() < T + 3 * kMinute);
     CHECK(host.physical_position().signed_units == 0.0);
     CHECK(host.margin_calls.empty());

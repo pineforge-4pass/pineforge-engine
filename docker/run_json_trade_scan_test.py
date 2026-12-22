@@ -115,6 +115,8 @@ def _sink(tmp_path, rows, *, escaped_tags=(), verify=True):
             Path(sink.path).write_bytes(body + ordinary.encoded(trailer))
         report = run_json.ReportC()
         report.total_trades = library.counts["T"]
+        report.metrics.all.num_wins = sum(r[0] == "T" and not r[15] and r[8] is not None and r[8] > 0 for r in rows)
+        report.metrics.all.num_losses = sum(r[0] == "T" and not r[15] and r[8] is not None and r[8] < 0 for r in rows)
         if verify:
             sink.verify(library, 1, report)
             assert sink.counts == library.counts and sink.sha256 == library.sha

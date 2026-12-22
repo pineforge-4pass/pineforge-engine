@@ -64,8 +64,11 @@ day at local midnight; an existing schedule in `session` still works. A
 missing kind reads empty. Neither value comes from the chart.
 
 On the chart, set hours with `strategy_set_syminfo_session` and the kind
-with `strategy_set_syminfo_string(s, "session_kind", "extended")`. The
-default is `regular`. `PINEFORGE_HAS_SESSION_KIND_V1` covers both setters'
+with `strategy_set_syminfo_string(s, "session_kind", "extended")`.
+For `extended`, set the hours to cover the chart's full session, including
+the bars before and after regular hours. The engine then doesn't know the regular hours, so `"regular"` given to `time()` or `time_close()` lets every bar through. The default is `regular`. Set `extended` whenever the chart includes bars before
+the open or after the close: on a `regular` chart a requested daily value
+leaves such bars out. `PINEFORGE_HAS_SESSION_KIND_V1` covers both setters'
 new keys. In a requests manifest, add optional `tradingHours` text to
 `symbols[key].facts` alongside `type`, `timezone`, `session`, `currency`
 and `mintick`.

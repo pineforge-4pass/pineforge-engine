@@ -11,8 +11,8 @@
  *   equity(P)  = capital + realized + dir * (P - entry) * units
  *   drawdown   = running peak of equity - equity(P)
  *   intraday   = the day's opening equity - equity(P)
- * Limits are measured at three points of each script bar: its open, its own
- * close calculation, and after each applied drain.
+ * Limits are measured at every price the account looks at along the bar. The
+ * open profit and loss counts there, with or without a close.
  */
 #include "native_current_fixture.hpp"
 
@@ -135,6 +135,17 @@ std::vector<int> refused_bars(const RiskHost& host, no::MatchRejectReason reason
         if (row.reason == reason) out.push_back(row.cursor.point.interval_index);
     }
     return out;
+}
+
+// expectation corrected: match -> submit, because a blocked opening gets no handle.
+void check_call_refusals(const RiskHost& host, const std::vector<int>& expected) {
+    std::vector<int> bars;
+    for (const auto& row : events<no::RejectedEvent>(host)) {
+        CHECK(row.reason == no::RequestRejectReason::PlacementAdmission);
+        bars.push_back(row.decision_bar_index);
+    }
+    CHECK(bars == expected);
+    CHECK(refused_bars(host, no::MatchRejectReason::RiskLimit).empty());
 }
 
 // The script-bar indices at which a request carrying `label` filled.
@@ -298,7 +309,8 @@ void drawdown_absolute_and_percent() {
         RiskHost host;
         host.rule = [](RiskHost& self, int index) {
             if (index == 0) (void)put(self, tx(100.0, "enter"));
-            if (index >= 1) (void)put(self, tx(1.0, "probe"));
+            if (index == 1) (void)put(self, tx(1.0, "probe"));
+            if (index >= 2) expect_placement_refusal(self, tx(1.0, "probe"));
             if (index == 3) (void)put(self, reduce(10.0, "trim"));
         };
         drive(host, s, hourly({100.0, 92.0, 88.0, 88.0}));
@@ -309,12 +321,10 @@ void drawdown_absolute_and_percent() {
         near(fired[0].limit, 1000.0);
         near(fired[0].observed, 1204.0);
         CHECK(fired[0].cursor.point.interval_index == 2);
-        // The probe of bar 1 is admitted (the breach is bar 2's), the probes
-        // of bars 2 and 3 are refused with RiskLimit.
+        CHECK(fired[0].cursor.point.path_phase == NativePathPhase::Open);
+        // Bars 2 and 3 are blocked: the probe is refused at the call, the trim still trades.
         CHECK(filled_bars(host, "probe") == std::vector<int>{1});
-        CHECK(refused_bars(host, no::MatchRejectReason::RiskLimit)
-              == (std::vector<int>{2, 3}));
-        // A reduce is not an opening: it still passes under the block.
+        check_call_refusals(host, {2, 3});
         CHECK(filled_bars(host, "trim") == std::vector<int>{3});
         near(host.physical_position().signed_units, 91.0);
         // No flatten: BlockOpenings leaves the book exactly as it was.
@@ -325,7 +335,6 @@ void drawdown_absolute_and_percent() {
         REQUIRE(state.reason.has_value());
         CHECK(*state.reason == no::RiskLimitKind::MaxDrawdown);
         near(state.peak_equity, 100000.0);
-        // The ledger the host read at bar 1 was still open, at bar 2 blocked.
         REQUIRE(host.ledger.size() == 4);
         CHECK(!host.ledger[1].blocked);
         CHECK(host.ledger[2].blocked);
@@ -345,7 +354,8 @@ void intraday_loss_absolute_and_percent() {
         RiskHost host;
         host.rule = [](RiskHost& self, int index) {
             if (index == 0) (void)put(self, tx(100.0, "enter"));
-            if (index >= 1) (void)put(self, tx(1.0, "probe"));
+            if (index == 1) (void)put(self, tx(1.0, "probe"));
+            if (index == 2) expect_placement_refusal(self, tx(1.0, "probe"));
         };
         drive(host, s, hourly({100.0, 92.0, 88.0}));
 
@@ -356,7 +366,7 @@ void intraday_loss_absolute_and_percent() {
         near(fired[0].observed, 1204.0);
         CHECK(fired[0].cursor.point.interval_index == 2);
         CHECK(filled_bars(host, "probe") == std::vector<int>{1});
-        CHECK(refused_bars(host, no::MatchRejectReason::RiskLimit) == std::vector<int>{2});
+        check_call_refusals(host, {2});
 
         const auto state = host.native_risk_state();
         CHECK(state.blocked);
@@ -427,11 +437,11 @@ void opening_mark_does_not_evaluate_the_loss_threshold() {
     REQUIRE(host.configure_native(s).status == NativeSetupStatus::Applied);
     const Bar bar = flat_bar(T, 100.0);
     host.run(&bar, 1);
-    // Recording the mark is not a risk evaluation. On a quiet bar the
-    // existing threshold error belongs to the look at the close.
+    // The percentage times the opening balance overflows. The loss is zero.
     CHECK(host.bars == 1);
-    CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
-    CHECK(!host.last_error().empty());
+    CHECK(host.native_state().kind == NativeLifecycleKind::Completed); // moved: an overflow carries on and prints absent
+    CHECK(host.last_run_status() == 0 && host.last_error().empty()); // moved: an overflow carries on and prints absent
+    CHECK(risk_events(host).empty()); // moved: an overflow carries on and prints absent
 }
 
 // "Mark at the opening quote after the first round of fills and their fees have settled."
@@ -505,7 +515,8 @@ void flatten_and_block_issues_one_kernel_flatten() {
     RiskHost host;
     host.rule = [](RiskHost& self, int index) {
         if (index == 0) (void)put(self, tx(100.0, "enter"));
-        if (index >= 1) (void)put(self, tx(1.0, "probe"));
+        if (index == 1) (void)put(self, tx(1.0, "probe"));
+        if (index >= 2) expect_placement_refusal(self, tx(1.0, "probe"));
     };
     drive(host, s, hourly({100.0, 92.0, 88.0, 88.0}));
 
@@ -524,9 +535,7 @@ void flatten_and_block_issues_one_kernel_flatten() {
         CHECK(row.definition->origin == no::RequestOrigin::KernelRisk);
     }
     CHECK(kernel_accepts == 1);
-    const auto flattens = filled_bars(host, kRiskLabel);
-    REQUIRE(flattens.size() == 1);
-    CHECK(flattens[0] == 2);
+    CHECK(filled_bars(host, kRiskLabel) == std::vector<int>{2});
     for (const auto& row : events<no::ExecutionAppliedEvent>(host)) {
         if (row.request().label != kRiskLabel) continue;
         near(row.resolved_price, 88.0);
@@ -534,13 +543,12 @@ void flatten_and_block_issues_one_kernel_flatten() {
     }
     near(host.physical_position().signed_units, 0.0);
     // The host saw the flatten as an ordinary applied fill.
-    CHECK(std::count(host.applied_labels.begin(), host.applied_labels.end(),
-                     std::string(kRiskLabel)) == 1);
+    CHECK(host.applied_labels == (std::vector<std::string>{"enter", "probe", kRiskLabel}));
     // Realized -1204 and blocked from bar 2 on; bar 3's probe is refused too,
     // and the block does not issue a second flatten on a flat book.
     near(host.net(), -1204.0);
-    CHECK(refused_bars(host, no::MatchRejectReason::RiskLimit)
-          == (std::vector<int>{2, 3}));
+    CHECK(host.native_risk_state().blocked);
+    check_call_refusals(host, {2, 3});
 }
 
 // ------------------------------------------------------------------- 5
@@ -589,13 +597,15 @@ void intraday_block_lifts_by_day_basis() {
         limits.day_basis = row.basis;
         s.risk = limits;
         RiskHost host;
-        host.rule = [](RiskHost& self, int index) {
+        host.rule = [&row](RiskHost& self, int index) {
             if (index == 0) (void)put(self, tx(100.0, "enter"));
-            if (index >= 1) (void)put(self, tx(1.0, "probe"));
+            else if (index >= 2 && index < row.first_open_again)
+                expect_placement_refusal(self, tx(1.0, "probe"));
+            else (void)put(self, tx(1.0, "probe"));
         };
         drive(host, s, midnight_tape());
 
-        CHECK(refused_bars(host, no::MatchRejectReason::RiskLimit) == row.refused);
+        check_call_refusals(host, row.refused);
         const auto opened = filled_bars(host, "probe");
         REQUIRE(opened.size() >= 2);
         CHECK(opened[0] == 1);
@@ -630,9 +640,10 @@ void consecutive_loss_days_counts_realized_losses() {
         limits.max_consecutive_loss_days = 2;
         s.risk = limits;
         RiskHost host;
-        host.rule = [](RiskHost& self, int index) {
+        host.rule = [&row](RiskHost& self, int index) {
             if (index > 0) (void)put(self, flat("exit"));
-            (void)put(self, tx(10.0, "enter"));
+            if (index == 3 && row.breaches) expect_placement_refusal(self, tx(10.0, "enter"));
+            else (void)put(self, tx(10.0, "enter"));
         };
         std::vector<Bar> bars;
         const double prices[] = {100.0, 99.0, row.day_two_price, 100.0};
@@ -648,8 +659,7 @@ void consecutive_loss_days_counts_realized_losses() {
             near(fired[0].limit, 2.0);
             near(fired[0].observed, 2.0);
             CHECK(fired[0].cursor.point.interval_index == 3);
-            CHECK(refused_bars(host, no::MatchRejectReason::RiskLimit)
-                  == std::vector<int>{3});
+            check_call_refusals(host, {3});
             // The exit of day 3 is a reduce and still passes.
             CHECK(filled_bars(host, "exit") == (std::vector<int>{1, 2, 3}));
             CHECK(host.native_risk_state().consecutive_loss_days == 2);
@@ -819,7 +829,7 @@ void consecutive_loss_days_keeps_streak_across_days_without_bars() {
     trial.rule = [](RiskHost& self, int index) {
         if (index == 0 || index == 2) (void)put(self, tx(10.0, "enter"));
         if (index == 1 || index == 3) (void)put(self, flat("exit"));
-        if (index == 4) (void)put(self, tx(10.0, "probe"));
+        if (index == 4) expect_placement_refusal(self, tx(10.0, "probe"));
     };
     drive(trial, s, {
         flat_bar(T, 100.0),
@@ -834,7 +844,7 @@ void consecutive_loss_days_keeps_streak_across_days_without_bars() {
     REQUIRE(fired.size() == 1);
     CHECK(fired[0].kind == no::RiskLimitKind::MaxConsecutiveLossDays);
     CHECK(fired[0].cursor.point.interval_index == 4);
-    CHECK(refused_bars(trial, no::MatchRejectReason::RiskLimit) == std::vector<int>{4});
+    check_call_refusals(trial, {4});
     CHECK(filled_bars(trial, "probe").empty());
 }
 
@@ -851,6 +861,8 @@ void fills_per_day_counts_and_resets() {
         if (index == 0) {
             (void)put(self, tx(1.0, "enter"));
             (void)put(self, tx(1.0, "enter"));
+        } else if (index == 1) {
+            expect_placement_refusal(self, tx(1.0, "probe"));
         } else {
             (void)put(self, tx(1.0, "probe"));
         }
@@ -870,7 +882,7 @@ void fills_per_day_counts_and_resets() {
     near(fired[0].observed, 2.0);
     CHECK(fired[0].cursor.point.interval_index == 0);
     CHECK(filled_bars(host, "enter").size() == 2);
-    CHECK(refused_bars(host, no::MatchRejectReason::RiskLimit) == std::vector<int>{1});
+    check_call_refusals(host, {1});
     CHECK(filled_bars(host, "probe") == std::vector<int>{2});
     // The ledger the host read at each bar: two fills on day 1 and blocked,
     // one fill on day 2 and open again.
@@ -892,7 +904,7 @@ void drawdown_at_close_blocks_the_same_point() {
     RiskHost host;
     host.rule = [](RiskHost& self, int index) {
         if (index == 0) (void)put(self, tx(100.0, "enter"));
-        if (index >= 1) (void)put(self, tx(1.0, "probe"));
+        if (index >= 1) expect_placement_refusal(self, tx(1.0, "probe"));
     };
     const std::vector<Bar> bars = {
         flat_bar(T, 100.0),
@@ -909,17 +921,133 @@ void drawdown_at_close_blocks_the_same_point() {
     CHECK(fired[0].cursor.point.interval_index == 1);
     CHECK(filled_bars(host, "enter") == std::vector<int>{0});
     CHECK(filled_bars(host, "probe").empty());
-    CHECK(refused_bars(host, no::MatchRejectReason::RiskLimit)
-          == (std::vector<int>{1, 2}));
+    check_call_refusals(host, {1, 2});
     near(host.physical_position().signed_units, 100.0);
     REQUIRE(host.ledger.size() == 3);
     CHECK(!host.ledger[0].blocked);
-    CHECK(!host.ledger[1].blocked);
+    // expectation corrected: open -> blocked, because the account looks at the low before the calculation.
+    CHECK(host.ledger[1].blocked);
     CHECK(host.ledger[2].blocked);
     const auto state = host.native_risk_state();
     CHECK(state.blocked);
     REQUIRE(state.reason.has_value());
     CHECK(*state.reason == no::RiskLimitKind::MaxDrawdown);
+}
+
+// ------------------------------------------------------------------ 7c
+// Long 100 @ 100, with no close at all:
+//   110    : equity 101000, the new peak
+//   100    : equity 100000, a fall of 1000 against a limit of 1000: reached
+//   100.01 : equity 100001, a fall of  999: one price step short, nothing
+void drawdown_counts_from_an_open_peak() {
+    for (const bool reached : {true, false}) {
+        auto s = risk_spec(reached ? "l9-open-peak" : "l9-open-peak-short-of-limit");
+        NativeRiskLimits limits;
+        limits.max_drawdown = loss(1000.0);
+        limits.action = NativeRiskAction::FlattenAndBlock;
+        s.risk = limits;
+        RiskHost host;
+        host.rule = [](RiskHost& self, int index) {
+            if (index == 0) (void)put(self, tx(100.0, "enter"));
+        };
+        const double back = reached ? 100.0 : 100.01;
+        drive(host, s, hourly({100.0, 110.0, back, back}));
+
+        near(host.native_risk_state().peak_equity, 101000.0);
+        CHECK(host.native_risk_state().blocked == reached);
+        near(host.physical_position().signed_units, reached ? 0.0 : 100.0);
+        CHECK(filled_bars(host, kRiskLabel)
+              == (reached ? std::vector<int>{2} : std::vector<int>{}));
+        const auto fired = risk_events(host);
+        REQUIRE(fired.size() == (reached ? 1u : 0u));
+        if (!reached) continue;
+        CHECK(fired[0].kind == no::RiskLimitKind::MaxDrawdown);
+        CHECK(fired[0].cursor.point.interval_index == 2);
+        near(fired[0].limit, 1000.0);
+        near(fired[0].observed, 1000.0);
+    }
+}
+
+// Long 100 @ 100: 91 leaves equity 99100, a fall of 900 under the limit of
+// 1000, and 100 brings it back to the peak it started from.
+void recovered_open_loss_is_no_breach() {
+    auto s = risk_spec("l9-open-loss-recovers");
+    NativeRiskLimits limits;
+    limits.max_drawdown = loss(1000.0);
+    limits.action = NativeRiskAction::FlattenAndBlock;
+    s.risk = limits;
+    RiskHost host;
+    host.rule = [](RiskHost& self, int index) {
+        if (index == 0) (void)put(self, tx(100.0, "enter"));
+    };
+    drive(host, s, hourly({100.0, 91.0, 100.0, 100.0}));
+    CHECK(risk_events(host).empty());
+    CHECK(!host.native_risk_state().blocked);
+    near(host.native_risk_state().peak_equity, 100000.0);
+    near(host.physical_position().signed_units, 100.0);
+}
+
+// Short 100 @ 100, limit 2 %:
+//   75    : equity 102500, the new peak, so the limit is 2050 and no longer 2000
+//   95.5  : equity 100450, a fall of 2050: reached
+//   95.49 : equity 100451, a fall of 2049: over 2000, but under 2050
+void short_percent_drawdown_uses_the_raised_peak() {
+    for (const bool reached : {true, false}) {
+        auto s = risk_spec(reached ? "l9-short-percent" : "l9-short-percent-short-of-limit");
+        NativeRiskLimits limits;
+        limits.max_drawdown = loss(2.0, true);
+        limits.action = NativeRiskAction::FlattenAndBlock;
+        s.risk = limits;
+        RiskHost host;
+        host.rule = [](RiskHost& self, int index) {
+            if (index == 0) (void)put(self, tx(-100.0, "enter"));
+        };
+        const double back = reached ? 95.5 : 95.49;
+        drive(host, s, hourly({100.0, 75.0, back, back}));
+
+        near(host.native_risk_state().peak_equity, 102500.0);
+        CHECK(host.native_risk_state().blocked == reached);
+        near(host.physical_position().signed_units, reached ? 0.0 : -100.0);
+        const auto fired = risk_events(host);
+        REQUIRE(fired.size() == (reached ? 1u : 0u));
+        if (!reached) continue;
+        CHECK(fired[0].kind == no::RiskLimitKind::MaxDrawdown);
+        CHECK(fired[0].cursor.point.interval_index == 2);
+        near(fired[0].limit, 2050.0);
+        near(fired[0].observed, 2050.0);
+    }
+}
+
+// Long 100 @ 100 blocked at 88 by an open loss of 1200. An order that would
+// turn the position trades no part of itself; one that only closes trades.
+void blocked_turn_is_refused_whole() {
+    auto s = risk_spec("l9-blocked-turn");
+    NativeRiskLimits limits;
+    limits.max_drawdown = loss(1000.0);
+    s.risk = limits;
+    RiskHost host;
+    host.rule = [](RiskHost& self, int index) {
+        if (index == 0) (void)put(self, tx(100.0, "enter"));
+        if (index == 1) {
+            expect_placement_refusal(self, tx(-150.0, "turn"));
+            expect_placement_refusal(self, {no::ReverseTo{-50.0}, "target", ""});
+        }
+        if (index == 2) {
+            near(self.physical_position().signed_units, 100.0);
+            (void)put(self, reduce(40.0, "trim"));
+            (void)put(self, tx(-10.0, "part"));
+        }
+        if (index == 3) {
+            near(self.physical_position().signed_units, 50.0);
+            (void)put(self, flat("rest"));
+        }
+    };
+    drive(host, s, hourly({100.0, 88.0, 88.0, 88.0}));
+    CHECK(risk_events(host).size() == 1);
+    CHECK(host.native_risk_state().blocked);
+    check_call_refusals(host, {1, 1});
+    CHECK(host.applied_labels == (std::vector<std::string>{"enter", "trim", "part", "rest"}));
+    near(host.physical_position().signed_units, 0.0);
 }
 
 // ------------------------------------------------------------------- 8
@@ -1034,7 +1162,8 @@ void twin_of_adapter_risk_halts() {
         RiskHost host;
         host.rule = [](RiskHost& self, int index) {
             if (index == 0) (void)put(self, tx(100.0, "enter"));
-            if (index >= 1) (void)put(self, tx(1.0, "probe"));
+            else if (index == 2 || index == 3) expect_placement_refusal(self, tx(1.0, "probe"));
+            else (void)put(self, tx(1.0, "probe"));
         };
         std::vector<Bar> bars = {
             flat_bar(T, 100.0),           // day 1 opens flat: E_day = 100000
@@ -1057,15 +1186,13 @@ void twin_of_adapter_risk_halts() {
         CHECK(flattens[0] == 2);
         near(host.physical_position().signed_units, 1.0);  // bar 4's probe
         // Blocked for the rest of the day, open again on the next one.
-        CHECK(refused_bars(host, no::MatchRejectReason::RiskLimit)
-              == (std::vector<int>{2, 3}));
+        check_call_refusals(host, {2, 3});
         CHECK(filled_bars(host, "probe") == (std::vector<int>{1, 4}));
         // Nothing latched: the run is open again on the next day.
         CHECK(!host.native_risk_state().blocked);
     }
     // (b) the drawdown half. Two runs on the same tape, one probing the long
-    // side and one the short, because a probe that merely reduces the live
-    // book is not an opening and never reaches the gate at all.
+    // side and one the short. Both probes would open units, so both are refused.
     {
         struct Direction {
             const char* key;
@@ -1077,9 +1204,8 @@ void twin_of_adapter_risk_halts() {
             // The long probe of bar 1 is admitted and marks its own -0.01 at
             // bar 2, so the observed drawdown is 5000.01.
             {"l9-twin-dd-long", 1.0, true, 5000.01},
-            // Nothing is added before the breach, so the drawdown is TV's
-            // exact 5000 against a 5000 limit: the threshold is reached, not
-            // passed.
+            // Nothing is added before the breach, so the drawdown is exactly
+            // 5000 against a 5000 limit: the threshold is reached, not passed.
             {"l9-twin-dd-short", -200.0, false, 5000.0},
         };
         for (const auto& row : directions) {
@@ -1093,7 +1219,7 @@ void twin_of_adapter_risk_halts() {
             host.rule = [probe, before](RiskHost& self, int index) {
                 if (index == 0) (void)put(self, tx(100.0, "enter"));
                 if (index == 1 && before) (void)put(self, tx(probe, "probe"));
-                if (index == 2) (void)put(self, tx(probe, "probe"));
+                if (index == 2) expect_placement_refusal(self, tx(probe, "probe"));
             };
             std::vector<Bar> bars = {
                 flat_bar(T, 100.0),
@@ -1106,12 +1232,12 @@ void twin_of_adapter_risk_halts() {
             REQUIRE(fired.size() == 1);
             CHECK(fired[0].kind == no::RiskLimitKind::MaxDrawdown);
             CHECK(fired[0].cursor.point.interval_index == 2);
+            CHECK(fired[0].cursor.point.path_phase == NativePathPhase::Open);
             near(fired[0].limit, 5000.0);
             near(fired[0].observed, row.observed);
-            // Refused after the breach, admitted before it: TV's latch refuses
-            // check_risk_allow_entry for long and short alike.
-            CHECK(refused_bars(host, no::MatchRejectReason::RiskLimit)
-                  == std::vector<int>{2});
+            // Refused after the breach, admitted before it. The reversal is
+            // refused whole, so its closing units do not trade either.
+            check_call_refusals(host, {2});
             CHECK(filled_bars(host, "probe")
                   == (before ? std::vector<int>{1} : std::vector<int>{}));
             // Nothing was closed: the block refuses openings, it does not
@@ -1145,7 +1271,7 @@ void twin_of_adapter_risk_halts() {
                 if (index == entry) (void)put(self, tx(1.0, "enter"));
                 if (index == entry + 1) (void)put(self, flat("exit"));
             }
-            if (index == probe) (void)put(self, tx(1.0, "probe"));
+            if (index == probe) expect_placement_refusal(self, tx(1.0, "probe"));
         };
         drive(trial, s, bars);
 
@@ -1158,7 +1284,7 @@ void twin_of_adapter_risk_halts() {
         REQUIRE(fired.size() == 1);
         CHECK(fired[0].kind == no::RiskLimitKind::MaxConsecutiveLossDays);
         CHECK(fired[0].cursor.point.interval_index == probe);
-        CHECK(refused_bars(trial, no::MatchRejectReason::RiskLimit) == std::vector<int>{probe});
+        check_call_refusals(trial, {probe});
         CHECK(filled_bars(trial, "probe").empty());
     }
 }
@@ -1185,6 +1311,10 @@ int main() {
     test("consecutive-loss-days-gap", consecutive_loss_days_keeps_streak_across_days_without_bars);
     test("fills-per-day", fills_per_day_counts_and_resets);
     test("close-point", drawdown_at_close_blocks_the_same_point);
+    test("drawdown-from-an-open-peak", drawdown_counts_from_an_open_peak);
+    test("open-loss-recovers", recovered_open_loss_is_no_breach);
+    test("short-percent-drawdown", short_percent_drawdown_uses_the_raised_peak);
+    test("blocked-turn", blocked_turn_is_refused_whole);
     test("configuration", configuration_is_validated);
     test("twin-adapter-risk-halts", twin_of_adapter_risk_halts);
     std::printf("%d checks, %d failures\n", checks, failures);

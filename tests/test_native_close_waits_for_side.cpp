@@ -249,6 +249,292 @@ void check_replace_member(double side, no::Trigger trigger, bool kept, bool stan
     CHECK(gone == (kept || !stands ? 0u : 1u));
 }
 
+// Rule 14: at the entry's fill the close is on the opposite side. Its group
+// cuts it to zero, even for two units or a size still to be bound. The trip
+// back through the stop therefore leaves the entry's one unit in the book.
+void check_reduce_group(double side, no::Request close) {
+    const auto at = [&](double distance) { return 100 + side * distance; };
+    Host host;
+    no::RequestHandle opening, closing;
+    host.calculation = [&](Host& h) {
+        if (h.calculations != 1) return;
+        auto entry = priced(tx(side), no::Stop{at(2)});
+        entry.group = no::Member{7, 1, no::GroupEffect::Reduce};
+        close.group = no::Member{7, 2, no::GroupEffect::Reduce};
+        opening = put(h, entry);
+        closing = put(h, priced(close, no::Stop{at(-5)}));
+    };
+    one_stretch(host, at(6), at(-8));
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills[0].handle() == opening && fills[0].opened_units == side);
+    near(fills[0].resolved_price, at(2));
+    const auto gone = events<no::CancelledEvent>(host);
+    REQUIRE(gone.size() == 1);
+    CHECK(gone[0].handle() == closing && gone[0].reason == no::CancelReason::Group);
+    CHECK(gone[0].cause && gone[0].cause->ordinal == fills[0].ordinal);
+    near(host.physical_position().signed_units, side);
+}
+
+// Rule 16 gives the stop to the first lot, even within a calculation. Rule
+// 15 ends it on the immediate flatten, so crossing it cannot close lot two.
+void check_immediate(double side) {
+    const auto at = [&](double distance) { return 100 + side * distance; };
+    Host host;
+    no::RequestHandle closing, first, flatten, second;
+    host.calculation = [&](Host& h) {
+        if (h.calculations != 1) return;
+        closing = put(h, priced(reduce(1), no::Stop{at(-5)}));
+        first = put(h, tx(side, "first"));
+        apply(h, first);
+        flatten = put(h, flat());
+        apply(h, flatten);
+        second = put(h, tx(side, "second"));
+    };
+    one_stretch(host, at(-8), at(-8));
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 3);
+    CHECK(fills[0].handle() == first && fills[1].handle() == flatten);
+    CHECK(fills[2].handle() == second && fills[2].opened_units == side);
+    CHECK(fills[2].interval_index() > fills[1].interval_index());
+    const auto gone = events<no::CancelledEvent>(host);
+    REQUIRE(gone.size() == 1);
+    CHECK(gone[0].handle() == closing && gone[0].reason == no::CancelReason::OwnerGone);
+    CHECK(gone[0].cause && gone[0].cause->ordinal == fills[1].ordinal);
+    near(host.physical_position().signed_units, side);
+}
+
+// Rule 16 puts the roster's limit to work at the opening print (distance 2).
+// By rule 13 a limit at 1 already trades there; a limit at 5 trades at 5 on
+// this same stretch, before the bar reaches 6.
+void check_cohort(double side, double limit, double exit) {
+    const auto at = [&](double distance) { return 100 + side * distance; };
+    struct RosterHost : Host {
+        no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
+            auto terms = Host::resolve_execution_terms(facts);
+            if (std::holds_alternative<no::HostSized>(facts.definition->request.intent))
+                terms.units = facts.scope_exposure_units;
+            return terms;
+        }
+    } host;
+    no::RequestHandle opening, closing;
+    host.calculation = [&](Host& h) {
+        if (h.calculations != 1) return;
+        const auto roster = h.cohort_open();
+        opening = put(h, priced(tx(side), no::Stop{at(2)}));
+        h.cohort_add(roster, opening);
+        no::Request close{no::HostSized{no::HostSizedKind::Close, {}}, "close", ""};
+        close.owner = no::BindCohort{roster};
+        closing = put(h, priced(close, no::Limit{at(limit)}));
+    };
+    one_stretch(host, at(6), at(6));
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills[0].handle() == opening && fills[1].handle() == closing);
+    CHECK(fills[1].interval_index() == fills[0].interval_index());
+    near(fills[0].resolved_price, at(2));
+    near(fills[1].resolved_price, at(exit));
+    near(fills[1].closed_units, 1);
+    near(host.physical_position().signed_units, 0);
+}
+
+// Send c1 at the second open, before the fill there. Its first chance to
+// trade is the next price, even though the transaction can trade at once.
+struct OpenHost : Host {
+    OpenHost(double start, double end, no::Trigger price)
+        : before(start), after(end), level(price) {
+        calculation = [start](Host& h) {
+            if (h.calculations == 1 && start != 0) apply(h, put(h, tx(start, "first")));
+        };
+    }
+
+    void on_native_bar_open(const Bar&, const NativeDecisionContext&) override {
+        if (calculations != 1) return;
+        CHECK(physical_position().signed_units == before);
+        c1 = put(*this, priced(reduce(1, "c1"), level));
+        opening = put(*this, tx(after - before));
+    }
+
+    double before, after;
+    no::Trigger level;
+    no::RequestHandle c1, opening;
+};
+
+// Rule 16 puts c1 to work on the two new units before the fill notice
+// sends c2. At their common level rule 13 gives the older close first turn.
+template<class Price>
+void check_older_first(double side, Price level) {
+    OpenHost host(0, 2 * side, level);
+    no::RequestHandle c2;
+    host.notification = [&](Host& h, const no::ExecutionAppliedEvent& fill) {
+        if (fill.handle() == host.opening) c2 = put(h, priced(reduce(1, "c2"), level));
+    };
+    one_stretch(host, level.price, level.price);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    if (fills.size() != 3) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected 3 fills, got %zu\n", scenario, fills.size());
+        ++failures;
+        return;
+    }
+    CHECK(fills[0].handle() == host.opening && fills[0].opened_units == 2 * side);
+    CHECK(fills[0].cursor.point.path_phase == NativePathPhase::Open);
+    CHECK(fills[1].handle() == host.c1 && fills[2].handle() == c2);
+    CHECK(fills[1].cursor.point.ordinal == fills[2].cursor.point.ordinal);
+    for (std::size_t j = 1; j < fills.size(); ++j) {
+        near(fills[j].resolved_price, level.price);
+        near(fills[j].closed_units, 1);
+    }
+    near(host.physical_position().signed_units, 0);
+}
+
+// Rules 9 and 15: a price covering the whole position ends with the fill
+// that takes its last lot, even before the price can trade.
+void check_gone(const OpenHost& host, const no::ExecutionAppliedEvent& end) {
+    const auto gone = events<no::CancelledEvent>(host);
+    REQUIRE(gone.size() == 1);
+    CHECK(gone[0].handle() == host.c1 && gone[0].reason == no::CancelReason::OwnerGone);
+    CHECK(gone[0].cause && gone[0].cause->ordinal == end.ordinal);
+    CHECK(events<no::NoEffectEvent>(host).empty());
+}
+
+// Rule 15 ends c1 on the turn. By rule 16 the two new units belong to a
+// new position. Only c2, sent from the turn's notice, takes one of them.
+template<class Price>
+void check_turn(double side, Price level) {
+    OpenHost host(-side, 2 * side, level);
+    no::RequestHandle c2;
+    host.notification = [&](Host& h, const no::ExecutionAppliedEvent& fill) {
+        if (fill.handle() == host.opening) c2 = put(h, priced(reduce(1, "c2"), level));
+    };
+    one_stretch(host, level.price, level.price);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 3);
+    CHECK(fills[1].handle() == host.opening && fills[1].closed_units == 1);
+    CHECK(fills[1].opened_units == 2 * side);
+    check_gone(host, fills[1]);
+    CHECK(fills[2].handle() == c2 && fills[2].closed_units == 1);
+    near(fills[2].resolved_price, level.price);
+    near(host.physical_position().signed_units, side);
+}
+
+// Rule 15 leaves nothing to replace after a turn. From flat, rule 16
+// gives c1 the new lot: only its closing side keeps the order's direction.
+void check_replace(double before, double side, double units) {
+    OpenHost host(before, side, no::Limit{100 + 4 * side});
+    no::ReplaceResult result;
+    host.notification = [&](Host& h, const no::ExecutionAppliedEvent& fill) {
+        if (fill.handle() != host.opening) return;
+        CHECK(fill.closed_units == std::abs(before) && fill.opened_units == side);
+        result = h.replace(host.c1, priced(tx(units, "c1"), no::Limit{100 - 4 * units}));
+    };
+    one_stretch(host, 100, 100);
+    if (before != 0) {
+        const auto fills = events<no::ExecutionAppliedEvent>(host);
+        REQUIRE(fills.size() == 2 && fills[1].handle() == host.opening);
+        check_gone(host, fills[1]);
+        CHECK(result.status == no::ReplaceStatus::NotWorking && !result.successor);
+    } else if (units == -side) {
+        CHECK(result.status == no::ReplaceStatus::Replaced && result.successor);
+    } else {
+        CHECK(result.status == no::ReplaceStatus::ReplaceRejected && !result.successor);
+        CHECK(result.reason == no::RequestRejectReason::PlacementAdmission);
+    }
+}
+
+// Rule 16 gives c1 the first lot. Rule 15 ends it on the very same
+// print, so even a trip through its price leaves the next lot intact.
+void check_round_trip(double side) {
+    struct RoundTrip : OpenHost {
+        using OpenHost::OpenHost;
+        no::RequestHandle flatten;
+        void on_native_bar_open(const Bar& bar, const NativeDecisionContext& at) override {
+            OpenHost::on_native_bar_open(bar, at);
+            if (calculations == 1) flatten = put(*this, flat());
+        }
+    } host(0, side, no::Limit{100 - 4 * side});
+    no::RequestHandle next;
+    host.calculation = [&](Host& h) {
+        if (h.calculations != 2) return;
+        CHECK(!h.native_working_request(host.c1));
+        next = put(h, tx(-side, "next"));
+    };
+    one_stretch(host, 100, 100 - 6 * side);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 3);
+    CHECK(fills[0].handle() == host.opening && fills[0].opened_units == side);
+    CHECK(fills[1].handle() == host.flatten && fills[1].closed_units == 1);
+    CHECK(fills[0].cursor.point.ordinal == fills[1].cursor.point.ordinal);
+    check_gone(host, fills[1]);
+    CHECK(fills[2].handle() == next && fills[2].opened_units == -side);
+    near(host.physical_position().signed_units, -side);
+}
+
+// Rules 9 and 15: the close already covers the held lot. When the
+// opening print takes the last unit, the close goes with it. Its waiting
+// child loses its parent at the cancellation, not at the original fill.
+void check_held_close(double side) {
+    struct Held : OpenHost {
+        using OpenHost::OpenHost;
+        no::RequestHandle child;
+        void on_native_bar_open(const Bar& bar, const NativeDecisionContext& at) override {
+            OpenHost::on_native_bar_open(bar, at);
+            if (calculations != 1) return;
+            auto request = priced(reduce(1, "child"), level);
+            request.owner = no::WaitForApplied{c1};
+            child = put(*this, request);
+        }
+    } host(side, 0, no::Stop{100 - 4 * side});
+    one_stretch(host, 100, 100);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills[1].handle() == host.opening && fills[1].closed_units == 1);
+    CHECK(fills[1].cursor.point.path_phase == NativePathPhase::Open);
+    const auto gone = events<no::CancelledEvent>(host);
+    REQUIRE(gone.size() == 2);
+    CHECK(gone[0].handle() == host.c1 && gone[0].reason == no::CancelReason::OwnerGone);
+    CHECK(gone[0].cause && gone[0].cause->ordinal == fills[1].ordinal);
+    CHECK(gone[1].handle() == host.child && gone[1].reason == no::CancelReason::OwnerGone);
+    CHECK(gone[1].cause && gone[1].cause->ordinal == gone[0].ordinal);
+    near(host.physical_position().signed_units, 0);
+}
+
+// Rule 9 keeps the close waiting for the pending entry over two flat
+// bars. Rule 16 gives it that first lot, which it closes at its limit.
+void check_wait_for_first(double side) {
+    Host host;
+    no::RequestHandle c1, entry;
+    host.beginning = [&](Host& h) {
+        c1 = put(h, priced(reduce(1, "c1"), no::Limit{100 + 4 * side}));
+        entry = put(h, priced(tx(side), no::Stop{100 + 2 * side}));
+    };
+    host.calculation = [&](Host& h) {
+        if (h.calculations <= 2) {
+            CHECK(h.physical_position().signed_units == 0);
+            CHECK(h.native_working_request(c1));
+        }
+    };
+    one_stretch(host, 100, 100 + 6 * side);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills[0].handle() == entry && fills[0].opened_units == side);
+    CHECK(fills[1].handle() == c1 && fills[1].closed_units == 1);
+    near(fills[1].resolved_price, 100 + 4 * side);
+    near(host.physical_position().signed_units, 0);
+}
+
+// Rule 15 leaves the position alive after one of two units goes.
+// Rule 9 keeps c1 on the remaining unit until its price is reached.
+void check_partial(double side) {
+    OpenHost host(2 * side, side, no::Limit{100 + 4 * side});
+    one_stretch(host, 100 + 6 * side, 100 + 6 * side);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 3);
+    CHECK(fills[1].handle() == host.opening && fills[1].closed_units == 1);
+    CHECK(fills[2].handle() == host.c1 && fills[2].closed_units == 1);
+    near(fills[2].resolved_price, 100 + 4 * side);
+    near(host.physical_position().signed_units, 0);
+}
+
 // With nothing held and no entry on the way there is nothing to wait for.
 void check_alone(double side) {
     Host host;
@@ -291,6 +577,24 @@ int main() {
         }
         test((label + "trail").c_str(), [&] { check_trail(side); });
         test((label + "close alone").c_str(), [&] { check_alone(side); });
+        const Size group_sizes[] = {{"two ", reduce(2), 2}, sizes[1], sizes[2]};
+        for (const auto& size : group_sizes)
+            test((label + size.name + "reduce group").c_str(), [&] { check_reduce_group(side, size.request); });
+        test((label + "immediate round trip").c_str(), [&] { check_immediate(side); });
+        test((label + "cohort limit ahead").c_str(), [&] { check_cohort(side, 5, 5); });
+        test((label + "cohort limit behind").c_str(), [&] { check_cohort(side, 1, 2); });
+        test((label + "older limit first").c_str(), [&] { check_older_first(side, limit); });
+        test((label + "older stop first").c_str(), [&] { check_older_first(side, stop); });
+        test((label + "limit ends at turn").c_str(), [&] { check_turn(side, limit); });
+        test((label + "stop ends at turn").c_str(), [&] { check_turn(side, stop); });
+        test((label + "replace after turn, new side").c_str(), [&] { check_replace(-side, side, -side); });
+        test((label + "replace after turn, old side").c_str(), [&] { check_replace(-side, side, side); });
+        test((label + "replace on new close side").c_str(), [&] { check_replace(0, side, -side); });
+        test((label + "replace on opposite side").c_str(), [&] { check_replace(0, side, side); });
+        test((label + "opened and closed at one print").c_str(), [&] { check_round_trip(side); });
+        test((label + "sent while held, closed at the same print").c_str(), [&] { check_held_close(side); });
+        test((label + "waits for the first position").c_str(), [&] { check_wait_for_first(side); });
+        test((label + "partial close").c_str(), [&] { check_partial(side); });
     }
     return failures != 0;
 }

@@ -1,0 +1,3 @@
+list(APPEND TEST_SOURCES test_subscription_retirement)
+pineforge_add_unit_test(test_subscription_retirement)
+set_tests_properties(test_subscription_retirement PROPERTIES LABELS "mem;LAB-DISKSCRATCH")

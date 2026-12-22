@@ -327,10 +327,13 @@ public:
                            const NativeDecisionContext&) override {
         if (event.request().label != "entry") return;
         crossed = event.cursor.t > 0 && event.cursor.t < 1;
-        if (path_ == FeePath::RepeatExit) {
-            const auto close = submit({no::Flatten{}, "exit", ""});
-            if (close.handle) (void)execute_current({*close.handle});
-        }
+    }
+
+    void on_native_print_end(const NativeDecisionContext&) override {
+        // Close at 32 before the next halt can mark the entry.
+        if (path_ != FeePath::RepeatExit || physical_position().signed_units == 0) return;
+        const auto close = submit({no::Flatten{}, "exit", ""});
+        if (close.handle) (void)execute_current({*close.handle});
     }
 
     bool crossed = false;

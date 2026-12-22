@@ -17,6 +17,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 
 namespace {
@@ -804,19 +805,26 @@ void command_snapshot_overflow() {
 
 void borrow_actions() {
     detail::StreamActions queue;
-    StreamOrderAction a;
-    a.order_id = "earlier";
-    queue.push_back(a);
-    a.comment.assign(CacheDefaults::borrowed_output_bytes,'a');
-    queue.push_back(a);
-    const auto* first = &queue.at(0);
+    const StreamOrderAction expected{1, 100, 7, false, true, 2, 3.5, "earlier", "first", 11, 5};
+    queue.push_back(expected);
+    StreamOrderAction large;
+    large.order_id = "later";
+    large.comment.assign(CacheDefaults::borrowed_output_bytes,'a');
+    queue.push_back(large);
     const auto before = detail::RunCacheDiagnostics::pinned_bytes();
-    const auto& second = queue.at(1);
-    // R2(a) 65: passing 64 MiB must preserve earlier references and every byte.
-    require(first == &queue.at(0) && first->order_id == a.order_id && second.comment == a.comment
-            && detail::RunCacheDiagnostics::pinned_bytes() > before);
+    const auto first = queue.at(0);
+    const auto second = queue.at(1);
+    const auto again = queue.at(0);
+    const auto fields = [](const StreamOrderAction& a) {
+        return std::tie(a.sequence, a.timestamp_ms, a.bar_index, a.is_entry, a.is_long,
+                        a.quantity, a.price, a.order_id, a.comment, a.entry_incarnation,
+                        a.closed_trade_index);
+    };
+    // The caller owns both copies of the first action and the whole 64 MiB comment.
+    require(fields(first) == fields(expected) && fields(first) == fields(again)
+            && second.comment == large.comment
+            && detail::RunCacheDiagnostics::pinned_bytes() == before);
     queue.clear();
-    // R2(a) 65: a queue clear releases both pins.
     require(detail::RunCacheDiagnostics::pinned_bytes() <= before);
 }
 
@@ -824,19 +832,27 @@ void borrow_events() {
     Recorder recorder;
     const std::string message(CacheDefaults::borrowed_output_bytes,'b');
     recorder.emit_messages(message);
-    const auto* first = recorder.output_event_at(0);
     const auto before = detail::RunCacheDiagnostics::pinned_bytes();
-    const auto* second = recorder.output_event_at(1);
-    const auto* third = recorder.output_event_at(2);
-    // R2(a,c) 85–86: interim messages survive crossing the former reference cap.
-    require(first == recorder.output_event_at(0) && first->message == "interim"
+    const auto first = recorder.output_event_at(0);
+    require(first && first->has_message && first->message == "interim");
+    const auto expected = *first;
+    const auto second = recorder.output_event_at(1);
+    const auto again = recorder.output_event_at(0);
+    const auto third = recorder.output_event_at(2);
+    const auto fields = [](const BacktestEngine::OutputEvent& e) {
+        return std::tie(e.sequence, e.output_index, e.bar_index, e.bar_open_ms, e.bar_close_ms,
+                        e.ordinal_in_bar, e.phase, e.confirmed, e.value, e.message_hash64,
+                        e.has_message, e.message);
+    };
+    // Reading the 64 MiB message leaves the caller's first event intact.
+    require(second && again && third && fields(*first) == fields(expected)
+            && fields(*first) == fields(*again)
             && second->message == message && third->message == "final"
-            && detail::RunCacheDiagnostics::pinned_bytes() > before);
+            && detail::RunCacheDiagnostics::pinned_bytes() == before);
     // R2(c): ordinals are per output, sequences span all published messages.
     require(first->sequence == 1 && second->sequence == 2 && third->sequence == 3
             && first->ordinal_in_bar == 0 && second->ordinal_in_bar == 0 && third->ordinal_in_bar == 1);
     recorder.output_events_clear();
-    // R2(a) 85: clearing the events releases the reference charges.
     require(detail::RunCacheDiagnostics::pinned_bytes() <= before);
 }
 

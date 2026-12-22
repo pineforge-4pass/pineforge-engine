@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Chart instrument feeds through the batch runner and image entrypoint."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+DOCKER = Path(__file__).resolve().parents[1] / "docker"
+sys.path.insert(0, str(DOCKER))
+from own_feeds_test import CHART, DAILY, aggregate, csv_text, daily_record, output_rows
+
+
+def invoke(command, expected=0):
+    result = subprocess.run(command, capture_output=True,
+                            env=dict(os.environ, PF_BATCH_CLOCK="wall 10 wall 11"))
+    if result.returncode != expected:
+        raise AssertionError(f"NOT COMPARED: expected exit {expected}, got {result.returncode}: "
+                             f"{result.stdout!r} {result.stderr!r}")
+    return result.stdout
+
+
+def entrypoint(runner, module, work, index):
+    from test_compile_inventory_pipeline import Box, RUNNER_LOG, put_cpp, run_entrypoint
+
+    # The compiler stub emits a placeholder. Use the built module and request
+    # its output columns, leaving the entrypoint's feed arguments intact.
+    box = Box(work, runner_script=RUNNER_LOG + """
+runner = os.environ["TEST_PINEFORGE_RUN"]
+argv[argv.index("--so") + 1] = os.environ["PF_OWN_FEEDS_SO"]
+os.execv(runner, [runner, *argv, "--outputs"])
+""")
+    put_cpp(box)
+    (box.indir / "ohlcv.csv").write_text(csv_text(CHART))
+    result = run_entrypoint(box, {
+        "TEST_PINEFORGE_RUN": str(runner), "PF_OWN_FEEDS_SO": str(module),
+        "PINEFORGE_INPUT_TF": "240", "PINEFORGE_SCRIPT_TF": "240",
+        "PINEFORGE_SYMBOL_FEEDS": str(index),
+    })
+    assert result.returncode == 0, (
+        f"NOT COMPARED: expected entrypoint exit 0, got {result.returncode}: "
+        f"{result.stdout!r} {result.stderr!r}")
+    assert output_rows(json.loads(result.stdout))[5::6] == [day[1:] for day in DAILY]
+
+
+def run(case, runner, module, work):
+    chart = work / "chart.csv"
+    chart.write_text(csv_text(CHART))
+    daily = work / "daily.csv"
+    daily.write_text(csv_text(DAILY[:-1] if case == "own_missing_day" else DAILY))
+    index = work / "symbol feeds.json"
+    doc = {"symbols": {}, "own_feeds": {"D": daily.name}}
+    if case == "own_shape":
+        doc["own_feeds"] = []
+    elif case == "own_dup":
+        doc["own_feeds"]["1D"] = daily.name
+    elif case == "own_record":
+        from pf_bars import convert_csv
+        binary = work / "daily.bin"
+        convert_csv(daily, binary, symbol="chart", tf="1D", feed=True)
+        doc["own_feeds"]["D"] = binary.name
+    index.write_text(json.dumps(doc))
+    if case == "own_entrypoint":
+        return entrypoint(runner, module, work, index)
+
+    command = [runner, "--so", module, "--ohlcv", chart, "--input-tf", "240",
+               "--script-tf", "240", "--spill-dir", work, "--outputs"]
+    indexed = command + ["--symbol-feeds", index]
+    refusals = {"own_shape": "feeds_not_object", "own_dup": "duplicate_timeframe"}
+    if case in refusals:
+        failure = json.loads(invoke(indexed, 1))
+        assert failure["code"] == "symbol_feeds_refused", failure
+        assert failure["args"] == {"reason": refusals[case]}, failure
+    elif case == "own_absent":
+        supplied = invoke(indexed)
+        index.write_text(json.dumps({"symbols": {}, "unrelated": True}))
+        absent = invoke(indexed)
+        assert absent == invoke(command)
+        report = json.loads(absent)
+        assert "own_feeds" not in report["applied_runtime"]
+        assert output_rows(report)[5::6] == [aggregate(CHART[i:i + 6]) for i in range(0, len(CHART), 6)]
+        assert absent != supplied
+    elif case == "own_record":
+        sink, metadata = work / "report.sink", work / "stdout.json"
+        metadata.write_bytes(invoke(indexed + ["--report-sink", sink, "--run-id", "daily"]))
+        report = json.loads(invoke([sys.executable, "-I", "-B", "-S", DOCKER / "pineforge_sink_to_json.py",
+                                    "--in", sink, "--stdout-json", metadata, "--out", "-",
+                                    "--max-bytes", str(sink.stat().st_size), "--run-id", "daily"]))
+        runtime = report["applied_runtime"]
+        assert runtime.get("own_feeds") == daily_record(), runtime
+        assert "symbol_feeds" not in runtime
+        assert report["fingerprint"]["provenance"]["runtime"] == runtime
+    elif case == "own_week":
+        rows = output_rows(json.loads(invoke(indexed + ["--inputs", '{"period":"1W"}'])))
+        assert [row for row in rows if row[0] is not None] == [aggregate(DAILY[:7])]
+    elif case == "own_missing_day":
+        rows = output_rows(json.loads(invoke(indexed)))
+        assert rows[5::6] == [day[1:] for day in DAILY[:-1]] + [aggregate(CHART[-6:])]
+    elif case == "own_daily":
+        rows = output_rows(json.loads(invoke(indexed)))
+        assert rows[5::6] == [day[1:] for day in DAILY]
+    else:
+        raise ValueError(case)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+        run(sys.argv[1], *map(Path, sys.argv[2:]), Path(directory))

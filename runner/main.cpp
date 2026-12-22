@@ -3,6 +3,7 @@
 #include "capabilities.hpp"
 #include "deployment_identity.hpp"
 #include "native_startup.hpp"
+#include "strategy_library.hpp"
 #include "store.hpp"
 #include "transport.hpp"
 #include "delivery.hpp"
@@ -23,6 +24,7 @@
 #include <cerrno>
 #include <chrono>
 #include <climits>
+#include <charconv>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
@@ -148,6 +150,7 @@ struct Config {
     bool check = false, allow_http = false, ledger_unbounded = false, order_events = false, feed_complete = false;
     ReportJsonlMode report_jsonl = ReportJsonlMode::Off;
     std::optional<std::int64_t> max_output_series;
+    std::optional<std::uint64_t> memory_limit;
 };
 
 void help() {
@@ -160,6 +163,7 @@ void help() {
                  "         --input TITLE=VALUE --override KEY=VALUE (repeatable)\n"
                  "         --syminfo KEY=VALUE --chart-timezone UTC\n"
                  "         --limit-output-series N (N >= 0; 0 or absent = unlimited)\n"
+                 "         --memory-limit BYTES (overrides PINEFORGE_MEMORY_LIMIT_BYTES)\n"
                  "         --subscribe subscription.json (WebSocket only)\n"
                  "         --webhook-secret-env NAME --allow-insecure-http\n"
                  "         --webhook-routes FILE (strict per-action routing; optional webhooks)\n"
@@ -229,6 +233,14 @@ std::pair<std::string, std::string> pair_arg(const std::string &s) {
         throw std::runtime_error("expected KEY=VALUE");
     return {s.substr(0, n), s.substr(n + 1)};
 }
+std::uint64_t memory_bytes(std::string_view value) {
+    std::uint64_t bytes = 0;
+    const auto last = value.data() + value.size();
+    const auto result = std::from_chars(value.data(), last, bytes);
+    if (result.ec != std::errc{} || result.ptr != last)
+        throw std::runtime_error("expected a whole number of bytes for --memory-limit");
+    return bytes;
+}
 Config args(int argc, char **argv) {
     Config c;
     if (argc < 2 || std::string(argv[1]) != "run")
@@ -278,7 +290,9 @@ Config args(int argc, char **argv) {
         if (i + 1 == argc)
             throw std::runtime_error("missing option value: " + a);
         std::string v = argv[++i];
-        if (a == "--strategy")
+        if (a == "--memory-limit")
+            c.memory_limit = memory_bytes(v);
+        else if (a == "--strategy")
             c.strategy = v;
         else if (a == "--warmup")
             c.warmup = v;
@@ -478,6 +492,10 @@ Config args(int argc, char **argv) {
         if (!fs::is_directory(directory, directory_error) || ::access(directory.c_str(), W_OK | X_OK) != 0)
             throw std::runtime_error("trade-text parent directory must exist and be writable");
     }
+    if (!c.memory_limit) {
+        if (const char* value = std::getenv("PINEFORGE_MEMORY_LIMIT_BYTES"))
+            c.memory_limit = memory_bytes(value);
+    }
     return c;
 }
 std::string read_file(const std::string &path, std::size_t limit) {
@@ -551,14 +569,14 @@ class Strategy {
     decltype(&strategy_capabilities_receipt) capabilities_receipt_ = nullptr;
     decltype(&strategy_capabilities_receipt) confirmed_bar_receipt_ = nullptr;
     template <class T> T symbol(const char *name) {
-        auto p = dlsym(library_, name);
+        auto p = pineforge::runner::lookup<T>(library_, name);
         if (!p)
             throw std::runtime_error(std::string("compiled strategy lacks native ABI symbol: ") +
                                      name);
-        return reinterpret_cast<T>(p);
+        return p;
     }
     template <class T> T optional_symbol(const char *name) {
-        return reinterpret_cast<T>(dlsym(library_, name));
+        return pineforge::runner::lookup<T>(library_, name);
     }
     void release() {
         if (state && free)
@@ -599,7 +617,8 @@ class Strategy {
                                      (e ? e : "unknown error"));
         }
     }
-    void load(const std::string &path, const std::optional<std::int64_t>& maximum) {
+    void load(const std::string &path, const std::optional<std::int64_t>& maximum,
+              const std::optional<std::uint64_t>& memory_limit) {
         library_ = dlopen(fs::absolute(path).c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!library_)
             throw std::runtime_error("cannot load compiled strategy library");
@@ -679,6 +698,19 @@ class Strategy {
             }
             if (!state)
                 throw std::runtime_error(series_limit.creation_failure("strategy creation failed"));
+            if (memory_limit) {
+                const auto set = symbol<decltype(&strategy_set_cache_policy_v1)>(
+                    "strategy_set_cache_policy_v1");
+                const pf_cache_policy_entry_v1 entry{PF_CACHE_KIND_TOTAL_MEMORY, 0, *memory_limit};
+                const pf_cache_policy_v1 policy{sizeof(policy), 1, 1, &entry, {}};
+                if (set(state, &policy) != 0) {
+                    const auto args = optional_symbol<decltype(&strategy_get_last_error_args)>(
+                        "strategy_get_last_error_args");
+                    const char* reason = args ? args(state) : error(state);
+                    throw std::runtime_error(std::string("memory limit rejected: ") +
+                                             (reason ? reason : "unsupported"));
+                }
+            }
             auto contract_fn = optional_symbol<decltype(&strategy_execution_contract)>(
                 "strategy_execution_contract");
             contract = 1;
@@ -1247,7 +1279,7 @@ int run(Config c) {
     auto original = read_file(c.warmup, 512ULL * 1024 * 1024);
     auto library = read_file(c.strategy, 512ULL * 1024 * 1024);
     Strategy strategy;
-    strategy.load(c.strategy, c.max_output_series);
+    strategy.load(c.strategy, c.max_output_series, c.memory_limit);
     if (sha256_hex(read_file(c.strategy, 512ULL * 1024 * 1024)) != sha256_hex(library))
         throw std::runtime_error("strategy library changed during initialization");
     // Known at load, so refuse before the run rather than after its stop is recorded.

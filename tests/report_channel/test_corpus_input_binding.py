@@ -21,9 +21,9 @@ import run_strategy as binding
 import pf_release_run as release
 
 if __package__:
-    from .test_off_identity import load_module_bytes, load_pinned_module
+    from .test_off_identity import added_usage_options, load_module_bytes, load_pinned_module
 else:
-    from test_off_identity import load_module_bytes, load_pinned_module
+    from test_off_identity import added_usage_options, load_module_bytes, load_pinned_module
 
 
 def receipt_library(rows):
@@ -146,6 +146,17 @@ class CorpusInputBinding(unittest.TestCase):
         self.assertNotIn("pine_variable_alias", names)
         self.assertEqual(library.strategy_get_effective_settings.call_count, 2)
 
+    def test_declared_ohlcv_end_ms_reaches_script_inputs(self):
+        params = {"ohlcv_end_ms": 1777578300000, "ohlcv_start_ms": 1, "input_tf": "5"}
+        self.assertEqual(
+            binding.corpus_input_values(params, declared_input_names=("ohlcv_end_ms",)),
+            {"ohlcv_end_ms": "1777578300000"},
+        )
+
+    def test_ohlcv_end_ms_requires_input_binding(self):
+        with self.assertRaisesRegex(RuntimeError, "NEEDS declared Pine input binding"):
+            binding.corpus_input_values({"ohlcv_end_ms": 5})
+
     def test_missing_binding_refuses_to_discard_metadata_spelled_input(self):
         with self.assertRaisesRegex(RuntimeError, "NEEDS.*declared Pine input"):
             binding.corpus_input_values({"notes": "possibly a real input"})
@@ -206,6 +217,23 @@ class CorpusInputBinding(unittest.TestCase):
             strategy.corpus_inputs(params)
         self.assertEqual(library.strategy_free.call_count, 2)
 
+    def test_parse_failure_usage_may_only_gain_options(self):
+        def stderr(options, message=b"run_json.py: error: bad value\n"):
+            return b"usage: run_json.py [-h]\n                   " + options + b"\n" + message
+
+        main = stderr(b"[--so SO] [--mode {A,B}]")
+        grown = stderr(b"[--new N]\n                   [--so SO] [--mode {A,B}]\n"
+                       b"                   [--last]")
+        self.assertEqual(added_usage_options(main, grown), ["[--new N]", "[--last]"])
+        for tree, reason in (
+                (stderr(b"[--mode {A,B}]"), "usage of main"),  # one option missing
+                (stderr(b"[--mode {A,B}] [--so SO]"), "usage of main"),  # another order
+                (stderr(b"[--so PATH] [--mode {A,B}]"), "usage of main"),  # another metavar
+                (stderr(b"[--so SO] [--mode {A,B}]", b"run_json.py: error: other\n"),
+                 "outside the usage block")):
+            with self.subTest(tree=tree), self.assertRaisesRegex(AssertionError, reason):
+                added_usage_options(main, tree)
+
     def test_pinned_helper_guard_covers_bytes_executed(self):
         original = b"identity = 'immutable reference helper'\n"
         with tempfile.TemporaryDirectory() as temporary:
@@ -216,7 +244,7 @@ class CorpusInputBinding(unittest.TestCase):
             self.assertEqual(loaded.identity, "immutable reference helper")
             self.assertEqual(Path(loaded.__file__).resolve(), path.resolve())
             path.write_bytes(b"raise AssertionError('changed bytes were executed')\n")
-            with self.assertRaisesRegex(AssertionError, "BASE69 helper bytes differ"):
+            with self.assertRaisesRegex(AssertionError, "BASE helper bytes differ"):
                 load_pinned_module("_corpus_binding_changed", path, original)
             self.assertNotIn("_corpus_binding_changed", sys.modules)
 
@@ -626,12 +654,14 @@ class CorpusInputBinding(unittest.TestCase):
                 document["inherits"]["descriptors"] = ["7"]
             elif defect == "cwd":
                 document["cwd"] = "relative"
+            elif defect == "runner":
+                document["argv"][0:1] = [sys.executable, "/installed/run_json.py"]
             elif defect == "duplicate-slot":
                 document["argv"] += ["--so", document["artifacts"]["so"]["path"]]
             elif defect == "module-slot":
                 document["argv"][document["argv"].index("--so") + 1] = "/different.so"
 
-        for defect in ("json", "schema", "work", "inheritance", "cwd", "duplicate-slot",
+        for defect in ("json", "schema", "work", "inheritance", "cwd", "runner", "duplicate-slot",
                        "module-slot", "source-vouch"):
             with self.subTest(defect=defect), tempfile.TemporaryDirectory() as temporary:
                 work = Path(temporary)
@@ -649,10 +679,12 @@ class CorpusInputBinding(unittest.TestCase):
                     ).hexdigest(),
                 }, clear=True), mock.patch.object(release.subprocess, "run", side_effect=build) as run, \
                         mock.patch.object(release, "_module_input_names") as query:
-                    with self.assertRaises(release.ReleaseRunError) as raised:
+                    with self.assertRaises(release.ReleaseRunError, msg=defect) as raised:
                         release._run_corpus_build(
                             [str(ROOT / "docker/entrypoint.sh")], {"notes": "annotation"}, work)
                 self.assertIn("NEEDS", str(raised.exception))
+                if defect == "runner":
+                    self.assertIn("pineforge-run", str(raised.exception))
                 if defect == "json":
                     self.assertIn("JSONDecodeError", release._cause_text(raised.exception))
                 if defect == "source-vouch":
@@ -691,7 +723,7 @@ def write_build_manifest(work):
     module.write_bytes(b"unit fixture module\n")
     document = {
         "schema": "pineforge-engine-step/v1", "work_dir": str(work), "cwd": str(work),
-        "argv": [sys.executable, "/installed/run_json.py", "--so", str(module),
+        "argv": ["/opt/pineforge/bin/pineforge-run", "--so", str(module),
                  "--inputs", "{}", "--generated-cpp", str(source), "--magnifier-samples", "3"],
         "artifacts": {
             "cpp": {"path": str(source), "sha256": hashlib.sha256(source.read_bytes()).hexdigest()},

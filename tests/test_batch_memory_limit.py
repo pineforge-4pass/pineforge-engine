@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The batch runner's memory limit and count options, against docker/run_json.py's answers."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from test_batch_aux_security import END, FEED, FRAME, HEADER, MINUTE, START, bar
+
+RUN_JSON = Path(__file__).resolve().parents[1] / "docker" / "run_json.py"
+FLAG = "--memory-limit"
+VARIABLE = "PINEFORGE_MEMORY_LIMIT_BYTES"
+# The number docs/pages/memory-management.md gives its readers.
+SMALLEST = 437_888
+BELOW = ("setting_rejected", {"input": "cache_policy", "reason": "value_below_minimum",
+                              "minimum_bytes": str(SMALLEST)})
+USAGE = ("run_request_invalid", {"option": "arguments"})
+FIXED_CLOCK = {"PF_BATCH_CLOCK": "wall 10 wall 11"}
+# Each count option: the entrypoint's variable and the smallest count that a run uses.
+COUNTS = {"magnifier_samples": ("PINEFORGE_MAGNIFIER_SAMPLES", 2),
+          "warmup": ("PINEFORGE_WARMUP", 0), "repeats": ("PINEFORGE_REPEATS", 1)}
+
+
+def launch(command, expected, limit=None, extra=()):
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("PINEFORGE_", "PF_"))}
+    env.update(extra)
+    if limit is not None:
+        env[VARIABLE] = str(limit)
+    result = subprocess.run(command, capture_output=True, env=env)
+    if result.returncode != expected:
+        raise AssertionError(f"NOT COMPARED: expected exit {expected}, got {result.returncode} "
+                             f"with {VARIABLE}={limit!r}: {command[1:]} "
+                             f"{result.stdout[:2000]!r} {result.stderr[-2000:]!r}")
+    return result.stdout
+
+
+def report(command, limit=None):
+    """The whole report; the fixed clock leaves no time of day in it."""
+    return launch(command, 0, limit, FIXED_CLOCK)
+
+
+def refused(hosts, request, status, expected, limit=None):
+    for host in hosts:
+        failure = json.loads(launch(host + request, status, limit))
+        assert (failure["code"], failure["args"]) == expected, (host, request, limit, failure)
+
+
+def run_paths(module, work, spill):
+    """Every kind of run the command line can start."""
+    inventory = work / "inventory.json"
+    inventory.write_text(json.dumps({
+        "schema": "pineforge-request-feed-inventory/v1", "source_sha256": "0" * 64,
+        "artifact_sha256": hashlib.sha256(module.read_bytes()).hexdigest(),
+        "primary_chart_timeframe": "5", "entries": [{"kind": "token", "timeframe": "1"}],
+    }), encoding="utf-8")
+    return [
+        spill,
+        spill + ["--bench", "--warmup", "1", "--repeats", "1"],
+        spill + ["--report-replay"],
+        spill + ["--report-sink", work / "report.sink"],
+        spill + ["--metrics-only=auto"],
+        spill + ["--metrics-only=legacy"],
+        ["--profile", "jailed"],
+        spill + ["--report-policy", "selected-window/v1", "--request-feed-inventory", inventory,
+                 "--window-start-ms", str(START), "--fed-start-ms", str(START),
+                 "--window-end-ms", str(END), "--preroll-bars", "0"],
+    ]
+
+
+def through_entrypoint(runner, module, chart, aux, work):
+    from test_compile_inventory_pipeline import Box, RUNNER_LOG, put_cpp, run_entrypoint
+
+    # The compiler stub emits a placeholder. Use the built module and leave the
+    # entrypoint's other arguments and its environment as they are.
+    box = Box(work / "box", runner_script=RUNNER_LOG + """
+runner = os.environ["TEST_PINEFORGE_RUN"]
+argv[argv.index("--so") + 1] = os.environ["TEST_STRATEGY_SO"]
+os.execv(runner, [runner, *argv])
+""")
+    put_cpp(box)
+    (box.indir / "ohlcv.csv").write_bytes(chart.read_bytes())
+
+    def start(expected, limit=None, settings=FIXED_CLOCK):
+        extra = {"TEST_PINEFORGE_RUN": str(runner), "TEST_STRATEGY_SO": str(module),
+                 "PINEFORGE_INPUT_TF": "5", "PINEFORGE_SCRIPT_TF": "5",
+                 "PINEFORGE_AUX_SECURITY_FEED": str(aux), "PINEFORGE_AUX_SECURITY_INPUT_TF": "1",
+                 **settings}
+        if limit is not None:
+            extra[VARIABLE] = str(limit)
+        result = run_entrypoint(box, extra)
+        assert result.returncode == expected, (
+            f"NOT COMPARED: expected entrypoint exit {expected}, got {result.returncode} "
+            f"with {VARIABLE}={limit!r}, {settings}: "
+            f"{result.stdout[:2000]!r} {result.stderr[-2000:]!r}")
+        return result.stdout
+
+    return start
+
+
+def counts(output):
+    timing = json.loads(output)["diagnostics"]["timing"]
+    assert len(timing["samples_ns"]) == timing["repeats"], timing
+    return {"magnifier_samples": timing["magnifier"]["samples"],
+            "warmup": timing["warmup"], "repeats": timing["repeats"]}
+
+
+def count(option, hosts, request, start):
+    """One count by flag in both programs, and by its variable through the entrypoint."""
+    flag, (variable, smallest) = "--" + option.replace("_", "-"), COUNTS[option]
+    request = request + ["--bench", "--warmup", "1", "--repeats", "1"]
+    settings = {"PINEFORGE_BENCH": "1", "PINEFORGE_WARMUP": "1", "PINEFORGE_REPEATS": "1"}
+    for text, used in (("12", 12), ("0", smallest)):
+        wanted = {"magnifier_samples": 4, "warmup": 1, "repeats": 1, option: used}
+        for host in hosts:
+            assert counts(launch(host + request + [flag, text], 0)) == wanted, (host, text)
+        assert counts(start(0, settings={**settings, variable: text})) == wanted, text
+    refusal = ("run_request_invalid", {"option": option})
+    for text in ("12x", "abc"):
+        refused(hosts, request + [flag, text], 2, refusal)
+        failure = json.loads(start(4, settings={**settings, variable: text}))
+        assert (failure["code"], failure["args"]) == refusal, (text, failure)
+    refused(hosts, request + [flag], 2, refusal)
+
+
+def entrypoint(start):
+    unlimited = start(0)
+    assert json.loads(unlimited)["trades"], "NOT COMPARED: the run made no trade"
+    assert start(0, SMALLEST) == unlimited
+    for limit, expected in ((SMALLEST - 1, BELOW), ("64M", USAGE)):
+        failure = json.loads(start(4, limit))
+        assert (failure["code"], failure["args"]) == expected, (limit, failure)
+
+
+def run(case, runner, module, missing, work):
+    # The report row outgrows the smallest windows; the others only need a run.
+    bars = 2000 if case == "report" else 6
+    chart, aux = work / "chart.csv", work / "aux.csv"
+    chart.write_text(HEADER + "".join(bar(START + i * 5 * MINUTE, 100 + i)
+                                      for i in range(bars)), encoding="utf-8")
+    aux.write_text(HEADER + "".join(bar(START + i * MINUTE, 7)
+                                    for i in range(5 * bars)), encoding="utf-8")
+    spill = ["--spill-dir", work]
+    frames = ["--ohlcv", chart, "--input-tf", "5", "--script-tf", "5"]
+    base = ["--so", module, *frames, FEED, aux, FRAME, "1"]
+    request = base + spill
+    without_setter = ["--so", missing, *frames, *spill]
+    both = [[runner], [sys.executable, "-B", RUN_JSON]]
+    if case == "minimum":
+        refused(both, request, 1, BELOW, SMALLEST - 1)
+    elif case == "usage":
+        for text in ("64M", "-1", str(1 << 64), "+437888", " 437888", ""):
+            refused(both, request, 2, USAGE, text)
+            refused(both, request + [f"{FLAG}={text}"], 2, USAGE)
+        refused(both, request + [FLAG], 2, USAGE)
+    elif case == "flag":
+        unlimited = report([runner, *request])
+        # The variable is not read beside the flag, usable or not.
+        for limit in ("64M", SMALLEST - 1):
+            assert report([runner, *request, FLAG, str(SMALLEST)], limit) == unlimited
+        refused(both, request + [FLAG, "64M"], 2, USAGE, SMALLEST)
+        refused(both, request + [FLAG, str(SMALLEST - 1)], 1, BELOW, SMALLEST)
+    elif case == "report":
+        unlimited = report([runner, *request])
+        document = json.loads(unlimited)
+        assert document["trades"] and len(document["equity_curve"]) > bars // 2, (
+            f"NOT COMPARED: {len(document['trades'])} trades, "
+            f"{len(document['equity_curve'])} equity points")
+        for limit in (SMALLEST, 67_108_864):
+            assert report([runner, *request], limit) == unlimited, limit
+            assert report([runner, *request, FLAG, str(limit)]) == unlimited, limit
+    elif case == "paths":
+        for extra in run_paths(module, work, spill):
+            refused([[runner]], base + extra, 1, BELOW, SMALLEST - 1)
+    elif case == "missing":
+        refused(both, without_setter, 1,
+                ("strategy_library_incompatible", {"reason": "setter_missing"}), SMALLEST)
+    elif case == "unset":
+        # This module has no setter, so asking for one would refuse the run.
+        assert json.loads(report([runner, *without_setter]))["engine"] == "pineforge"
+    elif case == "entrypoint":
+        entrypoint(through_entrypoint(runner, module, chart, aux, work))
+    elif case in COUNTS:
+        count(case, both, request, through_entrypoint(runner, module, chart, aux, work))
+    else:
+        raise ValueError(case)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+        run(sys.argv[1], *map(Path, sys.argv[2:]), Path(directory))

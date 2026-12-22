@@ -1572,7 +1572,7 @@ void the_margin_equity_is_the_marked_equity() {
     }
 }
 
-void overflowing_mark_stops_before_append() {
+void overflowing_mark_reverts_on_next_bar() {
     auto s = clock_spec("equity-overflow");
     s.report_policy = NativeReportPolicy::KernelRecorded;
     s.initial_capital = 0x1.8p1023;
@@ -1589,13 +1589,10 @@ void overflowing_mark_stops_before_append() {
         // One favourable point adds 2^1022 to 3 * 2^1022. Only the sum overflows.
         REQUIRE(host.seen.size() == 1);
         CHECK(host.seen.front().units == units);
-        CHECK(host.bars == 3);
-        CHECK(host.last_run_status() == 1);
-        auto* handle = static_cast<BacktestEngine*>(&host);
-        CHECK(std::string(strategy_get_last_error_code(handle)) == "engine_command_value_invalid");
-        CHECK(std::string(strategy_get_last_error_args(handle)) ==
-              R"({"field":"risk.equity","reason":"nonfinite","stage":"risk"})");
-        REQUIRE(host.equity_curve_.size() == 2);
+        CHECK(host.bars == 4);
+        CHECK(host.last_run_status() == 0);
+        REQUIRE(host.equity_curve_.size() == 4);
+        CHECK(std::isinf(host.equity_curve_[2].equity) && host.equity_curve_[2].equity > 0);
         CHECK(host.equity_curve_.back().equity == s.initial_capital);
     }
 }
@@ -1866,7 +1863,7 @@ int main() {
     test("one marked equity, one implementation", one_marked_equity_implementation);
     test("the margin look's equity is the marked equity",
          the_margin_equity_is_the_marked_equity);
-    test("the first overflowing mark stops before append", overflowing_mark_stops_before_append);
+    test("the next mark can be finite after an overflow", overflowing_mark_reverts_on_next_bar);
     test("the inspection converts at the rate it is given",
          the_inspection_converts_at_the_rate_it_is_given);
     test("submitting touches no clock", submitting_touches_no_clock);

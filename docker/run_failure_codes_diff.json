@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "124ce0098099273365a39232cde7d8cbd27a1b3e8b82e66616d30afab588378f"
+    "catalogSha256": "9831ea8fe09b8c8569bed99606681f7d7f6f646631d1606bddec129ce55dfe95"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -188,6 +188,22 @@
             "matrix.swap_rows: row index out of range",
             "reshape: total element count must match"
           ]
+        }
+      ]
+    },
+    {
+      "code": "setting_rejected",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "args.minimum_bytes",
+          "beforePresent": false,
+          "afterPresent": true,
+          "before": null,
+          "after": {
+            "kind": "string",
+            "optional": true
+          }
         }
       ]
     },

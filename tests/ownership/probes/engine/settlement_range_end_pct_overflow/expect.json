@@ -1,9 +1,9 @@
 {
-  "outcome": "failed",
-  "code": "engine_invariant",
+  "outcome": "completed",
+  "code": null,
   "args": {},
   "min_trades": 0,
   "label": "control",
-  "pinned_by": "D6 row 22 range-end settlement percentage contract: retain engine_invariant",
+  "pinned_by": "D6 22: open mark with absent return; moved: an overflow carries on and prints absent",
   "native_boundary_control": "tests/test_native_settlement_row_finite.cpp"
 }

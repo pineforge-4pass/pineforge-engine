@@ -2050,8 +2050,8 @@ static int risk_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision
     request.intent_value = 1.0;
     request.label = state->calculations == 1 ? "risk-enter" : "risk-probe";
     rc = strategy_native_submit_v1(state->host, &request, NULL, NULL);
-    /* The kernel accepts every one of them: a risk block refuses the MATCH,
-     * not the command. */
+    /* The first fill reaches the daily cap. The block refuses both later
+     * probes at the submit call. */
     if (rc != PF_NATIVE_OK && state->submit_error == 0) state->submit_error = rc;
     return 0;
 }
@@ -2090,7 +2090,8 @@ static void check_risk_event(void) {
     bars = pf_twin_bars(&n);
     CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, n, NULL), PF_NATIVE_OK,
                  "the risk run did not complete");
-    CHECK_EQ_INT(state.submit_error, 0, "a command was refused during the risk run");
+    /* expectation corrected: OK -> rejected, because the block refuses the submit call. */
+    CHECK_EQ_INT(state.submit_error, PF_NATIVE_E_REJECTED, "expected a blocked probe at submission");
 
     memset(events, 0, sizeof(events));
     written = strategy_native_events_v1(state.host, 0, events, PF_TWIN_MAX_EVENTS);

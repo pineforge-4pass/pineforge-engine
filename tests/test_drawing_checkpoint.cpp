@@ -225,7 +225,7 @@ bool same_arena(const DrawingArena<Rec>& got, const RefArena<Rec>& want) {
     if (got.alive(-1) || got.alive(got.size())) return false;
     for (int32_t id = 0; id < want.size(); ++id) {
         if (got.alive(id) != want.alive(id)) return false;
-        if (!same_rec(got.at(id), want.at(id))) return false;
+        if (!same_rec(*got.at(id), want.at(id))) return false;
     }
     return got.order() == want.order();
 }
@@ -237,7 +237,7 @@ bool same_touched(const DrawingArena<Rec>& got, const RefArena<Rec>& want,
     if (got.size() != want.size() || got.order() != want.order()) return false;
     for (int32_t id : ids) {
         if (id < 0 || id >= want.size()) continue;
-        if (got.alive(id) != want.alive(id) || !same_rec(got.at(id), want.at(id))) return false;
+        if (got.alive(id) != want.alive(id) || !same_rec(*got.at(id), want.at(id))) return false;
     }
     return true;
 }
@@ -861,7 +861,7 @@ void test_deep_trie_writes_after_checkpoint() {
     const RefArena<LineRec> ref_checkpoint = ref;
     // Write every 97th record, dead or live, across the whole trie.
     for (int id = 0; id < 40000; id += 97) {
-        a.at(id).y1 = -1.0 * id; // exercise the unchanged unbound raw-reference API
+        a.at(id)->y1 = -1.0 * id; // exercise the unbound drawing borrow
         ref.at(id).y1 = -1.0 * id;
     }
     for (int i = 0; i < 77; ++i) {
@@ -873,7 +873,7 @@ void test_deep_trie_writes_after_checkpoint() {
     a = checkpoint;                                   // roll back
     CHECK(same_arena(a, ref_checkpoint));
     CHECK(a.size() == 40000);
-    CHECK(std::as_const(a).at(97).y1 == 48.5);
+    CHECK(std::as_const(a).at(97)->y1 == 48.5);
     CHECK(is_na(pf_line_get_y1(a, Line{97})));
     CHECK(!a.alive(0) && a.alive(39999));
 }
@@ -909,7 +909,7 @@ void test_moved_from_arena() {
     DrawingArena<LabelRec>& blocks_alias = blocks;
     blocks = std::move(blocks_alias);
     CHECK(blocks.size() == 70 && blocks.order() == order && sharing.size() == 70);
-    CHECK(std::as_const(blocks).at(3).text == "t");
+    CHECK(std::as_const(blocks).at(3)->text == "t");
     // Recorded on TradingView (drawing reading).
     CHECK(pf_label_get_text(blocks, Label{3}).empty());
 }

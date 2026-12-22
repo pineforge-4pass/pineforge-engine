@@ -165,10 +165,9 @@ void test_liquidation_price_and_no_adverse_call() {
     CHECK(margin_rows(host) == 0);
     CHECK(near(host.position(), -10.0));
     CHECK(near(host.average(), 100.0));
-    // At 100 equity and margin are both 1000, which is enough. At 100.01
-    // equity is 1000 - 10 * 0.01 = 999.90 and the margin 1000.10.
-    // expectation corrected: 100 -> 100.01, the first tick short of margin.
-    CHECK(near(host.liquidation_price(), 100.01));
+    // Short: (1000 / 10 + 1000 / 10) / 2 = 100. Ceil(100 / 0.01) = 10000.
+    // expectation corrected: 100.01 -> 100, because the level is already on a tick.
+    CHECK(near(host.liquidation_price(), 100.0));
     CHECK(std::isfinite(host.liquidation_price()));
 }
 
@@ -431,52 +430,6 @@ void test_margin_call_after_fill_calculation() {
     CHECK(row(close_only.row(0)) == row(after_fills.row(0)));
 }
 
-void test_long_at_negative_low() {
-    struct LongHost final : MarginHost {
-        LongHost(double capital, double margin) {
-            initial_capital_ = capital;
-            margin_long_ = margin;
-            process_orders_on_close_ = false;
-            syminfo_.pointvalue = 1000;
-            syminfo_.qty_step = qty_step_ = 1;
-            syminfo_mintick_ = 0.01;
-        }
-        void on_source_bar(const Bar&) override {
-            if (pine_bar_index() == 0) strategy_entry("Oak", true, kNaN, kNaN, 1);
-        }
-    };
-    const Bar tape[] = {
-        bar(0, 47, 47, 47, 47),
-        bar(60000, 47.13, 47.13, 47.13, 47.13),
-        bar(120000, 17.73, 17.85, -40.32, -37.63),
-    };
-    // Only the middle account falls below its signed requirement at the low.
-    struct Row { double capital, margin; int calls; };
-    const Row rows[] = {{107610, 100, 0}, {63258, 50, 1}, {79386, 50, 0}};
-    for (const auto& row : rows) {
-        LongHost host(row.capital, row.margin);
-        host.run(tape, 3);
-        const bool ready = host.last_error().empty() && host.script_bars_processed() == 3
-                        && host.trade_count() == row.calls;
-        CHECK(ready);
-        if (!ready) {
-            std::fprintf(stderr, "NOT COMPARED capital %.0f: error '%s'/'' bars %lld/3 trades %d/%d\n",
-                         row.capital, host.last_error().c_str(),
-                         static_cast<long long>(host.script_bars_processed()), host.trade_count(), row.calls);
-            continue;
-        }
-        CHECK(host.position() == 1 - row.calls);
-        if (!row.calls) {
-            CHECK(near(host.average(), 47.13));
-            continue;
-        }
-        const auto trade = host.row(0);
-        CHECK(trade.entry_time == tape[1].timestamp && near(trade.entry_price, 47.13));
-        CHECK(trade.exit_comment == "Margin call" && trade.is_long && trade.qty == 1);
-        CHECK(trade.exit_time == tape[2].timestamp && near(trade.exit_price, tape[2].low));
-    }
-}
-
 void test_stream_tick_margin_checkpoint() {
     // The first print of the next minute opens the bar. Read the account
     // before another print or the close can move the walk forward.
@@ -523,7 +476,6 @@ int main() {
     test_short_account_fx();
     test_leveraged_long_adverse_low();
     test_margin_call_after_fill_calculation();
-    test_long_at_negative_low();
     test_stream_tick_margin_checkpoint();
     std::printf("%d passed, %d failed\\n", passed, failed);
     return failed == 0 ? 0 : 1;

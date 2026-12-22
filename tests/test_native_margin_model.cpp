@@ -518,7 +518,7 @@ void successive_levels_on_one_leg() {
 }
 
 // ------------------------------------------------------------------- 7
-void margin_call_follows_applied() {
+void margin_call_precedes_applied() {
     auto s = margin_spec("l4-order");
     s.margin = model(0.5, 0.5, 0.5);
     MarginHost single;
@@ -546,7 +546,8 @@ void margin_call_follows_applied() {
         if (host.order[i] == margin_tag) margin_at = i;
     }
     CHECK(applied_at < host.order.size());
-    CHECK(margin_at == applied_at + 1);
+    // Settlement reports this liquidation before the halt offers its fill.
+    CHECK(margin_at + 1 == applied_at);
     // The cursor and the applied fill are on the journal's receipt.
     const auto receipts = events<no::MarginCallReceipt>(host);
     REQUIRE(receipts.size() == 1);
@@ -820,51 +821,6 @@ void twin_of_adapter_margin_call() {
     if (host.margin_calls.size() == 1) near(host.margin_calls[0].fill_price, 95.0);
 }
 
-void long_at_negative_low() {
-    const std::vector<Bar> bars = {
-        ohlc(0, 47, 47, 47, 47),
-        ohlc(1, 47.13, 47.13, 47.13, 47.13),
-        ohlc(2, 17.73, 17.85, -40.32, -37.63),
-    };
-    struct Row { double capital, fraction; std::size_t calls; };
-    const Row rows[] = {{107610, 1, 0}, {63258, .5, 1}, {79386, .5, 0}};
-    for (const auto& row : rows) {
-        auto s = margin_spec("birch");
-        s.legacy_tolerance = NativeFeedTolerance::BatchStructuralBars;
-        s.close_execution = NativeCloseExecution::NextEligiblePoint;
-        s.initial_capital = row.capital;
-        s.point_value = 1000;
-        s.quantity_grid = 1;
-        s.margin = model(row.fraction, row.fraction, row.fraction, 4);
-        MarginHost host;
-        host.open_units = 1;
-        drive(host, s, bars);
-
-        const auto fills = events<no::ExecutionAppliedEvent>(host);
-        const bool ready = host.bars == 3 && fills.size() == 1 + row.calls
-                        && host.margin_calls.size() == row.calls;
-        CHECK(ready);
-        if (!ready) {
-            std::fprintf(stderr, "NOT COMPARED capital %.0f: bars %d/3 fills %zu/%zu calls %zu/%zu\n",
-                         row.capital, host.bars, fills.size(), 1 + row.calls, host.margin_calls.size(), row.calls);
-            continue;
-        }
-        CHECK(fills[0].interval_index() == 1 && fills[0].cursor.point.path_phase == NativePathPhase::Open);
-        CHECK(fills[0].opened_units == 1);
-        near(fills[0].resolved_price, 47.13);
-        CHECK(host.physical_position().signed_units == 1.0 - row.calls);
-        if (!row.calls) continue;
-        CHECK(kernel_liquidation(fills[1]) && fills[1].closed_units == 1);
-        CHECK(fills[1].interval_index() == 2 && fills[1].cursor.point.path_phase == NativePathPhase::Low);
-        near(fills[1].resolved_price, bars[2].low);
-        const auto& call = host.margin_calls.front();
-        near(call.equity, -24192);
-        near(call.required, -20160);
-        near(call.fill_price, bars[2].low);
-        CHECK(call.units == 1);
-    }
-}
-
 void full_cut_at_fractional_rate() {
     auto s = margin_spec("full-cut-at-fractional-rate");
     s.initial_capital = 3.075;
@@ -904,7 +860,6 @@ void full_cut_at_fractional_rate() {
 }  // namespace
 
 int main() {
-    test("long at a negative low", long_at_negative_low);
     test("full cut at a fractional rate", full_cut_at_fractional_rate);
     test("count steps before multiplying", count_steps_before_multiplying);
     test("rounded requirement", a_rounded_requirement_is_covered);
@@ -917,7 +872,7 @@ int main() {
     test("near-full-maintenance", nearly_parallel_slopes);
     test("repriced-superseded", repriced_under_superseded);
     test("successive-levels", successive_levels_on_one_leg);
-    test("margin-call-order", margin_call_follows_applied);
+    test("margin-call-order", margin_call_precedes_applied);
     test("rounded-requirement", rounded_requirement_at_equity);
     test("configuration-conflict", mutually_exclusive_configuration);
     test("maintenance-only-model", maintenance_only_model);

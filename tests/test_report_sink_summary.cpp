@@ -181,12 +181,6 @@ pf_report_sink_summary_v1 reference(const ReportC& report) {
         result.open_count += trade.open_at_end != 0;
         result.wins += !trade.open_at_end && trade.pnl > 0;
         result.losses += !trade.open_at_end && trade.pnl < 0;
-        const std::array<double, 8> fields{{trade.entry_price, trade.exit_price, trade.qty,
-            trade.pnl, trade.pnl_pct, trade.max_runup, trade.max_drawdown, trade.commission}};
-        const auto invalid = std::find_if(fields.begin(), fields.end(),
-            [](double value) { return !std::isfinite(value); });
-        if (!result.nonfinite_t_field && invalid != fields.end())
-            result.nonfinite_t_field = static_cast<std::int32_t>(invalid - fields.begin()) + 5;
     }
     result.count_t = static_cast<std::int64_t>(pnls.size());
     if (!closed.empty()) {
@@ -210,8 +204,7 @@ void equal(const pf_report_sink_summary_v1& actual, const pf_report_sink_summary
     require(same(actual.best_trade, expected.best_trade), where + ": best P&L bits differ");
     require(same(actual.worst_trade, expected.worst_trade), where + ": worst P&L bits differ");
     require(same(actual.max_drawdown, expected.max_drawdown), where + ": drawdown bits differ");
-    require(actual.nonfinite_t_field == expected.nonfinite_t_field,
-            where + ": first nonfinite field differs");
+    require(actual.nonfinite_t_field == 0, where + ": reserved field is set"); // moved: an overflow carries on and prints absent
     require(std::memcmp(&actual, &expected, sizeof actual) == 0,
             where + ": receipt metadata or representation differs");
 }
@@ -492,52 +485,23 @@ void presented_case(Directory& directory, const std::vector<double>& pnls, int i
     install_fd(fd, pipe.fd());
     Options options;
     options.selected = options.observed = capture;
-    if (invalid) {
-        // Canonical nonfinite rows fail before a summary can be published.
-        const std::array<const char*, 8> fields{{"entry_price", "exit_price", "qty", "pnl",
-            "pnl_pct", "max_runup", "max_drawdown", "commission"}};
-        const std::string expected_args = std::string("{\"field\":\"trades.")
-            + fields.at(static_cast<std::size_t>(invalid - 5)) + "\",\"reason\":\"nonfinite\"}";
-        for (auto* host : {&baseline, &path, &fd}) {
-            configure_capture(*host, options, static_cast<int>(bars.size()));
-            bool refused = false;
-            RunFailureValue failure{};
-            try {
-                host->execute(bars);
-                if (host->last_run_status() != 0 || !host->last_error().empty()) {
-                    refused = true;
-                    failure = run_failure_value_of(*host);
-                } else {
-                    Report report;
-                    host->fill_report(&report.value);
-                }
-            } catch (const std::exception& error) {
-                refused = true;
-                failure = classify_run_failure(error);
-            }
-            require(refused, "nonfinite presentation was accepted");
-            require(failure.code == RunFailureCode::report_result_invalid
-                    && failure.args && *failure.args == expected_args,
-                    "nonfinite presentation lost its first-field typed refusal");
-            require(run_failure_code_class(failure.code) == RunFailureClass::engine_fault
-                        && !run_failure_code_retryable(failure.code),
-                    "nonfinite presentation changed its failure class");
-            unpublished(*host);
-            require(receipt(*host).complete == 0, "nonfinite presentation completed a sink");
-        }
-        pipe.finish();
-        return;
-    }
     for (auto* host : {&baseline, &path, &fd}) {
         configure_capture(*host, options, static_cast<int>(bars.size()));
-        if (!invalid) {
-            run(*host, bars);
-            unpublished(*host);
-        }
+        run(*host, bars); // moved: an overflow carries on and prints absent
+        unpublished(*host);
     }
     Report array;
     baseline.fill_report(&array.value);
     const auto ref = reference(array.value);
+    if (invalid) {
+        require(array.value.trades_len == 2 && array.value.trades, "lost a presented mark"); // moved: an overflow carries on and prints absent
+        const auto& t = array.value.trades[0];
+        const double fields[] = {t.entry_price, t.exit_price, t.qty, t.pnl, t.pnl_pct,
+                                 t.max_runup, t.max_drawdown, t.commission};
+        require(std::isnan(fields[invalid - 5]) && std::isnan(t.commission)
+                && std::isnan(array.value.trades[1].entry_price), "missing T absence"); // moved: an overflow carries on and prints absent
+        require(array.value.trades[1].pnl == pnls[1], "finite second P&L changed");
+    }
     if (!invalid && std::all_of(pnls.begin(), pnls.end(), [](double pnl) { return pnl == 0; })) {
         require(ref.wins == 0 && ref.losses == 0, "zero-only report counted a win/loss");
         require(std::signbit(array.value.trades[0].pnl) == std::signbit(pnls.front()),

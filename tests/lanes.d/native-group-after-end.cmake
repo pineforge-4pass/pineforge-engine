@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_native_group_after_end)
+pineforge_add_unit_test(test_native_group_after_end)

@@ -105,9 +105,8 @@ constexpr std::int64_t kDay = 24 * kHour;
 
 // ─── The reference: the stored table's builder, as the host had it ───────────
 //
-// Verbatim from src/source/pine_strategy_host.cpp at b3c39238e
-// (tradingview_multi_day_stamps), under another name, except for the stamp of
-// a date no bar holds.
+// Count trading dates from the year's start. The first held observation
+// supplies each date's stamp; a projected date uses its own session.
 std::vector<std::int64_t> reference_multi_day_stamps(
         int days, const Bar* chart, int n_chart, bool daily_chart, const std::vector<Bar>& aux,
         const std::string& tz, const std::string& session, bool exchange_calendar) {
@@ -1489,10 +1488,19 @@ public:
 
 void compare_date_order_host(const Scenario& sc) {
     NativeDayPartitionScope nominal(nullptr);
+    // Only an open inside the declared hours contributes. The host sees
+    // the complete input; the reference walks only those local minutes.
+    Scenario held = sc;
+    held.chart.clear();
+    for (const auto& bar : sc.chart) {
+        const auto minute = local_hour(bar.timestamp, sc.tz) * 60 + local_minute(bar.timestamp, sc.tz);
+        if (sc.session == "24x7" || (sc.session == "1930-1945" && minute >= 1170 && minute < 1185))
+            held.chart.push_back(bar);
+    }
     for (const bool exchange : {false, true}) {
         const std::string ctx = sc.name + (exchange ? " stock host" : " crypto host");
-        const auto stamps = reference_of(sc, 2, exchange);
-        CHECK_CTX(!stamps.empty(), ctx + " old reference must be non-empty FIRST");
+        const auto stamps = reference_of(held, 2, exchange);
+        CHECK_CTX(!stamps.empty(), ctx + " expected held dates");
         if (stamps.empty()) continue;
         TimeframeAggregator ref = stored_partition(sc, 2, stamps);
         ref.set_early_close_completes(exchange);  // Same host symbol-class rule.
@@ -1508,18 +1516,20 @@ void compare_date_order_host(const Scenario& sc) {
         if (probe.rows.size() != sc.chart.size()) continue;
         const auto start = sc.chart.front().timestamp / kDay * kDay;
         std::int64_t feeds = 0, completions = 0;
+        std::size_t child = 0;
+        AggregatedBar expected{};
         for (std::size_t i = 0; i < sc.chart.size(); ++i) {
             const auto ms = sc.chart[i].timestamp;
-            std::optional<std::int64_t> next;
-            if (i + 1 < sc.chart.size()) next = sc.chart[i + 1].timestamp;
-            // Derived, not measured. expectation corrected: all inputs ->
-            // eligible inputs, because a pair opening before midnight is absent.
-            AggregatedBar expected{};
-            if (ref.bucket_open_ms(ms) >= start) {
-                expected = ref.feed(sc.chart[i], next);
-                ++feeds;
+            if (child < held.chart.size() && held.chart[child].timestamp == ms) {
+                ++child;
+                std::optional<std::int64_t> next;
+                if (child < held.chart.size()) next = held.chart[child].timestamp;
+                if (ref.bucket_open_ms(ms) >= start) {
+                    expected = ref.feed(sc.chart[i], next);
+                    ++feeds;
+                    if (expected.is_complete) ++completions;
+                }
             }
-            if (expected.is_complete) ++completions;
             const auto& row = probe.rows[i];
             const std::string at = ctx + " bar " + std::to_string(i);
             CHECK_CTX(row.installed, at + " host must install the repaired source");
