@@ -1,9 +1,9 @@
 {
-  "outcome": "failed",
-  "code": "engine_invariant",
+  "outcome": "completed",
+  "code": null,
   "args": {},
-  "min_trades": 0,
+  "min_trades": 1,
   "label": "control",
-  "pinned_by": "D6 row 22 settlement percentage contract: retain engine_invariant",
+  "pinned_by": "D6 22: overflowing return; moved: an overflow carries on and prints absent",
   "native_boundary_control": "tests/test_native_settlement_row_finite.cpp"
 }

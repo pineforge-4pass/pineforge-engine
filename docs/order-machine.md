@@ -8,7 +8,7 @@ Pine maps calls to events. No pattern of Pine calls shapes the machine.
 ## States
 
 There are **6 states**, two each for an order, a lot's exit and a standing instruction.
-Each one is here because a machine without it gets a case wrong. Nothing else is a state: a live bar's close has no new state; one new driver point, its closing message as the close's halt under the next-eligible close (src/native_execution_consumer.cpp:10040, :12342 for a bar finalized early).
+Each one is here because a machine without it gets a case wrong. Nothing else is a state: a live bar's close has no new state; one new driver point, its closing message as the close's halt under the next-eligible close (src/native_execution_consumer.cpp:10224, :12525 for a bar finalized early).
 
 | State | Why it exists | Rule |
 |---|---|---|
@@ -774,7 +774,14 @@ A gap can cause both legs of the turn to fail without waking the exit. A later m
 Left alone, the exit buys the rest at the call price. Cancelling or replacing it leaves a short to mark.
 Only the replacement buys the rest on a later crossing.
 
-`strategy.margin_liquidation_price` gives the first tick against the position (down for longs, up for shorts) where the shortfall above is positive. Equality is enough margin. Without a tick size it gives the exact level.
+`strategy.margin_liquidation_price` shows the level where equity meets required margin.
+For direction `d` (1 long, −1 short), margin fraction `m` and absolute position size `U`,
+divide closed equity less the open lots' entry fees by `U × (point value × conversion rate)` to get equity per unit.
+Sum entry price times units in lot order and divide by `U` to get the average entry price.
+The level is `(equity per unit − d × average entry price) / (m − d)`.
+Divide by the tick size, round down for a long or up for a short, then multiply by the tick size.
+A level on a tick stays there even though equality triggers no call. Without a tick size the level is unrounded.
+A flat position, zero margin or no finite solution gives `na`.
 At full margin it gives `na` for longs and a price for shorts. Near full margin even negative prices are possible.
 The paid entry fee counts. No second fee is reserved.
 

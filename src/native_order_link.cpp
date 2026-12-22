@@ -3,6 +3,7 @@
 #include <pineforge/native_host.hpp>
 #include "engine_settlement_stage.hpp"
 #include "engine_value_invalid.hpp"
+#include "native_execution_consumer.hpp"
 #include "native_opening_membership.hpp"
 #include "order_account_turn.hpp"
 #include "native_matching.hpp"
@@ -194,13 +195,6 @@ bool awaiting_start(const no::LiveRequest& live) {
         || std::holds_alternative<no::StopLimitPending>(live.trigger_state);
 }
 
-om::Steps free_steps(const om::Lot& lot, om::Steps& waiting) {
-    const auto held = std::abs(lot.steps);
-    const auto reserved = std::min(waiting, held);
-    waiting -= reserved;
-    return held - reserved;
-}
-
 } // namespace
 
 std::optional<om::Terms> independent_exit_terms(const no::WorkingRequestCore& core,
@@ -210,34 +204,22 @@ std::optional<om::Terms> independent_exit_terms(const no::WorkingRequestCore& co
     return {};
 }
 
-NativeOrderLink::Steps NativeOrderLink::waiting_cut() const {
-    if (cut_revision_ == machine_.book_revision() && cut_tick_ == state().tick) return cut_steps_;
-    const auto held = machine_.held();
-    auto left = std::abs(held);
-    for (const auto& order : machine_.orders()) {
-        if (order.margin || order.close || order.price.kind != Price::Market
-            || (order.side == om::Side::Sell) != (held > 0)) continue;
-        left -= std::min(left, order.steps);
-    }
-    cut_revision_ = machine_.book_revision();
-    cut_tick_ = state().tick;
-    return cut_steps_ = std::abs(held) - left;
+// A book close placed as one price has one balance. Projecting a market
+// order on a lot neither suspends that price nor gives it another turn.
+bool NativeOrderLink::shared_book_price(const Live& live) const {
+    const auto* core = live.priced_book_close() ? access_().journal : nullptr;
+    return core && !core->closes_by_lot(live);
 }
 
-bool NativeOrderLink::held_back(const om::Order& order) const {
-    if (order.price.kind == Price::Market || machine_.lots().empty()) return false;
-    auto waiting = waiting_cut();
-    if (!waiting && !machine_.exit_count()) return false;
-    const auto id = key_incarnation(order.terms.key);
+// Only a price still awaiting collection can sleep on its openings.
+bool NativeOrderLink::sleeping_price(const Live& live) const {
+    if (!machine_.exit_count() || opening(live.request())
+        || std::holds_alternative<no::Market>(live.request().trigger) || shared_book_price(live)) return false;
     const auto* requests = access_().journal;
-    if (!id || !requests) return false;
-    const auto live = requests->hold_live({requests->identity(), *id});
-    if (!live || opening(live->request())) return false;
     bool covered = false;
     for (const auto& lot : machine_.lots()) {
-        const auto available = free_steps(lot, waiting);
-        if (!covers_lot(*live, openings_.at(lot.number), requests)) continue;
-        if (available && !asleep(lot, *id)) return false;
+        if (!covers_lot(live, openings_.at(lot.number), requests)) continue;
+        if (!asleep(lot, live.handle().incarnation)) return false;
         covered = true;
     }
     return covered;
@@ -268,7 +250,7 @@ std::optional<om::Order> NativeOrderLink::without_side(const om::Order& order, S
 
 std::vector<no::RequestHandle> NativeOrderLink::sleeping_openings(const Live& live) const {
     std::vector<no::RequestHandle> result;
-    if (std::holds_alternative<no::Market>(live.request().trigger)) return result;
+    if (std::holds_alternative<no::Market>(live.request().trigger) || shared_book_price(live)) return result;
     const auto& handle = live.handle();
     for (const auto& lot : machine_.lots()) {
         if (asleep(lot, handle.incarnation))
@@ -582,15 +564,62 @@ void NativeOrderLink::displace(Ticket incarnation, const om::Cover* successor,
                                const om::Group& continuing, const Withdrawn& withdrawn) {
     om::storage::Index<> targets(machine_.match_pool());
     cancellation_targets(incarnation, targets);
-    if (!targets.empty())
-        report_withdrawals(incarnation, machine_.cancel_index(targets, successor, continuing), withdrawn);
+    if (targets.empty()) return;
+    // A fill already chose its recipients. Retiring any remaining claims
+    // must not run the group's cancellation a second time.
+    if (!withdrawn) {
+        machine_.remove_selected(targets);
+        return;
+    }
+    report_withdrawals(incarnation, machine_.cancel_index(targets, successor, continuing), withdrawn);
 }
 
-void NativeOrderLink::cancel_requests(std::size_t count, const std::function<Ticket(std::size_t)>& at) {
+void NativeOrderLink::cancel_requests(std::size_t count, const std::function<Ticket(std::size_t)>& at,
+                                      const std::function<void(std::size_t, Ticket)>& withdrawn) {
     om::storage::Index<> targets(machine_.match_pool());
-    for (std::size_t i = 0; i < count; ++i) cancellation_targets(at(i), targets);
+    om::storage::Index<std::size_t> selected(machine_.match_pool());
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto id = at(i);
+        cancellation_targets(id, targets);
+        if (withdrawn) selected.insert(id, i);
+    }
     // A cancellation reviews all lots once, even if the last price has traded.
-    machine_.cancel_index(targets);
+    if (!withdrawn) {
+        machine_.remove_selected(targets);
+        return;
+    }
+    // A declared group alone is not enough: only a standing order or
+    // reservation can end it. Machine order need not be live book order.
+    om::storage::Index<std::size_t> first(machine_.match_pool());
+    om::storage::Index<Ticket> groups(machine_.match_pool());
+    const auto remember = [&](const auto& member) {
+        const auto& group = member.terms.group;
+        if (!member.team || group.kind != om::Group::Cancel) return;
+        const auto id = key_incarnation(member.terms.key);
+        const auto name = key_incarnation(group.name);
+        if (!id || !name) return;
+        if (const auto i = selected.find(*id)) {
+            if (*i < first.find(*name).value_or(count)) first.set(*name, *i);
+        } else {
+            groups.insert(*id, *name);
+        }
+    };
+    for (const auto& order : machine_.orders()) remember(order);
+    for (const auto& lot : machine_.lots())
+        for (const auto& exit : lot.exits) remember(exit);
+    report_withdrawals(0, machine_.cancel_index(targets), [&](Ticket peer) {
+        const auto name = groups.find(peer);
+        if (!name) return;
+        const auto source = first.at(*name);
+        groups.erase(peer); // Several lots can report the same request.
+        withdrawn(source, peer);
+        for (const auto& cover : machine_.cover()) {
+            if (!has_leg(cover, peer)) continue;
+            for (const auto& leg : cover.legs)
+                if (leg.client_terms && leg.client_terms != peer && !selected.count(leg.client_terms))
+                    withdrawn(source, leg.client_terms);
+        }
+    });
 }
 
 void NativeOrderLink::cancellation_targets(Ticket incarnation, om::storage::Index<>& targets) {
@@ -673,7 +702,7 @@ bool NativeOrderLink::place_at_arm(const Live& live) {
 NativeOrderLink::MarketTickets NativeOrderLink::market_tickets() const {
     MarketTickets tickets(machine_.match_pool());
     for (const auto& order : machine_.orders()) {
-        if (order.price.kind != Price::Market) continue;
+        if (order.margin || order.price.kind != Price::Market) continue;
         if (const auto key = key_incarnation(order.terms.key)) tickets.insert(*key);
     }
     return tickets;
@@ -861,7 +890,7 @@ void NativeOrderLink::place(const Live& live, Ticket previous, std::optional<Quo
         journal->event_at({journal->identity(), live.birth().acceptance_ordinal})) : nullptr;
     const auto* before = change ? &change->predecessor_request() : nullptr;
     const auto group = before ? cancel_group(*before) : 0;
-    if (group && !continues_member(*before, live, *this, quoted)) {
+    if (withdrawn && group && !continues_member(*before, live, *this, quoted)) {
         // Withdraw the old group before the successor can reuse its name.
         const auto ending = group_of(*before);
         const auto stands = [&](const Live& peer) {
@@ -889,7 +918,7 @@ void NativeOrderLink::place(const Live& live, Ticket previous, std::optional<Quo
             if (!stands(peer)) continue;
             const auto id = peer.handle().incarnation;
             cancellation_targets(id, targets);
-            if (withdrawn) withdrawn(id);
+            withdrawn(id);
         }
         if (!targets.empty()) machine_.cancel_index(targets);
         previous = 0;
@@ -905,8 +934,7 @@ void NativeOrderLink::place(const Live& live, Ticket previous, std::optional<Quo
             return *host->side == no::Side::Long;
         return !machine_.lots().empty() && machine_.lots().back().steps < 0;
     };
-    const auto* core = live.priced_book_close() ? access_().journal : nullptr;
-    if (place_at_arm(live) || (!quoted && !bookable(live)) || (core && !core->closes_by_lot(live))) {
+    if (place_at_arm(live) || (!quoted && !bookable(live)) || shared_book_price(live)) {
         if (!std::holds_alternative<no::Wait>(live.authority)
             && (std::holds_alternative<no::Trail>(r.trigger) || (covers_opening(r) && bookable(live)))) {
             protect(live, std::move(terms), previous, withdrawn);
@@ -919,6 +947,9 @@ void NativeOrderLink::place(const Live& live, Ticket previous, std::optional<Quo
         om::Order::Target target;
         // A close waiting for its turn leaves other senders' prices working.
         if (market && !opening(r)) target = scope_of(live);
+        // The first selected lot brings a deferred price into its own
+        // round, even though the new ticket is later than the print.
+        if (std::holds_alternative<no::NoTarget>(live.remaining)) terms.from = om::From::ThisPoint;
         const auto units = known && !target ? book_size(known->q).steps.value_or(0) : 0;
         machine_.place_price(std::move(terms), side, working_price(r, side), units, std::move(target));
         return;
@@ -942,7 +973,7 @@ void NativeOrderLink::place(const Live& live, Ticket previous, std::optional<Quo
     if (!old && previous) cancel(previous, next.order.terms.group, withdrawn);
     // A standalone link has only machine terms, without a command journal.
     Ticket continuing = old;
-    if (old && !change) {
+    if (withdrawn && old && !change) {
         const auto& orders = machine_.orders();
         const auto member = std::find_if(orders.begin(), orders.end(),
             [&](const om::Order& order) { return order.place == old; });
@@ -951,12 +982,7 @@ void NativeOrderLink::place(const Live& live, Ticket previous, std::optional<Quo
     om::storage::Index<> spent(machine_.match_pool());
     report_withdrawals(previous, machine_.submit(std::move(next), {old, 0}, continuing, &spent),
                        withdrawn);
-    if (spent.empty()) return;
-    auto waiting = waiting_cut();
-    om::storage::Index<> full(machine_.match_pool());
-    for (const auto& lot : machine_.lots())
-        if (!free_steps(lot, waiting)) full.insert(lot.number);
-    if (!full.empty()) sleep_prices(full);
+    if (!spent.empty()) sleep_prices(spent);
 }
 
 void NativeOrderLink::sleep_prices(const om::storage::Index<>& spent) {
@@ -996,9 +1022,78 @@ void NativeOrderLink::remember(double price, double equity) {
     decision_.required = required;
 }
 
+NativeOrderLink::RiskRound::RiskRound(NativeExecutionConsumer& consumer) noexcept
+    : owner(consumer) {
+    if (owner.risk_limits() && owner.orders_ && !owner.orders_->risk_) owner.orders_->risk_ = this;
+}
+
+NativeOrderLink::RiskRound::~RiskRound() {
+    if (owner.orders_ && owner.orders_->risk_ == this) owner.orders_->risk_ = nullptr;
+}
+
+void NativeOrderLink::start_day(std::int64_t day, const NativeCoordinate& at) {
+    if (!risk_) return;
+    auto& owner = risk_->owner;
+    auto& ledger = owner.risk_;
+    if (ledger.has_day && ledger.day_ordinal == day) return;
+
+    // Finish the old day before the opening gap or its new rate can count.
+    const auto days = owner.risk_limits()->max_consecutive_loss_days;
+    if (!ledger.has_day) {
+        ledger.streak = om::LossStreak(terms_.capital);
+        ledger.peak_equity = terms_.capital;
+        ledger.has_peak = true;
+    } else if (ledger.streak.end_day(ledger.day_close_equity,
+                                     days.value_or(std::numeric_limits<std::uint32_t>::max()))
+               && days && !ledger.run_block) {
+        const no::NativeRiskEvent event{0, no::RiskLimitKind::MaxConsecutiveLossDays,
+            static_cast<double>(*days), static_cast<double>(ledger.streak.count()), day, {at}};
+        if (!owner.record_breach(*owner.downcast_host_, event)) return;
+        const Steps held = machine_.held();
+        if (held && owner.risk_limits()->action == NativeRiskAction::FlattenAndBlock) {
+            // This order joins the opening round with the old day's units.
+            const auto handle = owner.risk_close(event);
+            const auto key = std::to_string(handle.incarnation);
+            owner.grant_opening(at, handle);
+            machine_.place_price({key, key}, held > 0 ? om::Side::Sell : om::Side::Buy,
+                                 {}, std::abs(held), om::Scope{});
+        }
+    }
+    ledger.day_open_equity.reset();
+    ledger.day_ordinal = day;
+    ledger.has_day = true;
+    ledger.fills_today = 0;
+}
+
+void NativeOrderLink::RiskRound::point(const NativeCoordinate& at) {
+    if (auto* cursor = std::get_if<no::MatchCursor>(&note)) *cursor = {at};
+}
+
+void NativeOrderLink::RiskRound::settled(const no::ExecutionAppliedEvent& fill) {
+    auto& ledger = owner.risk_;
+    if (ledger.fills_today < std::numeric_limits<std::uint64_t>::max()) ++ledger.fills_today;
+    if (auto* first = std::get_if<no::NativeRiskEvent>(&note)) {
+        if (!first->cursor.point.ordinal) first->cursor = fill.cursor;
+    } else {
+        note = fill.cursor;
+    }
+}
+
 NativeOrderLink::Due NativeOrderLink::booked(const om::Booked& lot, Steps waiting) {
-    // The host builds the trade rows from the fill; no account copy is collected.
+    // This lot's result and fee post after its look. One fill may cut
+    // several lots, or cut and open. Settlement counts it once.
     return om::AccountTurn::book_cuts(account_, lot, waiting, market_.step, [&](double equity) {
+        if (risk_) {
+            // The next look publishes the breach of this price, a drawdown before a daily loss.
+            auto& ledger = risk_->owner.risk_;
+            const auto& limits = *risk_->owner.risk_limits();
+            const auto* noted = std::get_if<no::NativeRiskEvent>(&risk_->note);
+            const auto fall = ledger.drawdown(limits, equity);
+            if (fall && (!noted || noted->kind != no::RiskLimitKind::MaxDrawdown)) risk_->note = *fall;
+            else if (!noted) {
+                if (const auto loss = ledger.loss(limits, equity)) risk_->note = *loss;
+            }
+        }
         remember(lot.price, equity);
     }, {}, [](const om::Account::Closed&) {});
 }
@@ -1006,6 +1101,42 @@ NativeOrderLink::Due NativeOrderLink::booked(const om::Booked& lot, Steps waitin
 NativeOrderLink::Due NativeOrderLink::look(double price, Steps waiting) {
     auto next = om::AccountTurn::margin(account_, price, waiting, market_.step);
     if (next.due.sent || (!waiting && next.due.steps)) remember(price, next.equity);
+    if (!risk_) return std::move(next.due);
+
+    auto& owner = risk_->owner;
+    auto& note = risk_->note;
+    const auto* cursor = std::get_if<no::MatchCursor>(&note);
+    if (cursor && !cursor->point.ordinal) return std::move(next.due);
+    // Margin can skip the balance when there is no maintenance requirement.
+    const double equity = account_.equity(price);
+    // Every look marks the open profit and loss, with or without a close.
+    auto reached = owner.risk_.reached(*owner.risk_limits(), equity);
+    if (cursor) {
+        if (!reached) return std::move(next.due);
+        reached->cursor = *cursor;
+    } else {
+        // One look reports one breach: a drawdown comes before the daily loss a fill has noted.
+        const auto& noted = std::get<no::NativeRiskEvent>(note);
+        if (reached && reached->kind == no::RiskLimitKind::MaxDrawdown
+            && noted.kind != no::RiskLimitKind::MaxDrawdown) reached->cursor = noted.cursor;
+        else reached = noted;
+    }
+    const auto event = *reached;
+    note = event.cursor;
+    if (!owner.record_breach(*owner.downcast_host_, event)
+        || owner.risk_limits()->action == NativeRiskAction::BlockOpenings)
+        return std::move(next.due);
+
+    // The account takes the balance at its turn in place of a call.
+    const auto held = om::AccountTurn::position(account_);
+    if (!held) {
+        withdraw_call();
+        return {};
+    }
+    const auto handle = owner.risk_close(event);
+    issued_ = decision_ = {};
+    const auto key = std::to_string(handle.incarnation);
+    next.due.close = machine_.balance_close({key, key});
     return std::move(next.due);
 }
 
@@ -1088,12 +1219,6 @@ auto NativeOrderLink::receiver(Activations& due, const Receive& receive, std::op
                 const auto* live = core->find_live({core->identity(), quote.incarnation});
                 if (live && live->birth().acceptance_ordinal > accepted) quote.incarnation = 0;
             }
-        }
-        // Another fill's callback may have reserved the last unit since
-        // collection. A lot exit is still on its lot; a plain price is not.
-        if (quote.incarnation && held_back(order)) {
-            if (!order.close) machine_.return_price(order);
-            return;
         }
         if (const auto waiting = quote.incarnation ? without_side(order, before) : std::nullopt) {
             machine_.return_price(*waiting);
@@ -1183,10 +1308,16 @@ void NativeOrderLink::start(double price) {
     machine_.start_calculation(price);
 }
 
-static om::Machine::TieRank market_rank(const std::optional<NativeOrderLink::MarketTickets>& tickets) {
+om::Machine::TieRank NativeOrderLink::market_rank(const std::optional<MarketTickets>& tickets) const {
     if (!tickets || tickets->empty()) return {};
-    return [&tickets](const std::string& key, om::Side) -> std::optional<std::uint64_t> {
-        if (!key.empty()) return tickets->find(key_incarnation(key).value_or(0));
+    return [this, &tickets](const std::string& key, om::Side) -> std::optional<std::uint64_t> {
+        if (!key.empty()) {
+            const auto id = key_incarnation(key).value_or(0);
+            if (auto rank = tickets->find(id); rank || !risk_) return rank;
+            const auto& journal = risk_->owner.requests_;
+            const auto* live = journal.find_live({journal.identity(), id});
+            if (!live || live->definition->origin != no::RequestOrigin::KernelRisk) return {};
+        }
         // An unranked host shares a single queue with the account.
         // Otherwise the machine supplies the account's ordinary side rank.
         if (!tickets->any_value([](auto rank) { return rank != 0; })) return 0;
@@ -1214,12 +1345,13 @@ void NativeOrderLink::visit(const NativeDriverPoint& point, bool at_print, const
         const std::optional<MarketTickets>& tickets) {
     const auto& at = point.coordinate;
     const double price = point.raw_price;
+    if (risk_) risk_->point(at);
     const auto rank = market_rank(tickets);
     const auto* journal = access_().journal;
     const auto born = [&](Ticket id) {
         // A standalone visit has no journal clock, just the caller's tickets.
         if (!journal || !at.ordinal) return !eligible || eligible(id);
-        const auto* live = journal->find_live({journal->identity(), id});
+        const auto live = journal->hold_live({journal->identity(), id});
         if (!live) return true;
         no::EvaluationContext eval;
         eval.cursor.point = at;
@@ -1228,7 +1360,8 @@ void NativeOrderLink::visit(const NativeDriverPoint& point, bool at_print, const
         eval.pre_open_birth_eligible = point.excursion
             && (at.provenance == NativePriceProvenance::Confirmed
                 || at.provenance == NativePriceProvenance::ModeledOHLCClose);
-        return journal->eligibility_facts(*live, eval, eligible && eligible(id)).birth_ok;
+        return journal->eligibility_facts(*live, eval, eligible && eligible(id)).birth_ok
+            && !sleeping_price(*live);
     };
     if (at.provenance == NativePriceProvenance::Calculation) {
         if (point.matching) {
@@ -1278,6 +1411,11 @@ void NativeOrderLink::visit(const NativeDriverPoint& point, bool at_print, const
 
 void NativeOrderLink::look_at(double price) {
     om::AccountTurn::look(machine_, account_, price);
+}
+
+void NativeOrderLink::look_at(double price, const NativeCoordinate& at) {
+    if (risk_) risk_->point(at);
+    look_at(price);
 }
 
 bool NativeOrderLink::inside_band(double price) {
@@ -1343,27 +1481,8 @@ execution::Status NativeOrderLink::allocation(Delivery& row, const Live& live,
         // An opening and its opposite balance must fit in one fill.
         return execution::Status::UnrepresentableQuantity;
     }
-    if (status == execution::Status::Applied && !opening(live.request())
-        && !std::holds_alternative<no::Market>(live.request().trigger)) {
-        auto waiting = waiting_cut();
-        if (waiting || machine_.exit_count()) {
-            auto& fill = row.fill;
-            const auto budget = fill.steps;
-            fill.steps = 0;
-            fill.taken = Cuts(machine_.match_pool());
-            for (std::size_t i = 0; i < lots.size() && fill.steps < budget; ++i) {
-                const auto& lot = machine_.lots()[i];
-                const auto available = free_steps(lot, waiting);
-                if (!prefer(lot) || asleep(lot, live.handle().incarnation)) continue;
-                const auto cut = std::min(budget - fill.steps, available);
-                if (!cut) continue;
-                fill.taken.push_back({lot.number, cut, i, lot.steps < 0 ? lot.steps + cut : lot.steps - cut,
-                                      lot.opened_at});
-                fill.steps += cut;
-            }
-            if (!fill.steps) return execution::Status::NoEffect;
-        }
-    }
+    // The machine picked the lots at this turn. A pending market order
+    // changes the projected book but has spent no units in the account.
     if (status == execution::Status::Applied) map_cuts(row);
     return status;
 }
@@ -1398,10 +1517,9 @@ NativeOrderLink::Delivery NativeOrderLink::cover_allocation(const Live& live) co
     fill.side = machine_.held() > 0 ? om::Side::Sell : om::Side::Buy;
     fill.taken = Cuts(machine_.match_pool());
     const auto& lots = machine_.lots();
-    auto waiting = waiting_cut();
     for (std::size_t i = 0; i < lots.size(); ++i) {
         const auto& lot = lots[i];
-        Steps available = free_steps(lot, waiting);
+        Steps available = std::abs(lot.steps);
         for (const auto& exit : lot.exits) {
             if (!has_leg(exit, row.incarnation)) continue;
             // A deferred claim has no legs of its own. After a look it
@@ -1434,10 +1552,8 @@ NativeOrderLink::Delivery NativeOrderLink::cover_allocation(const Live& live) co
 NativeOrderLink::Delivery NativeOrderLink::settle(const Take& take, const Live& live,
         const Fill& quote, double price, const std::vector<Ticket>& selected) {
     const auto prefer = preference(live, selected);
-    const auto cuts = !opening(live.request()) && !std::holds_alternative<no::Market>(live.request().trigger)
-        && (waiting_cut() || machine_.exit_count()) ? quote.taken : Cuts{};
     return delivery(take(quote.steps, price, std::cref(prefer),
-                         ceiling(live, quote.opened, quote.steps - quote.opened), cuts), price);
+                         ceiling(live, quote.opened, quote.steps - quote.opened), {}), price);
 }
 
 NativeOrderLink::Delivery NativeOrderLink::execute(const Live& live, const Fill& quote,

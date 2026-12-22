@@ -19,19 +19,22 @@ class ScratchArray {
 public:
     ScratchArray() = default;
     ScratchArray(std::size_t count, std::size_t bytes, const std::string& directory = {},
-                 ScratchIoPolicy io = {}) : count_(count) {
+                 ScratchIoPolicy io = {}, Store id = Store::output) : count_(count) {
         if (!count) return;
         if (count > std::numeric_limits<std::size_t>::max() / sizeof(T))
             throw std::bad_array_new_length();
-        if (count <= bytes / sizeof(T)) {
+        if (StoreMemory::current) file_ = std::make_unique<Storage>();
+        if (count <= bytes / sizeof(T) && (!file_ ||
+                file_->lease.resize(id, count * sizeof(T), false) == count * sizeof(T))) {
             data_ = new T[count]();
             return;
         }
-        file_ = std::make_unique<ScratchFile>(ScratchFile::IoRaiser::auxiliary);
+        if (!file_) file_ = std::make_unique<Storage>();
         file_->set_directory(directory);
         file_->set_scratch_io_policy(io);
         file_->bound_cache();
         file_->open("pineforge-array");
+        file_->attribute(id);
         file_->ensure_size(count * sizeof(T));
         auto* base = file_->map_report_rows(count * sizeof(T));
         // Don't touch an entire sparse extent to initialize numeric rows.
@@ -54,17 +57,17 @@ public:
         std::swap(count_, other.count_);
     }
     void clear() noexcept {
-        if (file_) {
+        if (mapped()) {
             ::munmap(data_, count_ * sizeof(T));
-            file_.reset();
         } else delete[] data_;
+        file_.reset();
         data_ = nullptr;
         count_ = 0;
     }
     void discard_pages() const noexcept {
-        if (file_) ::madvise(data_, count_ * sizeof(T), MADV_DONTNEED);
+        if (mapped()) ::madvise(data_, count_ * sizeof(T), MADV_DONTNEED);
     }
-    std::size_t resident_bytes() const noexcept { return file_ ? 0 : count_ * sizeof(T); }
+    std::size_t resident_bytes() const noexcept { return mapped() ? 0 : count_ * sizeof(T); }
     std::size_t size() const noexcept { return count_; }
     bool empty() const noexcept { return !count_; }
     T* data() noexcept { return data_; }
@@ -76,7 +79,13 @@ public:
     const T* begin() const noexcept { return data_; }
     const T* end() const noexcept { return data_ + count_; }
 private:
-    std::unique_ptr<ScratchFile> file_;
+    class Storage : public ScratchFile {
+    public:
+        Storage() : ScratchFile(ScratchFile::IoRaiser::auxiliary) {}
+        StoreLease lease;
+    };
+    bool mapped() const noexcept { return file_ && file_->opened(); }
+    std::unique_ptr<Storage> file_;
     T* data_ = nullptr;
     std::size_t count_ = 0;
 };

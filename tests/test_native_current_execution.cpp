@@ -194,7 +194,11 @@ void ordinary_anchor_before_floor(bool interior,bool forward) {
     no::RequestHandle opening,unrelated;
     std::optional<NativeCurrentPointView> anchor;
     std::vector<uint64_t> expected_notifications;
-    const double anchor_price=(interior?105.0:100.0)+.2;
+    // The fill keeps its slipped price. A crossing gets its reply at the
+    // high; a single opening print still presents the execution anchor.
+    const double entry_price = (interior ? 1050 + 2 : 1000 + 2) * .1;
+    const double anchor_price = interior ? 110.0 : entry_price;
+    const double sale = (std::floor(anchor_price / .1 + .5) - 2) * .1;
     auto submit_opening=[&](Host& b){
         auto request=tx(2,"floor-opening");
         if(interior)request.trigger=no::Stop{105};
@@ -203,9 +207,10 @@ void ordinary_anchor_before_floor(bool interior,bool forward) {
     if(!forward)h.beginning=submit_opening;
     auto check_anchor=[&](Host& b){
         const auto frame=b.current_execution_point();REQUIRE(frame&&anchor);
-        CHECK(frame->quote_kind==NativeCurrentQuoteKind::ExecutionAnchor);
+        CHECK(frame->quote_kind == (interior ? NativeCurrentQuoteKind::MarketDecision
+                                            : NativeCurrentQuoteKind::ExecutionAnchor));
         CHECK(frame->quote_origin_ordinal==anchor->quote_origin_ordinal);
-        near(frame->price,anchor_price);
+        CHECK(frame->price == anchor_price);
         CHECK(frame->decision.coordinate.effective_time_ms==T);
         CHECK(frame->decision.coordinate.source_price_time_ms==T);
         CHECK(frame->decision.coordinate.ordinal==anchor->decision.coordinate.ordinal);
@@ -227,14 +232,17 @@ void ordinary_anchor_before_floor(bool interior,bool forward) {
         CHECK(applied.cursor.point.provenance==NativePriceProvenance::CurrentExecution);
         CHECK(applied.cursor.point.ordinal>applied.birth().acceptance_ordinal);
         CHECK(applied.birth()==accepted.birth());
-        CHECK(applied.birth().decision_time_lower_bound==floor);
+        // A modeled halt admits a reply at its own time. Settlement still
+        // cannot go back behind the input's decision floor.
+        CHECK(applied.birth().decision_time_lower_bound == (interior ? T : floor));
         CHECK(applied.effective_time_ms()>=applied.birth().decision_time_lower_bound);
         CHECK(applied.effective_time_ms()>=floor);
         CHECK(applied.effective_time_ms()==T+60000);
         CHECK(applied.cursor.point.source_price_time_ms==T);
         CHECK(applied.cursor.point.open_ms==anchor->decision.coordinate.open_ms);
         CHECK(applied.cursor.point.interval_index==anchor->decision.coordinate.interval_index);
-        near(applied.raw_price,anchor_price);near(applied.resolved_price,anchor_price-.2);
+        CHECK(applied.raw_price == anchor_price);
+        CHECK(applied.resolved_price == sale);
         near(b.rows().back().pnl,preview.closed_row_pnl.front());
         CHECK(b.native_decision_floor()==floor);check_anchor(b);
         return applied;
@@ -248,7 +256,9 @@ void ordinary_anchor_before_floor(bool interior,bool forward) {
             CHECK(event.cursor.point.provenance==(interior?NativePriceProvenance::Confirmed
                 :NativePriceProvenance::ModeledOHLCOpen));
             if(interior)CHECK(event.cursor.t>0&&event.cursor.t<1);
-            CHECK(anchor->quote_origin_ordinal==event.ordinal);check_anchor(b);
+            CHECK(event.resolved_price == entry_price);
+            CHECK(anchor->quote_origin_ordinal == (interior ? event.cursor.point.ordinal : event.ordinal));
+            check_anchor(b);
             expected_notifications.push_back(event.ordinal);
             unrelated=put(b,tx(7,"floor-unrelated"));
             current_close(b,reduce(1,"floor-reduce"));
@@ -404,13 +414,18 @@ void preview_boundaries(int which) {
         const auto preview=b.inspect_current_execution(command(target));
         CHECK(!preview.refusal);CHECK(b.native_continuation_hash()==hash);CHECK(b.rows().size()==rows);
         if(which==0){CHECK(preview.settlement_readiness==ex::Status::NoEffect);
-            CHECK(preview.account.status==ex::Status::InvalidAccounting);CHECK(preview.closed_row_pnl.empty());
+            CHECK(preview.account.status==ex::Status::NoEffect);CHECK(preview.closed_row_pnl.empty()); // moved: an overflow carries on and prints absent
+            CHECK(std::isinf(preview.account.realized_balance));
             auto result=b.execute_current(command(target));CHECK(std::holds_alternative<no::NoEffectEvent>(result));}
         if(which==1){CHECK(preview.settlement_readiness==ex::Status::Applied);
-            CHECK(preview.account.status==ex::Status::InvalidAccounting);CHECK(preview.closed_row_pnl.empty());preflight=true;throw std::runtime_error("source-preflight-first");}
+            CHECK(preview.account.status==ex::Status::Applied);CHECK(preview.closed_row_pnl.empty()); // moved: an overflow carries on and prints absent
+            preflight=true;throw std::runtime_error("source-preflight-first");}
         // Both checks add the finite gain to DBL_MAX; the sum overflows.
-        if(which==2){CHECK(preview.settlement_readiness==ex::Status::InvalidAccounting);
-            CHECK(preview.account.status==ex::Status::InvalidAccounting);CHECK(preview.closed_row_pnl.empty());b.cancel(target);}
+        if(which==2){CHECK(preview.settlement_readiness==ex::Status::Applied); // moved: an overflow carries on and prints absent
+            CHECK(preview.account.status==ex::Status::Applied); // moved: an overflow carries on and prints absent
+            CHECK(std::isinf(preview.account.realized_balance));
+            REQUIRE(preview.closed_row_pnl.size()==1); // moved: an overflow carries on and prints absent
+            CHECK(preview.closed_row_pnl[0]==0x1p971);b.cancel(target);}
         if(which==3){CHECK(preview.settlement_readiness==ex::Status::Applied);
             CHECK(preview.account.status==ex::Status::Applied);REQUIRE(preview.closed_row_pnl.size()==1);
             near(preview.closed_row_pnl[0],100);preflight=true;throw std::runtime_error("source-preflight-first");}

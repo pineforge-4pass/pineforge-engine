@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdio>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -9,7 +10,7 @@ using namespace pineforge;
 namespace no = pineforge::native_order;
 
 // All positions are long. A negative change is a sale; only a broker
-// liquidation also gets a margin notice, immediately after its fill.
+// liquidation also gets a margin notice, at settlement before the reply.
 struct Fill {
     int bar;
     double price, change;
@@ -24,6 +25,8 @@ struct Host final : NativeStrategyHost {
     const Orders& orders;
     std::size_t next = 0;
     std::vector<Fill> fills;
+    std::vector<no::MarginCallEvent> calls;
+    std::size_t reported = 0;
 
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         if (next < orders.size())
@@ -32,12 +35,20 @@ struct Host final : NativeStrategyHost {
 
     void on_native_applied(const no::ExecutionAppliedEvent& event,
                            const NativeDecisionContext&) override {
-        fills.push_back({event.interval_index(), event.resolved_price,
-                         event.opened_units - event.closed_units});
+        Fill fill{event.interval_index(), event.resolved_price, event.opened_units - event.closed_units};
+        // Several fills can be waiting for one halt. Only the liquidation
+        // consumes its own notice, even when a regular sale precedes it.
+        if (event.definition->origin == no::RequestOrigin::KernelLiquidation) {
+            if (reported == calls.size() || calls[reported].id != event.request().label
+                || calls[reported].fill_price != fill.price)
+                throw std::logic_error("liquidation missing its settlement notice");
+            fill.called = calls[reported++].units;
+        }
+        fills.push_back(fill);
     }
 
     void on_margin_call(const no::MarginCallEvent& call) override {
-        fills.back().called = call.units;
+        calls.push_back(call);
     }
 };
 
@@ -71,6 +82,11 @@ bool check(const char* name, double capital, double fee, const std::vector<Bar>&
     }
     if (host.native_state().kind != NativeLifecycleKind::Completed) {
         std::fprintf(stderr, "%s: run failed: %s\n", name, host.last_error().c_str());
+        return false;
+    }
+    if (host.reported != host.calls.size()) {
+        std::fprintf(stderr, "%s: NOT COMPARED: %zu liquidation fills for %zu notices\n",
+                     name, host.reported, host.calls.size());
         return false;
     }
     for (std::size_t i = 0; i < through_call.size(); ++i) {

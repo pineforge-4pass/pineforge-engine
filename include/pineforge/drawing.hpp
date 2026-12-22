@@ -777,23 +777,62 @@ inline constexpr std::int32_t kDrawingLinefillObservedBound = 10;
 // continue unchanged over a shared, versioned scratch image.
 template<class Rec>
 class LegacyDrawingRecords {
+    static std::size_t bytes(const Rec& value) noexcept {
+        if constexpr (std::is_same_v<Rec, LabelRec>) return sizeof(Rec) + value.text.capacity();
+        else return sizeof(Rec);
+    }
     struct Pin {
         ScriptCacheCharge charge;
         Rec value{};
+        std::size_t borrowers = 0;
         bool writable = false;
+
+        void account(const std::shared_ptr<ScriptCacheBudget>& budget) noexcept {
+            const auto current = bytes(value);
+            if (current != charge.bytes()) charge.pin(budget, current);
+        }
+    };
+    struct Pins {
+        explicit Pins(const std::shared_ptr<ScriptCacheBudget>& owner) : budget(owner) {}
+        std::shared_ptr<ScriptCacheBudget> budget;
+        std::mutex mutex;
+        std::map<std::uint32_t, std::shared_ptr<Pin>> records;
+        bool pending = false;
+    };
+    // Each at() owns one lease; copies of its holder share that lease.
+    // Keep just the pin alive if the arena drops or replaces its table.
+    struct Lease {
+        std::weak_ptr<Pins> owner;
+        std::shared_ptr<Pin> pin;
+        std::uint32_t id;
+
+        Lease(const std::shared_ptr<Pins>& table, std::uint32_t key)
+            : owner(table), id(key) {}
+        ~Lease() noexcept {
+            if (!pin) return;
+            if (auto table = owner.lock()) {
+                std::lock_guard<std::mutex> lock(table->mutex);
+                if (--pin->borrowers != 0) return;
+                if (pin->writable) {
+                    pin->account(table->budget);
+                    table->pending = true;
+                } else table->records.erase(id);
+            }
+        }
     };
     std::shared_ptr<ScriptCacheBudget> budget_ = script_cache_slot();
     ScriptCacheCharge charge_;
     DrawingRecordStore<Rec> memory_;
     std::optional<DrawingPages<Rec>> pages_;
     std::int32_t count_ = 0;
-    // Only the explicit C++ at()/pf_require_live borrow escapes a call.
+    // Only a direct C++ borrow creates a table. Const callers may race to
+    // create it; it stays put until an exclusive move or replacement.
     mutable std::mutex pins_mutex_;
-    mutable std::map<std::uint32_t, Pin> pins_;
+    mutable std::shared_ptr<Pins> pins_;
 
-    static std::size_t bytes(const Rec& value) noexcept {
-        if constexpr (std::is_same_v<Rec, LabelRec>) return sizeof(Rec) + value.text.capacity();
-        else return sizeof(Rec);
+    Pins* table() const {
+        std::lock_guard<std::mutex> lock(pins_mutex_);
+        return pins_.get();
     }
     void spill(const DrawingRecordStore<Rec>& source) {
         DrawingPages<Rec> next;
@@ -815,31 +854,37 @@ class LegacyDrawingRecords {
         }
         pages_->write(id, value);
     }
-    void account(Pin& pin) const {
-        const auto current = bytes(pin.value);
-        if (current != pin.charge.bytes()) pin.charge.pin(budget_, current);
-    }
     Rec load_unpinned(std::uint32_t id, ScriptCacheCharge& pin) const {
         if (pages_) return pages_->read(id, pin, budget_);
         const auto& record = memory_.read(id);
         pin.pin(budget_, bytes(record));
         return record;
     }
-    Pin& borrow(std::uint32_t id) const {
-        std::lock_guard<std::mutex> lock(pins_mutex_);
-        const auto found = pins_.find(id);
-        if (found != pins_.end()) {
-            account(found->second);
-            return found->second;
+    std::shared_ptr<Rec> borrow(std::uint32_t id, bool writable) const {
+        {
+            std::lock_guard<std::mutex> lock(pins_mutex_);
+            if (!pins_) pins_ = std::make_shared<Pins>(budget_);
         }
-        Pin pin;
-        pin.value = load_unpinned(id, pin.charge);
-        account(pin);
-        return pins_.emplace(id, std::move(pin)).first->second;
+        auto lease = std::make_shared<Lease>(pins_, id);
+        std::lock_guard<std::mutex> lock(pins_->mutex);
+        auto found = pins_->records.find(id);
+        if (found == pins_->records.end()) {
+            auto pin = std::make_shared<Pin>();
+            pin->value = load_unpinned(id, pin->charge);
+            found = pins_->records.emplace(id, std::move(pin)).first;
+        }
+        lease->pin = found->second;
+        auto& pin = *lease->pin;
+        pin.account(budget_);
+        pin.writable |= writable;
+        ++pin.borrowers;
+        return std::shared_ptr<Rec>(lease, &pin.value);
     }
     void retire_pin(std::uint32_t id) {
-        const auto found = pins_.find(id);
-        if (found != pins_.end()) found->second.value.alive = false;
+        if (!pins_) return;
+        std::lock_guard<std::mutex> lock(pins_->mutex);
+        const auto found = pins_->records.find(id);
+        if (found != pins_->records.end()) found->second->value.alive = false;
     }
 public:
     LegacyDrawingRecords() = default;
@@ -849,17 +894,18 @@ public:
             if (charge_.acquire(budget_, other.charge_.bytes())) memory_ = other.memory_;
             else spill(other.memory_);
         }
-        // A caller can still hold a writable reference. Snapshot the current
-        // contents into the destination without revoking the source borrow.
-        std::lock_guard<std::mutex> lock(other.pins_mutex_);
-        for (auto& [id, pin] : other.pins_) {
-            if (!pin.writable) continue;
-            other.account(pin);
-            if (pages_) pages_->write(id, pin.value);
+        // Snapshot both active writers and writes awaiting publication.
+        auto* source = other.table();
+        if (!source) return;
+        std::lock_guard<std::mutex> lock(source->mutex);
+        for (auto& [id, pin] : source->records) {
+            if (!pin->writable) continue;
+            pin->account(budget_);
+            if (pages_) pages_->write(id, pin->value);
             else {
                 ScriptCacheCharge copy;
-                copy.pin(budget_, bytes(pin.value));
-                save(id, Rec(pin.value));
+                copy.pin(budget_, bytes(pin->value));
+                save(id, Rec(pin->value));
             }
         }
     }
@@ -884,42 +930,77 @@ public:
     std::int32_t size() const noexcept { return count_; }
     std::size_t spilled() const noexcept { return pages_ ? count_ : 0; }
     std::uint64_t archive_bytes() const { return pages_ ? pages_->storage_bytes() : 0; }
+    // Only the last release schedules work. A const borrow may have picked
+    // the pin up again in the meantime. save() consumes the value only on
+    // success; an exception leaves both the pin and the pending flag set.
+    void flush() {
+        if (!pins_) return;
+        std::lock_guard<std::mutex> lock(pins_->mutex);
+        if (!pins_->pending) return;
+        auto& records = pins_->records;
+        for (auto it = records.begin(); it != records.end();) {
+            auto& pin = *it->second;
+            if (pin.borrowers) {
+                ++it;
+                continue;
+            }
+            save(it->first, std::move(pin.value));
+            it = records.erase(it);
+        }
+        pins_->pending = false;
+    }
     bool alive(std::uint32_t id) const {
-        std::lock_guard<std::mutex> lock(pins_mutex_);
-        const auto it = pins_.find(id);
-        if (it != pins_.end()) {
-            account(it->second);
-            return it->second.value.alive;
+        if (auto* pins = table()) {
+            std::lock_guard<std::mutex> lock(pins->mutex);
+            const auto it = pins->records.find(id);
+            if (it != pins->records.end()) {
+                it->second->account(budget_);
+                return it->second->value.alive;
+            }
         }
         return pages_ ? pages_->alive(id) : memory_.read(id).alive;
     }
     Rec load(std::uint32_t id, ScriptCacheCharge& pin) const {
-        std::lock_guard<std::mutex> lock(pins_mutex_);
-        const auto found = pins_.find(id);
-        if (found == pins_.end()) return load_unpinned(id, pin);
-        account(found->second);
-        const auto& record = found->second.value;
-        pin.pin(budget_, bytes(record));
-        return record;
+        if (auto* pins = table()) {
+            std::lock_guard<std::mutex> lock(pins->mutex);
+            const auto found = pins->records.find(id);
+            if (found != pins->records.end()) {
+                found->second->account(budget_);
+                const auto& record = found->second->value;
+                pin.pin(budget_, bytes(record));
+                return record;
+            }
+        }
+        return load_unpinned(id, pin);
     }
-    const Rec& read(std::uint32_t id) const { return borrow(id).value; }
-    Rec& write(std::uint32_t id) {
-        auto& pin = borrow(id);
-        pin.writable = true;
-        return pin.value;
-    }
+    std::shared_ptr<const Rec> read(std::uint32_t id) const { return borrow(id, false); }
+    std::shared_ptr<Rec> write(std::uint32_t id) { return borrow(id, true); }
     template<class Edit>
     void edit(std::uint32_t id, Edit&& apply) {
-        const auto found = pins_.find(id);
-        if (found != pins_.end()) {
-            auto& pin = found->second;
-            pin.writable = true;
-            apply(pin.value);
-            account(pin);
-            return;
+        if (pins_) {
+            std::lock_guard<std::mutex> lock(pins_->mutex);
+            const auto found = pins_->records.find(id);
+            if (found != pins_->records.end()) {
+                auto& pin = *found->second;
+                if (pin.writable) {
+                    apply(pin.value);
+                } else {
+                    // A reader must see the edit but its release must not
+                    // leave a delayed write. Publish before updating its view.
+                    ScriptCacheCharge copy;
+                    copy.pin(budget_, bytes(pin.value));
+                    Rec next = pin.value;
+                    apply(next);
+                    if (pages_) pages_->write(id, next);
+                    else save(id, Rec(next));
+                    pin.value = std::move(next);
+                }
+                pin.account(budget_);
+                return;
+            }
         }
         ScriptCacheCharge pin;
-        Rec next = load(id, pin);
+        Rec next = load_unpinned(id, pin);
         apply(next);
         save(id, std::move(next));
     }
@@ -1226,8 +1307,7 @@ using detail::drawing_bound_from_linefill_sample;
 // The default constructor retains legacy ID and collection semantics. A
 // DrawingBoundConfig selects the bounded path: logical IDs remain monotonic,
 // only occupied IDs are in the sorted directory, and physical slots are
-// reclaimed on delete.  The two paths are deliberately separate so generic
-// records and unbound callers keep their old direct-reference behavior.
+// reclaimed on delete. Generic records keep their direct references.
 template <class Rec>
 class DrawingArena {
     friend struct detail::DrawingBuiltinAccess;
@@ -1259,6 +1339,20 @@ class DrawingArena {
         return std::min(live, required - declared);
     }
 
+    void flush_borrows() {
+        if constexpr (detail::is_builtin_drawing_record_v<Rec>) recs_.flush();
+    }
+
+    void check_id(int32_t id) const {
+        if (id >= 0 && id < size()) return;
+        if constexpr (detail::is_builtin_drawing_record_v<Rec>)
+            detail::drawing_na_error(detail::drawing_object_code<Rec>(),
+                                     "drawing access on na handle");
+        else
+            throw coded<pine_drawing_error>(RunFailureCode::engine_invariant, {},
+                                            "drawing access on na handle");
+    }
+
     // Gives this arena a state of its own when a checkpoint or another arena
     // still shares it.  The copy shares the slots' blocks, so it costs O(1) in the
     // records (plus the directory and the order: an integer per occupant), and a
@@ -1269,12 +1363,20 @@ class DrawingArena {
     }
 
     const Rec& bound_read(int32_t id) const {
-        if (id < 0 || !bound_ || static_cast<std::int64_t>(id) >= bound_->next_id)
-            detail::drawing_na_error(detail::drawing_object_code<Rec>(),
-                                     "drawing access on na handle");
         const std::int32_t slot = bound_->slot_for(id);
         if (slot < 0) return detail::drawing_missing_record<Rec>();
         return bound_->slots.read(static_cast<std::uint32_t>(slot)).borrow();
+    }
+
+    Rec& bound_write(int32_t id) {
+        if (bound_->slot_for(id) < 0) {
+            stale_sink_.reset();
+            return stale_sink_.value;
+        }
+        ensure_bound_unique();
+        stale_sink_.reset();
+        const std::int32_t slot = bound_->slot_for(id);
+        return bound_->slots.write(static_cast<std::uint32_t>(slot)).borrow();
     }
 
     // The three writes of a bounded arena -- creation, deletion and an edit --
@@ -1306,6 +1408,7 @@ public:
     }
 
     DrawingArena& operator=(const DrawingArena& other) {
+        flush_borrows();
         if (this != &other) {
             // All fallible work precedes publication and either sink reset.
             Records records(other.recs_);
@@ -1335,7 +1438,8 @@ public:
         other.last_allocation_diagnostic_ = {};
     }
 
-    DrawingArena& operator=(DrawingArena&& other) noexcept {
+    DrawingArena& operator=(DrawingArena&& other) noexcept(!detail::is_builtin_drawing_record_v<Rec>) {
+        flush_borrows();
         if (this != &other) {
             recs_ = std::move(other.recs_);
             order_ = std::move(other.order_);
@@ -1356,6 +1460,7 @@ public:
     [[nodiscard]] DrawingAllocationResult try_alloc(Rec r) {
         static_assert(detail::is_builtin_drawing_record_v<Rec>,
                       "slot allocation requires a builtin drawing record");
+        flush_borrows();
         if (!bound_config_)
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                           "typed drawing allocation requires a slot arena");
@@ -1421,6 +1526,7 @@ public:
     }
 
     int32_t alloc(Rec r) {
+        flush_borrows();
         // The legacy integer-only entry has no status channel.  Binding the
         // new path requires its typed creation lowering first; do not convert
         // a slot invariant into an NA handle or a script drawing error.
@@ -1463,6 +1569,7 @@ public:
     }
 
     void erase(int32_t id) {
+        flush_borrows();
         if (!alive(id)) return;
         if constexpr (detail::is_builtin_drawing_record_v<Rec>) {
             if (bound_) {
@@ -1533,32 +1640,25 @@ public:
         return last_allocation_diagnostic_;
     }
 
-    // Bound direct borrows classify stale IDs before returning the immutable
-    // NA record or this arena object's reset sink. Legacy at() has no
-    // release call: the arena owns each escaped record until replacement
-    // or destruction. A bound slot owns it until replacement or deletion.
-    Rec& at(int32_t id) {
+    // Keep the holder while using *held or held->field. A declared-count
+    // drawing lives through its last holder, even across deletion or arena
+    // replacement. A released writer is saved on the next non-const call.
+    // Empty owners alias explicit slots (until replacement or deletion),
+    // the immutable missing record or the discard sink (until reset).
+    decltype(auto) at(int32_t id) {
+        flush_borrows();
+        check_id(id);
         if constexpr (detail::is_builtin_drawing_record_v<Rec>) {
-            if (bound_config_) {
-                if (id < 0 || !bound_ || static_cast<std::int64_t>(id) >= bound_->next_id)
-                    detail::drawing_na_error(detail::drawing_object_code<Rec>(),
-                                             "drawing access on na handle");
-                if (bound_->slot_for(id) < 0) {
-                    stale_sink_.reset();
-                    return stale_sink_.value;
-                }
-                ensure_bound_unique();
-                stale_sink_.reset();
-                const std::int32_t slot = bound_->slot_for(id);
-                return bound_->slots.write(static_cast<std::uint32_t>(slot)).borrow();
-            }
+            if (bound_config_) return std::shared_ptr<Rec>(std::shared_ptr<Rec>{}, &bound_write(id));
         }
         return recs_.write(static_cast<std::uint32_t>(id));
     }
 
-    const Rec& at(int32_t id) const {
+    decltype(auto) at(int32_t id) const {
+        check_id(id);
         if constexpr (detail::is_builtin_drawing_record_v<Rec>) {
-            if (bound_config_) return bound_read(id);
+            if (bound_config_)
+                return std::shared_ptr<const Rec>(std::shared_ptr<const Rec>{}, &bound_read(id));
         }
         return recs_.read(static_cast<std::uint32_t>(id));
     }
@@ -1569,18 +1669,14 @@ public:
 };
 
 // ---- shared helpers --------------------------------------------------------
-// Direct C++ borrow compatibility: checked invalid handles throw; an unbound
-// resident dead record is returned as-is. Builtins use separate value access.
+// Same holder and lifetime as at(): keep it while using * or ->. Invalid
+// handles throw; deleted declared-count drawings retain their fields.
 template <class Rec, class Handle>
-inline Rec& pf_require_live(DrawingArena<Rec>& a, Handle h) {
-    if (h.id < 0 || h.id >= a.size())
-        detail::drawing_na_error(detail::drawing_object_code<Rec>(), "drawing access on na handle");
+inline decltype(auto) pf_require_live(DrawingArena<Rec>& a, Handle h) {
     return a.at(h.id);
 }
 template <class Rec, class Handle>
-inline const Rec& pf_require_live(const DrawingArena<Rec>& a, Handle h) {
-    if (h.id < 0 || h.id >= a.size())
-        detail::drawing_na_error(detail::drawing_object_code<Rec>(), "drawing access on na handle");
+inline decltype(auto) pf_require_live(const DrawingArena<Rec>& a, Handle h) {
     return a.at(h.id);
 }
 
@@ -1603,14 +1699,12 @@ struct DrawingBuiltinAccess {
     }
 
     template <class Rec, class Handle>
-    static const Rec& read(const DrawingArena<Rec>& a, Handle h) {
-        if (h.id < 0 || h.id >= a.size())
-            drawing_na_error(drawing_object_code<Rec>(), "drawing access on na handle");
+    static std::shared_ptr<const Rec> read(const DrawingArena<Rec>& a, Handle h) {
+        a.check_id(h.id);
         // A missing record reads as the na record.
-        if (missing(a, h)) return drawing_missing_record<Rec>();
-        if (a.bound_config_) return a.bound_read(h.id);
-        const Rec& r = a.recs_.read(static_cast<std::uint32_t>(h.id));
-        return r;
+        if (missing(a, h))
+            return std::shared_ptr<const Rec>(std::shared_ptr<const Rec>{}, &drawing_missing_record<Rec>());
+        return a.at(h.id);
     }
 
     // Normal getters do not escape a reference into the record store.
@@ -1620,6 +1714,12 @@ struct DrawingBuiltinAccess {
             drawing_na_error(drawing_object_code<Rec>(), "drawing access on na handle");
         if (missing(a, h)) return drawing_missing_value<Rec>();
         return copy_source(a, h);
+    }
+
+    template <class Rec, class Handle>
+    static bool can_copy(DrawingArena<Rec>& a, Handle h) {
+        a.flush_borrows();
+        return a.access_status(h.id) != DrawingAccessStatus::invalid;
     }
 
     // An issued ID names its fields even when it no longer occupies a slot.
@@ -1634,8 +1734,8 @@ struct DrawingBuiltinAccess {
 
     template <class Rec, class Handle, class Edit>
     static void edit(DrawingArena<Rec>& a, Handle h, Edit&& apply) {
-        if (h.id < 0 || h.id >= a.size())
-            drawing_na_error(drawing_object_code<Rec>(), "drawing access on na handle");
+        a.flush_borrows();
+        a.check_id(h.id);
         if (a.bound_config_) {
             if constexpr (std::is_same_v<Rec, LabelRec>) {
                 const auto slot = a.bound_->slot_for(h.id);
@@ -1646,7 +1746,7 @@ struct DrawingBuiltinAccess {
                     return;
                 }
             }
-            apply(a.at(h.id));
+            apply(a.bound_write(h.id));
             // Release any text moved into the discard destination.
             a.stale_sink_.reset();
             return;
@@ -1681,7 +1781,7 @@ inline Handle drawing_builtin_allocate(DrawingArena<Rec>& arena, Rec&& record) {
 // Snapshot the source before allocating the new drawing can retire a batch.
 template <class Rec, class Handle>
 inline Handle drawing_builtin_copy(DrawingArena<Rec>& arena, Handle source) {
-    if (arena.access_status(source.id) == DrawingAccessStatus::invalid) return Handle{};
+    if (!DrawingBuiltinAccess::can_copy(arena, source)) return Handle{};
     Rec value = DrawingBuiltinAccess::copy_source(arena, source);
     return drawing_builtin_allocate<Handle>(arena, std::move(value));
 }

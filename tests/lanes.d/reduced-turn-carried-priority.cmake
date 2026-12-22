@@ -1,0 +1,6 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_reduced_turn_steps)
+    pineforge_add_unit_test(test_reduced_turn_steps)
+endif()
+list(APPEND TEST_SOURCES test_carried_fill_priority)
+pineforge_add_unit_test(test_carried_fill_priority)

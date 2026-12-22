@@ -499,9 +499,8 @@ def refold(lines):
 @pytest.mark.parametrize("fields", [("equity",), ("open_profit",),
                                    ("equity", "open_profit")],
                          ids=["equity", "open_profit", "both"])
-def test_receipt_valid_null_equity_is_typed(tmp_path, fields):
-    # Mutation: remove _check_equity(row) in converter._Sink.records;
-    # every row here then exits 0 and emits the null-valued report.
+def test_receipt_valid_null_equity_is_preserved(tmp_path, fields):
+    # moved: an overflow carries on and prints absent
     sink, metadata, _ = synthetic(tmp_path)
     lines = sink.read_bytes().splitlines(keepends=True)[:-1]
     position = next(index for index in range(len(lines) - 1, 0, -1)
@@ -518,13 +517,45 @@ def test_receipt_valid_null_equity_is_typed(tmp_path, fields):
     assert sum(value is None for point in points for value in point.values[1:]) == len(fields)
     assert [point.values[0] for point in points] == sorted(point.values[0] for point in points)
     result = invoke(sink, metadata)
-    assert result.returncode == 3 and result.stdout == b"", result.stderr.decode()
-    lines = diagnostics(result)
-    assert len(lines) == 1  # refusal precedes even stdout metadata loading
-    diagnostic = lines[0]
-    assert diagnostic["event"] == "sink_refused" and diagnostic["sink_verified"] is False
-    assert diagnostic["code"] == "report_result_invalid"
-    assert diagnostic["args"] == {"field": "equity_curve." + fields[0], "reason": "nonfinite"}
+    assert result.returncode == 0, result.stderr.decode()  # moved: an overflow carries on and prints absent
+    assert json.loads(result.stdout)["equity_curve"] == [p.as_dict() for p in points]
+    assert diagnostics(result)[-1]["sink_verified"]
+
+
+@pytest.mark.parametrize("column", range(5, 13))
+def test_absent_trade_double_preserves_rows_and_dependent_totals(tmp_path, column):
+    # moved: an overflow carries on and prints absent
+    sink, metadata, _ = synthetic(tmp_path)
+    lines = sink.read_bytes().splitlines(keepends=True)[:-1]
+    rows = [i for i in range(1, len(lines)) if json.loads(lines[i])[0] == "T"]
+    trade = json.loads(lines[rows[1]])
+    trade[column] = None
+    lines[rows[1]] = wire(trade)
+    sink.write_bytes(refold(lines))
+    result = invoke(sink, metadata)
+    assert result.returncode == 0, result.stderr.decode()
+    out = json.loads(result.stdout)
+    assert len(out["trades"]) == len(rows)
+    assert list(out["trades"][1].values())[4:12] == trade[5:13]
+    assert out["summary"]["total_trades"] == 4
+    if column == 8:
+        for key in ("net_pnl", "avg_trade", "best_trade", "worst_trade", "max_drawdown"):
+            assert out["summary"][key] is None
+        for group in ("all", "shorts"):
+            assert out["metrics"][group]["net_profit"] is None
+        assert out["metrics"]["longs"]["net_profit"] == 13.125
+    if column == 12:
+        assert out["metrics"]["all"]["commission_paid"] is None
+
+
+def test_absent_native_summary_and_group_are_not_rebuilt_from_finite_rows(tmp_path):
+    # moved: an overflow carries on and prints absent
+    sink, metadata, expected = synthetic(tmp_path)
+    expected["summary"]["max_drawdown"] = None
+    expected["metrics"]["all"]["commission_paid"] = None
+    metadata.write_bytes(report_bytes(projection(expected)))
+    result = invoke(sink, metadata)
+    assert result.returncode == 0 and result.stdout == report_bytes(expected)
 
 
 @pytest.mark.parametrize("fault,code", [
@@ -556,6 +587,7 @@ def test_verification_failure_has_zero_stdout(tmp_path, fault, code):
     elif fault == "duplicate-key":
         lines[0] = lines[0].replace(b'"version":1', b'"version":1,"version":1')
     elif fault in ("integer-f64", "nonfinite"):
+        # moved: an overflow carries on and prints absent
         row = json.loads(lines[2])
         row[2] = 1 if fault == "integer-f64" else None
         lines[2] = wire(row)
@@ -596,7 +628,7 @@ def test_receipt_valid_but_unusable_order_is_a_sink_defect(tmp_path, tag):
 
 
 @pytest.mark.parametrize("fault", ["missing-constants", "null-trade", "overflow-summary"])
-def test_unreportable_verified_values_are_defects_not_invented_rows(tmp_path, fault):
+def test_verified_amounts_and_missing_constants(tmp_path, fault):
     sink, metadata, _ = synthetic(tmp_path, outputs=True)
     lines = sink.read_bytes().splitlines(keepends=True)[:-1]
     if fault == "missing-constants":
@@ -614,8 +646,16 @@ def test_unreportable_verified_values_are_defects_not_invented_rows(tmp_path, fa
             pass
         assert reader.complete
     result = invoke(sink, metadata)
-    assert result.returncode == 3 and result.stdout == b"", result.stderr.decode()
-    assert diagnostics(result)[-1]["event"] == "sink_refused"
+    if fault == "missing-constants":
+        assert result.returncode == 3 and result.stdout == b"", result.stderr.decode()
+        assert diagnostics(result)[-1]["event"] == "sink_refused"
+    else:
+        assert result.returncode == 0, result.stderr.decode()  # moved: an overflow carries on and prints absent
+        out = json.loads(result.stdout)
+        assert [t["pnl"] for t in out["trades"]] == [None if fault == "null-trade" else 1e308] * 5
+        assert out["summary"]["net_pnl"] is None and out["summary"]["max_drawdown"] is None
+        assert out["metrics"]["all"]["net_profit"] is None
+        assert out["metrics"]["all"]["num_trades"] == 4
 
 
 @pytest.mark.parametrize("position", ["summary", "metric", "shape", "window", "receipt"])
@@ -893,6 +933,19 @@ def test_fingerprint_provenance_is_checked_and_identity_tracks_drops(tmp_path):
     assert "token" not in actual and "digest" not in actual
     assert {"$.fingerprint.provenance.unknown", "$.fingerprint.token", "$.fingerprint.digest"} <= {
         line.get("path") for line in diagnostics(result)}
+
+
+def test_own_feeds_and_their_fingerprint_survive_conversion(tmp_path):
+    sink, metadata, expected = synthetic(tmp_path)
+    expected["applied_runtime"]["own_feeds"] = {"1D": {
+        "bars": 8, "first_ts": 1_736_121_600_000, "last_ts": 1_736_726_400_000,
+        "source_values_sha256": "a" * 64}}
+    expected["fingerprint"] = run_json.build_fingerprint(
+        {"engine": {"version_string": "test"}, "runtime": expected["applied_runtime"]})
+    metadata.write_bytes(report_bytes(projection(expected)))
+    result = invoke(sink, metadata)
+    assert result.returncode == 0 and result.stdout == report_bytes(expected)
+    assert not [line for line in diagnostics(result) if line["event"] == "metadata_drop"]
 
 
 def test_invalid_presentation_cannot_make_a_verified_sink_an_engine_fault(tmp_path):

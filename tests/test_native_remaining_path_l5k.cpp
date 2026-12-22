@@ -20,22 +20,24 @@ std::vector<no::ExecutionAppliedEvent> fills_for(
 }
 
 void callback_born_stop_continues_inflight_segment() {
-    Host host;
-    no::RequestHandle parent;
-    no::RequestHandle child;
+    struct Book final : Host {
+        no::RequestHandle parent, child;
+        void on_native_print_end(const NativeDecisionContext&) override {
+            if (child.incarnation) return;
+            const auto point = current_execution_point();
+            REQUIRE(point && point->price == 105);
+            auto request = reduce(1.0, "callback-born-stop");
+            request.owner = no::BindOpening{parent, cycle()};
+            request.trigger = no::Stop{108.0};
+            child = put(*this, request);
+        }
+    } host;
 
     host.calculation = [&](Host& current) {
         if (current.calculations != 1) return;
         auto request = tx(-1.0, "mid-segment-parent");
         request.trigger = no::Limit{105.0};
-        parent = put(current, request);
-    };
-    host.notification = [&](Host& current, const no::ExecutionAppliedEvent& event) {
-        if (event.handle() != parent || child.incarnation != 0) return;
-        auto request = reduce(1.0, "callback-born-stop");
-        request.owner = no::BindOpening{parent, event.cycle_after};
-        request.trigger = no::Stop{108.0};
-        child = put(current, request);
+        host.parent = put(current, request);
     };
 
     REQUIRE(host.configure_native(spec("l5k-inflight-suffix")).status
@@ -49,16 +51,16 @@ void callback_born_stop_continues_inflight_segment() {
     }};
     host.run(bars.data(), static_cast<int>(bars.size()));
 
-    const auto parent_fills = fills_for(host, parent);
-    const auto child_fills = fills_for(host, child);
+    const auto parent_fills = fills_for(host, host.parent);
+    const auto child_fills = fills_for(host, host.child);
     REQUIRE(parent_fills.size() == 1);
     REQUIRE(child_fills.size() == 1);
     CHECK(parent_fills[0].cursor.point.path_phase == NativePathPhase::High);
     CHECK(child_fills[0].cursor.point.path_phase == NativePathPhase::High);
     CHECK(child_fills[0].cursor.point.ordinal == parent_fills[0].cursor.point.ordinal);
     CHECK(child_fills[0].cursor.t > parent_fills[0].cursor.t);
-    near(parent_fills[0].raw_price, 105.0);
-    near(child_fills[0].raw_price, 108.0);
+    CHECK(parent_fills[0].raw_price == 105.0);
+    CHECK(child_fills[0].raw_price == 108.0);
     CHECK(parent_fills[0].ordinal < child_fills[0].ordinal);
     CHECK(host.physical_position().signed_units == 0.0);
     completed(host);

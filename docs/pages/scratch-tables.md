@@ -129,9 +129,9 @@ retiring readers can keep a preceding slab alive too.
 ## Native request journal residency
 
 The native core's unbound request journal holds up to 2,048 events in memory
-in 32-event chunks (`kMaxResident`, `src/native_order.cpp:2197-2199`).
+in 32-event chunks (`kMaxResident`, `src/native_order.cpp:2235-2237`).
 If an append would exceed the cap, `make_room` spills the oldest events
-until the append fits or none remain (`src/native_order.cpp:2514-2518`), even
+until the append fits or none remain (`src/native_order.cpp:2616-2624`), even
 within one bar when that bar exceeds the cap before retirement. Each transfer
 carries up to 32,768 bytes of events plus an 8-byte seal. A larger event
 occupies one page spanning multiple transfers. The decoded cache has four slots.
@@ -139,7 +139,7 @@ The bound `CommandScratchStore` codec instead uses its configured workspace.
 Its owning diagnostic decoder throws typed `out_of_memory` on allocation
 failure; the nonowning validation scan retains its `noexcept` status contract.
 
-A raw native journal append (`append_journal_record`, `src/native_order.cpp:2739`)
+A raw native journal append (`append_journal_record`, `src/native_order.cpp:2883`)
 checks each request definition's own session key and run number against the
 destination. A replacement must match in both definition slots. The check
 applies to the caller's input and to the bytes staged for commit. A mismatch

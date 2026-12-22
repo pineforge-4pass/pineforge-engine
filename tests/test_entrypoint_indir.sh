@@ -10,7 +10,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # Fake prefix + toolchain. g++ writes the .so it is told to (-o arg);
-# run_json.py prints a sentinel JSON. Put stubs first on PATH.
+# The installed runner prints a sentinel JSON. Put the compiler first on PATH.
 mkdir -p "$work/bin" "$work/prefix/bin" "$work/prefix/lib" "$work/prefix/include" \
     "$work/packages/pineforge_codegen"
 : > "$work/packages/pineforge_codegen/__init__.py"
@@ -24,12 +24,12 @@ out=""; prev=""
 for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
 : > "$out"
 SH
-cat > "$work/prefix/bin/run_json.py" <<'SH'
-#!/usr/bin/env python3
-print('{"ok": true, "marker": "indir"}')
+cat > "$work/prefix/bin/pineforge-run" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' '{"ok": true, "marker": "indir"}'
 SH
 : > "$work/prefix/lib/libpineforge.a"
-chmod +x "$work/bin/g++" "$work/prefix/bin/run_json.py"
+chmod +x "$work/bin/g++" "$work/prefix/bin/pineforge-run"
 
 # A custom input dir (NOT /in) with a pre-transpiled cpp + csv.
 indir="$work/indir"; mkdir -p "$indir"
@@ -41,7 +41,7 @@ out="$(PATH="$work/bin:$PATH" \
      PINEFORGE_PREFIX="$work/prefix" \
      PINEFORGE_IN_DIR="$indir" \
      PINEFORGE_ALLOW_UNATTESTED_CPP=1 \
-     bash "$ENTRY" 2>/dev/null)"
+     bash "$ENTRY")"
 
 echo "$out" | grep -q '"marker": "indir"' || { echo "FAIL: did not run from PINEFORGE_IN_DIR"; exit 1; }
 # Fixed legacy paths must NOT have been created by the run.

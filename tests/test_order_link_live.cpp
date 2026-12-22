@@ -2908,8 +2908,7 @@ void reduced_crossing() {
     }
 }
 
-// With maintenance alone, opening 30 at 110 would require 1650.
-// Even an earlier stop must pass the opening check when it trades.
+// Only a limit already reached can block the later stop.
 void native_stop_after_limit(native_order::RiskLimitKind limit) {
     namespace no = native_order;
     using Kind = no::RiskLimitKind;
@@ -2938,15 +2937,28 @@ void native_stop_after_limit(native_order::RiskLimitKind limit) {
                         {110, 110, 110, 110, 1, minute(2)}};
     host.run(bars, 3);
     expect(host.native_state().kind == NativeLifecycleKind::Completed, "native run did not finish");
-    expect(host.native_risk_state().reason == limit, "wrong native limit");
-    int fills = 0, refusals = 0;
+    const auto ledger = host.native_risk_state();
+    expect(ledger.reason == limit, "wrong native limit");
+    int fills = 0, refusals = 0, calls = 0, breaches = 0;
     for (const auto& row : host.native_events(0)) {
         if (!row.command) continue;
+        if (const auto* event = std::get_if<no::NativeRiskEvent>(&*row.command)) {
+            ++breaches;
+            const bool cap = limit == Kind::MaxFillsPerDay;
+            // expectation corrected: reason alone -> breach at the last fill or the next open, because the two limits reach their thresholds at different looks.
+            expect(event->kind == limit && event->limit == (cap ? 1 : 400)
+                   && event->observed == event->limit, "wrong breach reading");
+            expect(event->cursor.point.interval_index == (cap ? 0 : 1)
+                   && event->cursor.point.path_phase == (cap ? NativePathPhase::Close : NativePathPhase::Open),
+                   "wrong breach point");
+        }
         if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
             ++fills;
             if (fills == 1) expect(fill->opened_units == 10, "wrong native opening");
             else expect(fill->definition->origin == no::RequestOrigin::KernelRisk
-                        && fill->closed_units == 10, "wrong native flatten");
+                        && fill->closed_units == 10 && fill->resolved_price == 60
+                        && fill->interval_index() == 1 && fill->cursor.point.path_phase == NativePathPhase::Open,
+                        "wrong native flatten");
         }
         if (const auto* reject = std::get_if<no::MatchRejectedEvent>(&*row.command)) {
             expect_count("fills before refused stop", 2, fills);
@@ -2954,10 +2966,13 @@ void native_stop_after_limit(native_order::RiskLimitKind limit) {
                    && reject->reason == no::MatchRejectReason::RiskLimit, "wrong stop refusal");
             ++refusals;
         }
-        expect(!std::holds_alternative<no::MarginCallReceipt>(*row.command), "native margin call");
+        if (std::holds_alternative<no::MarginCallReceipt>(*row.command)) ++calls;
     }
     expect_count("native fills", 2, fills);
     expect_count("native stop refusals", 1, refusals);
+    expect_count("native margin calls", 0, calls);
+    expect_count("native breaches", 1, breaches);
+    expect(ledger.peak_equity == 1200, "wrong peak");
     expect(host.physical_position().signed_units == 0, "native stop reopened the position");
 }
 

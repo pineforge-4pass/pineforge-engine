@@ -157,7 +157,7 @@ int liquidation_ticks() {
     struct Row {
         const char* name;
         double capital, first, second, fee, cut, position, level, raw;
-        double tick = 1, long_margin = 50;
+        double tick = 1, long_margin = 50, last = 10;
     };
     struct Probe final : source::PineStrategyHost {
         const Row& row;
@@ -177,37 +177,43 @@ int liquidation_ticks() {
             }
         }
     };
-    // Rules 17 and 21: L is the raw equality level. The script needs equity < margin.
-    // expectation corrected: 5 -> 4, 15 -> 16 and 6 -> 5, because equality funds the book.
+    // Divide equity and booked cost by the position size separately. Floor the
+    // level in ticks for a long, ceil it for a short. The native price uses totals.
+    // expectation corrected: 4 -> 5, 16 -> 15, 5 -> 6 and -3 -> -2, because
+    // a level on a whole tick stays there even when equity covers margin.
     const Row rows[] = {
-        // 2.25 + (L - 10) * 0.3 = 0.15 L gives 5. At 4: 0.45 < 0.6.
-        {"long", 2.25, 0.1, 0.2, 0, 0, 0.3, 4, 5},
-        // 18 + (10 - L) * 0.9 = 0.9 L gives 15. At 16: 12.6 < 14.4.
-        {"short", 18, 0.3, 0.6, 0, 0, -0.9, 16, 15},
-        // One lot: (3 - 2.25) / 0.15 = 5. At 4: 0.45 < 0.6.
-        {"one lot", 2.25, 0.3, 0, 0, 0, 0.3, 4, 5},
-        // Two halves: (10 - 7.5) / 0.5 = 5. At 4: 1.5 < 2.
-        {"exact sum", 7.5, 0.5, 0.5, 0, 0, 1, 4, 5},
-        // Two fees: (10 - (7.5 - 2 * 0.25)) / 0.5 = 6. At 5: 2 < 2.5.
-        {"fees", 7.5, 0.5, 0.5, 0.25, 0, 1, 5, 6},
-        // Cut A at cost: 0.8 left, (8 - 6) / 0.4 = 5. At 4: 1.2 < 1.6.
-        {"first lot cut", 6, 0.5, 0.5, 0, 0.2, 0.8, 4, 5},
-        // (10 - 7.375) / 0.5 = 5.25. At 6: 3.375 > 3; at 5: 2.375 < 2.5.
+        // Three steps: 2.25 / 0.3 = 7.5, (1 + 2) / 0.3 = 10. Floor (7.5 - 10) / -0.5 = 5.
+        {"long", 2.25, 0.1, 0.2, 0, 0, 0.3, 5, 5},
+        // Nine steps: 18 / 0.9 = 20, (3 + 6) / 0.9 = 10. Ceil (20 + 10) / 2 = 15.
+        {"short", 18, 0.3, 0.6, 0, 0, -0.9, 15, 15},
+        // One lot: (2.25 / 0.3 - 3 / 0.3) / -0.5 = (7.5 - 10) / -0.5 = 5.
+        {"one lot", 2.25, 0.3, 0, 0, 0, 0.3, 5, 5},
+        // Two halves make one unit: (7.5 - (5 + 5)) / -0.5 = 5.
+        {"exact sum", 7.5, 0.5, 0.5, 0, 0, 1, 5, 5},
+        // Two fees leave 7.5 - 2 * 0.25 = 7. One unit: (7 - 10) / -0.5 = 6.
+        {"fees", 7.5, 0.5, 0.5, 0.25, 0, 1, 6, 6},
+        // Cut at cost: (6 / 0.8 - (3 + 5) / 0.8) / -0.5 = (7.5 - 10) / -0.5 = 5.
+        {"first lot cut", 6, 0.5, 0.5, 0, 0.2, 0.8, 5, 5},
+        // Sell 0.1 at 9: 5.3 - 0.1 = 5.2. (5.2 / 0.8 - 8 / 0.8) / -0.5 = (6.5 - 10) / -0.5 = 7.
+        // The native quotient (5.2 - 8) / -0.4 is just below 7.
+        {"long after loss", 5.3, 0.1, 0.8, 0, 0.1, 0.8, 7, 6.999999999999999, 1, 50, 9},
+        // Buy 0.3 at 11: 15.9 - 0.3 = 15.6. (15.6 / 0.6 + 6 / 0.6) / 2 = (26 + 10) / 2 = 18.
+        // The native quotient (15.6 + 6) / 1.2 is just above 18.
+        {"short after loss", 15.9, 0.3, 0.6, 0, 0.3, -0.6, 18, 18.000000000000004, 1, 50, 11},
+        // (7.375 - 10) / -0.5 = 5.25, floored to 5.
         {"long between", 7.375, 1, 0, 0, 0, 1, 5, 5.25},
-        // (10 + 20.5) / 2 = 15.25. At 15: 15.5 > 15; at 16: 14.5 < 16.
+        // (20.5 + 10) / 2 = 15.25, rounded up to 16.
         {"short between", 20.5, 1, 0, 0, 0, -1, 16, 15.25},
-        // (10 - 11.25) / 0.5 = -2.5. At -2: -0.75 > -1; at -3: -1.75 < -1.5.
+        // (11.25 - 10) / -0.5 = -2.5, floored to -3.
         {"negative between", 11.25, 1, 0, 0, 0, 1, -3, -2.5},
-        // (10 - 11) / 0.5 = -2. At -2: -1 = -1; at -3: -2 < -1.5.
-        {"negative on tick", 11, 1, 0, 0, 0, 1, -3, -2},
-        // Full margin: 11 + (P - 10) = P + 1 always exceeds P. No level.
+        // (11 - 10) / -0.5 = -2, already on a tick.
+        {"negative on tick", 11, 1, 0, 0, 0, 1, -2, -2},
+        // Full margin: the long denominator is 1 - 1 = 0. No level.
         {"full margin", 11, 1, 0, 0, 0, 1, none, none, 1, 100},
-        // (10 - 7.825) / 0.5 = 4.35. Tick 435 covers 2.175; at 434: 2.165 < 2.17.
-        // The old floor also gives 434 because 4.35 / 0.01 = 434.99999999999994.
+        // (7.825 - 10) / -0.5 = 4.35. In doubles 4.35 / 0.01 = 434.99999999999994,
+        // so floor gives 434 ticks.
         {"cents", 7.825, 1, 0, 0, 0, 1, 434 * 0.01, 4.35, 0.01},
     };
-    const Bar bars[] = {{10, 10, 10, 10, 1, 0}, {10, 10, 10, 10, 1, 60000},
-                        {10, 10, 10, 10, 1, 120000}};
     SymInfo symbol;
     symbol.qty_step = 0.1;
     const auto matches = [](double value, double expected) {
@@ -220,20 +226,29 @@ int liquidation_ticks() {
         source::PineStrategyConfig config;
         config.initial_capital = row.capital;
         config.margin_long = row.long_margin;
-        // The cut sale must also fit the sell side's rate (rule 19).
+        // The cut sale must also fit the sell side's rate.
         config.margin_short = row.position > 0 ? 50 : 100;
         config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
         config.commission_value = row.fee;
         host.configure_pine_strategy(config);
+        const double p = row.last;
+        const Bar bars[] = {{10, 10, 10, 10, 1, 0}, {10, 10, 10, 10, 1, 60000},
+                            {p, p, p, p, 1, 120000}};
         host.run(bars, 3, "1", "1", InputsMap{}, symbol);
         const auto held = host.physical_position();
-        const auto lots = row.second ? 2U : 1U;
+        const auto lots = row.second && row.cut < row.first ? 2U : 1U;
+        const int cuts = row.cut ? 1 : 0;
+        const double expected_pnl = (p - 10) * (row.position > 0 ? row.cut : -row.cut);
+        const int trades = host.closed_trade_count();
+        const double pnl = trades == 1 ? host.get_trade(0).pnl : 0;
         if (host.last_run_status() != 0 || !host.last_error().empty()
-            || held.signed_units != row.position || held.lot_count != lots) {
+            || held.signed_units != row.position || held.lot_count != lots
+            || trades != cuts || pnl != expected_pnl) {
             std::cerr << "NOT COMPARED " << row.name << ": expected status 0, position "
-                      << row.position << " in " << lots << " lots; got " << host.last_run_status()
-                      << ' ' << host.last_error() << ' ' << held.signed_units << " in "
-                      << held.lot_count << " lots\n";
+                      << row.position << " in " << lots << " lots, " << cuts << " cuts, pnl "
+                      << expected_pnl << "; got " << host.last_run_status() << ' ' << host.last_error()
+                      << ' ' << held.signed_units << " in " << held.lot_count << " lots, "
+                      << trades << " cuts, pnl " << pnl << '\n';
             ++failed;
         } else if (!matches(host.level, row.level) || !matches(host.raw, row.raw)) {
             std::cerr << std::setprecision(17) << "FAIL " << row.name << ": expected script "

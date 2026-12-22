@@ -358,9 +358,10 @@ def assert_failure(result, receipt, out, spool, code):
     assert list(spool.iterdir()) == []
 
 
-def assert_success(result, receipt, out, spool, payload):
+def assert_success(result, receipt, out, spool, payload, *, stderr_receipt=False):
     assert result.returncode == 0, result.stderr.decode()
-    assert result.stderr == b""
+    assert (result.receipt_bytes if stderr_receipt else result.stderr) == b""
+    receipt_bytes = result.stderr if stderr_receipt else result.receipt_bytes
     if out == "-":
         assert result.stdout == payload
         _, counts, digest = reference(payload)
@@ -375,7 +376,7 @@ def assert_success(result, receipt, out, spool, payload):
     assert {tag: receipt["count_" + tag.lower()] for tag in TAGS} == {
         tag: counts.get(tag, 0) for tag in TAGS}
     # Round 2's exact receipt shape/encoding, independently assembled.
-    assert result.receipt_bytes == encoded({
+    assert receipt_bytes == encoded({
         "complete": True,
         **{"count_" + tag.lower(): counts.get(tag, 0) for tag in TAGS},
         "sink_bytes": len(payload),
@@ -792,9 +793,8 @@ def test_record_order_is_checked_even_with_a_refolded_valid_receipt(tmp_path, ki
                          ids=["equity", "open_profit", "both"])
 @pytest.mark.parametrize("stdout_mode", [False, True])
 @pytest.mark.parametrize("stderr_receipt", [False, True])
-def test_receipt_valid_null_equity_is_typed(tmp_path, fields, stdout_mode, stderr_receipt):
-    # Mutation: remove _check_equity(record) in finalizer._verify;
-    # both modes then exit 0 and deliver the null E row for every case here.
+def test_receipt_valid_null_equity_is_preserved(tmp_path, fields, stdout_mode, stderr_receipt):
+    # moved: an overflow carries on and prints absent
     rows = sample_rows()
     for field in fields:
         rows[1][2 if field == "equity" else 3] = None
@@ -806,22 +806,12 @@ def test_receipt_valid_null_equity_is_typed(tmp_path, fields, stdout_mode, stder
     result, receipt, out, spool = invoke(
         tmp_path, payload, out="-" if stdout_mode else None, receipt_pipe=True,
         extra=("--receipt-fd", "2") if stderr_receipt else ())
-    assert result.returncode == 3, result.stderr.decode()
-    diagnostic = json.loads(result.stderr)
+    assert result.returncode == 0, result.stderr.decode()  # moved: an overflow carries on and prints absent
     if stderr_receipt:
         assert receipt is None  # the separate receipt pipe was deliberately overridden
-        receipt = diagnostic
-        assert tuple(receipt) == TYPED_REFUSAL_RECEIPT_KEYS
-    assert_failure(result, receipt, out, spool, 3)
-    assert receipt["finalizer_version"] == "1.1.0"
-    assert diagnostic["tool"] == "pineforge-sink-finalize"
-    assert diagnostic["event"] == "sink_refused" and diagnostic["exit_code"] == 3
-    assert diagnostic["code"] == "report_result_invalid"
-    assert diagnostic["args"] == {"field": "equity_curve." + fields[0], "reason": "nonfinite"}
-    # Stdout is provisional by contract: the offending E and trailer never
-    # leave the finalizer, and the earlier prefix must be discarded on 3.
-    prefix = b"".join(payload.splitlines(keepends=True)[:2]) if stdout_mode else b""
-    assert result.stdout == prefix
+        receipt = json.loads(result.stderr)
+        assert tuple(receipt) == RECEIPT_KEYS
+    assert_success(result, receipt, out, spool, payload, stderr_receipt=stderr_receipt)
 
 
 def test_receipt_contract_text_lists_every_receipt_shape():

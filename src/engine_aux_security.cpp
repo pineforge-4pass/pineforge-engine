@@ -162,7 +162,7 @@ struct BacktestEngine::SecurityEvalState::Labels::Directory {
     static_assert(sizeof(Row) == sizeof(int64_t) + sizeof(Bar));
     detail::NativeRows<Row> rows;
     Directory(std::size_t bytes, const std::string& directory, ScratchIoPolicy io)
-        : rows(bytes, directory, io) {}
+        : rows(bytes, directory, io, nullptr, detail::Store::sites) {}
 
     // Mix before reducing: clock labels are often multiples of a whole day.
     static std::size_t bucket(int64_t label, std::size_t slots) {
@@ -345,17 +345,27 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
     // bar stamped Sun 17:00 CT is Tuesday's). Both sequences are sorted, so
     // one merge pass over the input bars serves every stamp.
     struct NativePeriods {
-        std::optional<internal::NativeFeedPeriod> key;
-        std::vector<int64_t> stamps;
-        std::vector<int64_t> trade_instants;
+        internal::PeriodStamps stamps;
+        internal::TradeInstants trade_instants;
     };
-    std::vector<NativePeriods> periods(native_security_feeds_.size());
-    for (std::size_t f = 0; f < native_security_feeds_.size(); ++f) {
+    std::vector<std::optional<internal::NativeFeedPeriod>> keys;
+    keys.reserve(native_security_feeds_.size());
+    for (const auto& feed : native_security_feeds_)
+        keys.push_back(internal::native_feed_period(feed.tf));
+    // Keep request order (including which invalid grid is reported first).
+    // A new feed releases the previous merge workspace. Installed capped
+    // partitions share their immutable stamps, never the trade instants.
+    std::optional<NativePeriods> current;
+    std::size_t selected = keys.size();
+    const auto& directory = report_scratch_directory();
+    const auto io = scratch_io_policy_for_run();
+    const auto periods = [&](std::size_t f) -> const NativePeriods& {
+        if (selected == f) return *current;
+        selected = f;
+        auto& np = current.emplace();
         const auto& bars = native_security_feeds_[f].bars;
-        NativePeriods& np = periods[f];
-        np.key = internal::native_feed_period(native_security_feeds_[f].tf);
-        np.stamps.reserve(bars.size());
-        np.trade_instants.reserve(bars.size());
+        np.stamps.reserve(bars.size(), directory, io);
+        np.trade_instants.reserve(bars.size(), directory, io);
         int j = 0;
         for (std::size_t k = 0; k < bars.size(); ++k) {
             const int64_t stamp = bars[k].timestamp;
@@ -373,7 +383,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
             // dates it by the listed day holding it (the next trading day for
             // a night window before a non-trading day), as the chart's own
             // partition does (prepare_chart_day_partition).
-            if (k + 1 == bars.size() && np.key == internal::daily_feed_period
+            if (k + 1 == bars.size() && keys[f] == internal::daily_feed_period
                 && !daily_stamp_calendar_.empty()) {
                 last_in_period =
                     calendar_trade_instant(daily_stamp_calendar_, stamp, last_in_period);
@@ -381,17 +391,18 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
             np.stamps.push_back(stamp);
             np.trade_instants.push_back(last_in_period);
         }
-    }
+        return np;
+    };
     // (d) The daily feed also dates where each day OPENED: a stamp later than
     // its session-day's day stamp, with no input bar of that day before it,
     // opens a day that traded late (native_late_day_opens), and an intraday
     // evaluator lays that day's grid from it (set_native_day_opens). Every
     // other day keeps the day-stamp grid.
-    std::vector<int64_t> late_day_opens;
+    internal::PeriodStamps late_day_opens;
     for (std::size_t f = 0; f < native_security_feeds_.size(); ++f) {
-        if (periods[f].key != internal::daily_feed_period) continue;
+        if (keys[f] != internal::daily_feed_period) continue;
         late_day_opens = internal::late_day_opens(syminfo_.timezone, syminfo_.session,
-                                                  periods[f].stamps, input, n_input);
+                                                  periods(f).stamps, input, n_input, directory);
         break;
     }
     std::shared_ptr<SecurityEvalState::Labels::Directory> labels;
@@ -408,8 +419,8 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
             const auto requested = internal::tf_to_clock_seconds(state.tf);
             const auto input = internal::tf_to_clock_seconds(state.evaluator_input_tf);
             if (input > 0 && requested > input) {
-                for (const auto& np : periods) {
-                    if (np.key != requested_key) continue;
+                for (const auto& key : keys) {
+                    if (key != requested_key) continue;
                     state.aggregator = TimeframeAggregator(
                         state.tf, state.evaluator_input_tf, syminfo_.timezone, syminfo_.session);
                     apply_request_calendar(state.aggregator, state.tf);
@@ -452,12 +463,12 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         // session the run's calendar coalesces) is the period's final print:
         // keep it.
         for (std::size_t i = 0; i < native_security_feeds_.size(); ++i) {
-            if (periods[i].key != requested_key) continue;
+            if (keys[i] != requested_key) continue;
             state.native_feed_index = static_cast<int>(i);
             if (state.aggregator.calendar_period() != CalendarPeriod::NONE) {
-                state.aggregator.set_native_periods(
-                    periods[i].stamps, periods[i].trade_instants,
-                    calendar_period_for(native_security_feeds_[i].tf));
+                const auto& np = periods(i);
+                state.aggregator.set_native_periods(np.stamps, np.trade_instants,
+                    calendar_period_for(native_security_feeds_[i].tf), directory);
             }
             const auto& bars = native_security_feeds_[i].bars;
             const bool fixed_clock = native_fixed_security_clock(state);
@@ -505,10 +516,10 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
             continue;
         }
         for (std::size_t i = 0; i < native_security_feeds_.size(); ++i) {
-            if (periods[i].key != internal::daily_feed_period) continue;
-            state.aggregator.set_native_periods(periods[i].stamps,
-                                                periods[i].trade_instants,
-                                                CalendarPeriod::DAY);
+            if (keys[i] != internal::daily_feed_period) continue;
+            const auto& np = periods(i);
+            state.aggregator.set_native_periods(np.stamps, np.trade_instants,
+                                                CalendarPeriod::DAY, directory);
             const auto& days = native_security_feeds_[i].bars;
             bool open = false;
             int64_t period_open = 0;
@@ -567,8 +578,8 @@ void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
     for (const NativeSecurityFeed& feed : native_security_feeds_) {
         if (feed.bars.empty() || internal::native_feed_period(feed.tf) != internal::daily_feed_period)
             continue;
-        std::vector<int64_t> stamps;
-        stamps.reserve(feed.bars.size());
+        internal::PeriodStamps stamps;
+        stamps.reserve(feed.bars.size(), report_scratch_directory(), scratch_io_policy_for_run());
         for (const Bar& bar : feed.bars) stamps.push_back(bar.timestamp);
         build_native_day_partition(chart_day_partition_, syminfo_.timezone,
                                    syminfo_.session, stamps, input_bars, n_input,
@@ -580,8 +591,8 @@ void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
     // chart's own bars date its trading days (a night leg before a weekend or
     // a holiday belongs to the next trading day); every other session keeps
     // the nominal calendar.
-    const std::vector<int64_t> stamps = internal::two_leg_trading_day_stamps(
-        syminfo_.timezone, syminfo_.session, input_bars, n_input);
+    const auto stamps = internal::two_leg_trading_day_stamps(
+        syminfo_.timezone, syminfo_.session, input_bars, n_input, report_scratch_directory());
     if (!stamps.empty())
         build_native_day_partition(chart_day_partition_, syminfo_.timezone, syminfo_.session,
                                    stamps, input_bars, n_input, report_scratch_directory());

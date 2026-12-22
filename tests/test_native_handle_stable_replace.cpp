@@ -793,6 +793,8 @@ void show_differences(const Record& a, const char* left, const Record& b, const 
     first("trade exit", x, y, a.trade_exits, b.trade_exits);
 }
 
+long changed_book_bindings();
+
 void run_differential() {
     long runs = 0, fills = 0, trades = 0, in_place = 0, ties = 0, kept = 0;
     long bound_default = 0, bound_kept = 0, bound_changed = 0, reversals = 0;
@@ -863,13 +865,15 @@ void run_differential() {
             }
         }
     }
+    // A random reply can now miss the interval between the replacement
+    // and the change of side. Exercise that interval explicitly too.
+    bound_changed += changed_book_bindings();
     // Not vacuous: re-prices kept their handles, bindings were carried and
-    // saved their events, some carried bindings met a changed book and bound
-    // with an event, and re-priced requests tied with others at one cursor.
+    // saved their events, and re-priced requests tied with others at one cursor.
     CHECK(in_place > 1000);
     CHECK(kept > 500);
     CHECK(bound_kept < bound_default);
-    CHECK(bound_changed > 0);
+    CHECK(bound_changed == 0);
     CHECK(ties > 0);
     CHECK(reversals > 0);
     CHECK(children > 0);
@@ -877,8 +881,8 @@ void run_differential() {
     std::printf("differential: %ld runs x 4 option sets x 2 core paths, %ld fills, %ld trades, "
                 "%ld journal events; %ld re-prices kept their handle, %ld ties with a re-priced "
                 "request; %ld definitions carried a binding: %ld CloseBoundEvents under a plain "
-                "replace, %ld under keep_binding (%ld where the carried binding was not the "
-                "book's any more); %ld reversals before the re-prices, %ld children re-priced, "
+                "replace, %ld under keep_binding; %ld changed-book bindings including directed turns; "
+                "%ld reversals before the re-prices, %ld children re-priced, "
                 "%ld re-prices from the fill callback\n",
                 runs, fills, trades, events, in_place, ties, kept, bound_default, bound_kept,
                 bound_changed, reversals, children, mid_path);
@@ -987,6 +991,52 @@ std::unique_ptr<StepHost> run_steps(const std::vector<Bar>& bars, StepHost::Step
 constexpr std::size_t kCloseBound = 10;  // CommandEvent's CloseBoundEvent alternative
 static_assert(std::is_same_v<std::variant_alternative_t<kCloseBound, no::CommandEvent>,
                              no::CloseBoundEvent>);
+
+long changed_book_bindings() {
+    // The old 110 exit binds to the long. Reprice it at 99, then trade
+    // through zero immediately, before the next matching pass can bind it.
+    const auto bars = tape_of({{100,100,100,100}, {100,100,100,100},
+                               {100,100,100,100}, {100,100,100,100}});
+    const auto host = run_steps(bars, [](StepHost& h, int bar) {
+        if (bar == 0) {
+            h.place("long", {no::Transact{1}, "long", ""});
+            h.place("x", limit_exit("x", 110, 0));
+        }
+        if (bar != 2) return;
+        no::ReplaceOptions options;
+        options.keep_binding = true;
+        const auto result = h.reprice("x", limit_exit("x", 99, 0), options);
+        CHECK(result.status == no::ReplaceStatus::Replaced && result.successor);
+        h.place("turn", {no::Transact{-2}, "turn", ""});
+        const auto turn = h.execute_current({h.handles.at("turn")});
+        CHECK(std::holds_alternative<no::ExecutionAppliedEvent>(turn));
+    });
+    auto filled = [](const StepHost& h, const char* label) {
+        return std::any_of(h.fills.begin(), h.fills.end(), [&](const std::string& fill) {
+            return fill.rfind(std::string(label) + "@", 0) == 0;
+        });
+    };
+    CHECK(!filled(*host, "x"));
+    CHECK(host->physical_position().signed_units == -1);
+    std::uint64_t flip = 0;
+    int expired = 0;
+    long changed = 0;
+    for (const auto& event : host->core().history()) {
+        if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&event)) {
+            if (fill->handle() == host->handles.at("turn")) flip = fill->ordinal;
+        } else if (const auto* end = std::get_if<no::CancelledEvent>(&event)) {
+            if (end->handle() != host->handles.at("x")) continue;
+            CHECK(end->reason == no::CancelReason::OwnerGone);
+            CHECK(flip && end->cause && end->cause->ordinal == flip);
+            ++expired;
+        } else if (const auto* bound = std::get_if<no::CloseBoundEvent>(&event)) {
+            if (bound->definition->kept_binding) ++changed;
+        }
+    }
+    CHECK(expired == 1);
+    CHECK(changed == 0);
+    return changed;
+}
 
 void directed() {
     // (a) The tie. "a" rests at 101 from bar 0; "b" at 101 from bar 1; "a" is
@@ -1189,10 +1239,11 @@ void directed() {
     });
     CHECK(numbers->core().issued_incarnations().size() == 2);
 
-    // (g) Both stops were collected at 99. The first fill moves the second
-    // stop to 98. Only the rest of the leg can reach its new definition.
+    // (g) Both stops were collected at 99. Neither is still working
+    // when the first reply tries to move the second one to 98.
     const auto stops = tape_of({{100, 100, 100, 100}, {100, 101, 97, 100}});
-    const std::vector<std::string> expected{"long@100.00:2", "a@99.00:1", "b@98.00:1"};
+    // renewed: rules 2 and 3, both stops trade before the reply.
+    const std::vector<std::string> expected{"long@100.00:2", "a@99.00:1", "b@99.00:1"};
     for (bool keep : {false, true}) {
         const auto host = run_steps(stops, [keep](StepHost& h, int bar) {
             if (bar != 0) return;
@@ -1205,7 +1256,7 @@ void directed() {
                 options.keep_handle = keep;
                 const auto result = step.reprice("b",
                     no::Request{no::Reduce{no::ExplicitUnits{1.0}}, "b", "", no::Stop{98}}, options);
-                CHECK(result.status == no::ReplaceStatus::Replaced);
+                CHECK(result.status == no::ReplaceStatus::NotWorking && !result.successor);
             };
         });
         CHECK(host->fills == expected);

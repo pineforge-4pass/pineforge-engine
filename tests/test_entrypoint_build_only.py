@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -57,7 +56,7 @@ ENGINE_ENVIRONMENT = (
     "PINEFORGE_WARMUP", "PINEFORGE_REPEATS", "PINEFORGE_REPORT_POLICY",
     "PINEFORGE_WINDOW_START_MS", "PINEFORGE_WINDOW_END_MS", "PINEFORGE_PREROLL_BARS",
     "PINEFORGE_FED_START_MS", "PINEFORGE_REQUEST_FEED_INVENTORY",
-    "PINEFORGE_RUN_JSON_PROFILE", "PINEFORGE_COMMAND_SCRATCH_MAX_BYTES",
+    "PINEFORGE_RUN_JSON_PROFILE", "PINEFORGE_STRICT_METADATA", "PINEFORGE_COMMAND_SCRATCH_MAX_BYTES",
     "PINEFORGE_COMMAND_SCRATCH_DIR", "PF_SCRATCH_ARENA_FD", "PF_SCRATCH_ARENA_BYTES",
     "PF_SCRATCH_ARENA_JAILED", "PF_SCRATCH_WINDOW_BYTES", "TMPDIR", "PATH", "LANG", "LC_ALL",
     *sorted(SPAWNING | PRODUCER),
@@ -140,7 +139,7 @@ import os
 import sys
 
 names = {names!r}
-document = {{"argv": [sys.executable, *sys.argv],
+document = {{"argv": sys.argv,
              "environment": {{name: os.environ[name] for name in names if name in os.environ}},
              "cwd": os.getcwd()}}
 with open(os.environ["STUB_OBSERVED"], "a", encoding="ascii") as handle:
@@ -174,8 +173,10 @@ class Box:
             "def check_generated_cpp(text):\n"
             f"    return [] if text == {CPP.decode()!r} else [object()]\n")
         (self.prefix / "bin/bind_compiled_inventory.py").write_text(BINDER)
-        (self.prefix / "bin/run_json.py").write_text(
-            RUNNER.format(names=ENGINE_ENVIRONMENT, report=REPORT.decode()))
+        self.runner = self.prefix / "bin/pineforge-run"
+        self.runner.write_text("#!" + sys.executable + "\n" +
+                               RUNNER.format(names=ENGINE_ENVIRONMENT, report=REPORT.decode()))
+        self.runner.chmod(0o755)
         compiler = self.bin / "g++"
         compiler.write_text("#!" + sys.executable + "\n" + COMPILER)
         compiler.chmod(0o755)
@@ -228,6 +229,8 @@ def assert_build(result, box):
     assert box.compiled.is_file()
     assert (box.work / "engine-step.json").is_file()
     assert (box.work / "strategy.so").is_file()
+    command = box.manifest()["argv"][:2]
+    assert command == [str(box.runner), "--so"], f"expected installed pineforge-run, got {command!r}"
 
 
 def assert_full_control(box, extra=None):
@@ -236,6 +239,7 @@ def assert_full_control(box, extra=None):
     assert result.returncode == 0, result.stderr
     assert result.stdout == REPORT
     assert box.observed.is_file()
+    assert box.records()[-1]["argv"][:2] == [str(box.runner), "--so"]
     return result
 
 
@@ -291,12 +295,17 @@ def normalize_work(record, work):
 
 
 @pytest.mark.parametrize("shape", ["pine", "cpp", "selected-pine", "selected-cpp"])
-@pytest.mark.parametrize("options", ["unset", "empty", "all", "run-id-empty", "run-id-unset"])
+@pytest.mark.parametrize("options", ["unset", "empty", "all", "run-id-empty", "run-id-unset",
+                                     "jailed", "strict"])
 def test_manifest_argv_is_the_full_run_argv(tmp_path, shape, options):
     box = Box(tmp_path)
     extra = box.cpp_input() if shape.endswith("cpp") else {}
     if options == "empty":
         extra.update({name: "" for name in ALL_OPTIONS})
+    elif options == "jailed":
+        extra["PINEFORGE_RUN_JSON_PROFILE"] = "jailed"
+    elif options == "strict":
+        extra.update(PINEFORGE_STRICT_METADATA="1", PINEFORGE_SYMINFO="metadata.json")
     elif options in ("all", "run-id-empty", "run-id-unset"):
         extra.update(ALL_OPTIONS)
         if options == "run-id-empty":
@@ -322,6 +331,8 @@ def test_manifest_argv_is_the_full_run_argv(tmp_path, shape, options):
     assert phase["argv"] == document["argv"]
     assert phase["environment"].get("PINEFORGE_LIMIT_TA_LOOKBACK") == extra.get(
         "PINEFORGE_LIMIT_TA_LOOKBACK")
+    for name in ("PINEFORGE_RUN_JSON_PROFILE", "PINEFORGE_STRICT_METADATA"):
+        assert phase["environment"].get(name) == extra.get(name)
     assert document["cwd"] == str(box.root)
     assert normalize_work(full, full_work) == normalize_work(phase, str(box.work))
     assert not Path(full_work).exists()
@@ -505,18 +516,22 @@ def test_plain_transpile_only_cpp_bytes_match_the_base(tmp_path, base_entrypoint
 def test_full_run_is_unchanged(tmp_path, mode, engine_status, base_entrypoint_source):
     box = Box(tmp_path)
     reference = box.root / "reference.sh"
-    reference.write_bytes(base_entrypoint_source)
+    # Give the pinned shell the same executable; keep its arguments and status handling.
+    old_command = b'python3 "${PREFIX}/bin/run_json.py"'
+    assert base_entrypoint_source.count(old_command) == 1
+    reference.write_bytes(base_entrypoint_source.replace(old_command, b'"${PREFIX}/bin/pineforge-run"'))
     extra = {"STUB_ENGINE_STATUS": str(engine_status)}
     if mode is not None:
         extra["PINEFORGE_BUILD_ONLY"] = mode
     baseline = box.run(extra, entrypoint=reference)
     actual = box.run(extra)
     # Bash maps any nonzero engine status to four and preserves the report and diagnostics.
-    assert actual.returncode == baseline.returncode == (4 if engine_status else 0)
-    assert actual.stdout == baseline.stdout == REPORT
+    assert actual.returncode == baseline.returncode == (4 if engine_status else 0), actual.stderr
+    assert actual.stdout == baseline.stdout == REPORT, actual.stderr
     assert actual.stderr == baseline.stderr
     assert len(box.records()) == 2
     for record in box.records():
+        assert record["argv"][:2] == [str(box.runner), "--so"]
         work = Path(record["argv"][record["argv"].index("--so") + 1]).parent
         assert not work.exists()
     # The paired build stops before this same failing or successful executable.
@@ -554,9 +569,11 @@ def test_status_mapping_is_documented_not_hidden(tmp_path):
     # The same stub retains its configured status directly and uses the shell constant in full mode.
     assert direct(box, document, extra).returncode == int(extra["STUB_ENGINE_STATUS"])
     assert box.observed.is_file()
+    assert box.records()[0]["argv"] == document["argv"]
     full = box.run(extra)
     assert full.returncode == int(status)
     assert b"[pineforge] backtest failed\n" in full.stderr
+    assert len(box.records()) == 2
 
 
 def test_status_lists_match_run_json(tmp_path):
@@ -747,19 +764,49 @@ def test_failed_build_leaves_no_manifest(tmp_path, cause, status):
     assert Path(box.manifest()["argv"][0]).is_absolute()
 
 
-def test_relative_python_resolution_is_refused(tmp_path):
+def test_only_the_installed_runner_can_serve_the_manifest(tmp_path):
     box = Box(tmp_path)
-    interpreter = box.bin / "python3"
-    interpreter.symlink_to(shutil.which("python3"))
-    extra = {"PATH": "bin" + os.pathsep + os.environ["PATH"]}
-    result = box.run(extra, build=True)
+    decoy = box.bin / box.runner.name
+    marker = box.prefix / "decoy-started"
+    decoy.write_text('#!/bin/sh\n: > "$PINEFORGE_PREFIX/decoy-started"\nexit 23\n')
+    decoy.chmod(0o755)
+    extra = {"PATH": os.pathsep.join((str(box.bin), str(box.runner.parent), os.environ["PATH"]))}
+    assert_build(box.run(extra, build=True), box)
+    document = box.manifest()
+    assert Path(document["argv"][0]).is_absolute()
+    assert document["argv"][0] == str(box.prefix / "bin/pineforge-run")
+    assert not box.observed.exists()
+    result = direct(box, document, extra)
+    assert (result.returncode, result.stdout) == (0, REPORT)
+    assert box.records()[0]["argv"] == document["argv"]
+    assert_full_control(box, extra)
+    assert len(box.records()) == 2
+    assert not marker.exists()
+
+    box.runner.rename(box.runner.with_suffix(".missing"))
+    with pytest.raises(FileNotFoundError) as missing:
+        direct(box, document, extra)
+    assert missing.value.filename == str(box.runner)
+    failed = box.run(extra)
+    assert failed.returncode == 4
+    assert failed.stdout == b""
+    assert os.fsencode(box.runner) in failed.stderr
+    assert b"[pineforge] backtest failed\n" in failed.stderr
+    assert len(box.records()) == 2
+    assert not marker.exists()
+
+
+def test_relative_runner_resolution_is_refused(tmp_path):
+    box = Box(tmp_path)
+    result = box.run({"PINEFORGE_PREFIX": "prefix"}, build=True)
     # A relative executable resolution is an internal error, after a successful compilation.
-    assert result.returncode == 4, result.stderr
+    assert result.returncode == 4, (
+        result.stderr, box.manifest()["argv"][:2] if result.returncode == 0 else None)
     assert json.loads(result.stdout)["code"] == "harness_internal_error"
     assert box.compiled.exists()
     assert not (box.work / "engine-step.json").exists()
     assert not box.observed.exists()
-    assert_full_control(box, extra)
+    assert_full_control(box)
 
 
 def test_manifest_publication_failure_is_typed(tmp_path):

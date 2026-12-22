@@ -131,11 +131,13 @@ void crossing_exit_ends_at_turn() {
         void on_native_run_begin() override {
             CHECK(submit({no::Transact{1}, "first", "", no::Stop{102}}).handle.has_value());
         }
-        void on_native_applied(const no::ExecutionAppliedEvent& event,
-                               const NativeDecisionContext&) override {
-            if (event.request().label == "first") {
+        void on_native_print_end(const NativeDecisionContext&) override {
+            const auto point = current_execution_point();
+            CHECK(point.has_value());
+            if (!point) return;
+            if (point->price == 102) {
                 CHECK(submit({no::Transact{1}, "return", "", no::StopLimit{104, 103}}).handle.has_value());
-            } else if (event.request().label == "return") {
+            } else if (point->price == 103) {
                 CHECK(submit({no::Transact{-3}, "turn", ""}).handle.has_value());
                 no::Request exit{no::Reduce{no::ExplicitUnits{1}}, "exit", "", no::Limit{105}};
                 CHECK(submit(exit).handle.has_value());
@@ -189,10 +191,10 @@ void stop_limit_from_crossing() {
         void on_native_run_begin() override {
             CHECK(submit({no::Transact{1}, "first", "", no::Stop{102}}).handle.has_value());
         }
-        void on_native_applied(const no::ExecutionAppliedEvent& event,
-                               const NativeDecisionContext&) override {
-            if (event.request().label != "first") return;
-            CHECK(event.resolved_price == 102);
+        void on_native_print_end(const NativeDecisionContext&) override {
+            if (physical_position().signed_units != 1) return;
+            const auto point = current_execution_point();
+            CHECK(point && point->price == 102);
             CHECK(submit({no::Transact{1}, "return", "", no::StopLimit{104, 103}}).handle.has_value());
         }
         void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
@@ -202,6 +204,8 @@ void stop_limit_from_crossing() {
     CHECK(host.configure_native(setup).status == NativeSetupStatus::Applied);
     const Bar bar{100, 106, 99, 101, 1, 60'000};
     host.run(&bar, 1);
+    const auto first = applied(host, "first");
+    CHECK(first && first->resolved_price == 102);
     const auto armed = activation(host, "return");
     const auto filled = applied(host, "return");
     CHECK(armed && armed->reached_price == 104);

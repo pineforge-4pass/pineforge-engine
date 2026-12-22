@@ -31,8 +31,8 @@ std::string integer(std::uint64_t value) {
     return std::to_string(value);
 }
 
-std::string real(double value, const char* field) {
-    return report_sink::f64(finite_value(value, field));
+std::string real(double value, const char*) {
+    return report_sink::f64(value);
 }
 
 const char* basis_name(EquityBasis basis) {
@@ -401,8 +401,11 @@ void BacktestEngine::finish_report_replay(const ReportC* out) const {
         if (out->trades_len != out->total_trades)
             throw coded<std::logic_error>(RunFailureCode::report_shape_unsupported,
                 {{"shape", "replay_presenter"}}, "exact replay requires every presented row");
-        for (std::int64_t i = 0; i < out->equity_curve_len; ++i)
-            replay.write_q(out->equity_curve[i]);
+        internal::visit_report_curve(out->equity_curve, out->equity_curve_len,
+            [&](const auto& points) {
+                for (std::int64_t i = 0; i < out->equity_curve_len; ++i)
+                    replay.write_q(points[i]);
+            });
         std::size_t index = 0;
         internal::ReportTradeRows::visit(out->trades, out->trades_len, [&](const TradeC& row) {
             replay.write_r(index++, row.open_at_end != 0);

@@ -21,7 +21,7 @@ namespace {
 
 // ── Pinned constants ────────────────────────────────────────────────
 // The digest of the host report as the engine in this tree prints it.
-constexpr std::uint64_t kHostReportDigest = 12835252790600695957ull;
+constexpr std::uint64_t kHostReportDigest = 15797930281590892537ull;
 
 // The portable spec-fold pin. A raw native_continuation_hash() constant is NOT
 // pinnable: the consumer folds the resolved timezone identity, which since R5

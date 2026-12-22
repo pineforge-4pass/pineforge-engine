@@ -149,9 +149,30 @@ void AuxFinerFeed::clear() noexcept {
 }
 
 void AuxFinerFeed::clear_ranges() noexcept {
-    chart_begin_.clear();
-    chart_end_.clear();
-    digest_ = detail::aux_digest(bars_, chart_begin_, chart_end_);
+    chart_ = {};
+    chart_index_ = kNoBar;
+    chart_begin_ = chart_end_ = 0;
+    digest_ = detail::aux_digest(bars_, {}, {});
+}
+
+void AuxFinerFeed::release_chart() noexcept {
+    chart_ = {};
+    chart_index_ = kNoBar;
+    chart_begin_ = chart_end_ = 0;
+}
+
+std::size_t AuxFinerFeed::Chart::slice_end(const detail::AuxBars& rows,
+        std::size_t index, std::size_t first) const {
+    // Subtract ordered timestamps as unsigned values so even the last
+    // interval need not form an open + period beyond the timestamp range.
+    const auto open = static_cast<std::uint64_t>(bars[index].timestamp);
+    const auto width = index + 1 < count
+        ? static_cast<std::uint64_t>(bars[index + 1].timestamp) - open : period_ms;
+    if (!width) return rows.size();
+    auto end = first;
+    while (end < rows.size() && static_cast<std::uint64_t>(rows.timestamp(end)) - open < width)
+        ++end;
+    return end;
 }
 
 AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
@@ -163,8 +184,8 @@ AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
 
 AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
         const Bar* chart_bars, int n_chart, const std::string& chart_timeframe,
-        const std::string& coarser_timeframe, std::size_t bytes,
-        const std::string& directory, ScratchIoPolicy io) {
+        const std::string& coarser_timeframe, std::size_t,
+        const std::string&, ScratchIoPolicy) {
     clear_ranges();
     if (!enabled()) return Refusal::none;
     if (chart_bars == nullptr || n_chart <= 0) return Refusal::no_chart;
@@ -184,43 +205,51 @@ AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
     const int chart_seconds = fixed_seconds(chart_timeframe);
     const bool fixed_chart = chart_seconds > 0
         && calendar_period_for(chart_timeframe) == CalendarPeriod::NONE;
-    const std::uint64_t chart_ms = static_cast<std::uint64_t>(chart_seconds) * 1000;
-    const std::size_t chart_count = static_cast<std::size_t>(n_chart);
-    detail::AuxRanges ranges(chart_count, bytes, directory, io);
-    std::size_t chart_index = 0;
-    for (std::size_t i = 0; i < bars_.size(); ++i) {
-        const std::int64_t stamp = bars_[i].timestamp;
-        if (stamp < chart_bars[0].timestamp) continue;
-        while (chart_index + 1 < chart_count
-               && chart_bars[chart_index + 1].timestamp <= stamp) {
-            ++chart_index;
+    const Chart chart{chart_bars, static_cast<std::size_t>(n_chart),
+                      static_cast<std::uint64_t>(chart_seconds) * 1000};
+    const auto first = bars_.lower_bound_time(chart_bars[0].timestamp);
+
+    // Preserve aux_digest's column order without materializing either column.
+    BrokerStateHashSink f;
+    f.h = bars_.digest();
+    for (bool ends : {false, true}) {
+        f.u(chart.count);
+        auto row = first;
+        for (std::size_t i = 0; i < chart.count; ++i) {
+            const auto begin = row;
+            row = chart.slice_end(bars_, i, begin);
+            if (row == begin) {
+                f.u(kNoBar);
+                continue;
+            }
+            // Rows are ordered. If any falls in a gap before the next
+            // fixed open, the last row in this slice also falls there.
+            if (!ends && fixed_chart && i + 1 < chart.count
+                && static_cast<std::uint64_t>(bars_.timestamp(row - 1))
+                     - static_cast<std::uint64_t>(chart_bars[i].timestamp) >= chart.period_ms)
+                return Refusal::unmapped;
+            f.u(ends ? row : begin);
         }
-        const bool past_period = chart_ms > 0
-            && static_cast<std::uint64_t>(stamp)
-                   - static_cast<std::uint64_t>(chart_bars[chart_index].timestamp)
-               >= chart_ms;
-        if (past_period) {
-            if (chart_index + 1 == chart_count) break;
-            if (fixed_chart) return Refusal::unmapped;
-        }
-        ranges.record(chart_index, i);
     }
-    ranges.finish(chart_begin_, chart_end_);
-    digest_ = detail::aux_digest(bars_, chart_begin_, chart_end_);
+    chart_ = chart;
+    digest_ = f.h;
     return Refusal::none;
 }
 
 bool AuxFinerFeed::slice(std::size_t chart_index, std::size_t& begin,
                          std::size_t& end) const {
-    if (chart_index >= chart_begin_.size() || chart_index >= chart_end_.size()) {
-        return false;
+    if (chart_index >= chart_.count) return false;
+    if (chart_index != chart_index_) {
+        const auto first = chart_index_ != kNoBar && chart_index == chart_index_ + 1
+            ? chart_end_ : bars_.lower_bound_time(chart_.bars[chart_index].timestamp);
+        chart_end_ = chart_.slice_end(bars_, chart_index, first);
+        chart_begin_ = first;
+        chart_index_ = chart_index;
     }
-    if (chart_begin_[chart_index] == kNoBar || chart_end_[chart_index] == kNoBar) {
-        return false;
-    }
-    begin = chart_begin_[chart_index];
-    end = chart_end_[chart_index];
-    return begin < end;
+    if (chart_begin_ == chart_end_) return false;
+    begin = chart_begin_;
+    end = chart_end_;
+    return true;
 }
 
 }  // namespace pineforge

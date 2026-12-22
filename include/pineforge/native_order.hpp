@@ -2059,8 +2059,8 @@ public:
     /// The window is a read view (JournalView): its newest events are resident
     /// and its older ones, past a fixed resident bound, live in external
     /// pages that the view reads back through a fixed page cache. A reference
-    /// it hands out stays valid until the next few page loads or the next
-    /// command; copy an event that must outlive them.
+    /// it hands out stays valid until the next read or the next command.
+    /// A caller that needs two rows copies the first before reading the second.
     JournalView history() const noexcept;
     /// How many events have been retired from the front of the journal.
     std::size_t history_base() const noexcept { return history_base_; }
@@ -2099,9 +2099,9 @@ public:
     /// positions are [cohort_receipt_base(), cohort_receipt_count()). A
     /// standalone core retains all rows until its reader retires them; the
     /// Window consumer retires each row after folding it into its digest.
-    /// The list is valid until the next edit or drain. Use the view to
-    /// read scratch one row at a time and handle read failures.
-    const std::vector<CohortReceipt>& cohort_receipts() const noexcept;
+    /// The caller owns the list. Use the view to read scratch one row
+    /// at a time and handle read failures.
+    std::vector<CohortReceipt> cohort_receipts() const noexcept;
     class CohortReceiptView {
     public:
         struct const_iterator {
@@ -2587,8 +2587,8 @@ public:
                                 bool existing_matching_bit) const noexcept;
     bool working_is_buy(const LiveRequest& live,
                         std::optional<Side> cohort_side = std::nullopt) const noexcept;
-    /// Borrow the populated rosters in handle order until the next edit.
-    const std::map<std::uint64_t, CohortRoster>& nonempty_cohorts() const noexcept;
+    /// Copy populated rosters in handle order. Walks use cohort_lookup.
+    std::map<std::uint64_t, CohortRoster> nonempty_cohorts() const noexcept;
     /// Walk every handle, including empty ones, without copying its members.
     /// Lookup by key accepts only populated handles.
     class CohortLookup {
@@ -2650,11 +2650,22 @@ private:
     friend struct ::pineforge::CacheDefaults;
     // `chosen`: the order machine picked this recipient. Standalone journal
     // callers have no machine and ask the group here. The balance after a
-    // reduction is the journal's own either way.
+    // reduction is the journal's own either way. `closed`: the side held
+    // before the fill, which a fill that only closed units traded against.
+    struct Chosen {
+        Chosen(bool machine, std::optional<Side> held = std::nullopt) noexcept
+            : by_machine(machine), closed(held) {}
+        bool by_machine;
+        std::optional<Side> closed;
+    };
     Preparation<PreparedMutation> prepare_group_receipt(
-        const EventId&, const RequestHandle&, uint64_t&, bool chosen);
+        const EventId&, const RequestHandle&, uint64_t&, Chosen chosen);
     Preparation<Installed> apply_group_receipt(
-        const EventId&, const RequestHandle&, uint64_t&, bool chosen);
+        const EventId&, const RequestHandle&, uint64_t&, Chosen chosen);
+    // An opening gives a waiting close its owner even when the current
+    // driver cannot match the close's price.
+    Preparation<PreparedMutation> prepare_book_binding(
+        const RequestHandle&, const EvaluationContext&, const PositionNonflat&, uint64_t&);
     friend void stage_limit_penetration_policy(const WorkingRequestCore&,
                                               LimitPenetrationPolicy);
 
@@ -2716,10 +2727,12 @@ private:
                                ChainIds* ids,
                                double* total);
     ReceiptLookup receipt_lookup(const EventId& cause, const RequestHandle& recipient,
-                                 GroupEffect effect, const ExecutionAppliedEvent* fill) const;
+                                 GroupEffect effect, const ExecutionAppliedEvent* fill,
+                                 std::optional<Side> closed) const;
     bool authenticate_receipt_outcome(const CommandEvent& event, const EventId& cause,
                                       const RequestHandle& recipient, GroupEffect effect,
-                                      const ExecutionAppliedEvent* fill) const;
+                                      const ExecutionAppliedEvent* fill,
+                                      std::optional<Side> closed) const;
     /// The first retained group-effect key whose cause is above `retired`
     /// (the end of the keys when none): the base retire_history moves to. Reads
     /// the external log, so it may throw; apply_receipt_base cannot.
@@ -3122,8 +3135,8 @@ private:
 // history_base(), random-access iteration, and a conversion to a vector for
 // a reader that wants an owning copy. The newest events are resident; older
 // ones sit in external pages that the view reads back through a fixed page
-// cache, so a reference it returns stays valid until the next few page loads
-// or the next command, and a read of an old event may do I/O (and so throw).
+// cache. A reference stays valid until the next read or the next command.
+// Copy the first row before reading a second. An old read may do I/O and throw.
 // capacity() and max_size() answer one huge bound: nothing is reserved for an
 // external window. Positions are absolute inside the iterator, so an
 // iterator survives a retirement that leaves its event in the window.

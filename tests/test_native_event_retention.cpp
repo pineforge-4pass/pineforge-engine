@@ -154,9 +154,9 @@ constexpr int kBooks = 3;
 // and with them the number of events. These rows are this test's own record of
 // three random native books.
 const event_rows::Record kFullRecord[kBooks] = {
-    {924u, 582u, 240u, 102u, 0x02f5706c08139a6full},
-    {3316u, 2721u, 160u, 435u, 0x1818804287bf7fa3ull},
-    {1215u, 900u, 160u, 155u, 0x7bd54778573106f0ull},
+    {895u, 561u, 240u, 94u, 0x6d4383d3480046ceull},
+    {3845u, 3157u, 160u, 528u, 0xb5b8613a3173c7aaull},
+    {1396u, 1059u, 160u, 177u, 0x29907859dc0f11d1ull},
 };
 
 enum class Reader { None, Poll };

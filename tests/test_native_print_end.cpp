@@ -56,11 +56,11 @@ void check() {
         ++failures;
         return;
     }
-    // Both stops fill before the callback. Its own close gets a fill
-    // notification but no second callback. The other prints stay quiet.
-    if (book.trace != "AB|C" || book.prints != 1 || book.bar != 1 || book.price != 53
+    // The crossing ends at 53. The high at 56 delivers both stops and
+    // the print hook's close in order, with no second print end.
+    if (book.trace != "|ABC" || book.prints != 1 || book.bar != 1 || book.price != 53
         || book.units != 4 || book.physical_position().signed_units != 0) {
-        std::cerr << "FAIL expected AB|C, prints 1, bar 1, price 53, units 4 then 0; got "
+        std::cerr << "FAIL expected |ABC, prints 1, bar 1, price 53, units 4 then 0; got "
                   << book.trace << ", prints " << book.prints << ", bar " << book.bar
                   << ", price " << book.price << ", units " << book.units
                   << " then " << book.physical_position().signed_units << '\n';

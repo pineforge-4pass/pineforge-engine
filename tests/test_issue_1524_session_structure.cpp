@@ -37,8 +37,9 @@ std::vector<std::int64_t> trading_days(const std::string& session) {
     for (const std::int64_t ms : {at(1800), at(900, 1), at(1800, 1), at(900, 2)}) {
         bars.push_back(pineforge::Bar{1, 1, 1, 1, 1, ms});
     }
-    return pineforge::internal::two_leg_trading_day_stamps("UTC", session, bars.data(),
-                                                           static_cast<int>(bars.size()));
+    const auto stamps = pineforge::internal::two_leg_trading_day_stamps(
+        "UTC", session, bars.data(), static_cast<int>(bars.size()));
+    return std::vector<std::int64_t>(stamps.begin(), stamps.end());
 }
 
 // Two trading days, each opened by a night window and holding the day window

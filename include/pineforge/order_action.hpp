@@ -21,6 +21,12 @@ enum class CommissionType { PERCENT = 0, CASH_PER_ORDER = 1, CASH_PER_CONTRACT =
 
 namespace pineforge::order_action {
 
+// A borrowed counter for one thread. No order or book owns a sample.
+struct TradeWork {
+    std::uint64_t quotients = 0, replacements = 0, label_walks = 0, texts = 0;
+    inline static thread_local TradeWork* active = nullptr;
+};
+
 // Scientific notation keeps the shortest digits separate from the scale,
 // even when the price and the quantity step are many powers of ten apart.
 struct SizeDecimal {
@@ -85,6 +91,7 @@ private:
     // that would have overflowed the count.
     void finish_quotient(std::uint64_t count, std::uint64_t remainder, std::uint64_t divisor,
                          int p, double& overflow) const noexcept {
+        if (TradeWork::active) ++TradeWork::active->quotients;
         char text[634];
         auto end = std::to_chars(text, text + sizeof text, count).ptr;
         for (; p < power; ++p) {

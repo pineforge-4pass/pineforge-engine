@@ -27,22 +27,19 @@ double pine::orders::detail::checked_size_price(double price) {
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
     price = pineforge::internal::fixture_execution_value("slippage.sizing", price);
 #endif
-    return pineforge::checked_slippage_fill_price(price);
+    return price;
 }
 
 double pine::orders::detail::checked_grossed_unit(double unit) {
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
     unit = pineforge::internal::fixture_execution_value("fee.grossed_unit", unit);
 #endif
-    return pineforge::checked_execution_fee(unit);
+    return unit;
 }
 
 double pine::orders::LossLimit::threshold(double basis) const {
     const auto [cash, percent] = amounts;
     const double relative = bounded(percent) ? basis * percent / 100 : infinity;
-    if (bounded(percent) && std::isfinite(basis) && !std::isfinite(relative))
-        pineforge::engine_command_value_invalid_or_count("risk.threshold",
-            pineforge::EngineValueStage::risk, pineforge::EngineValueReason::numeric_overflow);
     return std::min(bounded(cash) ? cash : infinity, relative);
 }
 
@@ -76,21 +73,9 @@ order_machine::Outcome::Why submit_entry(pine::orders::Desk& machine,
 }
 
 template<class Run, class Label>
-auto label_order(Run& run, const pine::orders::OrderCall& call, const pine::orders::Moment& moment,
-                 Label label) {
-    return [&, label](pine::orders::Sender& event, order_machine::Outcome::Why why, double units) {
-        if (why == order_machine::Outcome::Why::UnrepresentableQuantity) {
-            // An uncountable order can still have a nonfinite margin cost.
-            const auto& terms = run.terms;
-            const order_action::SubmitFunds funds(moment.price, terms.point_value, moment.rate,
-                                                  terms.long_margin, terms.short_margin, moment.equity);
-            const double opening = call.side == order_machine::Side::Buy ? units : -units;
-            const double held = order_machine::book_units(run.machine.held(), run.settings.step);
-            if (!std::isfinite(funds.required(held, opening)))
-                engine_command_value_invalid_or_count("margin.required", EngineValueStage::margin,
-                                                      EngineValueReason::nonfinite);
-            return;
-        }
+auto label_order(Run& run, const pine::orders::OrderCall& call, Label label) {
+    return [&, label](pine::orders::Sender& event, order_machine::Outcome::Why why, double) {
+        if (why == order_machine::Outcome::Why::UnrepresentableQuantity) return;
         run.require_live_id(call.id);
         label(event);
     };
@@ -164,7 +149,11 @@ order_machine::ExitLevel OrderLink::Run::exit_level() const {
 void OrderLink::Run::withdrawn(order_machine::Ticket place, native_order::CancelReason reason) {
     auto& consumer = NativeExecutionConsumer::bound(host);
     if (!consumer.running()) return;
-    auto older = machine.accepted_orders.take(place);
+    auto older = machine.accepted_orders.take(place, [this](const auto& row) {
+        Notes::Local text;
+        const auto note = notes.read(row.note, &text);
+        return row.definition(note.id, note.comment);
+    });
     if (!older) older = consumer.take_order_acceptance(host, place);
     if (older) consumer.publish_cancelled_order(host, std::move(older), reason);
 }
@@ -197,8 +186,11 @@ void OrderLink::Run::call_order(const std::string& id, Command send) {
     // A fresh placement goes to the back. FIFO closes share the id
     // namespace but have no staged acceptance of their own.
     auto& consumer = NativeExecutionConsumer::bound(host);
-    if (after && !machine.orders().back().close && consumer.running())
-        consumer.stage_order_acceptance(placement(machine.orders().back()));
+    if (after && !machine.orders().back().close && consumer.running()) {
+        const auto& order = machine.orders().back();
+        const auto ref = machine.sender(order).ref;
+        consumer.stage_order_acceptance(placement(order, ref), {ref, order.steps});
+    }
 }
 
 void OrderLink::Run::require_live_id(const std::string& id) const {
@@ -274,12 +266,7 @@ std::size_t OrderLink::Run::note(Note::Kind kind, const std::string& id,
 }
 
 std::size_t OrderLink::Run::text(const std::string& value) {
-    if (value.empty()) return 0;
-    if (auto ref = text_numbers.find(value)) return *ref;
-    const auto ref = texts.size();
-    texts.push_back(value);
-    text_numbers.insert(value, ref);
-    return ref;
+    return text_numbers.intern(borrowed, value);
 }
 
 void OrderLink::entry(const std::string& id, bool is_long, double limit, double stop, double qty,
@@ -301,7 +288,7 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
     admit_strategy_order_levels(settings.tick, run.machine.price_steps(), {side, limit, stop}, {});
     const pine::orders::OrderCall call{id, side, qty, limit, stop, pine::orders::oca_group(group, group_kind)};
     const auto moment = run.moment();
-    const auto label = label_order(run, call, moment, [&](pine::orders::Sender& event) {
+    const auto label = label_order(run, call, [&](pine::orders::Sender& event) {
         event.text = run.text(comment);
         event.ref = run.note(Run::Note::Entry, id, comment, source);
     });
@@ -320,7 +307,7 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
     admit_strategy_order_levels(run.settings.tick, run.machine.price_steps(), {}, {side, limit, stop});
     const pine::orders::OrderCall call{id, side, qty, limit, stop, pine::orders::oca_group(group, group_kind)};
     const auto moment = run.moment();
-    const auto label = label_order(run, call, moment, [&](pine::orders::Sender& event) {
+    const auto label = label_order(run, call, [&](pine::orders::Sender& event) {
         event.text = run.text(comment);
         event.ref = run.note(Run::Note::Order, id, comment, sizing_source(qty, run.settings.size_kind),
                              Run::RiskReason::None, finite_amount(qty, 0.0));

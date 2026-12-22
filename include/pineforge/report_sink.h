@@ -103,10 +103,8 @@ PF_STATIC_ASSERT(offsetof(pf_report_sink_receipt_v1, trades_retained) == 140);
  *  Drawdown is the nonpositive minimum of cumulative trade P&L minus its
  *  running peak, both starting at +0.0; it is not equity-curve drawdown.
  *
- *  nonfinite_t_field is 0 if all eight canonical doubles are finite.
- *  Otherwise it names the first field of the first offending T row:
- *  5 entry_price, 6 exit_price, 7 qty, 8 pnl, 9 pnl_pct, 10 max_runup,
- *  11 max_drawdown, 12 commission. These are T wire field indices.
+ *  nonfinite_t_field remains at offset 56 for layout compatibility and
+ *  is always zero. A non-finite T double is written as null (absent).
  *  complete mirrors the trailer receipt. Values are published only with
  *  a successful trailer; until then they are zero and complete is 0. */
 typedef struct pf_report_sink_summary_v1 {
@@ -242,9 +240,8 @@ PF_API int strategy_report_sink_receipt_v1(pf_strategy_t, pf_report_sink_receipt
  *  struct_size or version, exactly as strategy_report_sink_receipt_v1.
  *  No sink, an unstarted run, failure or abort yields zero values and
  *  complete 0. After successful report capture, count_t equals the trailer's
- *  count_t and complete is 1. A nonzero nonfinite_t_field must be rejected
- *  by consumers as report_result_invalid{field:"trades.<name>",
- *  reason:"nonfinite"} before using the summary.
+ *  count_t and complete is 1. A null T double is not an error and does
+ *  not set nonfinite_t_field.
  *  Queries never capture a report, read a sink, or advance the fold; repeated
  *  reads return the same value. Replacement/removal and new runs reset it. */
 PF_API int strategy_report_sink_summary_v1(pf_strategy_t, pf_report_sink_summary_v1*);

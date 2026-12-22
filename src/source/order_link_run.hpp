@@ -55,14 +55,15 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
 
     PineStrategyHost& host;
     const CacheDefaults::LinkWindows windows;
-    order_machine::storage::Shared window(std::size_t bytes) const {
-        auto pool = order_machine::storage::make_pool(bytes);
+    using Store = ::pineforge::detail::Store;
+    order_machine::storage::Shared window(std::size_t bytes, Store id = Store::settlement) const {
+        auto pool = order_machine::storage::make_pool(bytes, id);
         pool->set_scratch(host.report_scratch_directory(), host.scratch_io_policy_for_run());
         return pool;
     }
-    order_machine::storage::Shared note_pool = window(windows.note_window_bytes / 2);
-    order_machine::storage::Shared order_pool = window(windows.order_window_bytes);
-    order_machine::storage::Shared lot_pool = window(windows.lot_window_bytes);
+    order_machine::storage::Shared note_pool = window(windows.note_window_bytes / 2, Store::notes);
+    order_machine::storage::Shared order_pool = window(windows.order_window_bytes, Store::definitions);
+    order_machine::storage::Shared lot_pool = window(windows.lot_window_bytes, Store::tickets);
     const order_machine::storage::Shared settlement_pool = window(windows.settlement_window_bytes);
     memlink_a::BorrowedBytes borrowed{windows.note_window_bytes - windows.note_window_bytes / 2,
                                      host.report_scratch_directory(), host.scratch_io_policy_for_run()};
@@ -89,6 +90,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         // The host supplies the trade-list owners at the start of calculate().
         void start() override { start_book(); }
         using Desk::book_revision;
+        using Desk::match_pool;
         using Desk::retire;
 
         void requeued(Place old, Place place) override {
@@ -220,8 +222,8 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // The comments themselves. Two calls differ in their text exactly when
     // these numbers differ. A collected leg retains its winning text
     // through settlement. Number 0 is the empty text.
-    memlink_a::Texts texts{borrowed, note_pool};
-    order_machine::storage::Index<std::size_t> text_numbers{note_pool};
+    memlink_a::TextNumbers text_numbers{note_pool};
+    memlink_a::Texts texts{borrowed, text_numbers};
     std::size_t text(const std::string& value);
 
     mutable ::pineforge::detail::HashPrefix note_hash, text_hash, name_hash;
@@ -267,7 +269,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     void calculate(double price, bool closing) override;
     void filled(const order_machine::Fill& fill) override;
     void deliver(const order_machine::Fill& fill, pine::orders::Sender sender);
-    native_order::RequestDefinition placement(const order_machine::Order& order) const;
+    native_order::RequestDefinition placement(const order_machine::Order& order, std::size_t ref) const;
     void publish_orders(order_machine::Ticket previous);
     template<class Command>
     void call_order(const std::string& id, Command send);
@@ -321,9 +323,9 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         const auto it = pending_children.find({machine.incarnation(opening), cover, index});
         return it ? it->place : 0;
     }
-    native_order::RequestDefinition child_order(
+    memlink_a::Accepted::Record child_order(
         native_order::RequestHandle parent, bool parent_buy, order_machine::Ticket cover,
-        const std::string& id, std::size_t index, const order_machine::Leg& leg,
+        std::size_t index, const order_machine::Leg& leg,
         std::optional<double> level, order_machine::Ticket place) const;
 
     // The trade list in opening order. Only a close by id spends the
@@ -360,10 +362,12 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     native_order::ExecutionAppliedEvent execution_event(
         const order_machine::Fill& fill, const execution::Fill& part, Note::Kind kind) const;
     void update_open_excursions();
-    void record_cut_samples(Trade& row, const order_machine::Account::Closed& cut) const;
 
-    // A fill can still name a lot after it has been spent.
-    detail::FillIndex<std::uint64_t> openings;
+    // Either book can hold a ticket the other has already spent.
+    struct OpeningIndex : order_machine::storage::Index<std::uint64_t> {
+        using Index::Index;
+        void assign(order_machine::Ticket lot, std::uint64_t opening) { set(lot, opening); }
+    } openings;
 
     // The account's closed trades still to be matched with the host's rows.
     struct Cuts {
@@ -463,7 +467,6 @@ struct OrderLink::Snapshot {
     order_machine::storage::Text borrowed;
     decltype(Run::Notes::records) notes;
     decltype(Run::note_numbers) note_numbers;
-    order_machine::storage::Rows<order_machine::storage::Text> texts;
     decltype(Run::text_numbers) text_numbers;
     decltype(Run::fill_bar_opens) fill_bar_opens;
     BrokerStateHashSink fill_bar_digest, exit_intent_digest;

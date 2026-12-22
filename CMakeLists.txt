@@ -46,6 +46,7 @@ option(PINEFORGE_BUILD_CORPUS_STRATEGIES
     "Build a strategy.so per .pine in corpus/ from its generated.cpp" OFF)
 option(PINEFORGE_BUILD_TUTORIAL
     "Build the tutorial MACD strategy.so under tutorial/" ON)
+option(PINEFORGE_BUILD_BATCH_RUNNER "Build the native batch runner" ${UNIX})
 option(PINEFORGE_BUILD_LIVE_RUNNER
     "Build the native live runner (requires SQLite3, libcurl and OpenSSL)" OFF)
 option(PINEFORGE_ENABLE_COVERAGE
@@ -647,7 +648,7 @@ install(FILES
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/PineForge
 )
 
-if(PINEFORGE_BUILD_LIVE_RUNNER)
+if(PINEFORGE_BUILD_BATCH_RUNNER OR PINEFORGE_BUILD_LIVE_RUNNER)
     add_subdirectory(runner)
 endif()
 

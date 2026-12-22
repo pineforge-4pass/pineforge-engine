@@ -21,6 +21,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from datetime import timedelta
 from fractions import Fraction
 from pathlib import Path
 from typing import NamedTuple
@@ -330,6 +331,8 @@ class OrderReportBytesChanged(PairingError):
 _REPORT_WORDS = 18
 _TRADE_COUNT = 2
 _REPORT_NET = 3
+_INPUT_TF_SECONDS = 11  # report.input_tf_seconds
+_SCRIPT_TF_SECONDS = 12  # report.script_tf_seconds
 _TRADE_WORDS = 14
 _ENTRY_PRICE = 2
 _PNL, _PNL_PCT, _IS_LONG = 4, 5, 6
@@ -649,7 +652,24 @@ def _path_equity_words(words: list[bytes], first_hash: int) -> set[int]:
     }
 
 
-def compare_order_transcripts(before: bytes, rebuilt: bytes, before_id: str, rebuilt_id: str) -> str:
+def _input_timeframe_words(fixture: Path) -> tuple[bytes, bytes]:
+    """The frozen report left the input at zero. The rebuilt report uses configured input seconds."""
+    # Both controls use spec(). A bare number in its input timeframe counts minutes.
+    try:
+        source = fixture.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise PairingError(f"NOT COMPARED: expected a readable input timeframe in {fixture}: {error}") from error
+    minutes = re.findall(r'^\s*out\.input_tf\s*=\s*(?:out\.script_tf\s*=\s*)?"([0-9]+)"\s*;',
+                         source, re.MULTILINE)
+    if len(minutes) != 1:
+        raise PairingError(f"NOT COMPARED: {fixture}: expected one numeric input timeframe, "
+                           f"found {len(minutes)}")
+    seconds = int(timedelta(minutes=int(minutes[0])).total_seconds())
+    return _order_word(0), _order_word(seconds)
+
+
+def compare_order_transcripts(before: bytes, rebuilt: bytes, before_id: str, rebuilt_id: str,
+                              *, fixture: Path = ROOT / REPORT_FIXTURE) -> str:
     if before_id == rebuilt_id:
         if before != rebuilt:
             raise OrderReportBytesChanged()
@@ -661,6 +681,7 @@ def compare_order_transcripts(before: bytes, rebuilt: bytes, before_id: str, reb
         raise PairingError(f"NOT COMPARED: order rebuild line {line}: expected equal, nonempty "
                            f"line counts; before={len(old_lines)}, rebuilt={len(new_lines)}")
     hashed = explained = 0
+    input_timeframe = None
     for line, (old, new) in enumerate(zip(old_lines, new_lines), 1):
         left, right = old.split(), new.split()
         at = f"order rebuild line {line}:"
@@ -694,6 +715,7 @@ def compare_order_transcripts(before: bytes, rebuilt: bytes, before_id: str, reb
         last_fill = _last_fill_words(left, first_hash)
         path_words = _path_equity_words(left, first_hash)
         check_path = bool(path_words) and path_words == _path_equity_words(right, first_hash)
+        has_script_tf = _SCRIPT_TF_SECONDS < first_hash - 1  # The hash count is not a report field.
         for index, (a, b) in enumerate(zip(left, right)):
             if index >= first_hash:
                 if a == b:
@@ -721,6 +743,16 @@ def compare_order_transcripts(before: bytes, rebuilt: bytes, before_id: str, reb
                                        f"{last_fill[index][0]!r}, {last_fill[index][1]!r}")
             elif check_path and index in path_words:
                 continue
+            elif a != b and index == _INPUT_TF_SECONDS and has_script_tf:
+                if input_timeframe is None:
+                    input_timeframe = _input_timeframe_words(fixture)
+                zero, configured = input_timeframe
+                script = right[_SCRIPT_TF_SECONDS]
+                if (a, b) != (zero, configured) or left[_SCRIPT_TF_SECONDS] != script:
+                    raise PairingError(f"{at} non-hash word {index} violates the input timeframe rule: "
+                                       f"before={a!r}, rebuilt={b!r}; expected {zero!r}, {configured!r} "
+                                       f"with the same script timeframe on both sides "
+                                       f"(before={left[_SCRIPT_TF_SECONDS]!r}, rebuilt={script!r})")
             elif a != b:
                 raise PairingError(f"{at} non-hash word {index} differs: {a!r} != {b!r}")
         if check_open:
@@ -794,7 +826,7 @@ int main(int argc, char** argv) {
     rebuilt_id = read_order_consumer_identity(ROOT / header)
     try:
         comparison = compare_order_transcripts(transcripts["before"], transcripts["rebuilt"],
-                                               before_id, rebuilt_id)
+                                               before_id, rebuilt_id, fixture=frozen_source / REPORT_FIXTURE)
     except OrderReportBytesChanged:
         raise OrderReportBytesChanged(root) from None
     print(comparison)

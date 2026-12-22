@@ -11,6 +11,7 @@
 #include <pineforge/metrics_stream.hpp>
 #include <pineforge/run_failure.hpp>
 
+#include "../src/report_value_invalid.hpp"
 #include "equity_stats_reference.hpp"
 #include "metrics_streaming_stop_fixture.hpp"
 
@@ -49,22 +50,6 @@ std::vector<pineforge::TradeC> trades() {
         row.exit_bar_index = row.entry_bar_index + static_cast<int>(i % 5);
     }
     return rows;
-}
-
-template<class Compute>
-void nonfinite(const char* field, Compute compute) {
-    try {
-        compute();
-        CHECK(false);
-    } catch (const std::exception& error) {
-        const auto failure = pineforge::classify_run_failure(error);
-        CHECK(failure.code == pineforge::RunFailureCode::report_result_invalid);
-        CHECK(pineforge::run_failure_code_class(failure.code)
-              == pineforge::RunFailureClass::engine_fault);
-        CHECK(!pineforge::run_failure_code_retryable(failure.code));
-        CHECK(failure.args && *failure.args ==
-              std::string("{\"field\":\"") + field + "\",\"reason\":\"nonfinite\"}");
-    }
 }
 
 void compare(std::vector<pf_equity_point_t> points, const std::string& zone,
@@ -108,19 +93,18 @@ void compare(std::vector<pf_equity_point_t> points, const std::string& zone,
     const EquityMetricInputs inputs{capital, 101.0, 97.25, -31.5};
 
     // R13: the production array producers in this run are the oracle.
-    // Nonfinite inputs have explicit typed-failure expectations.
+    // Apply the same comparison even when a field will be absent.
     const pf_equity_point_t* array_points = points.empty() ? nullptr : points.data();
     pf_metrics_t array{};
     pf_metrics_t streamed{};
     struct Block {
         TradeFilter filter;
         pf_trade_stats_t pf_metrics_t::*member;
-        const char* capital_field;
     };
     const Block blocks[] = {
-        {TradeFilter::ALL, &pf_metrics_t::all, "metrics.all.net_profit_pct"},
-        {TradeFilter::LONG, &pf_metrics_t::longs, "metrics.longs.net_profit_pct"},
-        {TradeFilter::SHORT, &pf_metrics_t::shorts, "metrics.shorts.net_profit_pct"},
+        {TradeFilter::ALL, &pf_metrics_t::all},
+        {TradeFilter::LONG, &pf_metrics_t::longs},
+        {TradeFilter::SHORT, &pf_metrics_t::shorts},
     };
     for (const auto& block : blocks) {
         const auto array_stats = [&] {
@@ -132,45 +116,18 @@ void compare(std::vector<pf_equity_point_t> points, const std::string& zone,
             for (const auto& row : rows) accumulator.fold(row);
             return accumulator.finish();
         };
-        if (!std::isfinite(capital)) {
-            nonfinite(block.capital_field, array_stats);
-            nonfinite(block.capital_field, folded_stats);
-        } else {
-            array.*block.member = array_stats();
-            streamed.*block.member = folded_stats();
-            CHECK(std::memcmp(&(array.*block.member), &(streamed.*block.member),
-                              sizeof(pf_trade_stats_t)) == 0);
-        }
+        array.*block.member = array_stats(); // moved: an overflow carries on and prints absent
+        streamed.*block.member = folded_stats();
+        CHECK(std::memcmp(&(array.*block.member), &(streamed.*block.member),
+                          sizeof(pf_trade_stats_t)) == 0);
     }
     const auto array_equity = [&] {
         return compute_equity_stats(array_points, n, capital, zone,
             inputs.first_open, inputs.last_close, exposed, inputs.net_profit,
             first.observation_count);
     };
-    const char* equity_failure = nullptr;
-    if (!std::isfinite(capital)) {
-        equity_failure = "metrics.equity.buy_hold_return";
-    } else if (n > 0 && !std::isfinite(points.back().open_profit)) {
-        equity_failure = "equity_curve.open_profit";
-    } else {
-        for (const auto& point : points) {
-            if (!std::isfinite(point.equity)) {
-                equity_failure = "equity_curve.equity";
-                break;
-            }
-            if (!std::isfinite(point.open_profit)) {
-                equity_failure = "equity_curve.open_profit";
-                break;
-            }
-        }
-    }
-    if (equity_failure) {
-        nonfinite(equity_failure, array_equity);
-        nonfinite(equity_failure, [&] {
-            return finalize_metrics(first, inputs, streamed.all, streamed.longs, streamed.shorts);
-        });
-    } else {
-        array.equity = array_equity();
+    {
+        array.equity = array_equity(); // moved: an overflow carries on and prints absent
         // Mask ONLY the four pending ratios in the live array oracle.
         auto first_only = array;
         const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -202,16 +159,7 @@ void compare(std::vector<pf_equity_point_t> points, const std::string& zone,
     CHECK(ratios.matches(first));
     static_assert(sizeof(pf_metrics_t) == 768, "raw metric contract");
     const auto again = second.finish();
-    if (equity_failure) {
-        nonfinite(equity_failure, [&] {
-            return finalize_metrics(first, inputs, streamed.all, streamed.longs,
-                                    streamed.shorts, &ratios);
-        });
-        nonfinite(equity_failure, [&] {
-            return finalize_metrics(fold.first_pass(), inputs, streamed.all, streamed.longs,
-                                    streamed.shorts, &again);
-        });
-    } else {
+    { // moved: an overflow carries on and prints absent
         const auto got = finalize_metrics(
             first, inputs, streamed.all, streamed.longs, streamed.shorts, &ratios);
         CHECK(std::memcmp(&got, &array, 768) == 0);
@@ -346,41 +294,43 @@ void failure_order() {
     struct Case {
         std::vector<pf_equity_point_t> points;
         EquityMetricInputs inputs;
-        const char* field;
+        double (*read)(const pf_report_t&);
+        double expected;
         EquityExtremes path{};
     };
     const Case cases[] = {
-        // The completed curve's final open profit precedes an earlier equity
-        // defect. Within the ordered walk, the first point/operation wins.
+        // Both fields survive even when their first absences occur in different rows.
         {{{time, 1, 0}, {time + 1, nan, 0}, {time + 2, 1, 0}, {time + 3, 1, inf}},
-         {1, 1, 1, 0}, "equity_curve.open_profit"},
+         {1, 1, 1, 0}, [](const auto& r) { return r.equity_curve[3].open_profit; }, nan},
         {{{time, 1, 0}, {time + 1, 1, nan}, {time + 2, inf, 0}, {time + 3, 1, 0}},
-         {1, 1, 1, 0}, "equity_curve.open_profit"},
+         {1, 1, 1, 0}, [](const auto& r) { return r.equity_curve[1].open_profit; }, nan},
         {{{time, 1, 0}, {time + 1, nan, inf}, {time + 2, 1, 0}},
-         {1, 1, 1, 0}, "equity_curve.equity"},
+         {1, 1, 1, 0}, [](const auto& r) { return r.equity_curve[1].equity; }, nan},
         {{{time, max, 0}, {time + 1, -max, 0}, {time + 2, nan, 0}},
-         {1, 1, 1, 0}, "metrics.equity.max_equity_drawdown", {0, inf, 0, inf}},
+         {1, 1, 1, 0}, [](const auto& r) { return r.metrics.equity.max_equity_drawdown; }, nan, {0, inf, 0, inf}},
         // The rebound divides by its high of 1, so the last mark is the first invalid value.
         {{{time, 2, 0}, {time + 1, 1e-307, 0}, {time + 2, 1, 0}, {time + 3, nan, 0}},
-         {2, 1, 1, 0}, "equity_curve.equity"},
+         {2, 1, 1, 0}, [](const auto& r) { return r.equity_curve[3].equity; }, nan},
         {{{time, nan, 0}, {time + 1, 1, inf}},
-         {nan, 1, 1, 0}, "metrics.equity.buy_hold_return"},
+         {nan, 1, 1, 0}, [](const auto& r) { return r.metrics.equity.buy_hold_return; }, nan},
         {{{time, nan, 0}, {time + 1, 1, inf}},
-         {1, inf, 1, 0}, "metrics.equity.buy_hold_return_pct"},
+         {1, inf, 1, 0}, [](const auto& r) { return r.metrics.equity.buy_hold_return_pct; }, -100.0},
+        // A finite last price multiplied by 100 overflows the percentage alone.
+        {{{time, 1, 0}, {time + 1, 1, 0}},
+         {1, 1, max, 0}, [](const auto& r) { return r.metrics.equity.buy_hold_return_pct; }, nan},
         {{{time, nan, 0}, {time + 1, 1, inf}},
-         {1, inf, 1, inf}, "summary.net_pnl"},
-        // Main's overflow proof supplies these variance/downside inputs and
-        // exact failure fields. Monthly completion precedes bar completion.
+         {1, inf, 1, inf}, [](const auto& r) { return r.net_profit; }, nan},
+        // The last four rows overflow only the variance or downside square.
         {{{time, 1, 0}, {time + year, 1e200, 0}, {time + 2 * year, 1, 0}},
-         {1, 1, 1, 0}, "metrics.equity.sharpe_monthly"},
+         {1, 1, 1, 0}, [](const auto& r) { return r.metrics.equity.sharpe_monthly; }, 0.0},
         {{{time, 1, 0}, {time + day, 1e200, 0}, {time + 2 * day, 1, 0}},
-         {1, 1, 1, 0}, "metrics.equity.sharpe_bar"},
+         {1, 1, 1, 0}, [](const auto& r) { return r.metrics.equity.sharpe_bar; }, 0.0},
         {{{time, 1, 0}, {time + year, -1e200, 0},
           {time + 2 * year, 1, 0}, {time + 3 * year, -1e200, 0}},
-         {1, 1, 1, 0}, "metrics.equity.sortino_monthly"},
+         {1, 1, 1, 0}, [](const auto& r) { return r.metrics.equity.sortino_monthly; }, 0.0},
         {{{time, 1, 0}, {time + day, -1e200, 0},
           {time + 2 * day, 1, 0}, {time + 3 * day, -1e200, 0}},
-         {1, 1, 1, 0}, "metrics.equity.sortino_bar"},
+         {1, 1, 1, 0}, [](const auto& r) { return r.metrics.equity.sortino_bar; }, 0.0},
     };
     for (const auto& test : cases) {
         EquityMetricsFold fold;
@@ -392,37 +342,58 @@ void failure_order() {
             second.fold(point, equity_month_key(point.time_ms, "UTC"));
         const auto ratios = second.finish();
         CHECK(ratios.matches(first));
-        nonfinite(test.field, [&] {
-            const auto n = static_cast<std::int64_t>(test.points.size());
-            return compute_equity_stats(ArrayCurve(test.points.data(), n), n, test.inputs.initial_capital,
-                "UTC", test.inputs.first_open, test.inputs.last_close, 0, test.inputs.net_profit, n, &test.path);
-        });
-        nonfinite(test.field, [&] { return finalize_equity_metrics(first, test.inputs, &ratios); });
-        nonfinite(test.field, [&] {
-            const auto again = second.finish();
-            return finalize_equity_metrics(fold.first_pass(&test.path), test.inputs, &again);
-        });
+        const auto n = static_cast<std::int64_t>(test.points.size());
+        const auto array = compute_equity_stats(ArrayCurve(test.points.data(), n), n,
+            test.inputs.initial_capital, "UTC", test.inputs.first_open, test.inputs.last_close,
+            0, test.inputs.net_profit, n, &test.path);
+        const auto folded = finalize_equity_metrics(first, test.inputs, &ratios);
+        const auto again = second.finish();
+        const auto repeated = finalize_equity_metrics(fold.first_pass(&test.path), test.inputs, &again);
+        auto points = test.points;
+        for (auto& point : points) pineforge::report::publish_point(point);
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const auto& original = test.points[i];
+            CHECK(points[i].time_ms == original.time_ms);
+            CHECK(std::isfinite(original.equity) ? points[i].equity == original.equity
+                                                 : std::isnan(points[i].equity));
+            CHECK(std::isfinite(original.open_profit) ? points[i].open_profit == original.open_profit
+                                                      : std::isnan(points[i].open_profit));
+        }
+        const auto published = [&](pf_equity_stats_t e) {
+            pf_report_t report{};
+            report.net_profit = test.inputs.net_profit;
+            report.equity_curve = points.data();
+            report.equity_curve_len = n;
+            report.metrics.equity = e;
+            pineforge::report::publish_scalars(report);
+            const auto value = test.read(report);
+            // moved: an overflow carries on and prints absent
+            CHECK(value == test.expected || (std::isnan(test.expected) && std::isnan(value)));
+            return report.metrics.equity;
+        };
+        const auto a = published(array), b = published(folded), c = published(repeated);
+        const auto last = test.points.back();
+        CHECK(std::isfinite(last.open_profit) ? a.open_pl == last.open_profit : std::isnan(a.open_pl));
+        CHECK(std::memcmp(&a, &b, sizeof a) == 0);
+        CHECK(std::memcmp(&a, &c, sizeof a) == 0);
+        CHECK(a.time_in_market_pct == 0.0);
     }
-    // A LONG-only commission sum overflows before a later row violates ALL's
-    // input domain. Main finishes ALL first even when the folds are fed together.
+    // Only the long group overflows: the short rebate cancels one payment
+    // in the combined sum. A later absent price cannot erase either result.
     std::vector<pineforge::TradeC> rows(4);
     rows[0].is_long = rows[2].is_long = 1;
     rows[0].commission = rows[2].commission = 1e308;
     rows[1].commission = -1e308;
     rows[3].entry_price = inf;
-    nonfinite("trades.entry_price", [&] {
-        (void)compute_trade_stats(rows.data(), static_cast<int>(rows.size()), TradeFilter::ALL, 1);
-        (void)compute_trade_stats(rows.data(), static_cast<int>(rows.size()), TradeFilter::LONG, 1);
-    });
-    nonfinite("trades.entry_price", [&] {
-        TradeStatsAccumulator all(TradeFilter::ALL, 1), longs(TradeFilter::LONG, 1);
-        for (const auto& row : rows) {
-            all.fold(row);
-            longs.fold(row);
-        }
-        (void)all.finish();
-        (void)longs.finish();
-    });
+    for (auto filter : {TradeFilter::ALL, TradeFilter::LONG}) {
+        const auto array = compute_trade_stats(rows.data(), 4, filter, 1);
+        TradeStatsAccumulator accumulator(filter, 1);
+        for (const auto& row : rows) accumulator.fold(row);
+        const auto folded = accumulator.finish();
+        CHECK(std::memcmp(&array, &folded, sizeof array) == 0); // moved: an overflow carries on and prints absent
+        const double fee = pineforge::report::number(folded.commission_paid);
+        CHECK(filter == TradeFilter::ALL ? fee == 1e308 : std::isnan(fee)); // moved: an overflow carries on and prints absent
+    }
 }
 
 void cases() {

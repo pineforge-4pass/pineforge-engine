@@ -378,11 +378,13 @@ public:
         }
         return count;
     }
-    std::uint8_t day_mask() const noexcept { return valid_ && !day_mask_ ? 0xFE : day_mask_; }
+    static constexpr std::uint8_t weekdays() noexcept { return 0x7C; }
+    std::uint8_t trading_days() const noexcept;
+    std::uint8_t day_mask() const noexcept { return trading_days(); }
     std::uint8_t declared_days() const noexcept { return day_mask_; }
     SessionCalendar without_day_mask() const {
         auto result = *this;
-        result.day_mask_ = 0;
+        if (valid_) result.day_mask_ = 0xFE;
         for (auto& part : result.parts_)
             if (part.schedule)
                 part.schedule = std::make_shared<const SessionCalendar>(part.schedule->without_day_mask());

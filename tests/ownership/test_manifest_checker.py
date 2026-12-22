@@ -50,7 +50,7 @@ def emitted_schema(root: Path) -> dict:
     tree = ast.parse((root / "docker/run_json.py").read_text(encoding="utf-8"))
     classes = {"TradeC", "TradeStatsC", "EquityStatsC", "MetricsC", "EquityPointC",
                "_JSONRecordArray"}
-    functions = {"_num", "_stats_dict", "fmt_utc", "build_report_dict",
+    functions = {"_num", "_extreme", "_stats_dict", "fmt_utc", "build_report_dict",
                  "_annualization_diagnostics", "_annualization_block"}
     assigned = {"EQUITY_REPORT_KEYS", "MIN_ANNUALIZATION_SPAN_MS"}
     selected = [ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)]
@@ -142,6 +142,12 @@ def emitted_schema(root: Path) -> dict:
                 setattr(getattr(report.metrics, block), name, float("nan"))
     report.equity_curve[0].equity = float("nan")
     report.equity_curve[0].open_profit = float("nan")
+    # moved: an overflow carries on and prints absent
+    report.net_profit = float("nan")
+    report.trades[0].open_at_end = 0
+    for name, kind in namespace["TradeC"]._fields_:
+        if kind is ctypes.c_double:
+            setattr(report.trades[0], name, float("nan"))
     absent = build()
     leaves, containers = {}, {}
 
@@ -319,12 +325,18 @@ class ManifestCheckerTests(unittest.TestCase):
     def test_kept_branch_anchor_removed_is_rejected(self):
         self.copy_tree()
         cases = (
+            ("engine.src/engine_execution.cpp.fee", "src/engine_execution.cpp",
+             "double BacktestEngine::execution_ticket(",
+             "execution_ticket", "order_ticket", "other_ticket"),
+            ("engine.src/engine_report.cpp.risk", "src/engine_report.cpp",
+             "pf_equity_point_t BacktestEngine::sample_equity_point(",
+             "sample_equity_point", "set_curve_marks", "forget_marks"),
             ("engine.src/engine_execution.cpp.settlement", "src/engine_execution.cpp",
              "execution::Status BacktestEngine::prepare_native_settlement_commit(",
-             "prepare_native_settlement_commit", "InvalidAccounting", "NoEffect"),
+             "prepare_native_settlement_commit", "build_native_settlement_close_rows", "skip_rows"),
             ("engine.src/engine_orders.cpp.settlement", "src/engine_orders.cpp",
-             "bool internal::closed_row_all_finite(",
-             "closed_row_all_finite", "isfinite", "isnan"),
+             "void BacktestEngine::record_close_trade(",
+             "record_close_trade", "add_closed_profit", "skip_profit"),
             ("engine.src/native_order.cpp.relative_price", "src/native_order.cpp",
              "Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(",
              "prepare_owner_applied", "NonrepresentableQuantity", "InvalidCause"),
@@ -335,9 +347,7 @@ class ManifestCheckerTests(unittest.TestCase):
                 text = path.read_text(encoding="utf-8")
                 start = text.index(signature)
                 end = text.index("\n}", start)
-                # Supply the other function ourselves: 4d87266e7 removed the
-                # last unrelated isfinite calls. Neither its code nor a
-                # comment at the original site may satisfy the anchor.
+                # Neither an unrelated function nor a comment may satisfy the anchor.
                 other = f"\nstatic bool unrelated(bool {literal}) {{ return {literal}; }}\n"
                 body, changed = re.subn(r"\b" + re.escape(literal) + r"\b",
                                         replacement, text[start:end])
@@ -353,6 +363,10 @@ class ManifestCheckerTests(unittest.TestCase):
     def test_kept_branch_gains_a_producer_is_rejected(self):
         self.copy_tree()
         cases = (
+            ("src/engine_execution.cpp", "double BacktestEngine::execution_ticket(",
+             "fee", "fee.commission"),
+            ("src/engine_report.cpp", "pf_equity_point_t BacktestEngine::sample_equity_point(",
+             "risk", "risk.equity"),
             ("src/engine_execution.cpp", "execution::Status BacktestEngine::prepare_native_settlement_commit(",
              "settlement", "settlement.row"),
             ("src/engine_execution.cpp", "execution::Status BacktestEngine::prepare_native_settlement_commit(",
@@ -383,7 +397,7 @@ class ManifestCheckerTests(unittest.TestCase):
                 try:
                     self.reject("kept-branch-producer",
                                 f"{file}: engine_command_value_invalid_or_count stage {stage} "
-                                f"field {field} contradicts KEEP", copied_tree=True)
+                                f"field {field} contradicts D6", copied_tree=True)
                 finally:
                     path.write_text(text, encoding="utf-8")
 
@@ -401,13 +415,21 @@ class ManifestCheckerTests(unittest.TestCase):
     def test_kept_branch_outcome_changed_is_rejected(self):
         row = next(row for row in self.doc["kept_branches"]
                    if row["id"] == "engine.src/engine_execution.cpp.settlement")
-        row["outcome"] = "engine_command_value_invalid"
+        row["outcome"] = "engine_invariant"
         self.reject("kept-branch-decision",
-                    "engine.src/engine_execution.cpp.settlement: outcome differs from D6 KEEP decision")
+                    "engine.src/engine_execution.cpp.settlement: outcome differs from D6 decision")
+
+    def test_continuing_branch_requires_the_overflow_reason(self):
+        row = next(r for r in self.doc["kept_branches"] if r["d6_row"] == 11)
+        row["reason"] = "not the decision"
+        self.reject("kept-branch-decision", f"{row['id']}: missing one-line D6 reason")
 
     def test_live_fee_producer_mapping_matches_contract(self):
-        # This check isolates the code-literal mutant from other integration
-        # gaps: it must pass before the mutant and fail for the fee mapping.
+        self.assertTrue({"fee.commission", "risk.equity"}.isdisjoint(
+            self.doc["vocabulary"]["engine_command_value_invalid"]["fields"]))
+        self.assertEqual({r["d6_row"] for r in self.doc["kept_branches"]
+                          if r["outcome"] == "continue; print non-finite values as absent"},
+                         {11, 19, 21, 22})
         result = self.run_checker()
         self.assertNotEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertFalse(any(line.startswith("ownership[vocabulary]: engine_command_value_invalid: unknown field fee.")
@@ -469,19 +491,19 @@ class ManifestCheckerTests(unittest.TestCase):
     def test_unknown_producer_field_is_rejected_by_vocabulary(self):
         # Killer for vocabulary-check-disabled, even if another check also fails.
         self.copy_tree()
-        path = self.root / "src/engine_execution.cpp"
+        path = self.root / "src/native_order_link.cpp"
         text = path.read_text(encoding="utf-8")
-        self.assertIn('engine_command_value_invalid_or_count("fee.commission"', text)
-        path.write_text(text.replace('engine_command_value_invalid_or_count("fee.commission"',
-                                    'engine_command_value_invalid_or_count("fee.unknown"', 1), encoding="utf-8")
-        self.reject("vocabulary", "engine_command_value_invalid: unknown field fee.unknown", copied_tree=True)
+        self.assertIn('engine_command_value_invalid_or_count("sizing.basis"', text)
+        path.write_text(text.replace('engine_command_value_invalid_or_count("sizing.basis"',
+                                    'engine_command_value_invalid_or_count("sizing.unknown"', 1), encoding="utf-8")
+        self.reject("vocabulary", "engine_command_value_invalid: unknown field sizing.unknown", copied_tree=True)
 
     def test_unknown_stage_is_rejected_by_vocabulary(self):
         self.copy_tree()
-        path = self.root / "src/engine_execution.cpp"
+        path = self.root / "src/native_order_link.cpp"
         text = path.read_text(encoding="utf-8")
-        self.assertIn("EngineValueStage::fee", text)
-        path.write_text(text.replace("EngineValueStage::fee", "EngineValueStage::unknown", 1), encoding="utf-8")
+        self.assertIn("EngineValueStage::sizing", text)
+        path.write_text(text.replace("EngineValueStage::sizing", "EngineValueStage::unknown", 1), encoding="utf-8")
         self.reject("vocabulary", "engine_command_value_invalid: unknown stage unknown", copied_tree=True)
 
     def test_unknown_reason_is_rejected_by_vocabulary(self):
@@ -832,7 +854,7 @@ class ManifestCheckerTests(unittest.TestCase):
         self.copy_tree()
         path = self.root / "docker/run_json.py"
         text = path.read_text(encoding="utf-8")
-        line = '            "net_pnl":        float(report.net_profit),\n'
+        line = '            "net_pnl":        _num(report.net_profit),\n'  # moved: an overflow carries on and prints absent
         self.assertEqual(text.count(line), 1)
         path.write_text(text.replace(line, "", 1), encoding="utf-8")
         self.assertNotEqual(manifest_schema(self.doc), emitted_schema(self.root))

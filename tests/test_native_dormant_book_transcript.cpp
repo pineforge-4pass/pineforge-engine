@@ -210,7 +210,7 @@ public:
     Trace trace;
     bool crossed_up = false;
     bool crossed_down = false;
-    bool ring_before = false;
+    mutable bool ring_before = false;
     bool ring_after = false;
     std::size_t callback_commands = 0;
 
@@ -264,7 +264,7 @@ public:
         if (label == "ring-a") {
             require(e.cursor.t == 0, "spill watermark: first winner did not fill at t=0");
             // Mutate rows on both sides of the victim and force a spill
-            // before comparing its allowance in the two notifications.
+            // before the second notification reads the fresh allowance.
             note(cancel(original_[100]));
             auto changed = remote(4050);
             changed.trigger = no::Limit{99.25}; // A real wake/reprice into the remaining path.
@@ -274,19 +274,8 @@ public:
             for (std::size_t i = 0; i < 4; ++i) put(remote(9000 + i));
             callback_commands += 6;
             snapshot(*this, trace, 20);
-            // Do every wide walk BEFORE priming the decoded-row ring.
             victim_rank_ = rank_of(victim_);
             read_all_interfaces(victim_rank_);
-            const auto held = consumer().request_core().hold_live(victim_);
-            require(static_cast<bool>(held), "spill watermark: first callback lost the spilled row");
-            before_allowance_ = std::get<no::AllowanceUnits>(held->allowance);
-            // The first winner's callback runs before the next turn, so the
-            // opening sweep has not reached the later victim yet.
-            require(before_allowance_.point_ordinal < e.cursor.point.ordinal,
-                    "spill watermark: later priority refreshed before the first winner");
-            trace.add(30, before_allowance_.point_ordinal);
-            ring_before = true;
-            // No fold/walk after this read until ring-b's first hold_live.
         } else if (label == "ring-b") {
             require(ring_before && e.cursor.t == 0, "spill watermark: second winner callback missing or not at t=0");
             const auto& core = consumer().request_core();
@@ -308,6 +297,7 @@ public:
 #else
             (void)lookup_before;
 #endif
+            trace.add(30, before_allowance_.point_ordinal);
             trace.add(31, now.point_ordinal);
             read_all_interfaces(victim_rank_);
             ring_after = true;
@@ -325,6 +315,17 @@ public:
     }
 
     NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView& view) const override {
+        // The first winner has advanced the sweep up to its own priority.
+        // The second is about to advance it past the intervening row.
+        if (view.definition && view.definition->request.label == "ring-b"
+            && view.phase == NativePrecommitPhase::Fill) {
+            const auto held = NativeExecutionConsumer::bound(*this).request_core().hold_live(victim_);
+            require(static_cast<bool>(held), "spill watermark: precommit lost the spilled row");
+            before_allowance_ = std::get<no::AllowanceUnits>(held->allowance);
+            require(before_allowance_.point_ordinal < view.cursor.point.ordinal,
+                    "spill watermark: later priority refreshed before the second turn");
+            ring_before = true;
+        }
         // Definitions are public facts; Refuse is an actual host verdict.
         return view.definition && view.definition->request.label == "skip"
             ? NativePrecommitVerdict::Refuse : NativePrecommitVerdict::Admit;
@@ -418,7 +419,7 @@ private:
     std::vector<no::RequestHandle> original_;
     no::RequestHandle victim_;
     std::size_t victim_rank_ = 0;
-    no::AllowanceUnits before_allowance_{};
+    mutable no::AllowanceUnits before_allowance_{};
 };
 
 inline Trace run_fast(std::uint64_t seed, bool prepared, bool enabled = true,
@@ -606,7 +607,7 @@ inline Trace run_active(bool prepared, bool enabled = true) {
 }
 
 // Spill active rows during a fast matching point so eligibility must be
-// checked again on the next scan. A continuous-path fill callback consumes
+// checked again on the next scan. The print hook at the first crossing consumes
 // all dormant spill candidates, then spills active grouped rows, including
 // one eligible on that same point's remaining suffix.
 class OverflowHost final : public NativeStrategyHost {
@@ -639,19 +640,9 @@ public:
         const auto& label = e.definition->request.label;
         if (label == "overflow-parent") {
             require(e.cursor.t > 0 && e.cursor.t < 1,
-                    "midpoint spill: parent callback did not run inside a continuous segment");
+                    "midpoint spill: parent did not fill inside a continuous segment");
             parent_point_ = e.cursor.point.ordinal;
             parent_t_ = e.cursor.t;
-            for (std::size_t i = 0; i < resident + 512; ++i) {
-                const bool target = i == resident + 510;
-                no::Request r{no::Transact{1}, target ? "overflow-target" : "grouped", ""};
-                r.trigger = no::Limit{target ? 97.5 : 50.0};
-                no::Member member;
-                member.group = 100000 + i;
-                r.group = member; // Never dormant, even though most cannot fill.
-                require(submit(r).handle.has_value(), "midpoint spill callback: grouped request refused");
-            }
-            overflowed = consumer().request_core().book_spilled();
         } else if (label == "overflow-target") {
             // Hand oracle: 97.5 is on the remaining falling suffix after
             // the parent's 99 crossing, in the SAME point, later in t.
@@ -661,6 +652,21 @@ public:
             target_filled = true;
         }
         snapshot(*this, trace, 56);
+    }
+    void on_native_print_end(const NativeDecisionContext&) override {
+        const auto at = current_execution_point();
+        require(at.has_value(), "midpoint spill: missing print");
+        if (at->price != 99) return;
+        for (std::size_t i = 0; i < resident + 512; ++i) {
+            const bool target = i == resident + 510;
+            no::Request r{no::Transact{1}, target ? "overflow-target" : "grouped", ""};
+            r.trigger = no::Limit{target ? 97.5 : 50.0};
+            no::Member member;
+            member.group = 100000 + i;
+            r.group = member; // Never dormant, even though most cannot fill.
+            require(submit(r).handle.has_value(), "midpoint spill callback: grouped request refused");
+        }
+        overflowed = consumer().request_core().book_spilled();
     }
 private:
     int bar_ = 0;
@@ -707,10 +713,11 @@ public:
         (void)enabled;
 #endif
     }
-    Trace trace;
-    bool before = false;
+    mutable Trace trace;
+    mutable bool before = false;
     bool after = false;
     NativeExecutionConsumer& consumer() { return as_native_consumer(execution_consumer()); }
+    const NativeExecutionConsumer& consumer() const { return as_native_consumer(execution_consumer()); }
     const std::vector<std::uint64_t>& recorded_hashes() const { return broker_state_hashes_; }
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         snapshot(*this, trace, 90);
@@ -729,11 +736,11 @@ public:
             require(consumer().request_core().book_spilled(), "decoded keepalive setup: target row never spilled");
         }
     }
-    void on_native_applied(const no::ExecutionAppliedEvent& e,
-                           const NativeDecisionContext&) override {
+    NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView& view) const override {
         const auto& core = consumer().request_core();
-        if (e.request().label == "ring-first") {
-            require(e.cursor.t == 0, "decoded keepalive: first winner did not fill at t=0");
+        if (view.phase == NativePrecommitPhase::Fill && view.definition->request.label == "ring-second") {
+            // Prime after the first winner and before the second advances
+            // the watermark. No command is issued by the precommit reader.
             snapshot(*this, trace, 92); // All whole-book reads precede priming.
             std::size_t rank = 0;
             for (const auto& row : core.live()) {
@@ -753,7 +760,7 @@ public:
             require(core.book_lookup_reads().rows - reads == 3,
                     "decoded keepalive: expected one spilled decode per lookup interface");
             saved_ = std::get<no::AllowanceUnits>(held_->allowance);
-            require(saved_.point_ordinal != e.cursor.point.ordinal,
+            require(saved_.point_ordinal != view.cursor.point.ordinal,
                     "decoded keepalive: row beyond the watermark refreshed too early");
             {
                 const auto ring_only = core.hold_live(victim_);
@@ -761,7 +768,15 @@ public:
             }
             trace.add(94, saved_.point_ordinal);
             before = true;
+        }
+        return NativePrecommitVerdict::Admit;
+    }
+    void on_native_applied(const no::ExecutionAppliedEvent& e,
+                           const NativeDecisionContext&) override {
+        if (e.request().label == "ring-first") {
+            require(e.cursor.t == 0, "decoded keepalive: first winner did not fill at t=0");
         } else if (e.request().label == "ring-second") {
+            const auto& core = consumer().request_core();
             require(before && e.cursor.t == 0, "decoded keepalive: second winner missing or not at t=0");
             require(!lifetime_.expired(), "decoded keepalive: watermark advance released the retained decode");
             for (const auto* copy : {held_.get(), raw_find_, raw_rank_}) {
@@ -785,11 +800,11 @@ public:
 private:
     int bar_ = 0;
     no::RequestHandle victim_{};
-    no::AllowanceUnits saved_{};
-    std::shared_ptr<const no::LiveRequest> held_;
-    std::weak_ptr<const no::LiveRequest> lifetime_;
-    const no::LiveRequest* raw_find_ = nullptr;
-    const no::LiveRequest* raw_rank_ = nullptr;
+    mutable no::AllowanceUnits saved_{};
+    mutable std::shared_ptr<const no::LiveRequest> held_;
+    mutable std::weak_ptr<const no::LiveRequest> lifetime_;
+    mutable const no::LiveRequest* raw_find_ = nullptr;
+    mutable const no::LiveRequest* raw_rank_ = nullptr;
 };
 
 inline Trace run_ring_window(bool prepared, bool enabled = true) {
@@ -811,10 +826,9 @@ inline Trace run_ring_window(bool prepared, bool enabled = true) {
     return std::move(h.trace);
 }
 
-// A t=0 fill notifies the host before the matching sweep is complete. The
-// eager run has not evaluated later-priority rows, so their allowances
-// still belong to the preceding eligible point. Compare the resident read
-// with dormant matching before a replace-by-id wakes the target row.
+// Read at the second winner's precommit. The first has advanced the
+// sweep, but later priorities still belong to the preceding point.
+// The reply replaces the same resident row after the sweep.
 struct ResidentWindowTrace {
     Trace trace;
     Trace callback_allowance;
@@ -844,7 +858,7 @@ public:
                 const char* label = i == winner_index ? "resident-window-winner"
                     : (i == victim_index ? "resident-window-victim" : "resident-window-rest");
                 no::Request r{no::Transact{1}, label, ""};
-                r.trigger = no::Limit{i == winner_index ? 99.0 : 50.0};
+                r.trigger = no::Limit{i == winner_index || i + 1 == winner_index ? 99.0 : 50.0};
                 const auto result = submit(r);
                 require(result.handle.has_value(), "resident-window population refused");
                 if (i == victim_index) victim_ = *result.handle;
@@ -860,12 +874,11 @@ public:
         }
     }
 
-    void on_native_applied(const no::ExecutionAppliedEvent& e,
-                           const NativeDecisionContext&) override {
-        if (e.definition->request.label != "resident-window-winner") return;
-        require(!callback, "resident-window callback executed twice");
-        require(e.cursor.t == 0, "resident-window winner was not consumed at t=0");
-        const auto& core = consumer().request_core();
+    NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView& view) const override {
+        if (view.phase != NativePrecommitPhase::Fill || view.definition->request.label != "resident-window-winner")
+            return NativePrecommitVerdict::Admit;
+        const auto& run = NativeExecutionConsumer::bound(*this);
+        const auto& core = run.request_core();
         require(core.book_spilled(), "resident-window callback lost the spilled suffix");
 
         bool public_found = false;
@@ -898,7 +911,8 @@ public:
         std::uint64_t watermark = 0;
 #ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
         if (enabled_) {
-            watermark = consumer().dormant_watermark_for_test();
+            watermark = run.dormant_watermark_for_test();
+            require(watermark > 0, "resident-window sweep did not pass the first winner");
             require(live_at_rank.priority() > watermark,
                     "resident-window victim was not beyond the sweep watermark");
         }
@@ -908,14 +922,26 @@ public:
                      "resident-window allowance: is_units=%d point_ordinal=%llu cursor_ordinal=%llu initial=%.17g left=%.17g watermark=%llu priority=%llu\n",
                      units ? 1 : 0,
                      units ? static_cast<unsigned long long>(units->point_ordinal) : 0ULL,
-                     static_cast<unsigned long long>(e.cursor.point.ordinal),
+                     static_cast<unsigned long long>(view.cursor.point.ordinal),
                      units ? units->initial : -1.0, units ? units->left : -1.0,
                      static_cast<unsigned long long>(watermark),
                      static_cast<unsigned long long>(live_at_rank.priority()));
         require(units != nullptr, "resident-window callback allowance was not units");
-        record_allowance(callback_allowance, 150, live_at_rank.allowance);
-        record_allowance(trace, 150, live_at_rank.allowance);
+        require(units->point_ordinal < view.cursor.point.ordinal,
+                "resident-window later allowance already advanced at precommit");
+        observed_ = live_at_rank.allowance;
+        return NativePrecommitVerdict::Admit;
+    }
 
+    void on_native_applied(const no::ExecutionAppliedEvent& e,
+                           const NativeDecisionContext&) override {
+        if (e.definition->request.label != "resident-window-winner") return;
+        require(!callback, "resident-window callback executed twice");
+        require(e.cursor.t == 0, "resident-window winner was not consumed at t=0");
+        const auto* units = std::get_if<no::AllowanceUnits>(&observed_);
+        require(units != nullptr, "resident-window precommit was not observed");
+        record_allowance(callback_allowance, 150, observed_);
+        record_allowance(trace, 150, observed_);
         no::Request replacement{no::Transact{units->left}, "resident-window-replaced", ""};
         replacement.trigger = no::Limit{50.0};
         const auto result = replace(victim_, replacement);
@@ -938,6 +964,7 @@ private:
     static constexpr std::size_t spill_rows = 512;
     static constexpr std::size_t winner_index = resident - spill_rows - 2;
     static constexpr std::size_t victim_index = resident - spill_rows - 1;
+    mutable no::Allowance observed_ = no::AllowanceUnset{};
     bool enabled_ = true;
     int bar_ = 0;
     no::RequestHandle victim_{};
@@ -963,9 +990,9 @@ inline ResidentWindowTrace run_resident_window(bool prepared, bool enabled = tru
     return {std::move(h.trace), std::move(h.callback_allowance)};
 }
 
-// The last two rows can fill later, so they are awake before the first
-// t=0 callback. Two new submissions use the vacancy and then force
-// make_book_room with the highest-priority dormant row in the middle.
+// Three rows win at the open. Leave one vacancy before the two new
+// submissions: the first occupies it and the second forces make_book_room
+// with the highest-priority dormant row in the middle.
 // Any safe spill choice must preserve retained candidates: the core may
 // spill an active tail row or the dormant middle row at a safe boundary.
 // All original fills must keep their identities, order, point and price.
@@ -1042,6 +1069,17 @@ public:
                     "middle spill callback: dormant middle row missing before submissions");
             require(core.book_lookup_reads().rows == before,
                     "middle spill callback: middle row was spilled before submissions");
+            // A completed round has three vacancies instead of one.
+            // Occupy the two additional slots just for the spill.
+            std::vector<no::RequestHandle> padding;
+            const auto vacant = resident - core.live_size();
+            require(vacant == 1 || vacant == winners_.size(), "middle spill: unexpected vacancy count");
+            for (std::size_t i = 1; i < vacant; ++i) {
+                no::Request pad{no::Transact{1}, "middle-pad", "", no::Limit{50}};
+                const auto placed = submit(pad);
+                require(placed.handle.has_value(), "middle spill: padding request refused");
+                padding.push_back(*placed.handle);
+            }
             for (std::size_t i = 0; i < 2; ++i) {
                 no::Request r{no::Transact{1}, "middle-new", ""};
                 r.trigger = no::Limit{50};
@@ -1058,6 +1096,9 @@ public:
                 middle_spilled = true;
             }
 #endif
+            for (const auto& handle : padding)
+                require(cancel(handle).status == no::CancelStatus::Cancelled,
+                        "middle spill: padding cancellation refused");
         }
         require(e.cursor.point.ordinal == point_, "middle spill: later candidate moved to another matching point");
         snapshot(*this, trace, 102);

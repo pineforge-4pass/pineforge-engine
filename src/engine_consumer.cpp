@@ -25,6 +25,129 @@ CacheCapacity CacheDefaults::platform_command_pages() noexcept {
 inline namespace engine_script_run_v23 {
 
 namespace {
+// Split only after descriptor validation. An explicit zero is a reservation
+// of zero, not a request for a default. Retired kinds have no storage.
+std::unique_ptr<detail::MemoryPlan> distribute_memory(
+        const pf_cache_policy_v1* descriptor, CacheDefaults& c) {
+    if (!descriptor) return {};
+    std::array<bool, PF_CACHE_KIND_TOTAL_MEMORY + 1> named{};
+    std::size_t total = 0;
+    for (std::size_t i = 0; i < descriptor->entry_count; ++i) {
+        const auto& entry = descriptor->entries[i];
+        named[entry.kind] = true;
+        if (entry.kind == PF_CACHE_KIND_TOTAL_MEMORY) total = entry.capacity_bytes;
+    }
+    if (!named[PF_CACHE_KIND_TOTAL_MEMORY]) return {};
+
+    using detail::Store;
+    auto plan = std::make_unique<detail::MemoryPlan>();
+    auto& n = plan->native;
+    auto& l = plan->link;
+    auto& t = plan->trade;
+    // The original numeric default includes the shared page pool.
+    if (!named[PF_CACHE_KIND_TA_HISTORY_PAGES])
+        c.ta_history_pages.capacity_bytes = CacheDefaults::default_history_owner_bytes;
+    if (!c.ledger_rows.automatic()) c.ledger_cache_max_bytes = c.ledger_rows.capacity_bytes;
+    constexpr auto caller_bytes = detail::StoreMemory::caller_bytes;
+    auto callers = n.caller_window_runs * caller_bytes;
+    using Field = std::pair<std::size_t*, std::size_t>;
+    std::array<Field, detail::StoreMemory::count> fields{};
+    const auto add = [&](Store store, std::size_t& bytes, std::size_t floor = 0) {
+        fields[static_cast<unsigned>(store)] = {&bytes, floor};
+    };
+    add(Store::ledger, c.ledger_cache_max_bytes);
+    add(Store::trade, c.trade_pages.capacity_bytes);
+    add(Store::dependency, c.dependency_pages.capacity_bytes);
+    add(Store::exit, c.exit_pages.capacity_bytes);
+    add(Store::book, c.book_pages.capacity_bytes);
+    add(Store::position, c.position_tail_pages.capacity_bytes);
+    add(Store::roots, c.successor_root_pages.capacity_bytes);
+    add(Store::receipts, c.receipt_tail_pages.capacity_bytes);
+    add(Store::segments, c.chain_segment_pages.capacity_bytes);
+    add(Store::equity, c.equity_curve_pages.capacity_bytes);
+    add(Store::history, c.ta_history_pages.capacity_bytes);
+    add(Store::calendar, c.feed_calendar_pages.capacity_bytes);
+    add(Store::recorded, c.recorded_series_pages.capacity_bytes);
+    add(Store::projection, c.projection_exit_pages.capacity_bytes);
+    add(Store::orders, c.order_cache_bytes);
+    add(Store::names, c.name_cache_bytes);
+    add(Store::matches, c.match_cache_bytes);
+    add(Store::output, c.output_cache_bytes);
+    add(Store::lots, c.lot_cache_bytes);
+    add(Store::materialized, c.materialized_cache_bytes);
+    add(Store::fill, t.fill_bar_pages.capacity_bytes);
+    add(Store::opening, t.opening_pages.capacity_bytes);
+    add(Store::report, t.report_trade_pages.capacity_bytes);
+    add(Store::desk, plan->desk.desk_owned_bytes);
+    add(Store::events, n.event_cache_bytes, detail::StoreMemory::journal_minimum);
+    add(Store::match, n.match_cache_bytes);
+    add(Store::order, n.order_cache_bytes);
+    add(Store::lot, n.lot_cache_bytes);
+    add(Store::subscriptions, n.subscription_cache_bytes);
+    add(Store::spans, n.calendar_cache_bytes);
+    add(Store::diagnostics, n.diagnostic_cache_bytes);
+    add(Store::feeds, n.feed_cache_bytes);
+    add(Store::ticks, n.tick_chunk_bytes);
+    add(Store::snapshots, n.snapshot_window_bytes);
+    add(Store::points, n.output_chunk_bytes);
+    add(Store::requests, n.request_window_bytes);
+    add(Store::instruments, n.feed_window_bytes);
+    add(Store::sites, n.site_window_bytes);
+    add(Store::delivery, n.delivery_window_bytes);
+    add(Store::callers, callers, 2 * caller_bytes);
+    add(Store::days, n.calendar_window_bytes);
+    add(Store::notes, l.note_window_bytes);
+    add(Store::definitions, l.order_window_bytes);
+    add(Store::tickets, l.lot_window_bytes);
+    add(Store::settlement, l.settlement_window_bytes);
+    add(Store::inputs, l.input_window_bytes);
+    add(Store::rates, l.fx_window_bytes);
+    add(Store::pending, l.snapshot_window_bytes);
+    add(Store::roster, l.roster_window_bytes);
+    add(Store::intent, l.intent_window_bytes);
+    add(Store::partitions, l.partition_cache_bytes);
+    add(Store::owners, l.owner_window_bytes);
+    add(Store::script, plan->script.resident_bytes, detail::script_store_minimum);
+    add(Store::pages, plan->pages, detail::ScratchRun::page_bytes + 32);
+    add(Store::rows, plan->rows);
+
+    std::size_t minimum = 2 * TradeLedger::kResidentRows * TradeLedger::kRecordBytes;
+    plan->limits[static_cast<unsigned>(Store::descriptors)] = minimum;
+    std::size_t weight = 0;
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        auto& [value, floor] = fields[i];
+        if (!value) continue;
+        // Descriptor keys 6..10 are retired; the other store keys follow
+        // declaration order on either side of that gap.
+        const auto key = i < static_cast<unsigned>(Store::position) ? i + 1 : i + 6;
+        if (key <= PF_CACHE_KIND_PROJECTION_EXIT_PAGES && named[key]) {
+            floor = plan->limits[i] = *value;
+            value = nullptr;
+        } else weight += *value;
+        if (floor > std::numeric_limits<std::size_t>::max() - minimum)
+            detail::reject_cache_policy("value_above_maximum", "combined cache sizes overflow");
+        minimum += floor;
+    }
+    if (total < minimum)
+        throw coded<std::invalid_argument>(RunFailureCode::setting_rejected,
+            {{"input", "cache_policy"}, {"reason", "value_below_minimum"},
+             {"minimum_bytes", std::to_string(minimum)}}, "total memory below required bytes");
+    const auto remaining = total - minimum;
+    // Divide first: only the remainder and the default (both below 2^32)
+    // are multiplied together. Fractions of a byte stay unused.
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        const auto [value, floor] = fields[i];
+        if (!value) continue;
+        const std::uint64_t original = *value;
+        plan->limits[i] = *value = floor + remaining / weight * original
+            + remaining % weight * original / weight;
+    }
+    n.caller_window_runs = callers / caller_bytes;
+    plan->limits[static_cast<unsigned>(Store::journal)] = detail::StoreMemory::journal_minimum;
+    plan->limits[static_cast<unsigned>(Store::events)] -= detail::StoreMemory::journal_minimum;
+    return plan;
+}
+
 WindowCacheCapacity numeric_window_capacity(
         CacheCapacity capacity, const ScratchIoPolicy& scratch_io_policy) noexcept {
     if (capacity.capacity_bytes == std::numeric_limits<std::size_t>::max())
@@ -131,8 +254,9 @@ int BacktestEngine::set_cache_policy_v1(const pf_cache_policy_v1* descriptor) {
         {PF_CACHE_KIND_RECORDED_SERIES_PAGES, &CacheDefaults::recorded_series_pages},
         {PF_CACHE_KIND_PROJECTION_EXIT_PAGES, &CacheDefaults::projection_exit_pages},
     }};
-    const CacheDefaults next = detail::copy_cache_policy_v1(descriptor, fields);
-    as_native_consumer(execution_consumer()).set_cache_policy_config(next);
+    auto next = detail::copy_cache_policy_v1(descriptor, fields);
+    auto plan = distribute_memory(descriptor, next);
+    as_native_consumer(execution_consumer()).set_cache_policy_config(next, std::move(plan));
     return 0;
 }
 
@@ -205,7 +329,22 @@ auto NativeExecutionConsumer::with_run_scopes(BacktestEngine& engine,
                                                Dispatch dispatch) -> decltype(dispatch()) {
     const auto invoke = [&](std::shared_ptr<detail::ScratchRun> run, auto store,
                             CacheCapacity pages, const ScratchIoPolicy& io) {
-        const detail::ScratchRun::Scope scratch(std::move(run));
+        const detail::ScratchRun::Scope scratch(run);
+        std::optional<ScriptCacheScope> script_cache;
+        if (run && run->memory()) {
+            if constexpr (std::is_same_v<decltype(store), CacheCapacity>) {
+                auto policy = detail::script_cache_slot()->policy;
+                if (run->limited()) {
+                    policy.resident_bytes = link_config_->plan->script.resident_bytes;
+                    store.capacity_bytes = policy.resident_bytes;
+                }
+                script_cache.emplace(std::make_shared<detail::ScriptCacheBudget>(
+                    policy, run->memory(), run->limited() ? detail::script_store_minimum : 0),
+                    std::in_place);
+            } else if (store) {
+                script_cache.emplace(store->budget, std::in_place);
+            }
+        }
         const detail::ScriptRunScope script(std::move(store));
         const tz_util::ZoneRestoreScope zone_scope;
         const internal::DayRollScope day_roll(engine.get_syminfo_metadata(internal::day_roll_key()));
@@ -227,10 +366,14 @@ auto NativeExecutionConsumer::with_run_scopes(BacktestEngine& engine,
             const auto pages = cache_policy_config().ta_history_pages;
             // Streamed reports share one scratch window across all files.
             // Spill older pages without changing the history owners' budgets.
-            const auto window = engine.report_sink_state_.enabled
+            const auto& plan = link_config_->plan;
+            const auto window = plan ? plan->pages : engine.report_sink_state_.enabled
                 ? report_sink::kScratchWindowBytes : CacheDefaults::default_spill_bytes;
+            std::shared_ptr<detail::StoreMemory> memory;
+            if (plan) memory = std::make_shared<detail::StoreMemory>(plan->limits);
+            else if (detail::StoreMemory::observe) memory = std::make_shared<detail::StoreMemory>();
             return invoke(std::make_shared<detail::ScratchRun>(
-                              pages.capacity_bytes, report_scratch_directory(engine), window),
+                              pages.capacity_bytes, report_scratch_directory(engine), window, memory),
                           pages, pages, scratch_io_policy_config());
         }
         return invoke(scratch_run(), script_store(), cache_policy_for_run().ta_history_pages,

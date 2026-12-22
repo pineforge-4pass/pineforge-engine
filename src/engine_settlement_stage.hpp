@@ -146,7 +146,7 @@ public:
     void prepare(std::size_t capacity, std::size_t& bytes, const std::string& directory,
                  ScratchIoPolicy io) {
         const bool local = capacity <= Inline && capacity <= bytes / sizeof(T);
-        storage_ = ScratchArray<T>(local ? 0 : capacity, bytes, directory, io);
+        storage_ = ScratchArray<T>(local ? 0 : capacity, bytes, directory, io, Store::lots);
         bytes -= local ? capacity * sizeof(T) : storage_.resident_bytes();
         capacity_ = capacity;
         size_ = 0;
@@ -167,6 +167,9 @@ public:
     const T& operator[](std::size_t i) const { return data()[i]; }
     std::size_t size() const { return size_; }
     bool empty() const { return !size_; }
+    std::size_t resident_bytes() const {
+        return storage_.empty() ? capacity_ * sizeof(T) : storage_.resident_bytes();
+    }
 };
 
 // The preview knows the exact number of closes before it emits a profit.
@@ -317,6 +320,9 @@ struct BacktestEngine::NativeSettlementStage::OneLot {
                const execution::ReverseTo& reversal, const execution::Fill& fill,
                const execution::LifecycleEffects* lifecycle, double quote_fx);
     static std::optional<OneLot> read(const NativeSettlementStage&, internal::SettlementEntry);
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+    static bool fixture_fused(const NativeSettlementStage&);
+#endif
 
     bool stage(const BacktestEngine& engine, const execution::Action& action,
                const execution::Fill& fill, const execution::CloseScope& book_or_opening,

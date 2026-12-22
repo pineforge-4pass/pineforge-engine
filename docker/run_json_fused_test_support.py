@@ -10,6 +10,7 @@ import ctypes
 from dataclasses import dataclass
 import hashlib
 import io
+import math
 import os
 from pathlib import Path
 import sys
@@ -178,6 +179,66 @@ def report_args(report, sink, *, window_anchor=False):
 
 
 @contextmanager
+def frozen_absences(runner):
+    """Keep the pinned parser, receipt, folds and byte writer as the oracle.
+
+    The only missing-P&L fixture here has one close. Its three path
+    amounts are unknowable; its row, scalar net and counts are observable.
+    """
+    assert runner is not run_json
+    validate = runner._validate_report_result
+    summarize = runner._sink_summary
+    annualize = runner._annualization_diagnostics
+
+    def validate_expected(document, *, validate_summary=True, equity_only=False):
+        try:
+            validate(document, validate_summary=validate_summary, equity_only=equity_only)
+        except runner.RunFailure as error:
+            if error.code != "report_result_invalid":
+                raise
+            field = error.code_args["field"]
+            if equity_only:
+                point, = document["equity_curve"]
+                assert point[field.split(".")[-1]] is None
+                return
+            if not validate_summary:
+                raise
+            # The frozen builder has already computed the other leaves.
+            # moved: an overflow carries on and prints absent
+            blocks = [document["summary"], *document["metrics"].values()]
+            for block in blocks:
+                for key, value in block.items():
+                    if isinstance(value, float) and not math.isfinite(value):
+                        block[key] = None
+
+    def expected_summary(report, sink, *, records=None):
+        try:
+            return summarize(report, sink, records=records)
+        except runner.RunFailure as error:
+            if error.code != "report_result_invalid" or error.code_args["field"] != "trades.pnl":
+                raise
+            assert report.total_trades == 1
+            # Keep the frozen scalar layout. The one close contributes its
+            # exact count and net, but none of the three path amounts.
+            result = summarize(report, sink, records=())
+            result.update(total_trades=report.total_trades, avg_trade=report.net_profit,
+                          best_trade=math.nan, worst_trade=math.nan, max_drawdown=math.nan)
+            return result
+
+    def annualization(curve, metrics, trades=(), window_anchor=False):
+        if curve and curve[-1]["time_ms"] - curve[0]["time_ms"] >= runner.MIN_ANNUALIZATION_SPAN_MS:
+            if None in (curve[0]["equity"], curve[-1]["equity"], curve[-1]["open_profit"]):
+                return {}
+        return annualize(curve, metrics, trades, window_anchor)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(runner, "_validate_report_result", validate_expected)
+        patch.setattr(runner, "_sink_summary", expected_summary)
+        patch.setattr(runner, "_annualization_diagnostics", annualization)
+        yield
+
+
+@contextmanager
 def _consume_before_column_close(runner, consume, document):
     """Observe the real prepared artifact before its source spools close."""
     assert consume is not None
@@ -257,9 +318,12 @@ def set_report(report, rows):
     trades = [row for row in rows if row[0] == "T"]
     report.total_trades = len(trades)
     report.metrics.all.num_trades = sum(not row[15] for row in trades)
+    report.metrics.all.num_wins = sum(not r[15] and r[8] is not None and r[8] > 0 for r in trades)
+    report.metrics.all.num_losses = sum(not r[15] and r[8] is not None and r[8] < 0 for r in trades)
     report.input_bars_processed = report.script_bars_processed = sum(
         row[0] == "E" for row in rows)
-    report.net_profit = sum(-row[21] if row[15] else row[8] for row in trades if row[8] is not None)
+    report.net_profit = sum(-row[21] if row[15] else row[8] if row[8] is not None else math.nan
+                            for row in trades)
     report.metrics.equity.cagr, report.metrics.equity.calmar = 25., 2.
 
 

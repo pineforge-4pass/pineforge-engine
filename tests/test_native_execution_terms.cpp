@@ -1770,7 +1770,14 @@ void a_t6b_c_t6e_sibling_control_and_gap_provenance() {
 }
 
 void callback_opening_uses_remaining_segment() {
-    TermsHost host;
+    struct Book final : TermsHost {
+        void on_native_print_end(const NativeDecisionContext&) override {
+            const auto point = current_execution_point();
+            REQUIRE(point);
+            if (point->price == 102)
+                put(*this, {no::Transact{1}, "wait-child", "", no::Stop{104}});
+        }
+    } host;
     std::optional<NativeExecutionTermsFacts> child_facts;
     host.resolver = [&](const NativeExecutionTermsFacts& facts) {
         if (facts.definition->request.label == "wait-child") child_facts = facts;
@@ -1781,12 +1788,6 @@ void callback_opening_uses_remaining_segment() {
         auto parent = tx(1, "wait-parent");
         parent.trigger = no::Stop{102};
         put(h, parent);
-    };
-    host.notification = [](Host& h, const no::ExecutionAppliedEvent& event) {
-        if (event.request().label != "wait-parent") return;
-        auto child = tx(1, "wait-child");
-        child.trigger = no::Stop{104};
-        put(h, child);
     };
     REQUIRE(host.configure_native(spec("callback-opening")).status == NativeSetupStatus::Applied);
     const Bar bar{100, 105, 99, 103, 1, T};
@@ -1816,7 +1817,9 @@ void a_t6d_replacement_stop_limit_and_trail_invalidation() {
         auto first = host_open(no::Side::Short, "replacement-first");
         first.trigger = no::Limit{100.0};
         auto second = host_open(no::Side::Short, "replacement-stale");
-        second.trigger = no::Limit{100.0};
+        // The bar reaches 101. Leave the predecessor working through
+        // that halt so the reply can replace it on either schedule.
+        second.trigger = no::Limit{102.0};
         put(h, first);
         stale = put(h, second);
         predecessor = stale;
@@ -1846,8 +1849,8 @@ void a_t6d_replacement_stop_limit_and_trail_invalidation() {
     CHECK(successor_facts->target.incarnation != predecessor.incarnation);
     CHECK(successor_facts->price_kind == no::NativeCandidatePriceKind::PointPrice);
     REQUIRE(successor_facts->trigger_level);
-    // The successor is born at the sibling's fill cursor and first sees the
-    // continuing point at 101, not the predecessor's level crossing.
+    // The new 100 limit is already marketable at 101. It takes the
+    // point's quote, not the sibling's earlier crossing price.
     CHECK(bits(successor_facts->raw_price) == bits(101.0));
     CHECK(bits(*successor_facts->trigger_level) == bits(100.0));
     CHECK(!facts_for(replacement, "replacement-stale"));

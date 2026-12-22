@@ -943,8 +943,8 @@ PF_API int strategy_stream_fill_report(pf_strategy_t s, pf_report_t* out);
 #define PINEFORGE_HAS_CACHE_POLICY_V1 1
 
 /** Append-only cache-kind vocabulary. Zero is reserved and is rejected as
- *  an unknown kind. Values are contiguous, starting at one; new kinds take
- *  the next unused value and existing values are never renumbered.
+ *  an unknown kind. Values 20 through 31 are unknown. Existing values
+ *  are never renumbered.
  *  A kind whose cache a later release deletes remains accepted as a
  *  documented retired no-op, never an unknown-kind error. */
 typedef uint32_t pf_cache_kind_t;
@@ -967,6 +967,10 @@ typedef uint32_t pf_cache_kind_t;
 #define PF_CACHE_KIND_FEED_CALENDAR_PAGES      17u
 #define PF_CACHE_KIND_RECORDED_SERIES_PAGES    18u
 #define PF_CACHE_KIND_PROJECTION_EXIT_PAGES   19u
+/** The sum of the run's stores, in bytes. Explicit store sizes in the
+ *  same descriptor come out first. A refusal below the required total
+ *  gives minimum_bytes as a decimal string in the error arguments. */
+#define PF_CACHE_KIND_TOTAL_MEMORY            32u
 
 /** One optional resident cache size. Ordinary C alignment applies: kind is
  *  uint32_t and capacity_bytes is uint64_t, with no packed wire layout.
@@ -1011,8 +1015,9 @@ typedef struct pf_cache_policy_entry_v1 {
  *  values before returning and retains neither pointer.
  *  entry_count is a uint64_t count; entries may be NULL only when it is zero.
  *  Each successful replacement starts from internal defaults, then applies
- *  the entries. Omitted kinds use defaults (the 64 MiB ledger default); duplicate
- *  and unknown kinds fail. NULL/empty descriptors restore the ledger default.
+ *  the entries. Omitted stores share the remaining total in proportion to
+ *  their defaults after minimums, or use defaults when there is no total.
+ *  Duplicate and unknown kinds fail. NULL/empty descriptors restore defaults.
  *  No entry limits logical records, retained history or backing extent. */
 typedef struct pf_cache_policy_v1 {
     uint32_t struct_size;
@@ -2338,7 +2343,8 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 /* Layout 27 uses the order machine and the native margin notice. */
 /* Layout 28 keeps live and projected lot balances in the order machine. */
 /* Layout 29 changed the sizes of BacktestEngine and NativeExecutionConsumer; 30 changes DrawingFile, DrawingLabelSource and DrawingSlot. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 30u
+/* Layout 31 adds the run-memory stores to BacktestEngine. */
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 31u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.

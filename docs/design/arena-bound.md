@@ -155,13 +155,13 @@ overrides or imported libraries, its receipt must bind those inputs too.
 
 The carried declaration fields are visible in `PineStrategyConfig` at
 `include/pineforge/source/pine_adapter.hpp:86`. Their `project` projection starts at
-`src/source/pine_adapter.cpp:815`. The relevant rules are:
+`src/source/pine_adapter.cpp:817`. The relevant rules are:
 
 | Declaration / native fact | Sizing consequence and evidence |
 | --- | --- |
-| pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:587`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:713`). Do not assume this caps strategy.order or use it as an unconditional H. |
-| calc_on_order_fills | The adapter sets the recalculation budget to zero for `EveryModeledPoint` at `src/source/pine_adapter.cpp:1034-1036` and uses `kCoofLoopGuard` for the fill-triggered branch at `src/source/pine_adapter.cpp:1037-1039`. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:261`; `Run::point` at `src/order_run.cpp:21-32` decides when to calculate. |
-| max_recalculations_per_point | Once the budget runs out, the engine still applies and delivers executions but stops recalculating on those fills. See the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:608-615` and the counter check in `claim_recalculation` at `src/native_execution_consumer.cpp:8868-8881`. |
+| pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:587`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:715`). Do not assume this caps strategy.order or use it as an unconditional H. |
+| calc_on_order_fills | The adapter sets the recalculation budget to zero for `EveryModeledPoint` at `src/source/pine_adapter.cpp:1036-1038` and uses `kCoofLoopGuard` for the fill-triggered branch at `src/source/pine_adapter.cpp:1039-1041`. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:261`; `Run::point` at `src/order_run.cpp:21-32` decides when to calculate. |
+| max_recalculations_per_point | Once the budget runs out, the engine still applies and delivers executions but stops recalculating on those fills. See the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:608-615` and the counter check in `claim_recalculation` at `src/native_execution_consumer.cpp:9046-9059`. |
 | first-open COOF chain | The separate first-open loop guard was removed. `Run::open` at `src/order_run.cpp:34-38` delivers the opening fills before calling the point logic. |
 | process_orders_on_close | The link passes `process_orders_on_close` at `src/source/order_link.cpp:262`; `closing_print` at `src/order_run.cpp:177-187` adds a matching opportunity after calculation. It does not impose an order or trade count. |
 | default_qty, margin, initial capital | Admission/sizing predicates can tighten a separately proved schedule. They provide no universal positive minimum close quantity or minimum loss, hence no universal T. Margin can create additional reductions. |
@@ -344,7 +344,7 @@ These terms are allowances, not storage allocated by the adapter.
 | Storage term | Logical peak bytes | Code evidence |
 | --- | --- | --- |
 | Equity writer / selected hold-back / SpillCurve | 24*E | `pf_equity_point_t` size assertion `include/pineforge/metrics_stream.hpp:17`; `src/report_scratch.cpp:238` |
-| Position tail | (30+L)*T | `src/source/pine_position_tail.hpp:28`; footer packing at `src/source/pine_position_tail.cpp:94` |
+| Position tail | (30+L)*T | `src/source/pine_position_tail.hpp:28`; footer packing at `src/source/pine_position_tail.cpp:95` |
 | Cohort AVL and five-word summary | (96+L)*D + 1[D>0] | `scripts/arena_bound.py:195` |
 | Entry-rank AVL | (60+L)*J + 1[J>0] | `scripts/arena_bound.py:196` |
 | Erased minima data | (40+L)*D + (40+2*L)*Q | `pair_data` at `scripts/arena_bound.py:189-190` |
@@ -352,7 +352,7 @@ These terms are allowances, not storage allocated by the adapter.
 | Consumed partial-cycle data | (41+2*L)*Q | `scripts/arena_bound.py:199` |
 | Consumed partial-cycle index | indexPeak(Q) | `scripts/arena_bound.py:200` |
 | Ordered consumed-cycle fold | 136*leaves + 2088*branches + 2096*savedPath | `scripts/arena_bound.py:201` |
-| Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:8503`, size assertion for `Row` at `:8504`, 64-row tail bound `kTailRows` at `:8509` |
+| Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:8663`, size assertion for `Row` at `:8664`, 64-row tail bound `kTailRows` at `:8669` |
 | Frozen external openings | **0 in this certified profile** | The bound excludes external owners. `freeze_openings` at `src/source/exit_scratch_versions_production.cpp:1015-1031` uses a vector only when the handles fit the byte budget. |
 
 Each AVL node used seven uint64 words (56 bytes), its value and the exact
@@ -375,17 +375,17 @@ There is no sequence-minima store in this tree. `ScratchManifest` reserves
 The former `sequenceData` and `sequenceIndex` allowances are removed.
 
 `src/source/pine_position_tail.hpp:28` specifies a 30-byte footer.
-`src/source/pine_position_tail.cpp:96` packs
+`src/source/pine_position_tail.cpp:97` packs
 exit_time (8), qty (8), entry_incarnation (8), side (1), margin flag (1)
 and ID length (4), after the ID bytes. This is not sizeof(Row).
 
 Successor rows are two uint64 values. The WorkingRequestCore method `index_committed`
-defined at `src/native_order.cpp:3844` omits kept-handle replacements and appends a
+defined at `src/native_order.cpp:4009` omits kept-handle replacements and appends a
 root only when a newly issued definition has one. The 64-row RAM tail makes
 charging every issued row conservative. Partial closes create one trade
-row per affected lot: `src/engine_execution.cpp:1241`. Bracket definitions
+row per affected lot: `src/engine_execution.cpp:1169`. Bracket definitions
 have limit, stop and trailing families. The old `submit_per_entry_child` was removed.
-The machine's `open` at `src/order_machine.cpp:2447-2462` attaches matching cover to each new lot.
+The machine's `open` at `src/order_machine.cpp:2444-2459` attaches matching cover to each new lot.
 A closed-trade count cannot bound
 unfilled placement history or the replacement-root history.
 
@@ -447,8 +447,8 @@ sets `openings` to zero (`scripts/arena_bound.py:209`).
 the handles fit `owner_bytes_` (`src/source/exit_scratch_versions_production.cpp:1027-1031`).
 Larger sets use a `StoredOpeningRange` (`include/pineforge/native_order.hpp:448`)
 in `external_openings` (`src/source/exit_scratch_versions_production.cpp:1040`).
-The C translator also builds a `StoredOpeningRange` (`src/native_c_host.cpp:2477-2478`)
-and passes it to `BindOpenings` (`src/native_c_host.cpp:2481`).
+The C translator also builds a `StoredOpeningRange` (`src/native_c_host.cpp:2496-2497`)
+and passes it to `BindOpenings` (`src/native_c_host.cpp:2500`).
 The zero does not cover either external case. Account for the number of
 handles and the lifetimes of their owners separately.
 If a C++ host saves such a request in exit scratch, the writer temporarily
@@ -567,9 +567,9 @@ non-command certificates exactly.
 
 These formulas apply to the EngineRecorded streamed invocation. The
 selected recorder appends its anchor and selected observations in one
-writer (`equity_scratch` at `src/engine_report.cpp:1918` and `:2145`),
+writer (`equity_scratch` at `src/engine_report.cpp:1893` and `:2127`),
 and capture transfers that writer as `metric_curve` instead of copying
-its prefix (`src/native_execution_consumer.cpp:15155`).
+its prefix (`src/native_execution_consumer.cpp:15366`).
 HostRecorded array presentation and a second full curve are outside this
 profile. Adding another persistent scratch user requires another term and
 rounding region.
@@ -642,26 +642,26 @@ nX = S*tracePerBar + traceFixed            if trace else 0
 nH = S*hashesPerBar + hashesFixed          if hashes else 0
 ```
 
-K is at most one by `src/report_sink_writer.cpp:726`. The compiler can
+K is at most one by `src/report_sink_writer.cpp:722`. The compiler can
 tighten other counts only with a proof; finite E/T does not bound event
 or trace calls made inside an unknown loop.
 
 Safe signed JSON integers use <=17 characters, hash64 is 18 quoted
 characters, and f64 conservatively uses <=64 characters: the formatter
-`f64` at `src/report_sink_writer.cpp:319` (its worker `real` at `src/report_sink_writer.cpp:73`) builds scientific output with a fixed
+`f64` at `src/report_sink_writer.cpp:318` (its worker `real` at `src/report_sink_writer.cpp:73`) builds scientific output with a fixed
 buffer then performs bounded exponent relayout. Each input string byte
 becomes at most six JSON bytes, plus two quotes; see
 `src/report_sink_writer.cpp:126`. Counting delimiters and the LF gives:
 
 | Tag | Maximum line bytes, before taking the hard ceiling | Builder |
 | --- | --- | --- |
-| E | 154 | `src/report_sink_writer.cpp:644` |
-| T | 675 + 12*L + 6*commentBytes | `src/report_sink_writer.cpp:668` |
-| O | 60 + 65*seriesSlots | `src/report_sink_writer.cpp:690` |
-| V | 239 + 6*messageBytes | `src/report_sink_writer.cpp:703` |
-| K | 6 + 65*constantSlots | `src/report_sink_writer.cpp:723` |
-| X | 110 + 6*traceNameBytes | `src/report_sink_writer.cpp:732` |
-| H | 25 | `src/report_sink_writer.cpp:861` |
+| E | 154 | `src/report_sink_writer.cpp:643` |
+| T | 675 + 12*L + 6*commentBytes | `src/report_sink_writer.cpp:664` |
+| O | 60 + 65*seriesSlots | `src/report_sink_writer.cpp:686` |
+| V | 239 + 6*messageBytes | `src/report_sink_writer.cpp:699` |
+| K | 6 + 65*constantSlots | `src/report_sink_writer.cpp:719` |
+| X | 110 + 6*traceNameBytes | `src/report_sink_writer.cpp:728` |
+| H | 25 | `src/report_sink_writer.cpp:857` |
 
 For variable-width rows use min(expression,1048576). Missing comment,
 message or trace-name byte proofs use the existing full-line ceiling,

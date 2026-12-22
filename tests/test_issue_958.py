@@ -53,12 +53,15 @@ def invoke(root, bash, cp, source, local, *, replace_mount=False, vouched_bytes=
                '    if [[ "$arg" == *.cpp ]]; then cat -- "$arg" > compiler-input.cpp; fi\n'
                '    if [[ "$arg" == *.so ]]; then echo "stub object" > "$arg"; fi\n'
                'done\n')
-    (root / "prefix/bin/run_json.py").write_text(
+    runner = root / "prefix/bin/pineforge-run"
+    runner.write_text(
+        "#!/usr/bin/env python3\n"
         "from pathlib import Path\n"
         "import sys\n"
         "library = Path(sys.argv[sys.argv.index('--so') + 1])\n"
         "assert library.read_bytes() == b'stub object\\n'\n"
         f"print({REPORT.decode().rstrip()!r})\n", encoding="ascii")
+    runner.chmod(0o700)
     if replace_mount:
         # Model an update to the mount once the original bytes have been copied.
         write_tool(root / "bin/cp", '"$ISSUE958_CP" "$@"\n'

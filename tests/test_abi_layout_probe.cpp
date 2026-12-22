@@ -85,8 +85,10 @@ using Scratch = std::remove_reference_t<
 // expectation corrected: 28 -> 29, because BacktestEngine and NativeExecutionConsumer changed size after layout 28.
 // expectation corrected: 29 -> 30, because drawing copies changed the DrawingFile, DrawingLabelSource
 // and DrawingSlot layouts (tests/stream_engine_layout_pins.inc).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 30u,
-              "the 2.0.0 engine and consumer sizes require layout stamp 30");
+// expectation corrected: 30 -> 31, because the run-memory stores grow BacktestEngine
+// (tests/stream_engine_layout_pins.inc).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 31u,
+              "the 2.0.0 engine and consumer sizes require layout stamp 31");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
@@ -219,8 +221,10 @@ int main() {
     // The late order book and host pieces (order machine state, native order
     // link, scratch store) grow the engine ahead of adapter_ by 760 B: the
     // engine is 7336 B and the adapter starts at byte 7376 on the same build.
+    // The run-memory stores grow the engine by 184 B more: the engine is 7520 B
+    // and the adapter starts at byte 7560 on the same build.
     pins_hold &= pin("PineStrategyHost::adapter_",
-                     member_offset(host, access(HostAdapter{})), 7376);
+                     member_offset(host, access(HostAdapter{})), 7560);
     return pins_hold ? 0 : 1;
 #else
     std::printf("abi pins skipped: not linux x86_64 libstdc++\n");

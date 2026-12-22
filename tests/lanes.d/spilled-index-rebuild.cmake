@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_spilled_index_rebuild)
+pineforge_add_unit_test(test_spilled_index_rebuild)

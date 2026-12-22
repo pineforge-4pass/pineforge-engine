@@ -263,14 +263,12 @@ def test_extension_off_has_no_replay_key_and_matches_extension_on_after_removal(
                          ids=["nan", "positive-infinity", "negative-infinity"])
 def test_replay_scalars_use_the_existing_nonfinite_result_contract(field, bad):
     replay = dict(_REPLAY, **{field: bad})
-    with pytest.raises(run_json.RunFailure) as caught:
-        run_json._validate_report_result(_array_report(_report(()), replay))
-
-    assert caught.value.code == "report_result_invalid"
-    assert caught.value.code_args == {
-        "field": "replay." + field,
-        "reason": "nonfinite",
-    }
+    document = _array_report(_report(()), replay)
+    run_json._validate_report_result(document)
+    assert document["replay"][field] is None  # moved: an overflow carries on and prints absent
+    expected = _array_report(_report(()), _REPLAY)
+    expected["replay"][field] = None
+    assert _report_text(document) == _report_text(expected)
 
 
 def test_sink_builder_passes_the_same_scalars_without_changing_primary_summary(

@@ -183,6 +183,21 @@ const pf_equity_point_t* BacktestEngine::last_equity_point() const noexcept {
     return equity_curve_.empty() ? nullptr : &equity_curve_.back();
 }
 
+std::int64_t BacktestEngine::equity_logical_point_count() const {
+    if (active_equity_report_mode_ == ReportMode::SUMMARY_ONLY || metrics_streaming_.no_curve)
+        return summary_equity_fold_.first_pass().point_count;
+    const auto& rows = NativeExecutionConsumer::bound(*this).row_stores();
+    return static_cast<std::int64_t>(rows.equity.view(equity_curve_).size());
+}
+
+pf_equity_point_t BacktestEngine::recorded_equity_point(std::size_t index) const {
+    return NativeExecutionConsumer::bound(*this).row_stores().equity.view(equity_curve_)[index];
+}
+
+void BacktestEngine::replace_equity_point(std::size_t index, const pf_equity_point_t& point) {
+    NativeExecutionConsumer::bound(*this).row_stores().equity.replace(equity_curve_, index, point);
+}
+
 metrics::ScratchCurveRegion BacktestEngine::report_sink_equity_scratch_region() const {
     const auto& sink = report_sink_state_;
     if (!sink.equity_scratch) return {-1, 0, 0};
@@ -195,8 +210,12 @@ void BacktestEngine::store_equity_point(const pf_equity_point_t& point) {
     if (report_replay_state()) record_report_replay_point(point);
     if (report_sink_state_.equity_scratch && !equity_curve_.empty())
         equity_curve_.back() = point;
-    else
+    else {
+        auto& rows = NativeExecutionConsumer::bound(*this).row_stores();
+        rows.equity.prepare(equity_curve_, rows.bytes, report_scratch_directory(),
+                            scratch_io_policy_for_run());
         equity_curve_.push_back(point);
+    }
     if (report_sink_state_.equity_scratch) report_sink_state_.equity_tail_stored = false;
 }
 bool BacktestEngine::prepare_equity_point() {
@@ -1715,7 +1734,7 @@ class Snapshot {
 public:
     Snapshot(std::size_t bytes, const std::string& directory, pineforge::ScratchIoPolicy io,
              pineforge::detail::NativeWindowPeak& peak)
-        : rows_(bytes, directory, io, &peak) {
+        : rows_(bytes, directory, io, &peak, pineforge::detail::Store::snapshots) {
         text_.set_directory(directory);
         text_.set_scratch_io_policy(io);
         text_.bound_cache();

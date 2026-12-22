@@ -27,12 +27,16 @@ int main() {
         // At two ticks equity is zero and maintenance costs two. The buy
         // would book at ten ticks, beyond the largest finite price.
         const Bar gap{2 * tick, 2 * tick, 2 * tick, 2 * tick, 1, T + 60000};
-        CHECK(!host.stream_push_bar(gap));
-        const auto failure = run_failure_value_of(host);
-        CHECK(failure.code == RunFailureCode::engine_command_value_invalid);
-        CHECK(failure.args && *failure.args ==
-              R"({"field":"slippage.fill_price","reason":"numeric_overflow","stage":"slippage"})");
-        CHECK(host.rows().empty());
+        CHECK(host.stream_push_bar(gap)); // moved: an overflow carries on and prints absent
+        CHECK(host.stream_end(false));
+        CHECK(host.last_error().empty()); // moved: an overflow carries on and prints absent
+        REQUIRE(host.rows().size() == 1); // moved: an overflow carries on and prints absent
+        CHECK(host.rows()[0].entry_price == tick && host.rows()[0].qty == 1);
+        CHECK(std::isinf(host.rows()[0].exit_price));
+        ReportC report{};
+        host.fill_report(&report);
+        CHECK(report.trades_len == 1 && report.trades && std::isnan(report.trades[0].exit_price));
+        BacktestEngine::free_report(&report);
     });
     return failures == 0 ? 0 : 1;
 }

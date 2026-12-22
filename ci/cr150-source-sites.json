@@ -487,6 +487,31 @@
    "ordinal": 1
   },
   {
+   "file": "include/pineforge/detail/cache_capacity.hpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge #1",
+    "struct CacheCapacity #1",
+    "CacheCapacity reserve_lines ( detail :: StoreLease & lease , detail :: Store id , std :: size_t page_size ) const noexcept #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/cache_capacity.hpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge #1",
+    "struct CacheCapacity #1",
+    "CacheCapacity reserve_lines ( detail :: StoreLease & lease , detail :: Store id , std :: size_t page_size ) const noexcept #1",
+    "return #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
    "file": "include/pineforge/detail/disk_id_table.hpp",
    "symbol": "root_",
    "scope": [
@@ -656,6 +681,20 @@
   },
   {
    "file": "include/pineforge/detail/disk_resident_id_table.hpp",
+   "symbol": "row_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class Value > class DiskResidentIdTable #1",
+    "template < bool Const , bool Sorted = false , bool Insertion = false > class Iterator #1",
+    "Iterator & operator + + ( ) #1",
+    "if constexpr ( Sorted ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "row_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/disk_resident_id_table.hpp",
    "symbol": "at_",
    "scope": [
     "namespace pineforge :: detail #1",
@@ -666,6 +705,20 @@
    ],
    "cls": "assign",
    "spelling": "at_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/disk_resident_id_table.hpp",
+   "symbol": "row_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class Value > class DiskResidentIdTable #1",
+    "template < bool Const , bool Sorted = false , bool Insertion = false > class Iterator #1",
+    "Iterator & operator + + ( ) #1",
+    "else if constexpr ( Insertion ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "row_ = . . .",
    "ordinal": 1
   },
   {
@@ -700,6 +753,21 @@
   },
   {
    "file": "include/pineforge/detail/disk_resident_id_table.hpp",
+   "symbol": "row_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class Value > class DiskResidentIdTable #1",
+    "template < bool Const , bool Sorted = false , bool Insertion = false > class Iterator #1",
+    "Iterator & operator + + ( ) #1",
+    "else #1",
+    "else #1"
+   ],
+   "cls": "assign",
+   "spelling": "row_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/disk_resident_id_table.hpp",
    "symbol": "at_",
    "scope": [
     "namespace pineforge :: detail #1",
@@ -724,6 +792,19 @@
   },
   {
    "file": "include/pineforge/detail/disk_resident_id_table.hpp",
+   "symbol": "row_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class Value > class DiskResidentIdTable #1",
+    "template < bool Const > class ResidentIterator #1",
+    "ResidentIterator & operator + + ( ) noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "row_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/disk_resident_id_table.hpp",
    "symbol": "at_",
    "scope": [
     "namespace pineforge :: detail #1",
@@ -744,6 +825,19 @@
    ],
    "cls": "decl",
    "spelling": "const_iterator",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/disk_resident_id_table.hpp",
+   "symbol": "row_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class Value > class DiskResidentIdTable #1",
+    "template < bool Const > class HeldIterator #1",
+    "HeldIterator & operator + + ( ) noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "row_ = . . .",
    "ordinal": 1
   },
   {
@@ -783,19 +877,6 @@
    ],
    "cls": "assign",
    "spelling": "held_ = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/detail/disk_resident_id_table.hpp",
-   "symbol": "pins_",
-   "scope": [
-    "namespace pineforge :: detail #1",
-    "template < class Value > class DiskResidentIdTable #1",
-    "DiskResidentIdTable & operator = ( DiskResidentIdTable && other ) noexcept #1",
-    "if ( this ! = & other ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "pins_ = . . .",
    "ordinal": 1
   },
   {
@@ -1529,6 +1610,19 @@
   },
   {
    "file": "include/pineforge/detail/feed_projection.hpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class Row > class FeedColumn #1",
+    "public : class Builder #1",
+    "public : Builder ( std :: size_t count , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io ) : bytes_ ( bytes ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/feed_projection.hpp",
    "symbol": "resident",
    "scope": [
     "namespace pineforge :: detail #1",
@@ -1577,6 +1671,34 @@
    ],
    "cls": "grow",
    "spelling": "resident . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/feed_projection.hpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class Row > class FeedColumn #1",
+    "public : class Builder #1",
+    "FeedColumn finish ( std :: uint64_t digest = 0 ) #1",
+    "if ( builder_ ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/feed_projection.hpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class Row > class FeedColumn #1",
+    "public : class Builder #1",
+    "FeedColumn finish ( std :: uint64_t digest = 0 ) #1",
+    "if ( builder_ ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "rows = . . .",
    "ordinal": 1
   },
   {
@@ -2254,6 +2376,56 @@
   },
   {
    "file": "include/pineforge/detail/native_rows.hpp",
+   "symbol": "buffer",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "struct NativeRowPrefix #1",
+    "void configure ( const std :: string & directory , ScratchIoPolicy io , Store id = Store :: match ) #1",
+    "if ( StoreMemory :: current ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/native_rows.hpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "struct NativeRowPrefix #1",
+    "void configure ( const std :: string & directory , ScratchIoPolicy io , Store id = Store :: match ) #1",
+    "if ( StoreMemory :: current ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/native_rows.hpp",
+   "symbol": "buffer",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "struct NativeRowPrefix #1",
+    "template < class T > std :: size_t allowance ( std :: size_t bytes , std :: size_t wanted ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/native_rows.hpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "struct NativeRowPrefix #1",
+    "template < class T > std :: size_t allowance ( std :: size_t bytes , std :: size_t wanted ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/native_rows.hpp",
    "symbol": "tail",
    "scope": [
     "namespace pineforge :: detail #1",
@@ -2270,11 +2442,25 @@
    "scope": [
     "namespace pineforge :: detail #1",
     "struct NativeRowPrefix #1",
-    "template < class T > T read ( std :: size_t index ) const #1"
+    "template < class T > T read ( std :: size_t index ) const #1",
+    "if ( grouped && rows > 1 ) #1"
    ],
    "cls": "alloc",
    "spelling": "new",
    "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/native_rows.hpp",
+   "symbol": "reset",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "struct NativeRowPrefix #1",
+    "template < class T > T read ( std :: size_t index ) const #1",
+    "if ( grouped && rows > 1 ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "new",
+   "ordinal": 2
   },
   {
    "file": "include/pineforge/detail/native_rows.hpp",
@@ -2293,10 +2479,61 @@
    "scope": [
     "namespace pineforge :: detail #1",
     "template < class T > class NativeRows #1",
-    "void configure_empty ( std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io ) #1"
+    "void configure_empty ( std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io , Store id = Store :: match ) #1"
    ],
    "cls": "temp",
    "spelling": "std :: vector < T >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/native_rows.hpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class T > class NativeRows #1",
+    "void admit ( Store id , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/native_rows.hpp",
+   "symbol": "buffer",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class T > class NativeRows #1",
+    "void admit ( Store id , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io ) #1",
+    "if ( held < = bytes && ! prefix_ . file . run_owned ( ) && lease . resize ( id , held , false ) = = held ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/native_rows.hpp",
+   "symbol": "next",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class T > class NativeRows #1",
+    "void admit ( Store id , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io ) #1",
+    "else #1"
+   ],
+   "cls": "grow",
+   "spelling": "next . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/native_rows.hpp",
+   "symbol": "tail_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class T > class NativeRows #1",
+    "void admit ( Store id , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io ) #1",
+    "else #1"
+   ],
+   "cls": "assign",
+   "spelling": "tail_ = . . .",
    "ordinal": 1
   },
   {
@@ -2460,6 +2697,48 @@
   },
   {
    "file": "include/pineforge/detail/read_through_cache.hpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "struct ReadThroughCacheAllocator #1",
+    "template < Store id > static ReadThroughCacheAllocator shared ( ) noexcept #1",
+    "return #1",
+    "nullptr , [ ] ( void * , std :: size_t bytes ) noexcept -> void * #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/read_through_cache.hpp",
+   "symbol": "operator new",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "struct ReadThroughCacheAllocator #1",
+    "template < Store id > static ReadThroughCacheAllocator shared ( ) noexcept #1",
+    "return #1",
+    "nullptr , [ ] ( void * , std :: size_t bytes ) noexcept -> void * #1"
+   ],
+   "cls": "alloc",
+   "spelling": "operator new",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/read_through_cache.hpp",
+   "symbol": "new:?",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "struct ReadThroughCacheAllocator #1",
+    "template < Store id > static ReadThroughCacheAllocator shared ( ) noexcept #1",
+    "return #1",
+    "nullptr , [ ] ( void * , std :: size_t bytes ) noexcept -> void * #1"
+   ],
+   "cls": "alloc",
+   "spelling": "new",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/read_through_cache.hpp",
    "symbol": "operator new",
    "scope": [
     "namespace pineforge :: detail #1",
@@ -2498,6 +2777,19 @@
   },
   {
    "file": "include/pineforge/detail/read_through_cache.hpp",
+   "symbol": "tail_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "class ReadThroughCache #1",
+    "bool acquire ( std :: size_t i ) noexcept #1",
+    "else #1"
+   ],
+   "cls": "assign",
+   "spelling": "tail_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/read_through_cache.hpp",
    "symbol": "new:?",
    "scope": [
     "namespace pineforge :: detail #1",
@@ -2520,6 +2812,17 @@
    "ordinal": 1
   },
   {
+   "file": "include/pineforge/detail/read_through_cache.hpp",
+   "symbol": "tail_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "class ReadThroughCache #1"
+   ],
+   "cls": "assign",
+   "spelling": "tail_ = . . .",
+   "ordinal": 1
+  },
+  {
    "file": "include/pineforge/detail/scratch_arena.hpp",
    "symbol": "chunks",
    "scope": [
@@ -2533,12 +2836,36 @@
   },
   {
    "file": "include/pineforge/detail/scratch_array.hpp",
+   "symbol": "file_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class T > class ScratchArray #1",
+    ", Store id = Store :: output ) : count_ ( count ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/scratch_array.hpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class T > class ScratchArray #1",
+    ", Store id = Store :: output ) : count_ ( count ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/scratch_array.hpp",
    "symbol": "data_",
    "scope": [
     "namespace pineforge :: detail #1",
     "template < class T > class ScratchArray #1",
-    ") : count_ ( count ) #1",
-    "if ( count < = bytes / sizeof ( T ) ) #1"
+    ", Store id = Store :: output ) : count_ ( count ) #1",
+    "if ( count < = bytes / sizeof ( T ) && ( ! file_ || file_ -> lease . resize ( id , count * sizeof ( T ) , false ) = = count * sizeof ( T ) ) ) #1"
    ],
    "cls": "alloc",
    "spelling": "new T",
@@ -2550,11 +2877,11 @@
    "scope": [
     "namespace pineforge :: detail #1",
     "template < class T > class ScratchArray #1",
-    ") : count_ ( count ) #1"
+    ", Store id = Store :: output ) : count_ ( count ) #1"
    ],
    "cls": "alloc",
    "spelling": "make_unique",
-   "ordinal": 1
+   "ordinal": 2
   },
   {
    "file": "include/pineforge/detail/scratch_array.hpp",
@@ -2562,7 +2889,7 @@
    "scope": [
     "namespace pineforge :: detail #1",
     "template < class T > class ScratchArray #1",
-    ") : count_ ( count ) #1"
+    ", Store id = Store :: output ) : count_ ( count ) #1"
    ],
    "cls": "alloc",
    "spelling": "new",
@@ -2890,6 +3217,18 @@
    ],
    "cls": "decl",
    "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/scratch_file.hpp",
+   "symbol": "page_charge_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "class ScratchRun #1",
+    "void account_pages ( ) noexcept #1"
+   ],
+   "cls": "grow",
+   "spelling": "page_charge_ . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -3486,6 +3825,17 @@
    "ordinal": 1
   },
   {
+   "file": "include/pineforge/detail/store_memory.hpp",
+   "symbol": "transfers",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "class StoreMemory #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: map < std :: string , Traffic >",
+   "ordinal": 1
+  },
+  {
    "file": "include/pineforge/detail/ta_sample_storage.hpp",
    "symbol": "<temp:reference>",
    "scope": [
@@ -3667,30 +4017,6 @@
    ],
    "cls": "grow",
    "spelling": "flat_ . resize ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/detail/udt_graph.hpp",
-   "symbol": "pins_",
-   "scope": [
-    "namespace pineforge :: detail :: o1 #1",
-    "class UdtGraph #1",
-    "public : class NativePin #1",
-    "public : NativePin ( UdtGraph & graph , Id id ) noexcept : id_ ( id ) , next_ ( graph . pins_ ) , previous_ ( & graph . pins_ ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "pins_ = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/detail/udt_graph.hpp",
-   "symbol": "pins_",
-   "scope": [
-    "namespace pineforge :: detail :: o1 #1",
-    "class UdtGraph #1"
-   ],
-   "cls": "assign",
-   "spelling": "pins_ = . . .",
    "ordinal": 1
   },
   {
@@ -3877,6 +4203,19 @@
   },
   {
    "file": "include/pineforge/drawing.hpp",
+   "symbol": "tail_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace detail #1",
+    "template < class Rec > class DrawingRecordStore #1",
+    "[ [ gnu :: noinline , gnu :: cold ] ] void push_block ( Rec && rec ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "tail_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/drawing.hpp",
    "symbol": "root",
    "scope": [
     "namespace pineforge #1",
@@ -3970,6 +4309,19 @@
   },
   {
    "file": "include/pineforge/drawing.hpp",
+   "symbol": "tail_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace detail #1",
+    "template < class Rec > class DrawingRecordStore #1",
+    "DrawingRecordStore ( const DrawingRecordStore & other ) : blocks_ ( true ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "tail_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/drawing.hpp",
    "symbol": "<temp:DrawingRecordStore>",
    "scope": [
     "namespace pineforge #1",
@@ -4019,6 +4371,20 @@
    ],
    "cls": "assign",
    "spelling": "root_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/drawing.hpp",
+   "symbol": "tail_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace detail #1",
+    "template < class Rec > class DrawingRecordStore #1",
+    "DrawingRecordStore & operator = ( DrawingRecordStore && other ) noexcept #1",
+    "if ( this ! = & other ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "tail_ = . . .",
    "ordinal": 1
   },
   {
@@ -4144,6 +4510,19 @@
   },
   {
    "file": "include/pineforge/drawing.hpp",
+   "symbol": "records",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace detail #2",
+    "template < class Rec > class LegacyDrawingRecords #1",
+    "struct Pins #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: map < std :: uint32_t , std :: shared_ptr < Pin > >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/drawing.hpp",
    "symbol": "memory_",
    "scope": [
     "namespace pineforge #1",
@@ -4152,18 +4531,6 @@
    ],
    "cls": "decl",
    "spelling": "DrawingRecordStore < Rec >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/drawing.hpp",
-   "symbol": "pins_",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace detail #2",
-    "template < class Rec > class LegacyDrawingRecords #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: map < std :: uint32_t , Pin >",
    "ordinal": 1
   },
   {
@@ -4212,10 +4579,52 @@
     "namespace pineforge #1",
     "namespace detail #2",
     "template < class Rec > class LegacyDrawingRecords #1",
-    "Pin & borrow ( std :: uint32_t id ) const #1"
+    "std :: shared_ptr < Rec > borrow ( std :: uint32_t id , bool writable ) const #1",
+    "<block> #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/drawing.hpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace detail #2",
+    "template < class Rec > class LegacyDrawingRecords #1",
+    "std :: shared_ptr < Rec > borrow ( std :: uint32_t id , bool writable ) const #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/drawing.hpp",
+   "symbol": "pin",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace detail #2",
+    "template < class Rec > class LegacyDrawingRecords #1",
+    "std :: shared_ptr < Rec > borrow ( std :: uint32_t id , bool writable ) const #1",
+    "if ( found = = pins_ -> records . end ( ) ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/drawing.hpp",
+   "symbol": "records",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace detail #2",
+    "template < class Rec > class LegacyDrawingRecords #1",
+    "std :: shared_ptr < Rec > borrow ( std :: uint32_t id , bool writable ) const #1",
+    "if ( found = = pins_ -> records . end ( ) ) #1"
    ],
    "cls": "grow",
-   "spelling": "pins_ . emplace ( . . . )",
+   "spelling": "records . emplace ( . . . )",
    "ordinal": 1
   },
   {
@@ -4262,16 +4671,15 @@
   },
   {
    "file": "include/pineforge/drawing.hpp",
-   "symbol": "pins_",
+   "symbol": "records",
    "scope": [
     "namespace pineforge #1",
     "namespace detail #2",
     "template < class Rec > class LegacyDrawingRecords #1",
-    "LegacyDrawingRecords & operator = ( LegacyDrawingRecords && other ) noexcept #1",
-    "if ( this ! = & other ) #1"
+    "void flush ( ) #1"
    ],
    "cls": "assign",
-   "spelling": "pins_ = . . .",
+   "spelling": "records = . . .",
    "ordinal": 1
   },
   {
@@ -4566,7 +4974,7 @@
    "scope": [
     "namespace pineforge #1",
     "template < class Rec > class DrawingArena #1",
-    "DrawingArena & operator = ( DrawingArena && other ) noexcept #1",
+    "DrawingArena & operator = ( DrawingArena && other ) noexcept ( ! detail :: is_builtin_drawing_record_v < Rec > ) #1",
     "if ( this ! = & other ) #1"
    ],
    "cls": "assign",
@@ -5329,6 +5737,325 @@
   },
   {
    "file": "include/pineforge/engine.hpp",
+   "symbol": "key",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "struct Edit #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "edits_",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Edit >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "<temp:Row>",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1"
+   ],
+   "cls": "temp",
+   "spelling": "Row",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "decoders",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "struct Stream #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Decoder >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "bytes",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "struct Stream #1",
+    "template < class T > void store ( const T & value ) #1",
+    "if constexpr ( std :: is_same_v < T , std :: string > ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "bytes . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "bytes",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "struct Stream #1",
+    "template < class T > void store ( const T & value ) #1",
+    "else #1"
+   ],
+   "cls": "grow",
+   "spelling": "bytes . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "value",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "struct Stream #1",
+    "template < class T > T load ( std :: size_t & offset ) const #1",
+    "if constexpr ( std :: is_same_v < T , std :: string > ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "value . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "row_",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "class Cursor #1"
+   ],
+   "cls": "decl",
+   "spelling": "Row",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "row_",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "class Cursor #1",
+    "void advance ( ) #1",
+    "while ( stream && index_ < stream -> rows . size ( ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "row_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "key",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "template < class Apply , class . . . Values > void add ( SettingTarget target , Apply apply , const std :: string & directory , const ScratchIoPolicy & io , const Values & . . . values ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "key = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "stream_",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "template < class Apply , class . . . Values > void add ( SettingTarget target , Apply apply , const std :: string & directory , const ScratchIoPolicy & io , const Values & . . . values ) #1",
+    "if constexpr ( ( ( std :: is_trivially_copyable_v < Values > || std :: is_same_v < Values , std :: string > ) && . . . ) ) #1",
+    "if ( ! target . fields || ( keyed && key ! = && full_ && std :: none_of ( edits_ . begin ( ) , edits_ . end ( ) , matches ) ) ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "decoders",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "template < class Apply , class . . . Values > void add ( SettingTarget target , Apply apply , const std :: string & directory , const ScratchIoPolicy & io , const Values & . . . values ) #1",
+    "if constexpr ( ( ( std :: is_trivially_copyable_v < Values > || std :: is_same_v < Values , std :: string > ) && . . . ) ) #1",
+    "if ( ! target . fields || ( keyed && key ! = && full_ && std :: none_of ( edits_ . begin ( ) , edits_ . end ( ) , matches ) ) ) #1",
+    "if ( kind = = log . decoders . size ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "decoders . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "at",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "template < class Apply , class . . . Values > void add ( SettingTarget target , Apply apply , const std :: string & directory , const ScratchIoPolicy & io , const Values & . . . values ) #1",
+    "if constexpr ( ( ( std :: is_trivially_copyable_v < Values > || std :: is_same_v < Values , std :: string > ) && . . . ) ) #1",
+    "if ( ! target . fields || ( keyed && key ! = && full_ && std :: none_of ( edits_ . begin ( ) , edits_ . end ( ) , matches ) ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "at = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "row",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "template < class Apply , class . . . Values > void add ( SettingTarget target , Apply apply , const std :: string & directory , const ScratchIoPolicy & io , const Values & . . . values ) #1",
+    "if constexpr ( ( ( std :: is_trivially_copyable_v < Values > || std :: is_same_v < Values , std :: string > ) && . . . ) ) #1",
+    "if ( ! target . fields || ( keyed && key ! = && full_ && std :: none_of ( edits_ . begin ( ) , edits_ . end ( ) , matches ) ) ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "Row",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "id",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "template < class Apply , class . . . Values > void add ( SettingTarget target , Apply apply , const std :: string & directory , const ScratchIoPolicy & io , const Values & . . . values ) #1",
+    "if constexpr ( ( ( std :: is_trivially_copyable_v < Values > || std :: is_same_v < Values , std :: string > ) && . . . ) ) #1",
+    "if ( ! target . fields || ( keyed && key ! = && full_ && std :: none_of ( edits_ . begin ( ) , edits_ . end ( ) , matches ) ) ) #1",
+    "if ( target . fields ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "id",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "template < class Apply , class . . . Values > void add ( SettingTarget target , Apply apply , const std :: string & directory , const ScratchIoPolicy & io , const Values & . . . values ) #1",
+    "if constexpr ( ( ( std :: is_trivially_copyable_v < Values > || std :: is_same_v < Values , std :: string > ) && . . . ) ) #1",
+    "if ( ! target . fields || ( keyed && key ! = && full_ && std :: none_of ( edits_ . begin ( ) , edits_ . end ( ) , matches ) ) ) #1",
+    "if ( target . fields ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "id . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "id",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "template < class Apply , class . . . Values > void add ( SettingTarget target , Apply apply , const std :: string & directory , const ScratchIoPolicy & io , const Values & . . . values ) #1",
+    "if constexpr ( ( ( std :: is_trivially_copyable_v < Values > || std :: is_same_v < Values , std :: string > ) && . . . ) ) #1",
+    "if ( ! target . fields || ( keyed && key ! = && full_ && std :: none_of ( edits_ . begin ( ) , edits_ . end ( ) , matches ) ) ) #1",
+    "if ( target . fields ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "id . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "latest",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "template < class Apply , class . . . Values > void add ( SettingTarget target , Apply apply , const std :: string & directory , const ScratchIoPolicy & io , const Values & . . . values ) #1",
+    "if constexpr ( ( ( std :: is_trivially_copyable_v < Values > || std :: is_same_v < Values , std :: string > ) && . . . ) ) #1",
+    "if ( ! target . fields || ( keyed && key ! = && full_ && std :: none_of ( edits_ . begin ( ) , edits_ . end ( ) , matches ) ) ) #1",
+    "if ( target . fields ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "latest . insert ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "template < class Apply , class . . . Values > void add ( SettingTarget target , Apply apply , const std :: string & directory , const ScratchIoPolicy & io , const Values & . . . values ) #1",
+    "if constexpr ( ( ( std :: is_trivially_copyable_v < Values > || std :: is_same_v < Values , std :: string > ) && . . . ) ) #1",
+    "if ( ! target . fields || ( keyed && key ! = && full_ && std :: none_of ( edits_ . begin ( ) , edits_ . end ( ) , matches ) ) ) #1",
+    "if ( target . fields ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "template < class Apply , class . . . Values > void add ( SettingTarget target , Apply apply , const std :: string & directory , const ScratchIoPolicy & io , const Values & . . . values ) #1",
+    "if constexpr ( ( ( std :: is_trivially_copyable_v < Values > || std :: is_same_v < Values , std :: string > ) && . . . ) ) #1",
+    "if ( ! target . fields || ( keyed && key ! = && full_ && std :: none_of ( edits_ . begin ( ) , edits_ . end ( ) , matches ) ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "edits_",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "template < class Apply , class . . . Values > void add ( SettingTarget target , Apply apply , const std :: string & directory , const ScratchIoPolicy & io , const Values & . . . values ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "edits_ . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "<temp:string>",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #2",
+    "class SettingEdits #1",
+    "template < class Apply , class . . . Values > void add ( SettingTarget target , Apply apply , const std :: string & directory , const ScratchIoPolicy & io , const Values & . . . values ) #1",
+    "edits_ . push_back ( #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
    "symbol": "account_currency_fx_timestamps_",
    "scope": [
     "namespace pineforge #1",
@@ -5566,18 +6293,6 @@
   },
   {
    "file": "include/pineforge/engine.hpp",
-   "symbol": "daily_stamp_calendar_",
-   "scope": [
-    "namespace pineforge #1",
-    "inline namespace engine_script_run_v23 #2",
-    "class BacktestEngine #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: pair < int64_t , int64_t > >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/engine.hpp",
    "symbol": "trace_name_index_",
    "scope": [
     "namespace pineforge #1",
@@ -5790,19 +6505,6 @@
   },
   {
    "file": "include/pineforge/engine.hpp",
-   "symbol": "edits",
-   "scope": [
-    "namespace pineforge #1",
-    "inline namespace engine_script_run_v23 #2",
-    "class BacktestEngine #1",
-    "template < class Install , class . . . Values > auto write_setting ( const char * name , Install install , Values && . . . values ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "edits . emplace_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/engine.hpp",
    "symbol": "inputs_",
    "scope": [
     "namespace pineforge #1",
@@ -5823,7 +6525,7 @@
     "inline namespace engine_script_run_v23 #2",
     "class BacktestEngine #1",
     "bool add_session_correction ( std :: int32_t date , const char * session ) #1",
-    "write_setting ( , [ this ] ( std :: int32_t day , const std :: string & hours ) #1"
+    ", [ this ] ( std :: int32_t day , const std :: string & hours ) #1"
    ],
    "cls": "grow",
    "spelling": "session_corrections . emplace_back ( . . . )",
@@ -5850,7 +6552,7 @@
     "inline namespace engine_script_run_v23 #2",
     "class BacktestEngine #1",
     "bool add_session_holiday ( std :: int32_t date ) #1",
-    "write_setting ( , [ this ] ( std :: int32_t day ) #1"
+    ", [ this ] ( std :: int32_t day ) #1"
    ],
    "cls": "grow",
    "spelling": "session_holidays . push_back ( . . . )",
@@ -8666,6 +9368,18 @@
   },
   {
    "file": "include/pineforge/native_order.hpp",
+   "symbol": "cohort_receipts",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "class WorkingRequestCore #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < CohortReceipt >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/native_order.hpp",
    "symbol": "<temp:const_iterator>",
    "scope": [
     "namespace pineforge :: native_order #1",
@@ -8776,6 +9490,18 @@
    ],
    "cls": "decl",
    "spelling": "std :: vector < RequestHandle >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/native_order.hpp",
+   "symbol": "nonempty_cohorts",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "class WorkingRequestCore #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: map < std :: uint64_t , CohortRoster >",
    "ordinal": 1
   },
   {
@@ -9951,6 +10677,30 @@
   },
   {
    "file": "include/pineforge/order_machine.hpp",
+   "symbol": "id",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "namespace storage #1",
+    "class Pool #1"
+   ],
+   "cls": "assign",
+   "spelling": "id = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "id",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "namespace storage #1",
+    "class Pool #1"
+   ],
+   "cls": "assign",
+   "spelling": "id = . . .",
+   "ordinal": 2
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
    "symbol": "end",
    "scope": [
     "namespace pineforge :: order_machine #1",
@@ -9960,6 +10710,20 @@
    ],
    "cls": "assign",
    "spelling": "end = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "lease_",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "namespace storage #1",
+    "class Pool #1",
+    "std :: uint64_t allocate ( std :: size_t bytes ) #1",
+    "while ( held_ < limit_ && end > ( held_ ? held_ - line_bytes ( ) : 0 ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease_ . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -9974,6 +10738,21 @@
    ],
    "cls": "alloc",
    "spelling": "new",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "lease_",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "namespace storage #1",
+    "class Pool #1",
+    "std :: uint64_t allocate ( std :: size_t bytes ) #1",
+    "while ( held_ < limit_ && end > ( held_ ? held_ - line_bytes ( ) : 0 ) ) #1",
+    "if ( ! next ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease_ . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -10055,11 +10834,22 @@
   },
   {
    "file": "include/pineforge/order_machine.hpp",
+   "symbol": "id",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "namespace storage #1"
+   ],
+   "cls": "assign",
+   "spelling": "id = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
    "symbol": "make_shared",
    "scope": [
     "namespace pineforge :: order_machine #1",
     "namespace storage #1",
-    "inline Shared make_pool ( std :: size_t bytes = CacheDefaults :: default_order_bytes ) #1"
+    "inline Shared make_pool ( std :: size_t bytes = CacheDefaults :: default_order_bytes , detail :: Store id = detail :: Store :: orders ) #1"
    ],
    "cls": "alloc",
    "spelling": "make_shared",
@@ -10290,6 +11080,32 @@
   },
   {
    "file": "include/pineforge/order_machine.hpp",
+   "symbol": "spare_",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "namespace storage #1",
+    "template < class T = bool > class Index #1",
+    "void rebuild ( ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "spare_ . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "rows_",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "namespace storage #1",
+    "template < class T = bool > class Index #1",
+    "void rebuild ( ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "rows_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
    "symbol": "next",
    "scope": [
     "namespace pineforge :: order_machine #1",
@@ -10300,6 +11116,32 @@
    "cls": "grow",
    "spelling": "next . resize ( . . . )",
    "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "rows_",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "namespace storage #1",
+    "template < class T = bool > class Index #1",
+    "void rebuild ( ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "rows_ = . . .",
+   "ordinal": 2
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "rows_",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "namespace storage #1",
+    "template < class T = bool > class Index #1",
+    "void rebuild ( ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "rows_ = . . .",
+   "ordinal": 3
   },
   {
    "file": "include/pineforge/order_machine.hpp",
@@ -11808,6 +12650,36 @@
   },
   {
    "file": "include/pineforge/series.hpp",
+   "symbol": "bytes",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace detail #1",
+    "template < class T , bool = needs_element_graph < T > > class WindowValues : private WindowPin < T > #1",
+    "void write ( std :: size_t index , T value ) #1",
+    "if constexpr ( can_spill ) #1",
+    "if ( ! spilled_ && room && StoreMemory :: current && ( ! pages_ [ slot ] || ! pages_ [ slot ] . unique ( ) ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "bytes = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/series.hpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace detail #1",
+    "template < class T , bool = needs_element_graph < T > > class WindowValues : private WindowPin < T > #1",
+    "void write ( std :: size_t index , T value ) #1",
+    "if constexpr ( can_spill ) #1",
+    "if ( ! spilled_ && room && StoreMemory :: current && ( ! pages_ [ slot ] || ! pages_ [ slot ] . unique ( ) ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/series.hpp",
    "symbol": "<temp:vector>",
    "scope": [
     "namespace pineforge #1",
@@ -11815,7 +12687,7 @@
     "template < class T , bool = needs_element_graph < T > > class WindowValues : private WindowPin < T > #1",
     "void write ( std :: size_t index , T value ) #1",
     "if constexpr ( can_spill ) #1",
-    "if ( ! spilled_ && slot = = pages_ . size ( ) ) #1"
+    "if ( ! spilled_ && ! room ) #1"
    ],
    "cls": "temp",
    "spelling": "std :: vector < std :: shared_ptr < Page > >",
@@ -12383,6 +13255,18 @@
   },
   {
    "file": "include/pineforge/source/market_admission.hpp",
+   "symbol": "events",
+   "scope": [
+    "namespace pineforge :: admission #1",
+    "inline namespace market_admission_v2 #1",
+    "class Journal #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Event >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/market_admission.hpp",
    "symbol": "outstanding_sequences_",
    "scope": [
     "namespace pineforge :: admission #1",
@@ -12461,6 +13345,20 @@
    ],
    "cls": "decl",
    "spelling": "Row",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/memlink_b.hpp",
+   "symbol": "lease_",
+   "scope": [
+    "namespace pineforge :: source :: detail #1",
+    "template < class Row > class MemlinkRows #1",
+    "void append ( const Row * values , std :: size_t count ) #1",
+    "if ( ! rows_ . capacity ( ) && capacity_ ) #1",
+    "try #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease_ . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -13737,6 +14635,19 @@
   },
   {
    "file": "include/pineforge/source/pine_adapter.hpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "class PineExecutionAdapter #1",
+    "template < class Row > class PendingRows #1",
+    "void freeze ( const Row & row ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "prefix",
    "scope": [
     "namespace pineforge :: source #1",
@@ -14681,29 +15592,6 @@
   },
   {
    "file": "include/pineforge/source/pine_strategy_host.hpp",
-   "symbol": "sessions",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider , public StreamCalculationSchedule #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: pair < std :: int64_t , std :: int64_t > >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_strategy_host.hpp",
-   "symbol": "empty",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider , public StreamCalculationSchedule #1",
-    "const std :: vector < std :: pair < std :: int64_t , std :: int64_t > > & symbol_calendar ( ) const noexcept #1"
-   ],
-   "cls": "decl",
-   "spelling": "TradingSessions",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_strategy_host.hpp",
    "symbol": "id",
    "scope": [
     "namespace pineforge :: source #1",
@@ -15008,7 +15896,7 @@
     "namespace pineforge :: source #1",
     "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider , public StreamCalculationSchedule #1",
     "class RequestCallerIds #1",
-    "std :: size_t size ( ) const noexcept #1",
+    "private : std :: size_t other_size ( ) const noexcept #1",
     "for ( const auto & entry : runs_ ) #1"
    ],
    "cls": "assign",
@@ -15022,9 +15910,9 @@
     "namespace pineforge :: source #1",
     "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider , public StreamCalculationSchedule #1",
     "class RequestCallerIds #1",
-    "template < typename Visit > void for_each ( Visit && emit ) const #1",
+    "template < typename Visit > void walk_bars ( Visit && emit ) const #1",
     "const auto drain = [ & ] ( const RequestCallerKey * stop ) #1",
-    "while ( kind < = 2 ) #1"
+    "while ( bars_ -> count && kind < = 2 ) #1"
    ],
    "cls": "assign",
    "spelling": "row = . . .",
@@ -15492,17 +16380,6 @@
   },
   {
    "file": "include/pineforge/source/pine_strategy_host.hpp",
-   "symbol": "symbol_calendar_",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider , public StreamCalculationSchedule #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: pair < std :: int64_t , std :: int64_t > >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_strategy_host.hpp",
    "symbol": "source_pending_view_cache_",
    "scope": [
     "namespace pineforge :: source #1",
@@ -15866,6 +16743,20 @@
   },
   {
    "file": "include/pineforge/source/pine_ta_series_stats.hpp",
+   "symbol": "next",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace source #1",
+    "namespace series_stats_detail #1",
+    "class Inputs #1",
+    "void grow ( ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "Values",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_ta_series_stats.hpp",
    "symbol": "values_",
    "scope": [
     "namespace pineforge #1",
@@ -15876,6 +16767,19 @@
    ],
    "cls": "assign",
    "spelling": "values_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_ta_series_stats.hpp",
+   "symbol": "values_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace source #1",
+    "namespace series_stats_detail #1",
+    "class Inputs #1"
+   ],
+   "cls": "decl",
+   "spelling": "Values",
    "ordinal": 1
   },
   {
@@ -16364,6 +17268,120 @@
   },
   {
    "file": "include/pineforge/timeframe.hpp",
+   "symbol": "plain_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace internal #4",
+    "class TradeInstants #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < int64_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace internal #4",
+    "class TradeInstants #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < int64_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "plain_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace internal #4",
+    "class PeriodStamps #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < int64_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "<temp:vector>",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace internal #4",
+    "class PeriodStamps #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: vector < int64_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace internal #4",
+    "class PeriodStamps #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < int64_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "<temp:vector>",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace internal #4",
+    "class PeriodStamps #1",
+    ") #1",
+    "if ( n && memory && memory -> limited ( ) ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: vector < int64_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "extent_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace internal #4",
+    "class PeriodStamps #1",
+    ") #1",
+    "if ( n && memory && memory -> limited ( ) ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "plain_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace internal #4",
+    "class PeriodStamps #1",
+    ") #1"
+   ],
+   "cls": "grow",
+   "spelling": "plain_ . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "plain_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace internal #4",
+    "class PeriodStamps #1",
+    "void push_back ( int64_t stamp ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "plain_ . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
    "symbol": "tz",
    "scope": [
     "namespace pineforge #1",
@@ -16386,34 +17404,67 @@
   },
   {
    "file": "include/pineforge/timeframe.hpp",
-   "symbol": "stamps",
-   "scope": [
-    "namespace pineforge #1",
-    "struct NativeDayPartition #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/timeframe.hpp",
-   "symbol": "late_opens",
-   "scope": [
-    "namespace pineforge #1",
-    "struct NativeDayPartition #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/timeframe.hpp",
    "symbol": "native_late_day_opens",
    "scope": [
     "namespace pineforge #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < int64_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "days",
+   "scope": [
+    "namespace pineforge #1",
+    "class SessionDates #1"
+   ],
+   "cls": "decl",
+   "spelling": "Values",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "take_values",
+   "scope": [
+    "namespace pineforge #1",
+    "class SessionDates #1"
+   ],
+   "cls": "decl",
+   "spelling": "Values",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "<temp:Values>",
+   "scope": [
+    "namespace pineforge #1",
+    "class SessionDates #1",
+    "Values take_values ( ) && #1"
+   ],
+   "cls": "temp",
+   "spelling": "Values",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "plain_",
+   "scope": [
+    "namespace pineforge #1",
+    "class SessionDates #1"
+   ],
+   "cls": "decl",
+   "spelling": "Values",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/timeframe.hpp",
+   "symbol": "days",
+   "scope": [
+    "namespace pineforge #1"
+   ],
+   "cls": "assign",
+   "spelling": "days = . . .",
    "ordinal": 1
   },
   {
@@ -16425,39 +17476,6 @@
    ],
    "cls": "assign",
    "spelling": "session = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/timeframe.hpp",
-   "symbol": "stamps",
-   "scope": [
-    "namespace pineforge #1",
-    "class TimeframeAggregator #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/timeframe.hpp",
-   "symbol": "trade_instants",
-   "scope": [
-    "namespace pineforge #1",
-    "class TimeframeAggregator #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/timeframe.hpp",
-   "symbol": "late_opens",
-   "scope": [
-    "namespace pineforge #1",
-    "class TimeframeAggregator #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
    "ordinal": 1
   },
   {
@@ -16480,50 +17498,6 @@
    ],
    "cls": "decl",
    "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/timeframe.hpp",
-   "symbol": "native_stamps_",
-   "scope": [
-    "namespace pineforge #1",
-    "class TimeframeAggregator #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/timeframe.hpp",
-   "symbol": "native_group_open_",
-   "scope": [
-    "namespace pineforge #1",
-    "class TimeframeAggregator #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/timeframe.hpp",
-   "symbol": "native_late_opens_",
-   "scope": [
-    "namespace pineforge #1",
-    "class TimeframeAggregator #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/timeframe.hpp",
-   "symbol": "two_leg_trading_day_stamps",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace internal #4"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
    "ordinal": 1
   },
   {
@@ -17896,37 +18870,47 @@
   },
   {
    "file": "src/engine_aux_security.cpp",
-   "symbol": "stamps",
-   "scope": [
-    "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
-    "struct NativePeriods #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_aux_security.cpp",
-   "symbol": "trade_instants",
-   "scope": [
-    "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
-    "struct NativePeriods #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_aux_security.cpp",
-   "symbol": "periods",
+   "symbol": "keys",
    "scope": [
     "namespace pineforge #1",
     "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
    ],
    "cls": "decl",
-   "spelling": "std :: vector < NativePeriods >",
+   "spelling": "std :: vector < std :: optional < internal :: NativeFeedPeriod > >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_aux_security.cpp",
+   "symbol": "keys",
+   "scope": [
+    "namespace pineforge #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "keys . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_aux_security.cpp",
+   "symbol": "keys",
+   "scope": [
+    "namespace pineforge #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "keys . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_aux_security.cpp",
+   "symbol": "current",
+   "scope": [
+    "namespace pineforge #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
+    "const auto periods = [ & ] ( std :: size_t f ) -> const NativePeriods & #1"
+   ],
+   "cls": "grow",
+   "spelling": "current . emplace ( . . . )",
    "ordinal": 1
   },
   {
@@ -17935,7 +18919,7 @@
    "scope": [
     "namespace pineforge #1",
     "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
-    "+ + f ) #1"
+    "const auto periods = [ & ] ( std :: size_t f ) -> const NativePeriods & #1"
    ],
    "cls": "grow",
    "spelling": "stamps . reserve ( . . . )",
@@ -17947,7 +18931,7 @@
    "scope": [
     "namespace pineforge #1",
     "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
-    "+ + f ) #1"
+    "const auto periods = [ & ] ( std :: size_t f ) -> const NativePeriods & #1"
    ],
    "cls": "grow",
    "spelling": "trade_instants . reserve ( . . . )",
@@ -17959,7 +18943,7 @@
    "scope": [
     "namespace pineforge #1",
     "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
-    "+ + f ) #1",
+    "const auto periods = [ & ] ( std :: size_t f ) -> const NativePeriods & #1",
     "+ + k ) #1"
    ],
    "cls": "grow",
@@ -17972,34 +18956,11 @@
    "scope": [
     "namespace pineforge #1",
     "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
-    "+ + f ) #1",
+    "const auto periods = [ & ] ( std :: size_t f ) -> const NativePeriods & #1",
     "+ + k ) #1"
    ],
    "cls": "grow",
    "spelling": "trade_instants . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_aux_security.cpp",
-   "symbol": "late_day_opens",
-   "scope": [
-    "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_aux_security.cpp",
-   "symbol": "late_day_opens",
-   "scope": [
-    "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
-    "+ + f ) #2"
-   ],
-   "cls": "assign",
-   "spelling": "late_day_opens = . . .",
    "ordinal": 1
   },
   {
@@ -18022,18 +18983,6 @@
     "void BacktestEngine :: prepare_chart_day_partition ( const Bar * input_bars , int n_input ) #1",
     "for ( const NativeSecurityFeed & feed : native_security_feeds_ ) #1"
    ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_aux_security.cpp",
-   "symbol": "stamps",
-   "scope": [
-    "namespace pineforge #1",
-    "void BacktestEngine :: prepare_chart_day_partition ( const Bar * input_bars , int n_input ) #1",
-    "for ( const NativeSecurityFeed & feed : native_security_feeds_ ) #1"
-   ],
    "cls": "grow",
    "spelling": "stamps . reserve ( . . . )",
    "ordinal": 1
@@ -18051,14 +19000,31 @@
    "ordinal": 1
   },
   {
-   "file": "src/engine_aux_security.cpp",
-   "symbol": "stamps",
+   "file": "src/engine_consumer.cpp",
+   "symbol": "plan",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_chart_day_partition ( const Bar * input_bars , int n_input ) #1"
+    "inline namespace engine_script_run_v23 #1",
+    "namespace #1",
+    "std :: unique_ptr < detail :: MemoryPlan > distribute_memory ( const pf_cache_policy_v1 * descriptor , CacheDefaults & c ) #1"
    ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_consumer.cpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "namespace #1",
+    "std :: unique_ptr < detail :: MemoryPlan > distribute_memory ( const pf_cache_policy_v1 * descriptor , CacheDefaults & c ) #1",
+    "if ( total < minimum ) throw coded < std :: invalid_argument > ( RunFailureCode :: setting_rejected , #1",
+    ", #2"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
    "ordinal": 1
   },
   {
@@ -18075,6 +19041,51 @@
   },
   {
    "file": "src/engine_consumer.cpp",
+   "symbol": "script_cache",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "template < class Dispatch > auto NativeExecutionConsumer :: with_run_scopes ( BacktestEngine & engine , NativeFailureOperation operation , Dispatch dispatch ) -> decltype ( dispatch ( ) ) #1",
+    "const auto invoke = [ & ] ( std :: shared_ptr < detail :: ScratchRun > run , auto store , CacheCapacity pages , const ScratchIoPolicy & io ) #1",
+    "if ( run && run -> memory ( ) ) #1",
+    "if constexpr ( std :: is_same_v < decltype ( store ) , CacheCapacity > ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "script_cache . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_consumer.cpp",
+   "symbol": "emplace",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "template < class Dispatch > auto NativeExecutionConsumer :: with_run_scopes ( BacktestEngine & engine , NativeFailureOperation operation , Dispatch dispatch ) -> decltype ( dispatch ( ) ) #1",
+    "const auto invoke = [ & ] ( std :: shared_ptr < detail :: ScratchRun > run , auto store , CacheCapacity pages , const ScratchIoPolicy & io ) #1",
+    "if ( run && run -> memory ( ) ) #1",
+    "if constexpr ( std :: is_same_v < decltype ( store ) , CacheCapacity > ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_consumer.cpp",
+   "symbol": "script_cache",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "template < class Dispatch > auto NativeExecutionConsumer :: with_run_scopes ( BacktestEngine & engine , NativeFailureOperation operation , Dispatch dispatch ) -> decltype ( dispatch ( ) ) #1",
+    "const auto invoke = [ & ] ( std :: shared_ptr < detail :: ScratchRun > run , auto store , CacheCapacity pages , const ScratchIoPolicy & io ) #1",
+    "if ( run && run -> memory ( ) ) #1",
+    "else if ( store ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "script_cache . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_consumer.cpp",
    "symbol": "state_",
    "scope": [
     "namespace pineforge #1",
@@ -18087,6 +19098,34 @@
    "cls": "grow",
    "spelling": "state_ . emplace ( . . . )",
    "ordinal": 1
+  },
+  {
+   "file": "src/engine_consumer.cpp",
+   "symbol": "memory",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "template < class Dispatch > auto NativeExecutionConsumer :: with_run_scopes ( BacktestEngine & engine , NativeFailureOperation operation , Dispatch dispatch ) -> decltype ( dispatch ( ) ) #1",
+    "try #1",
+    "if ( operation = = NativeFailureOperation :: Begin ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_consumer.cpp",
+   "symbol": "memory",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "template < class Dispatch > auto NativeExecutionConsumer :: with_run_scopes ( BacktestEngine & engine , NativeFailureOperation operation , Dispatch dispatch ) -> decltype ( dispatch ( ) ) #1",
+    "try #1",
+    "if ( operation = = NativeFailureOperation :: Begin ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 2
   },
   {
    "file": "src/engine_consumer.cpp",
@@ -18278,17 +19317,6 @@
   },
   {
    "file": "src/engine_execution.cpp",
-   "symbol": "closing_quantities",
-   "scope": [
-    "namespace pineforge #1",
-    "void BacktestEngine :: finish_native_settlement_stage ( NativeSettlementStage & stage , const execution :: Fill & fill ) const #1"
-   ],
-   "cls": "grow",
-   "spelling": "closing_quantities . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_execution.cpp",
    "symbol": "row_pnl",
    "scope": [
     "namespace pineforge #1",
@@ -18357,17 +19385,6 @@
    ],
    "cls": "grow",
    "spelling": "pyramid_entries_ . resize ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_internal.hpp",
-   "symbol": "late_day_opens",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace internal #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
    "ordinal": 1
   },
   {
@@ -18751,18 +19768,17 @@
   },
   {
    "file": "src/engine_orders.cpp",
-   "symbol": "rows",
+   "symbol": "lease",
    "scope": [
     "namespace pineforge #1",
     "inline namespace engine_script_run_v23 #1",
     "struct TradeLedger :: State #1",
     "struct BorrowedRows #1",
-    "const Trade & insert ( size_type global , View view , detail :: TradeSlot slot ) #1",
-    "if ( bytes ) #1",
-    "try #1"
+    "const Trade & insert ( size_type global , View view , detail :: TradeSlot slot , detail :: StoreLease * lease ) #1",
+    "if ( bytes ) #1"
    ],
    "cls": "grow",
-   "spelling": "rows . emplace_back ( . . . )",
+   "spelling": "lease . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -18773,7 +19789,54 @@
     "inline namespace engine_script_run_v23 #1",
     "struct TradeLedger :: State #1",
     "struct BorrowedRows #1",
-    "const Trade & insert ( size_type global , View view , detail :: TradeSlot slot ) #1",
+    "const Trade & insert ( size_type global , View view , detail :: TradeSlot slot , detail :: StoreLease * lease ) #1",
+    "if ( bytes ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "result . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_orders.cpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "struct TradeLedger :: State #1",
+    "struct BorrowedRows #1",
+    "const Trade & insert ( size_type global , View view , detail :: TradeSlot slot , detail :: StoreLease * lease ) #1",
+    "if ( bytes ) #1",
+    "try #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_orders.cpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "struct TradeLedger :: State #1",
+    "struct BorrowedRows #1",
+    "const Trade & insert ( size_type global , View view , detail :: TradeSlot slot , detail :: StoreLease * lease ) #1",
+    "if ( bytes ) #1",
+    "catch ( const std :: bad_alloc & ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_orders.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "struct TradeLedger :: State #1",
+    "struct BorrowedRows #1",
+    "const Trade & insert ( size_type global , View view , detail :: TradeSlot slot , detail :: StoreLease * lease ) #1",
     "if ( bytes ) #1",
     "catch ( const std :: bad_alloc & ) #1"
    ],
@@ -18789,10 +19852,24 @@
     "inline namespace engine_script_run_v23 #1",
     "struct TradeLedger :: State #1",
     "struct BorrowedRows #1",
-    "const Trade & insert ( size_type global , View view , detail :: TradeSlot slot ) #1"
+    "const Trade & insert ( size_type global , View view , detail :: TradeSlot slot , detail :: StoreLease * lease ) #1"
    ],
    "cls": "grow",
    "spelling": "result . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_orders.cpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "struct TradeLedger :: State #1",
+    "struct BorrowedRows #1",
+    "template < class Remove > void discard ( Remove remove , detail :: StoreLease * lease ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -18803,13 +19880,28 @@
     "inline namespace engine_script_run_v23 #1",
     "struct TradeLedger :: State #1",
     "struct BorrowedRows #1",
-    "void replace ( size_type global , const Trade & row ) #1",
+    "void replace ( size_type global , const Trade & row , detail :: StoreLease * lease ) #1",
     "if ( stored ! = rows . end ( ) ) #1",
     "if ( charge ( row ) ) #1",
     "try #1"
    ],
    "cls": "assign",
    "spelling": "row = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_orders.cpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "struct TradeLedger :: State #1",
+    "struct BorrowedRows #1",
+    "void replace ( size_type global , const Trade & row , detail :: StoreLease * lease ) #1",
+    "if ( stored ! = rows . end ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -18823,6 +19915,20 @@
    ],
    "cls": "decl",
    "spelling": "std :: list < Copy >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_orders.cpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "struct TradeLedger :: State #1",
+    "struct PublishedText #1",
+    "const Trade * pin ( size_type index , Trade && row , const BorrowedRows & budget ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -18881,6 +19987,32 @@
   },
   {
    "file": "src/engine_orders.cpp",
+   "symbol": "published",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "struct TradeLedger :: State #1",
+    "State ( ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_orders.cpp",
+   "symbol": "decoded",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "struct TradeLedger :: State #1",
+    "void * allocate_cache_storage ( size_type bytes ) const noexcept #1"
+   ],
+   "cls": "grow",
+   "spelling": "decoded . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_orders.cpp",
    "symbol": "result",
    "scope": [
     "namespace pineforge #1",
@@ -18903,6 +20035,20 @@
    ],
    "cls": "alloc",
    "spelling": "operator new",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_orders.cpp",
+   "symbol": "decoded",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "struct TradeLedger :: State #1",
+    "void * allocate_cache_storage ( size_type bytes ) const noexcept #1",
+    "if ( ! result ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "decoded . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -18931,6 +20077,19 @@
    ],
    "cls": "alloc",
    "spelling": "new",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_orders.cpp",
+   "symbol": "decoded",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "struct TradeLedger :: State #1",
+    "void release_cache_pages ( size_type , size_type , size_type , size_type ) const noexcept #1"
+   ],
+   "cls": "grow",
+   "spelling": "decoded . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -19353,17 +20512,6 @@
   },
   {
    "file": "src/engine_report.cpp",
-   "symbol": "borrowed",
-   "scope": [
-    "namespace pineforge #1",
-    "struct detail :: StreamActions :: State #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: map < std :: size_t , StreamOrderAction >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_report.cpp",
    "symbol": "state_",
    "scope": [
     "namespace pineforge #1",
@@ -19586,17 +20734,6 @@
   },
   {
    "file": "src/engine_report.cpp",
-   "symbol": "borrowed",
-   "scope": [
-    "namespace pineforge #1",
-    "const StreamOrderAction & detail :: StreamActions :: at ( std :: size_t i ) const #1"
-   ],
-   "cls": "grow",
-   "spelling": "borrowed . emplace ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_report.cpp",
    "symbol": "offsets",
    "scope": [
     "namespace pineforge #1",
@@ -19667,19 +20804,6 @@
   },
   {
    "file": "src/engine_report.cpp",
-   "symbol": "new:uint64_t",
-   "scope": [
-    "namespace pineforge #1",
-    "void BacktestEngine :: fill_report ( ReportC * out ) const try #1",
-    "if ( report_mode_ = = ReportMode :: FULL ) #1",
-    "else #1"
-   ],
-   "cls": "alloc",
-   "spelling": "new uint64_t",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_report.cpp",
    "symbol": "rows",
    "scope": [
     "namespace pineforge #1",
@@ -19701,18 +20825,6 @@
    ],
    "cls": "assign",
    "spelling": "held = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_report.cpp",
-   "symbol": "equity_curve",
-   "scope": [
-    "namespace pineforge #1",
-    "void BacktestEngine :: fill_metrics_section ( ReportC * out ) const #1",
-    "if ( n > 0 ) #1"
-   ],
-   "cls": "alloc",
-   "spelling": "new pf_equity_point_t",
    "ordinal": 1
   },
   {
@@ -19863,17 +20975,6 @@
   },
   {
    "file": "src/engine_report.cpp",
-   "symbol": "borrowed",
-   "scope": [
-    "namespace pineforge #2",
-    "struct BacktestEngine :: RecordedEvents :: State #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: map < int , OutputEvent >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_report.cpp",
    "symbol": "copy",
    "scope": [
     "namespace pineforge #2",
@@ -20014,35 +21115,13 @@
   },
   {
    "file": "src/engine_report.cpp",
-   "symbol": "borrowed",
-   "scope": [
-    "namespace pineforge #2",
-    "const BacktestEngine :: OutputEvent * BacktestEngine :: output_event_at ( int index ) const #1"
-   ],
-   "cls": "assign",
-   "spelling": "borrowed = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_report.cpp",
    "symbol": "message",
    "scope": [
     "namespace pineforge #2",
-    "const BacktestEngine :: OutputEvent * BacktestEngine :: output_event_at ( int index ) const #1"
+    "std :: optional < BacktestEngine :: OutputEvent > BacktestEngine :: output_event_at ( int index ) const #1"
    ],
    "cls": "grow",
    "spelling": "message . assign ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/engine_report.cpp",
-   "symbol": "borrowed",
-   "scope": [
-    "namespace pineforge #2",
-    "const BacktestEngine :: OutputEvent * BacktestEngine :: output_event_at ( int index ) const #1"
-   ],
-   "cls": "grow",
-   "spelling": "borrowed . emplace ( . . . )",
    "ordinal": 1
   },
   {
@@ -20306,14 +21385,14 @@
   },
   {
    "file": "src/engine_report.cpp",
-   "symbol": "new:pf_equity_point_t",
+   "symbol": "rows",
    "scope": [
     "namespace pineforge #3",
     "void BacktestEngine :: fill_report_sink_metrics_section ( ReportC * out ) const #1",
     "try #1"
    ],
-   "cls": "alloc",
-   "spelling": "new pf_equity_point_t",
+   "cls": "grow",
+   "spelling": "rows . append ( . . . )",
    "ordinal": 1
   },
   {
@@ -20683,7 +21762,7 @@
     "namespace pineforge #1",
     "inline namespace engine_script_run_v23 #1",
     "struct LiveReportAccumulator :: State #1",
-    "void stage_append ( const pf_equity_point_t & point ) #1"
+    "void stage_append ( const pf_equity_point_t & point , std :: size_t limit ) #1"
    ],
    "cls": "grow",
    "spelling": "writer . append ( . . . )",
@@ -20696,10 +21775,38 @@
     "namespace pineforge #1",
     "inline namespace engine_script_run_v23 #1",
     "struct LiveReportAccumulator :: State #1",
-    "void stage_append ( const pf_equity_point_t & point ) #1"
+    "void stage_append ( const pf_equity_point_t & point , std :: size_t limit ) #1",
+    "else if ( points < limit ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "ratio_curve . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/live_report.cpp",
+   "symbol": "ratio_curve",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "struct LiveReportAccumulator :: State #1",
+    "void stage_append ( const pf_equity_point_t & point , std :: size_t limit ) #1",
+    "else if ( points < limit ) #1"
    ],
    "cls": "grow",
    "spelling": "ratio_curve . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/live_report.cpp",
+   "symbol": "<temp:vector>",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "struct LiveReportAccumulator :: State #1",
+    "void stage_append ( const pf_equity_point_t & point , std :: size_t limit ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: vector < pf_equity_point_t >",
    "ordinal": 1
   },
   {
@@ -20723,34 +21830,6 @@
    "cls": "alloc",
    "spelling": "make_unique",
    "ordinal": 2
-  },
-  {
-   "file": "src/live_report.cpp",
-   "symbol": "prefix",
-   "scope": [
-    "namespace pineforge #1",
-    "inline namespace engine_script_run_v23 #1",
-    "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
-    "const auto fallback = [ & ] #1",
-    "if ( state . retired ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < pf_equity_point_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/live_report.cpp",
-   "symbol": "curve",
-   "scope": [
-    "namespace pineforge #1",
-    "inline namespace engine_script_run_v23 #1",
-    "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
-    "const auto fallback = [ & ] #1",
-    "if ( state . retired ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "curve . insert ( . . . )",
-   "ordinal": 1
   },
   {
    "file": "src/live_report.cpp",
@@ -20841,7 +21920,7 @@
     "namespace pineforge #1",
     "inline namespace engine_script_run_v23 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
-    "+ + i ) #2"
+    "recorded . visit ( point_index - state . retired , engine_points - point_index , [ & ] ( const pf_equity_point_t & point ) #1"
    ],
    "cls": "grow",
    "spelling": "rows . push_back ( . . . )",
@@ -20854,7 +21933,7 @@
     "namespace pineforge #1",
     "inline namespace engine_script_run_v23 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
-    "+ + i ) #4"
+    "hashes . visit ( patch . hashes . offset , hash_count - patch . hashes . offset , [ & ] ( std :: uint64_t value ) #1"
    ],
    "cls": "grow",
    "spelling": "rows . push_back ( . . . )",
@@ -21446,7 +22525,8 @@
    "scope": [
     "namespace pineforge #1",
     "inline namespace engine_script_run_v23 #1",
-    "void BacktestEngine :: store_equity_point ( const pf_equity_point_t & point ) #1"
+    "void BacktestEngine :: store_equity_point ( const pf_equity_point_t & point ) #1",
+    "else #1"
    ],
    "cls": "grow",
    "spelling": "equity_curve_ . push_back ( . . . )",
@@ -23319,6 +24399,28 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
+   "symbol": "tail_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "class NativeWarnings #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Record >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "directory_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "class NativeWarnings #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
    "symbol": "escaped",
    "scope": [
     "namespace pineforge :: detail #1",
@@ -23343,15 +24445,29 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
-   "symbol": "region",
+   "symbol": "files_",
    "scope": [
     "namespace pineforge :: detail #1",
     "class NativeWarnings #1",
-    "void finish ( ) #1",
-    "if ( json_ . arena_backed ( ) || json_ . shared_disk ( ) ) #1"
+    "const char * text ( ) #1",
+    "if ( size_ > latest_ . length - next_ ) #1"
    ],
    "cls": "alloc",
    "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "text",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "class NativeWarnings #1",
+    "const char * text ( ) #1",
+    "const auto emit = [ & ] ( const char * text , std :: size_t n ) #1",
+    "while ( n ) #1"
+   ],
+   "cls": "append",
+   "spelling": "text + = . . .",
    "ordinal": 1
   },
   {
@@ -23363,6 +24479,46 @@
    ],
    "cls": "decl",
    "spelling": "std :: deque < Earlier >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "receipts",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "struct OrderReadback #1",
+    "void remember ( Earlier row , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io ) #1",
+    "if ( earlier . size ( ) = = limit ) #1",
+    "if ( ! limit ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "receipts . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "receipts",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "struct OrderReadback #1",
+    "void remember ( Earlier row , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io ) #1",
+    "if ( earlier . size ( ) = = limit ) #1",
+    "while ( ! earlier . empty ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "receipts . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "earlier",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "struct OrderReadback #1",
+    "void remember ( Earlier row , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "earlier . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -23394,7 +24550,7 @@
     "namespace pineforge :: detail #1",
     "struct NativeExecutionWindows #1",
     "template < class Series > void add_series ( std :: vector < Series > & rows , Series && s , std :: size_t bytes ) #1",
-    "if ( rows . size ( ) < std :: max < std :: size_t > ( 1 , NativeRowPrefix :: tail_bytes ( bytes ) / sizeof ( Series ) ) ) #1"
+    "if ( rows . size ( ) < series . granted < Series > ( bytes ) ) #1"
    ],
    "cls": "grow",
    "spelling": "rows . push_back ( . . . )",
@@ -24167,19 +25323,6 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
-   "symbol": "earlier",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "void NativeExecutionConsumer :: retire_journal ( ) noexcept #1",
-    "if ( windows ) #2"
-   ],
-   "cls": "assign",
-   "spelling": "earlier = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
    "symbol": "lots",
    "scope": [
     "namespace pineforge #2",
@@ -24446,7 +25589,7 @@
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
-    "void NativeExecutionConsumer :: drain_after_applied ( NativeStrategyHost & engine , const native_order :: EventId & applied , const native_order :: RequestHandle & filler ) #1",
+    "void NativeExecutionConsumer :: drain_after_applied ( NativeStrategyHost & engine , const native_order :: EventId & applied , const native_order :: ExecutionAppliedEvent & fill , const native_order :: EvaluationContext & evaluation ) #1",
     "try #1",
     "auto note_absent = [ & ] ( const native_order :: RequestHandle & parent ) #1"
    ],
@@ -24456,11 +25599,40 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
+   "symbol": "members",
+   "scope": [
+    "namespace pineforge #2",
+    "inline namespace engine_script_run_v23 #1",
+    "void NativeExecutionConsumer :: drain_after_applied ( NativeStrategyHost & engine , const native_order :: EventId & applied , const native_order :: ExecutionAppliedEvent & fill , const native_order :: EvaluationContext & evaluation ) #1",
+    "try #1",
+    "if ( fill . cycle_before ! = 0 && fill . cycle_after ! = fill . cycle_before ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "members . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "events",
+   "scope": [
+    "namespace pineforge #2",
+    "inline namespace engine_script_run_v23 #1",
+    "void NativeExecutionConsumer :: drain_after_applied ( NativeStrategyHost & engine , const native_order :: EventId & applied , const native_order :: ExecutionAppliedEvent & fill , const native_order :: EvaluationContext & evaluation ) #1",
+    "try #1",
+    "if ( fill . cycle_before ! = 0 && fill . cycle_after ! = fill . cycle_before ) #1",
+    "+ + i ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "events . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
    "symbol": "held",
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
-    "void NativeExecutionConsumer :: drain_after_applied ( NativeStrategyHost & engine , const native_order :: EventId & applied , const native_order :: RequestHandle & filler ) #1",
+    "void NativeExecutionConsumer :: drain_after_applied ( NativeStrategyHost & engine , const native_order :: EventId & applied , const native_order :: ExecutionAppliedEvent & fill , const native_order :: EvaluationContext & evaluation ) #1",
     "try #1",
     "+ + i ) #3"
    ],
@@ -24474,7 +25646,7 @@
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
-    "void NativeExecutionConsumer :: drain_after_applied ( NativeStrategyHost & engine , const native_order :: EventId & applied , const native_order :: RequestHandle & filler ) #1",
+    "void NativeExecutionConsumer :: drain_after_applied ( NativeStrategyHost & engine , const native_order :: EventId & applied , const native_order :: ExecutionAppliedEvent & fill , const native_order :: EvaluationContext & evaluation ) #1",
     "try #1"
    ],
    "cls": "grow",
@@ -24897,7 +26069,7 @@
     "inline namespace engine_script_run_v23 #1",
     "std :: optional < NativeCurrentExecutionResult > NativeExecutionConsumer :: consume_matched_request ( NativeStrategyHost & engine , const native_order :: RequestHandle & handle , const native_order :: EvaluationContext & evaluation , double raw_price , double default_resolved_price , const NativeCurrentPointView & notification_point , native_order :: NativeCandidatePriceKind price_kind , NativeCurrentPriceRule price_rule , bool shared_cursor_collision , const NativeOrderLink :: Delivery * delivery , const NativeOrderLink :: Take & take ) #1",
     "try #1",
-    "if ( ! failed ( ) && engine . position_cycle_seq_ ! = cycle_before ) #1"
+    "if ( ! failed ( ) && ! requests_ . cohorts ( ) . empty ( ) && ( booked . cycle_after ! = booked . cycle_before || booked . opened_units ! = 0 . 0 ) ) #1"
    ],
    "cls": "grow",
    "spelling": "closes . push_back ( . . . )",
@@ -25085,19 +26257,6 @@
    ],
    "cls": "alloc",
    "spelling": "make_shared",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
-   "symbol": "earlier",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "native_order :: DefinitionRef NativeExecutionConsumer :: take_order_acceptance ( NativeStrategyHost & engine , std :: uint64_t place ) #1",
-    "while ( ! reader . pending . empty ( ) && reader . pending . front ( ) . handle ( ) . incarnation < = place ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "earlier . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -25325,6 +26484,20 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
+   "symbol": "held",
+   "scope": [
+    "namespace pineforge #2",
+    "inline namespace engine_script_run_v23 #1",
+    "[ [ gnu :: noinline ] ] const NativeExecutionConsumer :: CertifiedCycle * NativeExecutionConsumer :: certify_cycle ( int64_t ms ) const #1",
+    "try #1",
+    "if ( const auto & memory = detail :: StoreMemory :: current ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "held = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
    "symbol": "spans",
    "scope": [
     "namespace pineforge #2",
@@ -25352,44 +26525,16 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
-   "symbol": "sub_bars",
+   "symbol": "earlier",
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
     "void NativeExecutionConsumer :: deliver_intrabar_script ( NativeStrategyHost & engine , const Bar & bar , const NativeCoordinate & base ) #1",
     "if ( lower ) #1",
-    "if ( active_bar_views_ . lower_path ! = nullptr ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "sub_bars . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
-   "symbol": "sub_bars",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "void NativeExecutionConsumer :: deliver_intrabar_script ( NativeStrategyHost & engine , const Bar & bar , const NativeCoordinate & base ) #1",
-    "if ( lower ) #1",
-    "else #1",
-    "+ + candidate ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "sub_bars . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
-   "symbol": "sub_bars",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "void NativeExecutionConsumer :: deliver_intrabar_script ( NativeStrategyHost & engine , const Bar & bar , const NativeCoordinate & base ) #1",
     "else #1"
    ],
-   "cls": "grow",
-   "spelling": "sub_bars . push_back ( . . . )",
+   "cls": "assign",
+   "spelling": "earlier = . . .",
    "ordinal": 1
   },
   {
@@ -25858,12 +27003,38 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
+   "symbol": "<temp:Row>",
+   "scope": [
+    "namespace pineforge #2",
+    "inline namespace engine_script_run_v23 #1",
+    "std :: size_t NativeExecutionConsumer :: cancel_where ( NativeStrategyHost & engine , std :: string_view text , NativeRequestField field ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "Row",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
    "symbol": "handles",
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
     "std :: size_t NativeExecutionConsumer :: cancel_where ( NativeStrategyHost & engine , std :: string_view text , NativeRequestField field ) #1",
     "for ( const auto & live : requests_ . live ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "handles . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "handles",
+   "scope": [
+    "namespace pineforge #2",
+    "inline namespace engine_script_run_v23 #1",
+    "std :: size_t NativeExecutionConsumer :: cancel_where ( NativeStrategyHost & engine , std :: string_view text , NativeRequestField field ) #1",
+    "if ( commands_allowed ( ) && orders_ ) #1",
+    ", [ & ] ( std :: size_t i , auto peer ) #1"
    ],
    "cls": "grow",
    "spelling": "handles . push_back ( . . . )",
@@ -26137,11 +27308,26 @@
     "if ( selected_epoch_ . admitted_selected ) #1",
     "if ( sink_window ) #1",
     "else #1",
-    "+ + i ) #1",
+    "const auto stage = [ & ] ( const pf_equity_point_t & point ) #1",
     "tail . append_final ( point , [ & ] ( const pf_equity_point_t & released ) #1"
    ],
    "cls": "grow",
    "spelling": "metric_curve . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "curve",
+   "scope": [
+    "namespace pineforge #2",
+    "inline namespace engine_script_run_v23 #1",
+    "void NativeExecutionConsumer :: capture_presentation ( BacktestEngine & engine ) #1",
+    "try #1",
+    "if ( selected_epoch_ . admitted_selected ) #1",
+    "else #2"
+   ],
+   "cls": "grow",
+   "spelling": "curve . append ( . . . )",
    "ordinal": 1
   },
   {
@@ -26160,7 +27346,7 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
-   "symbol": "new:pf_equity_point_t",
+   "symbol": "curve",
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
@@ -26168,23 +27354,8 @@
     "try #1",
     "else if ( engine . report_sink_state_ . equity_scratch ) #1"
    ],
-   "cls": "alloc",
-   "spelling": "new pf_equity_point_t",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
-   "symbol": "equity_curve",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "void NativeExecutionConsumer :: capture_presentation ( BacktestEngine & engine ) #1",
-    "try #1",
-    "else #1",
-    "if ( n > 0 ) #1"
-   ],
-   "cls": "alloc",
-   "spelling": "new pf_equity_point_t",
+   "cls": "grow",
+   "spelling": "curve . append ( . . . )",
    "ordinal": 1
   },
   {
@@ -26261,21 +27432,22 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
-   "symbol": "equity_curve",
+   "symbol": "copy",
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
     "bool NativeExecutionConsumer :: fill_selected_report ( const BacktestEngine & engine , ReportC * out ) #1",
     "try #1",
-    "if ( captured . equity_curve ! = nullptr && equity_storage_len > 0 && ! sink_equity && ! ordinary_sink ) #1"
+    "if ( captured . equity_curve ! = nullptr && equity_storage_len > 0 && ! sink_equity && ! ordinary_sink ) #1",
+    "internal :: visit_report_curve ( captured . equity_curve , equity_storage_len , [ & ] ( const auto & curve ) #1"
    ],
-   "cls": "alloc",
-   "spelling": "new pf_equity_point_t",
+   "cls": "grow",
+   "spelling": "copy . append ( . . . )",
    "ordinal": 1
   },
   {
    "file": "src/native_execution_consumer.cpp",
-   "symbol": "equity_curve",
+   "symbol": "copy",
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
@@ -26283,21 +27455,8 @@
     "try #1",
     "if ( scratch_equity && ! sink_equity && equity_storage_len > 0 ) #1"
    ],
-   "cls": "alloc",
-   "spelling": "new pf_equity_point_t",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
-   "symbol": "new:uint64_t",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "bool NativeExecutionConsumer :: fill_selected_report ( const BacktestEngine & engine , ReportC * out ) #1",
-    "try #1"
-   ],
-   "cls": "alloc",
-   "spelling": "new uint64_t",
+   "cls": "grow",
+   "spelling": "copy . append ( . . . )",
    "ordinal": 1
   },
   {
@@ -26398,28 +27557,16 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
-   "symbol": "restored",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "void NativeExecutionConsumer :: restore_report_sink_equity_curve ( BacktestEngine & engine ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < pf_equity_point_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
-   "symbol": "captured_curve",
+   "symbol": "copy",
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
     "void NativeExecutionConsumer :: restore_report_sink_equity_curve ( BacktestEngine & engine ) #1",
-    "if ( captured ) #1",
-    "if ( count > 0 ) #1"
+    "auto restored = cold . restore ( count , stores . bytes , engine . report_scratch_directory ( ) , engine . scratch_io_policy_for_run ( ) , [ & ] ( std :: size_t first , pf_equity_point_t * dst , std :: size_t n ) #1",
+    "if ( captured ) #1"
    ],
-   "cls": "alloc",
-   "spelling": "make_unique",
+   "cls": "grow",
+   "spelling": "copy . append ( . . . )",
    "ordinal": 1
   },
   {
@@ -27240,18 +28387,6 @@
   },
   {
    "file": "src/native_execution_consumer.hpp",
-   "symbol": "intrabar_sub_bars_",
-   "scope": [
-    "namespace pineforge #1",
-    "inline namespace engine_script_run_v23 #1",
-    "class NativeExecutionConsumer final : public NativeRunDispatch #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < const Bar * >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.hpp",
    "symbol": "intrabar_samples_",
    "scope": [
     "namespace pineforge #1",
@@ -27847,18 +28982,6 @@
   },
   {
    "file": "src/native_order.cpp",
-   "symbol": "receipt_list",
-   "scope": [
-    "namespace pineforge :: native_order #1",
-    "inline namespace native_order_v9 #1",
-    "struct WorkingRequestCore :: JournalStore #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: unique_ptr < std :: vector < CohortReceipt > >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_order.cpp",
    "symbol": "codec_page",
    "scope": [
     "namespace pineforge :: native_order #1",
@@ -27946,6 +29069,19 @@
   },
   {
    "file": "src/native_order.cpp",
+   "symbol": "extra_frames",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "struct WorkingRequestCore :: JournalStore #1",
+    "explicit JournalStore ( const RunIdentity & identity ) : core_registration ( identity ) , session ( identity . session_key ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "extra_frames . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
    "symbol": "chunks",
    "scope": [
     "namespace pineforge :: native_order #1",
@@ -27959,6 +29095,33 @@
   },
   {
    "file": "src/native_order.cpp",
+   "symbol": "extra_frames",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "struct WorkingRequestCore :: JournalStore #1",
+    "void charge ( std :: size_t keep = 4 ) const noexcept #1",
+    "+ + i ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "extra_frames . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
+   "symbol": "extra_frames",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "struct WorkingRequestCore :: JournalStore #1",
+    "void charge ( std :: size_t keep = 4 ) const noexcept #1"
+   ],
+   "cls": "grow",
+   "spelling": "extra_frames . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
    "symbol": "first",
    "scope": [
     "namespace pineforge :: native_order #1",
@@ -27968,6 +29131,20 @@
    ],
    "cls": "assign",
    "spelling": "first = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
+   "symbol": "reload_frames",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "struct WorkingRequestCore :: JournalStore #1",
+    "void prepare_spill ( ) #1",
+    "if ( ! spill ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "reload_frames . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -28045,7 +29222,7 @@
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
     "struct WorkingRequestCore :: JournalStore #1",
-    "void spill_front_chunk ( ) #1",
+    "void spill_front_chunk ( uint64_t stop = std :: numeric_limits < uint64_t > :: max ( ) ) #1",
     "if ( spanning ) #2"
    ],
    "cls": "grow",
@@ -28059,12 +29236,40 @@
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
     "struct WorkingRequestCore :: JournalStore #1",
-    "void spill_front_chunk ( ) #1",
+    "void spill_front_chunk ( uint64_t stop = std :: numeric_limits < uint64_t > :: max ( ) ) #1",
     "else #1"
    ],
    "cls": "grow",
    "spelling": "data . append ( . . . )",
    "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
+   "symbol": "commit_frames",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "struct WorkingRequestCore :: JournalStore #1",
+    "void make_room ( std :: size_t incoming ) #1",
+    "while ( have < need ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "commit_frames . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
+   "symbol": "commit_frames",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "struct WorkingRequestCore :: JournalStore #1",
+    "void make_room ( std :: size_t incoming ) #1",
+    "while ( have < need ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "commit_frames . resize ( . . . )",
+   "ordinal": 2
   },
   {
    "file": "src/native_order.cpp",
@@ -28110,12 +29315,27 @@
   },
   {
    "file": "src/native_order.cpp",
+   "symbol": "row",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "struct WorkingRequestCore :: JournalStore #1",
+    "template < class Key > bool preceding_page ( uint64_t value , Key key , uint64_t & number , JournalPage & found ) const #1",
+    "while ( low < high ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "row = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
    "symbol": "events",
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
     "struct WorkingRequestCore :: JournalStore #1",
-    "const std :: vector < CommandEvent > & load ( uint64_t page_no , const JournalPage & page ) const #1",
+    "const std :: vector < CommandEvent > & load ( uint64_t page_no , const JournalPage & page ) #1",
+    "try #1",
     "read_page ( page , spill -> read [ cache_next ] . data ( ) , [ & ] ( ByteReader & in ) #1"
    ],
    "cls": "grow",
@@ -28129,7 +29349,7 @@
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
     "struct WorkingRequestCore :: JournalStore #1",
-    "const CommandEvent & at ( uint64_t position , std :: optional < CommandEvent > * transfer = nullptr ) const #1",
+    "const CommandEvent & at ( uint64_t position , std :: optional < CommandEvent > * transfer = nullptr ) #1",
     "if ( transfer && page . length > kSealedPageBytes && spill ) #1",
     "read_page ( page , spill -> read [ cache_next ] . data ( ) , [ & ] ( ByteReader & in ) #1"
    ],
@@ -28144,7 +29364,7 @@
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
     "struct WorkingRequestCore :: JournalStore #1",
-    "uint64_t upper_bound_position ( uint64_t ordinal , uint64_t low ) const #1"
+    "uint64_t upper_bound_position ( uint64_t ordinal , uint64_t low ) #1"
    ],
    "cls": "assign",
    "spelling": "events = . . .",
@@ -28161,6 +29381,45 @@
    "cls": "assign",
    "spelling": "chunks = . . .",
    "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
+   "symbol": "chunks",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "void WorkingRequestCore :: set_journal_cache_bytes ( std :: size_t bytes ) noexcept #1",
+    "if ( detail :: StoreMemory :: current && detail :: StoreMemory :: current -> limited ( ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "chunks = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
+   "symbol": "extra_frames",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "void WorkingRequestCore :: set_journal_cache_bytes ( std :: size_t bytes ) noexcept #1",
+    "if ( detail :: StoreMemory :: current && detail :: StoreMemory :: current -> limited ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "extra_frames . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
+   "symbol": "extra_frames",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "void WorkingRequestCore :: set_journal_cache_bytes ( std :: size_t bytes ) noexcept #1",
+    "if ( detail :: StoreMemory :: current && detail :: StoreMemory :: current -> limited ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "extra_frames . resize ( . . . )",
+   "ordinal": 2
   },
   {
    "file": "src/native_order.cpp",
@@ -28520,6 +29779,21 @@
   },
   {
    "file": "src/native_order.cpp",
+   "symbol": "pages_",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "void WorkingRequestCore :: EventBatch :: push ( CommandEvent event ) #1",
+    "else #1",
+    "if ( journal . extra_frames . limited ( ) && journal . first < first_ && ( journal . payload_full ( ) || journal . resident_count ( ) > = journal . limit ) ) #1",
+    "while ( journal . first < first_ ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "pages_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
    "symbol": "first",
    "scope": [
     "namespace pineforge :: native_order #1",
@@ -28730,15 +30004,14 @@
   },
   {
    "file": "src/native_order.cpp",
-   "symbol": "empty",
+   "symbol": "rows",
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
-    "const std :: map < std :: uint64_t , CohortRoster > & WorkingRequestCore :: nonempty_cohorts ( ) const noexcept #1",
-    "if ( ! journal_ ) #1"
+    "std :: map < std :: uint64_t , CohortRoster > WorkingRequestCore :: nonempty_cohorts ( ) const noexcept #1"
    ],
    "cls": "decl",
-   "spelling": "Rosters",
+   "spelling": "std :: map < std :: uint64_t , CohortRoster >",
    "ordinal": 1
   },
   {
@@ -28747,38 +30020,37 @@
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
-    "const std :: map < std :: uint64_t , CohortRoster > & WorkingRequestCore :: nonempty_cohorts ( ) const noexcept #1",
-    "if ( ! list ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "rows = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_order.cpp",
-   "symbol": "rows",
-   "scope": [
-    "namespace pineforge :: native_order #1",
-    "inline namespace native_order_v9 #1",
-    "const std :: map < std :: uint64_t , CohortRoster > & WorkingRequestCore :: nonempty_cohorts ( ) const noexcept #1",
-    "if ( ! list ) #1"
-   ],
-   "cls": "alloc",
-   "spelling": "make_unique",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_order.cpp",
-   "symbol": "rows",
-   "scope": [
-    "namespace pineforge :: native_order #1",
-    "inline namespace native_order_v9 #1",
-    "const std :: map < std :: uint64_t , CohortRoster > & WorkingRequestCore :: nonempty_cohorts ( ) const noexcept #1",
-    "if ( ! list ) #1",
+    "std :: map < std :: uint64_t , CohortRoster > WorkingRequestCore :: nonempty_cohorts ( ) const noexcept #1",
     "for ( const auto & row : cohort_lookup ( ) ) #1"
    ],
    "cls": "grow",
    "spelling": "rows . emplace_hint ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
+   "symbol": "row_",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "WorkingRequestCore :: CohortView :: const_iterator :: reference WorkingRequestCore :: CohortView :: const_iterator :: operator * ( ) const noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "row_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
+   "symbol": "cohort_charge",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "void WorkingRequestCore :: edit_cohort ( CohortHandle handle , RequestHandle root , CohortReceiptOperation operation ) #1",
+    "if ( ! index ) #1",
+    "if ( found = = cohorts_ . end ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "cohort_charge . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -28790,7 +30062,7 @@
     "void WorkingRequestCore :: edit_cohort ( CohortHandle handle , RequestHandle root , CohortReceiptOperation operation ) #1",
     "if ( ! index ) #1",
     "if ( found = = cohorts_ . end ( ) ) #1",
-    "if ( available > = node + sizeof ( root ) ) #1"
+    "if ( available > = node + sizeof ( root ) && journal_ -> cohort_charge . resize ( detail :: Store :: order , next , false ) = = next ) #1"
    ],
    "cls": "grow",
    "spelling": "cohorts_ . emplace ( . . . )",
@@ -28805,7 +30077,7 @@
     "void WorkingRequestCore :: edit_cohort ( CohortHandle handle , RequestHandle root , CohortReceiptOperation operation ) #1",
     "if ( ! index ) #1",
     "if ( found = = cohorts_ . end ( ) ) #1",
-    "if ( available > = node + sizeof ( root ) ) #1"
+    "if ( available > = node + sizeof ( root ) && journal_ -> cohort_charge . resize ( detail :: Store :: order , next , false ) = = next ) #1"
    ],
    "cls": "temp",
    "spelling": "std :: vector < RequestHandle >",
@@ -28827,6 +30099,22 @@
   },
   {
    "file": "src/native_order.cpp",
+   "symbol": "cohort_charge",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "void WorkingRequestCore :: edit_cohort ( CohortHandle handle , RequestHandle root , CohortReceiptOperation operation ) #1",
+    "if ( ! index ) #1",
+    "else #1",
+    "if ( ! add ) #1",
+    "if ( members . empty ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "cohort_charge . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
    "symbol": "members",
    "scope": [
     "namespace pineforge :: native_order #1",
@@ -28842,6 +30130,20 @@
   },
   {
    "file": "src/native_order.cpp",
+   "symbol": "cohort_charge",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "void WorkingRequestCore :: edit_cohort ( CohortHandle handle , RequestHandle root , CohortReceiptOperation operation ) #1",
+    "if ( ! index ) #1",
+    "else #1"
+   ],
+   "cls": "grow",
+   "spelling": "cohort_charge . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
    "symbol": "members",
    "scope": [
     "namespace pineforge :: native_order #1",
@@ -28849,7 +30151,7 @@
     "void WorkingRequestCore :: edit_cohort ( CohortHandle handle , RequestHandle root , CohortReceiptOperation operation ) #1",
     "if ( ! index ) #1",
     "else #1",
-    "if ( available > = sizeof ( root ) ) #1"
+    "if ( extra && journal_ -> cohort_charge . resize ( detail :: Store :: order , next , false ) = = next ) #1"
    ],
    "cls": "grow",
    "spelling": "members . reserve ( . . . )",
@@ -28864,7 +30166,7 @@
     "void WorkingRequestCore :: edit_cohort ( CohortHandle handle , RequestHandle root , CohortReceiptOperation operation ) #1",
     "if ( ! index ) #1",
     "else #1",
-    "if ( available > = sizeof ( root ) ) #1"
+    "if ( extra && journal_ -> cohort_charge . resize ( detail :: Store :: order , next , false ) = = next ) #1"
    ],
    "cls": "grow",
    "spelling": "members . insert ( . . . )",
@@ -28910,6 +30212,20 @@
    "cls": "grow",
    "spelling": "table . insert ( . . . )",
    "ordinal": 2
+  },
+  {
+   "file": "src/native_order.cpp",
+   "symbol": "cohort_charge",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "void WorkingRequestCore :: edit_cohort ( CohortHandle handle , RequestHandle root , CohortReceiptOperation operation ) #1",
+    "if ( ! index ) #1",
+    "if ( journal_ -> cohort_run ) index -> set_cache_capacity ( #1"
+   ],
+   "cls": "grow",
+   "spelling": "cohort_charge . resize ( . . . )",
+   "ordinal": 1
   },
   {
    "file": "src/native_order.cpp",
@@ -29006,11 +30322,10 @@
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
-    "const std :: vector < CohortReceipt > & WorkingRequestCore :: cohort_receipts ( ) const noexcept #1",
-    "if ( ! list ) #1"
+    "std :: vector < CohortReceipt > WorkingRequestCore :: cohort_receipts ( ) const noexcept #1"
    ],
-   "cls": "assign",
-   "spelling": "rows = . . .",
+   "cls": "decl",
+   "spelling": "std :: vector < CohortReceipt >",
    "ordinal": 1
   },
   {
@@ -29019,21 +30334,7 @@
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
-    "const std :: vector < CohortReceipt > & WorkingRequestCore :: cohort_receipts ( ) const noexcept #1",
-    "if ( ! list ) #1"
-   ],
-   "cls": "alloc",
-   "spelling": "make_unique",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_order.cpp",
-   "symbol": "rows",
-   "scope": [
-    "namespace pineforge :: native_order #1",
-    "inline namespace native_order_v9 #1",
-    "const std :: vector < CohortReceipt > & WorkingRequestCore :: cohort_receipts ( ) const noexcept #1",
-    "if ( ! list ) #1"
+    "std :: vector < CohortReceipt > WorkingRequestCore :: cohort_receipts ( ) const noexcept #1"
    ],
    "cls": "grow",
    "spelling": "rows . reserve ( . . . )",
@@ -29045,8 +30346,7 @@
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
-    "const std :: vector < CohortReceipt > & WorkingRequestCore :: cohort_receipts ( ) const noexcept #1",
-    "if ( ! list ) #1"
+    "std :: vector < CohortReceipt > WorkingRequestCore :: cohort_receipts ( ) const noexcept #1"
    ],
    "cls": "grow",
    "spelling": "rows . push_back ( . . . )",
@@ -29870,9 +31170,8 @@
    "scope": [
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
-    "Preparation < PreparedMutation > WorkingRequestCore :: prepare_evaluation ( const RequestHandle & target , const EvaluationContext & context , const TargetObservation & observation , uint64_t & next_timeline_ordinal , bool open_activation_grant ) #1",
-    "if ( std :: holds_alternative < UnboundBookClose > ( live . authority ) ) #1",
-    "if ( std :: holds_alternative < PositionFlat > ( observation . current_position ) ) #1"
+    "Preparation < PreparedMutation > WorkingRequestCore :: prepare_book_binding ( const RequestHandle & target , const EvaluationContext & context , const PositionNonflat & book , uint64_t & next_timeline_ordinal ) #1",
+    "else #1"
    ],
    "cls": "grow",
    "spelling": "events . emplace_back ( . . . )",
@@ -29885,7 +31184,8 @@
     "namespace pineforge :: native_order #1",
     "inline namespace native_order_v9 #1",
     "Preparation < PreparedMutation > WorkingRequestCore :: prepare_evaluation ( const RequestHandle & target , const EvaluationContext & context , const TargetObservation & observation , uint64_t & next_timeline_ordinal , bool open_activation_grant ) #1",
-    "if ( std :: holds_alternative < UnboundBookClose > ( live . authority ) ) #1"
+    "if ( std :: holds_alternative < UnboundBookClose > ( live . authority ) ) #1",
+    "if ( std :: holds_alternative < PositionFlat > ( observation . current_position ) ) #1"
    ],
    "cls": "grow",
    "spelling": "events . emplace_back ( . . . )",
@@ -30438,6 +31738,18 @@
   },
   {
    "file": "src/native_order.cpp",
+   "symbol": "parent",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "Preparation < PreparedMutation > WorkingRequestCore :: prepare_parent_terminal ( const EventId & terminal_or_replaced , const RequestHandle & child , uint64_t & next_timeline_ordinal , int64_t fallback_decision_time_ms , int fallback_decision_bar_index ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "parent . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
    "symbol": "none",
    "scope": [
     "namespace pineforge :: native_order #1",
@@ -30458,6 +31770,18 @@
    ],
    "cls": "grow",
    "spelling": "events . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
+   "symbol": "parent",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v9 #1",
+    "Preparation < Installed > WorkingRequestCore :: apply_parent_terminal ( const EventId & terminal_or_replaced , const RequestHandle & child , uint64_t & next_timeline_ordinal , int64_t fallback_decision_time_ms , int fallback_decision_bar_index ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "parent . emplace ( . . . )",
    "ordinal": 1
   },
   {
@@ -31172,6 +32496,31 @@
   },
   {
    "file": "src/native_order_link.cpp",
+   "symbol": "selected",
+   "scope": [
+    "namespace pineforge #1",
+    "void NativeOrderLink :: cancel_requests ( std :: size_t count , const std :: function < Ticket ( std :: size_t ) > & at , const std :: function < void ( std :: size_t , Ticket ) > & withdrawn ) #1",
+    "+ + i ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "selected . insert ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order_link.cpp",
+   "symbol": "groups",
+   "scope": [
+    "namespace pineforge #1",
+    "void NativeOrderLink :: cancel_requests ( std :: size_t count , const std :: function < Ticket ( std :: size_t ) > & at , const std :: function < void ( std :: size_t , Ticket ) > & withdrawn ) #1",
+    "const auto remember = [ & ] ( const auto & member ) #1",
+    "else #1"
+   ],
+   "cls": "grow",
+   "spelling": "groups . insert ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order_link.cpp",
    "symbol": "legs",
    "scope": [
     "namespace pineforge #1",
@@ -31335,17 +32684,6 @@
   },
   {
    "file": "src/native_order_link.cpp",
-   "symbol": "full",
-   "scope": [
-    "namespace pineforge #1",
-    "void NativeOrderLink :: place ( const Live & live , Ticket previous , std :: optional < Quote > quoted , const Withdrawn & withdrawn ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "full . insert ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_order_link.cpp",
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
@@ -31402,20 +32740,6 @@
    ],
    "cls": "grow",
    "spelling": "spent . insert ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_order_link.cpp",
-   "symbol": "taken",
-   "scope": [
-    "namespace pineforge #1",
-    "execution :: Status NativeOrderLink :: allocation ( Delivery & row , const Live & live , const no :: ExecutionPlan & plan , const std :: vector < Ticket > & selected , const std :: vector < PyramidEntry > & lots , double step , double tolerance ) const #1",
-    "if ( status = = execution :: Status :: Applied && ! opening ( live . request ( ) ) && ! std :: holds_alternative < no :: Market > ( live . request ( ) . trigger ) ) #1",
-    "if ( waiting || machine_ . exit_count ( ) ) #1",
-    "+ + i ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "taken . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -31486,6 +32810,42 @@
    "cls": "decl",
    "spelling": "std :: vector < NativeInstrumentFeed >",
    "ordinal": 1
+  },
+  {
+   "file": "src/optional_window.hpp",
+   "symbol": "lease_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class T > class TailWindowStorage #1",
+    "public : explicit TailWindowStorage ( std :: size_t rows , Store id = Store :: events ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease_ . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/optional_window.hpp",
+   "symbol": "rows_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class T > class TailWindowStorage #1",
+    "public : explicit TailWindowStorage ( std :: size_t rows , Store id = Store :: events ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "rows_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/optional_window.hpp",
+   "symbol": "lease_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class T > class TailWindowStorage #1",
+    "public : explicit TailWindowStorage ( std :: size_t rows , Store id = Store :: events ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease_ . resize ( . . . )",
+   "ordinal": 2
   },
   {
    "file": "src/order_machine.cpp",
@@ -31968,7 +33328,7 @@
    "symbol": "groups",
    "scope": [
     "namespace pineforge :: order_machine #1",
-    "Outcomes Machine :: cancel_selected ( const storage :: Index < > & tickets , const Targets * targets , const Cover * successor , const Group & continuing ) #1",
+    "Outcomes Machine :: remove_selected ( const storage :: Index < > & tickets , const Targets * targets , const Cover * successor , const Group * continuing ) #1",
     "const auto matches = [ & ] ( const auto & item , bool selected ) #1"
    ],
    "cls": "grow",
@@ -32865,7 +34225,7 @@
     "namespace report_sink #1",
     "namespace #1",
     "template < class Out > void real ( Out & out , double value ) #1",
-    "if ( ! std :: isfinite ( value ) ) #1"
+    "if ( std :: isnan ( report :: number ( value ) ) ) #1"
    ],
    "cls": "grow",
    "spelling": "out . append ( . . . )",
@@ -34314,15 +35674,15 @@
   },
   {
    "file": "src/report_trade_rows.hpp",
-   "symbol": "new:?",
+   "symbol": "lease_",
    "scope": [
     "namespace pineforge :: internal #1",
     "template < class T > class ReportRows #1",
     "public : ReportRows ( std :: size_t count , CacheCapacity capacity , const std :: string & directory , ScratchIoPolicy policy ) : capacity_ ( std :: max < std :: size_t > ( 1 , capacity . capacity_bytes / sizeof ( T ) ) ) #1",
-    "if ( count < = capacity_ ) #1"
+    "if ( detail :: StoreMemory :: current ) #1"
    ],
-   "cls": "alloc",
-   "spelling": "new",
+   "cls": "grow",
+   "spelling": "lease_ . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -34332,7 +35692,7 @@
     "namespace pineforge :: internal #1",
     "template < class T > class ReportRows #1",
     "public : ReportRows ( std :: size_t count , CacheCapacity capacity , const std :: string & directory , ScratchIoPolicy policy ) : capacity_ ( std :: max < std :: size_t > ( 1 , capacity . capacity_bytes / sizeof ( T ) ) ) #1",
-    "if ( count < = capacity_ ) #1"
+    "if ( count < = capacity_ && ( ! detail :: StoreMemory :: current || lease_ . bytes ( ) > = count * sizeof ( T ) ) ) #1"
    ],
    "cls": "alloc",
    "spelling": "operator new",
@@ -34345,11 +35705,37 @@
     "namespace pineforge :: internal #1",
     "template < class T > class ReportRows #1",
     "public : ReportRows ( std :: size_t count , CacheCapacity capacity , const std :: string & directory , ScratchIoPolicy policy ) : capacity_ ( std :: max < std :: size_t > ( 1 , capacity . capacity_bytes / sizeof ( T ) ) ) #1",
-    "if ( count < = capacity_ ) #1"
+    "if ( count < = capacity_ && ( ! detail :: StoreMemory :: current || lease_ . bytes ( ) > = count * sizeof ( T ) ) ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "new",
+   "ordinal": 1
+  },
+  {
+   "file": "src/report_trade_rows.hpp",
+   "symbol": "new:?",
+   "scope": [
+    "namespace pineforge :: internal #1",
+    "template < class T > class ReportRows #1",
+    "public : ReportRows ( std :: size_t count , CacheCapacity capacity , const std :: string & directory , ScratchIoPolicy policy ) : capacity_ ( std :: max < std :: size_t > ( 1 , capacity . capacity_bytes / sizeof ( T ) ) ) #1",
+    "if ( count < = capacity_ && ( ! detail :: StoreMemory :: current || lease_ . bytes ( ) > = count * sizeof ( T ) ) ) #1"
    ],
    "cls": "alloc",
    "spelling": "new",
    "ordinal": 2
+  },
+  {
+   "file": "src/report_trade_rows.hpp",
+   "symbol": "new:?",
+   "scope": [
+    "namespace pineforge :: internal #1",
+    "template < class T > class ReportRows #1",
+    "public : ReportRows ( std :: size_t count , CacheCapacity capacity , const std :: string & directory , ScratchIoPolicy policy ) : capacity_ ( std :: max < std :: size_t > ( 1 , capacity . capacity_bytes / sizeof ( T ) ) ) #1",
+    "if ( count < = capacity_ && ( ! detail :: StoreMemory :: current || lease_ . bytes ( ) > = count * sizeof ( T ) ) ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "new",
+   "ordinal": 3
   },
   {
    "file": "src/report_trade_rows.hpp",
@@ -34400,39 +35786,76 @@
    "ordinal": 2
   },
   {
-   "file": "src/report_value_invalid.hpp",
-   "symbol": "path",
+   "file": "src/report_trade_rows.hpp",
+   "symbol": "mappings_",
    "scope": [
-    "namespace pineforge :: report #1",
-    "inline double finite_value ( double value , const char * field , const char * prefix = nullptr ) #1",
-    "if ( ! std :: isfinite ( value ) ) #1"
+    "namespace pineforge :: internal #1",
+    "template < class T > class ReportArray #1"
    ],
    "cls": "decl",
-   "spelling": "std :: string",
+   "spelling": "std :: set < const T * >",
    "ordinal": 1
   },
   {
-   "file": "src/report_value_invalid.hpp",
-   "symbol": "<temp:string>",
+   "file": "src/report_trade_rows.hpp",
+   "symbol": "reset",
    "scope": [
-    "namespace pineforge :: report #1",
-    "inline double finite_value ( double value , const char * field , const char * prefix = nullptr ) #1",
-    "if ( ! std :: isfinite ( value ) ) #1"
+    "namespace pineforge :: internal #1",
+    "template < class T > class ReportArray #1",
+    "public : ReportArray ( std :: size_t count , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy policy ) #1"
    ],
-   "cls": "temp",
-   "spelling": "std :: string",
+   "cls": "alloc",
+   "spelling": "new T",
    "ordinal": 1
   },
   {
-   "file": "src/report_value_invalid.hpp",
-   "symbol": "<temp:RunFailureArgs>",
+   "file": "src/report_trade_rows.hpp",
+   "symbol": "rows_",
    "scope": [
-    "namespace pineforge :: report #1",
-    "inline double finite_value ( double value , const char * field , const char * prefix = nullptr ) #1",
-    "if ( ! std :: isfinite ( value ) ) #1"
+    "namespace pineforge :: internal #1",
+    "template < class T > class ReportArray #1",
+    "public : ReportArray ( std :: size_t count , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy policy ) #1"
    ],
-   "cls": "temp",
-   "spelling": "RunFailureArgs",
+   "cls": "grow",
+   "spelling": "rows_ . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/report_trade_rows.hpp",
+   "symbol": "rows_",
+   "scope": [
+    "namespace pineforge :: internal #1",
+    "template < class T > class ReportArray #1",
+    "void append ( const T & row ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows_ . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/report_trade_rows.hpp",
+   "symbol": "rows_",
+   "scope": [
+    "namespace pineforge :: internal #1",
+    "template < class T > class ReportArray #1",
+    "template < class View > void append_range ( const View & view , std :: size_t first , std :: size_t n ) #1",
+    "else #1",
+    "view . visit ( first , n , [ & ] ( const T & row ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows_ . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/report_trade_rows.hpp",
+   "symbol": "mappings_",
+   "scope": [
+    "namespace pineforge :: internal #1",
+    "template < class T > class ReportArray #1",
+    "T * finish ( ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "mappings_ . insert ( . . . )",
    "ordinal": 1
   },
   {
@@ -34444,6 +35867,102 @@
    ],
    "cls": "temp",
    "spelling": "RunFailureArgs",
+   "ordinal": 1
+  },
+  {
+   "file": "src/row_store.hpp",
+   "symbol": "file",
+   "scope": [
+    "namespace pineforge :: internal #1",
+    "template < class T > class RowPrefix #1",
+    "void append ( const T * rows , std :: size_t n , const std :: string & directory , ScratchIoPolicy io ) #1",
+    "if ( ! file_ ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "src/row_store.hpp",
+   "symbol": "tail",
+   "scope": [
+    "namespace pineforge :: internal #1",
+    "template < class T > class RowPrefix #1",
+    "void prepare ( std :: vector < T > & tail , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "tail . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/row_store.hpp",
+   "symbol": "keep",
+   "scope": [
+    "namespace pineforge :: internal #1",
+    "template < class T > class RowPrefix #1",
+    "void trim ( std :: vector < T > & tail , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < T >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/row_store.hpp",
+   "symbol": "keep",
+   "scope": [
+    "namespace pineforge :: internal #1",
+    "template < class T > class RowPrefix #1",
+    "void trim ( std :: vector < T > & tail , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "keep . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/row_store.hpp",
+   "symbol": "keep",
+   "scope": [
+    "namespace pineforge :: internal #1",
+    "template < class T > class RowPrefix #1",
+    "void trim ( std :: vector < T > & tail , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "keep . insert ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/row_store.hpp",
+   "symbol": "<temp:vector>",
+   "scope": [
+    "namespace pineforge :: internal #1",
+    "template < class T > class RowPrefix #1",
+    "void reset ( std :: vector < T > & tail , std :: size_t bytes ) noexcept #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: vector < T >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/row_store.hpp",
+   "symbol": "restore",
+   "scope": [
+    "namespace pineforge :: internal #1",
+    "template < class T > class RowPrefix #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < T >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/row_store.hpp",
+   "symbol": "tail",
+   "scope": [
+    "namespace pineforge :: internal #1",
+    "template < class T > class RowPrefix #1",
+    "template < class Read > std :: vector < T > restore ( std :: size_t total , std :: size_t bytes , const std :: string & directory , ScratchIoPolicy io , Read source ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < T >",
    "ordinal": 1
   },
   {
@@ -35867,18 +37386,6 @@
   },
   {
    "file": "src/session_time.cpp",
-   "symbol": "days",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #2",
-    "bool read_arg_session ( const std :: string & text , const native_calendar :: SessionCalendar * calendar , ArgSession & out ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "days = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/session_time.cpp",
    "symbol": "session",
    "scope": [
     "namespace pineforge #1",
@@ -36079,17 +37586,6 @@
   },
   {
    "file": "src/session_time.cpp",
-   "symbol": "weekdays",
-   "scope": [
-    "namespace pineforge #1",
-    "bool session_trades_at ( const std :: string & session , const std :: string & tz , int64_t bar_ms ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: unordered_set < int >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/session_time.cpp",
    "symbol": "tz",
    "scope": [
     "namespace pineforge #1",
@@ -36210,18 +37706,6 @@
    ],
    "cls": "decl",
    "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/session_time.cpp",
-   "symbol": "days",
-   "scope": [
-    "namespace pineforge #1",
-    "static int64_t first_traded_day_stamp_ms ( int64_t stamp , const std :: string & tz , const std :: string & session ) #1",
-    "+ + guard ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "days = . . .",
    "ordinal": 1
   },
   {
@@ -36784,6 +38268,18 @@
   },
   {
    "file": "src/source/fill_index.hpp",
+   "symbol": "lease_",
+   "scope": [
+    "namespace pineforge :: source :: detail #1",
+    "template < class Value > class FillIndex #1",
+    "void store ( Key key , Cell cell ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease_ . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/fill_index.hpp",
    "symbol": "reset",
    "scope": [
     "namespace pineforge :: source :: detail #1",
@@ -36796,12 +38292,24 @@
   },
   {
    "file": "src/source/fill_index.hpp",
+   "symbol": "lease_",
+   "scope": [
+    "namespace pineforge :: source :: detail #1",
+    "template < class Value > class FillIndex #1",
+    "FillIndex snapshot ( const std :: string & directory , ScratchIoPolicy policy ) const #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease_ . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/fill_index.hpp",
    "symbol": "reset",
    "scope": [
     "namespace pineforge :: source :: detail #1",
     "template < class Value > class FillIndex #1",
     "FillIndex snapshot ( const std :: string & directory , ScratchIoPolicy policy ) const #1",
-    "if ( used_ ) #1"
+    "else if ( used_ ) #1"
    ],
    "cls": "alloc",
    "spelling": "new Cell",
@@ -37612,24 +39120,11 @@
   },
   {
    "file": "src/source/market_admission.cpp",
-   "symbol": "<temp:vector>",
-   "scope": [
-    "namespace pineforge :: admission #1",
-    "inline namespace market_admission_v2 #1",
-    "detail :: ScratchStatus append_journal_record ( Journal & journal , const detail :: ScratchByteSource & source ) noexcept #1",
-    "if ( status = = Status :: ok ) #2"
-   ],
-   "cls": "temp",
-   "spelling": "std :: vector < Event >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/market_admission.cpp",
    "symbol": "result",
    "scope": [
     "namespace pineforge :: admission #1",
     "inline namespace market_admission_v2 #1",
-    "const std :: vector < Event > & Journal :: events ( ) const #1"
+    "std :: vector < Event > Journal :: events ( ) const #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < Event >",
@@ -37641,7 +39136,7 @@
    "scope": [
     "namespace pineforge :: admission #1",
     "inline namespace market_admission_v2 #1",
-    "const std :: vector < Event > & Journal :: events ( ) const #1",
+    "std :: vector < Event > Journal :: events ( ) const #1",
     "while ( status = = detail :: ScratchStatus :: ok ) #1",
     "if ( info . value_bytes ) #1"
    ],
@@ -37758,20 +39253,6 @@
    ],
    "cls": "grow",
    "spelling": "events_ . insert ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/market_admission.cpp",
-   "symbol": "<temp:vector>",
-   "scope": [
-    "namespace pineforge :: admission #1",
-    "inline namespace market_admission_v2 #1",
-    "void Journal :: retain ( const std :: vector < uint64_t > & retained ) #1",
-    "if ( codec_ ) #1",
-    "if ( removed ) #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: vector < Event >",
    "ordinal": 1
   },
   {
@@ -38031,6 +39512,17 @@
   },
   {
    "file": "src/source/memlink_a.hpp",
+   "symbol": "lease_",
+   "scope": [
+    "namespace pineforge :: source :: memlink_a #1",
+    "class BorrowedBytes #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease_ . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/memlink_a.hpp",
    "symbol": "local",
    "scope": [
     "namespace pineforge :: source :: memlink_a #1",
@@ -38092,7 +39584,132 @@
   },
   {
    "file": "src/source/memlink_a.hpp",
-   "symbol": "places_",
+   "symbol": "slots",
+   "scope": [
+    "namespace pineforge :: source :: memlink_a #1",
+    "class Accepted #1",
+    "struct Index #1",
+    "void reset ( std :: size_t n ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "slots . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/memlink_a.hpp",
+   "symbol": "<temp:Table>",
+   "scope": [
+    "namespace pineforge :: source :: memlink_a #1",
+    "class Accepted #1"
+   ],
+   "cls": "temp",
+   "spelling": "Table",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/memlink_a.hpp",
+   "symbol": "<temp:Table>",
+   "scope": [
+    "namespace pineforge :: source :: memlink_a #1",
+    "class Accepted #1",
+    "struct Table #1"
+   ],
+   "cls": "temp",
+   "spelling": "Table",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/memlink_a.hpp",
+   "symbol": "<temp:Table>",
+   "scope": [
+    "namespace pineforge :: source :: memlink_a #1",
+    "class Accepted #1",
+    "struct Table #1"
+   ],
+   "cls": "temp",
+   "spelling": "Table",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/memlink_a.hpp",
+   "symbol": "<temp:Table>",
+   "scope": [
+    "namespace pineforge :: source :: memlink_a #1",
+    "class Accepted #1",
+    "struct Table #1"
+   ],
+   "cls": "temp",
+   "spelling": "Table",
+   "ordinal": 3
+  },
+  {
+   "file": "src/source/memlink_a.hpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge :: source :: memlink_a #1",
+    "class Accepted #1",
+    "struct Table #1",
+    "Table ( const Table & other ) : Table ( other . rows . pool ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/memlink_a.hpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge :: source :: memlink_a #1",
+    "class Accepted #1",
+    "struct Table #1",
+    "Table ( const Table & other ) : Table ( other . rows . pool ( ) ) #1",
+    "for ( auto row : other . rows ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/memlink_a.hpp",
+   "symbol": "<temp:Table>",
+   "scope": [
+    "namespace pineforge :: source :: memlink_a #1",
+    "class Accepted #1",
+    "struct Table #1"
+   ],
+   "cls": "temp",
+   "spelling": "Table",
+   "ordinal": 4
+  },
+  {
+   "file": "src/source/memlink_a.hpp",
+   "symbol": "<temp:Table>",
+   "scope": [
+    "namespace pineforge :: source :: memlink_a #1",
+    "class Accepted #1",
+    "struct Table #1",
+    "Table & operator = ( const Table & other ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "Table",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/memlink_a.hpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge :: source :: memlink_a #1",
+    "class Accepted #1",
+    "struct Table #1",
+    "void set ( Ticket place , const native_order :: DefinitionRef & definition ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/memlink_a.hpp",
+   "symbol": "parents_",
    "scope": [
     "namespace pineforge :: source :: memlink_a #1",
     "class Accepted #1"
@@ -38359,6 +39976,17 @@
   },
   {
    "file": "src/source/order_link.cpp",
+   "symbol": "values",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "bool OrderLink :: Run :: quiet_piece ( const Bar & piece , bool high_first ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "Values",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link.cpp",
    "symbol": "message",
    "scope": [
     "namespace pineforge :: source #1",
@@ -38407,6 +40035,28 @@
    "cls": "alloc",
    "spelling": "make_shared",
    "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link.cpp",
+   "symbol": "live",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: filled ( const order_machine :: Fill & fill ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "live . insert ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link.cpp",
+   "symbol": "live",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: filled ( const order_machine :: Fill & fill ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "live . insert ( . . . )",
+   "ordinal": 2
   },
   {
    "file": "src/source/order_link.cpp",
@@ -38925,7 +40575,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "native_order :: ExecutionAppliedEvent OrderLink :: Run :: settle ( const order_machine :: Fill & fill , pine :: orders :: Sender sender , bool whole_child ) #1",
-    "if ( fill . opened ) #2"
+    "if ( fill . opened ) #1"
    ],
    "cls": "grow",
    "spelling": "held . insert ( . . . )",
@@ -38937,7 +40587,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "native_order :: ExecutionAppliedEvent OrderLink :: Run :: settle ( const order_machine :: Fill & fill , pine :: orders :: Sender sender , bool whole_child ) #1",
-    "if ( fill . opened ) #2"
+    "if ( fill . opened ) #1"
    ],
    "cls": "temp",
    "spelling": "Held",
@@ -38949,7 +40599,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "native_order :: ExecutionAppliedEvent OrderLink :: Run :: settle ( const order_machine :: Fill & fill , pine :: orders :: Sender sender , bool whole_child ) #1",
-    "if ( fill . opened ) #2"
+    "if ( fill . opened ) #1"
    ],
    "cls": "grow",
    "spelling": "entry_lots . push_back ( . . . )",
@@ -39160,6 +40810,17 @@
    "cls": "grow",
    "spelling": "legs . push_back ( . . . )",
    "ordinal": 2
+  },
+  {
+   "file": "src/source/order_link_run.hpp",
+   "symbol": "id",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct OrderLink :: Run final : order_machine :: Host , order_machine :: Money #1"
+   ],
+   "cls": "assign",
+   "spelling": "id = . . .",
+   "ordinal": 1
   },
   {
    "file": "src/source/order_link_run.hpp",
@@ -40163,18 +41824,6 @@
   },
   {
    "file": "src/source/pine_host_reads.hpp",
-   "symbol": "next",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "namespace detail #1",
-    "struct TimeframeChangeState : NativeHostState #1"
-   ],
-   "cls": "decl",
-   "spelling": "SettingEdits",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_host_reads.hpp",
    "symbol": "fresh",
    "scope": [
     "namespace pineforge :: source #1",
@@ -40237,6 +41886,18 @@
    ],
    "cls": "grow",
    "spelling": "rows . insert ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_host_reads.hpp",
+   "symbol": "lease",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "namespace detail #1",
+    "template < class Plan > std :: shared_ptr < TimeframeAggregator :: PeriodSource > timeframe_change_periods ( TimeframeChangeState & state , int days , Plan && plan , std :: size_t series = 0 ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lease . resize ( . . . )",
    "ordinal": 1
   },
   {
@@ -41016,29 +42677,6 @@
   },
   {
    "file": "src/source/pine_security_eval.cpp",
-   "symbol": "trading_sessions",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #2"
-   ],
-   "cls": "decl",
-   "spelling": "TradingSessions",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_security_eval.cpp",
-   "symbol": "days",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #2",
-    "internal :: TradingSessions trading_sessions ( const internal :: TradingSessions & listed , const NativeInstrumentFeedReadView & feed ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "TradingSessions",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_security_eval.cpp",
    "symbol": "days",
    "scope": [
     "namespace pineforge #1",
@@ -41709,18 +43347,6 @@
    "scope": [
     "namespace pineforge #1",
     "bool source :: PineStrategyHost :: set_symbol_facts ( const std :: string & key , const std :: string & field , const std :: string & value ) #1",
-    "else if ( field = = ) #6"
-   ],
-   "cls": "decl",
-   "spelling": "TradingSessions",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_security_eval.cpp",
-   "symbol": "days",
-   "scope": [
-    "namespace pineforge #1",
-    "bool source :: PineStrategyHost :: set_symbol_facts ( const std :: string & key , const std :: string & field , const std :: string & value ) #1",
     "else if ( field = = ) #6",
     "while ( row ! = end ) #1"
    ],
@@ -42071,7 +43697,7 @@
    "scope": [
     "namespace pineforge :: source :: detail #1",
     "struct StagedValues #1",
-    "StagedValues ( const InputsMap & values , const std :: vector < std :: int64_t > & times , const std :: vector < double > & quotes , const CacheDefaults :: LinkWindows & policy , const std :: string & directory , ScratchIoPolicy io ) : inputs ( order_machine :: storage :: make_pool ( policy . input_window_bytes ) ) , timestamps ( order_machine :: storage :: make_pool ( policy . fx_window_bytes ) ) , rates ( timestamps . pool ( ) ) , snapshot_bytes ( policy . snapshot_window_bytes ) #1"
+    "StagedValues ( const InputsMap & values , const std :: vector < std :: int64_t > & times , const std :: vector < double > & quotes , const CacheDefaults :: LinkWindows & policy , const std :: string & directory , ScratchIoPolicy io ) : inputs ( order_machine :: storage :: make_pool ( policy . input_window_bytes , :: pineforge :: detail :: Store :: inputs ) ) , timestamps ( order_machine :: storage :: make_pool ( policy . fx_window_bytes , :: pineforge :: detail :: Store :: rates ) ) , rates ( timestamps . pool ( ) ) , snapshot_bytes ( policy . snapshot_window_bytes ) #1"
    ],
    "cls": "grow",
    "spelling": "inputs . reserve ( . . . )",
@@ -42083,7 +43709,7 @@
    "scope": [
     "namespace pineforge :: source :: detail #1",
     "struct StagedValues #1",
-    "StagedValues ( const InputsMap & values , const std :: vector < std :: int64_t > & times , const std :: vector < double > & quotes , const CacheDefaults :: LinkWindows & policy , const std :: string & directory , ScratchIoPolicy io ) : inputs ( order_machine :: storage :: make_pool ( policy . input_window_bytes ) ) , timestamps ( order_machine :: storage :: make_pool ( policy . fx_window_bytes ) ) , rates ( timestamps . pool ( ) ) , snapshot_bytes ( policy . snapshot_window_bytes ) #1"
+    "StagedValues ( const InputsMap & values , const std :: vector < std :: int64_t > & times , const std :: vector < double > & quotes , const CacheDefaults :: LinkWindows & policy , const std :: string & directory , ScratchIoPolicy io ) : inputs ( order_machine :: storage :: make_pool ( policy . input_window_bytes , :: pineforge :: detail :: Store :: inputs ) ) , timestamps ( order_machine :: storage :: make_pool ( policy . fx_window_bytes , :: pineforge :: detail :: Store :: rates ) ) , rates ( timestamps . pool ( ) ) , snapshot_bytes ( policy . snapshot_window_bytes ) #1"
    ],
    "cls": "grow",
    "spelling": "inputs . push_back ( . . . )",
@@ -42095,7 +43721,7 @@
    "scope": [
     "namespace pineforge :: source :: detail #1",
     "struct StagedValues #1",
-    "StagedValues ( const InputsMap & values , const std :: vector < std :: int64_t > & times , const std :: vector < double > & quotes , const CacheDefaults :: LinkWindows & policy , const std :: string & directory , ScratchIoPolicy io ) : inputs ( order_machine :: storage :: make_pool ( policy . input_window_bytes ) ) , timestamps ( order_machine :: storage :: make_pool ( policy . fx_window_bytes ) ) , rates ( timestamps . pool ( ) ) , snapshot_bytes ( policy . snapshot_window_bytes ) #1"
+    "StagedValues ( const InputsMap & values , const std :: vector < std :: int64_t > & times , const std :: vector < double > & quotes , const CacheDefaults :: LinkWindows & policy , const std :: string & directory , ScratchIoPolicy io ) : inputs ( order_machine :: storage :: make_pool ( policy . input_window_bytes , :: pineforge :: detail :: Store :: inputs ) ) , timestamps ( order_machine :: storage :: make_pool ( policy . fx_window_bytes , :: pineforge :: detail :: Store :: rates ) ) , rates ( timestamps . pool ( ) ) , snapshot_bytes ( policy . snapshot_window_bytes ) #1"
    ],
    "cls": "grow",
    "spelling": "timestamps . reserve ( . . . )",
@@ -42107,7 +43733,7 @@
    "scope": [
     "namespace pineforge :: source :: detail #1",
     "struct StagedValues #1",
-    "StagedValues ( const InputsMap & values , const std :: vector < std :: int64_t > & times , const std :: vector < double > & quotes , const CacheDefaults :: LinkWindows & policy , const std :: string & directory , ScratchIoPolicy io ) : inputs ( order_machine :: storage :: make_pool ( policy . input_window_bytes ) ) , timestamps ( order_machine :: storage :: make_pool ( policy . fx_window_bytes ) ) , rates ( timestamps . pool ( ) ) , snapshot_bytes ( policy . snapshot_window_bytes ) #1"
+    "StagedValues ( const InputsMap & values , const std :: vector < std :: int64_t > & times , const std :: vector < double > & quotes , const CacheDefaults :: LinkWindows & policy , const std :: string & directory , ScratchIoPolicy io ) : inputs ( order_machine :: storage :: make_pool ( policy . input_window_bytes , :: pineforge :: detail :: Store :: inputs ) ) , timestamps ( order_machine :: storage :: make_pool ( policy . fx_window_bytes , :: pineforge :: detail :: Store :: rates ) ) , rates ( timestamps . pool ( ) ) , snapshot_bytes ( policy . snapshot_window_bytes ) #1"
    ],
    "cls": "grow",
    "spelling": "rates . reserve ( . . . )",
@@ -42119,7 +43745,7 @@
    "scope": [
     "namespace pineforge :: source :: detail #1",
     "struct StagedValues #1",
-    "StagedValues ( const InputsMap & values , const std :: vector < std :: int64_t > & times , const std :: vector < double > & quotes , const CacheDefaults :: LinkWindows & policy , const std :: string & directory , ScratchIoPolicy io ) : inputs ( order_machine :: storage :: make_pool ( policy . input_window_bytes ) ) , timestamps ( order_machine :: storage :: make_pool ( policy . fx_window_bytes ) ) , rates ( timestamps . pool ( ) ) , snapshot_bytes ( policy . snapshot_window_bytes ) #1"
+    "StagedValues ( const InputsMap & values , const std :: vector < std :: int64_t > & times , const std :: vector < double > & quotes , const CacheDefaults :: LinkWindows & policy , const std :: string & directory , ScratchIoPolicy io ) : inputs ( order_machine :: storage :: make_pool ( policy . input_window_bytes , :: pineforge :: detail :: Store :: inputs ) ) , timestamps ( order_machine :: storage :: make_pool ( policy . fx_window_bytes , :: pineforge :: detail :: Store :: rates ) ) , rates ( timestamps . pool ( ) ) , snapshot_bytes ( policy . snapshot_window_bytes ) #1"
    ],
    "cls": "grow",
    "spelling": "timestamps . push_back ( . . . )",
@@ -42131,7 +43757,7 @@
    "scope": [
     "namespace pineforge :: source :: detail #1",
     "struct StagedValues #1",
-    "StagedValues ( const InputsMap & values , const std :: vector < std :: int64_t > & times , const std :: vector < double > & quotes , const CacheDefaults :: LinkWindows & policy , const std :: string & directory , ScratchIoPolicy io ) : inputs ( order_machine :: storage :: make_pool ( policy . input_window_bytes ) ) , timestamps ( order_machine :: storage :: make_pool ( policy . fx_window_bytes ) ) , rates ( timestamps . pool ( ) ) , snapshot_bytes ( policy . snapshot_window_bytes ) #1"
+    "StagedValues ( const InputsMap & values , const std :: vector < std :: int64_t > & times , const std :: vector < double > & quotes , const CacheDefaults :: LinkWindows & policy , const std :: string & directory , ScratchIoPolicy io ) : inputs ( order_machine :: storage :: make_pool ( policy . input_window_bytes , :: pineforge :: detail :: Store :: inputs ) ) , timestamps ( order_machine :: storage :: make_pool ( policy . fx_window_bytes , :: pineforge :: detail :: Store :: rates ) ) , rates ( timestamps . pool ( ) ) , snapshot_bytes ( policy . snapshot_window_bytes ) #1"
    ],
    "cls": "grow",
    "spelling": "rates . push_back ( . . . )",
@@ -42442,6 +44068,19 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "builder",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: prepare_native_begin ( const NativeBeginArgs & args ) #1",
+    "for ( auto & tape : recorded_series_ ) #1",
+    "if ( memory && dynamic_cast < const Resident * > ( rows . reader ( ) . get ( ) ) && ! memory -> take ( :: pineforge :: detail :: Store :: recorded , rows . transfer_workspace_bytes ( ) , false ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "builder . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "command_scratch",
    "scope": [
     "namespace pineforge #1",
@@ -42473,17 +44112,6 @@
    ],
    "cls": "temp",
    "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "sessions",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: install_symbol_calendar_metadata ( ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: pair < std :: int64_t , std :: int64_t > >",
    "ordinal": 1
   },
   {
@@ -42536,27 +44164,6 @@
    ],
    "cls": "grow",
    "spelling": "sessions . emplace_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "symbol_calendar_",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: install_symbol_calendar_metadata ( ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "symbol_calendar_ = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "sessions",
-   "scope": [
-    "namespace pineforge #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: pair < std :: int64_t , std :: int64_t > >",
    "ordinal": 1
   },
   {
@@ -43178,10 +44785,35 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "bars_",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
+    "if ( key . kind = = 1 || key . kind = = 2 ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "unpaired",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
+    "if ( key . kind = = 1 || key . kind = = 2 ) #1",
+    "if ( ! bars_ -> unpaired ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "next",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace ( const RequestCallerKey & key , std :: uint64_t caller ) #1"
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller ) #1"
    ],
    "cls": "assign",
    "spelling": "next = . . .",
@@ -43192,7 +44824,7 @@
    "symbol": "next",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
     "if ( next ! = runs_ . begin ( ) ) #1",
     "if ( first . kind = = input_kind && key . kind = = input_kind ) #1",
     "if ( key . first < = run . last ) #1",
@@ -43207,7 +44839,7 @@
    "symbol": "runs_",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
     "if ( next ! = runs_ . begin ( ) ) #1",
     "if ( first . kind = = input_kind && key . kind = = input_kind ) #1",
     "if ( key . first < = run . last ) #1",
@@ -43222,7 +44854,7 @@
    "symbol": "next",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
     "if ( next ! = runs_ . begin ( ) ) #1",
     "else if ( first . kind = = key . kind && first . first = = key . first && key . second < = run . last ) #1",
     "if ( split ) #1"
@@ -43236,7 +44868,7 @@
    "symbol": "runs_",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
     "if ( next ! = runs_ . begin ( ) ) #1",
     "else if ( first . kind = = key . kind && first . first = = key . first && key . second < = run . last ) #1",
     "if ( split ) #1"
@@ -43250,10 +44882,125 @@
    "symbol": "runs_",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace ( const RequestCallerKey & key , std :: uint64_t caller ) #1"
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller ) #1"
    ],
    "cls": "grow",
    "spelling": "runs_ . emplace_hint ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "row",
+   "scope": [
+    "namespace pineforge #1",
+    "struct source :: PineStrategyHost :: BarCallers :: Retired #1",
+    "struct Span #1",
+    "Words at ( std :: size_t i ) const noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "row = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "next",
+   "scope": [
+    "namespace pineforge #1",
+    "struct source :: PineStrategyHost :: BarCallers :: Retired #1",
+    "struct Span #1",
+    "bool append ( const Words & row ) #1",
+    "else if ( count = = first . size ( ) ) #1",
+    "+ + period ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "next = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "spans",
+   "scope": [
+    "namespace pineforge #1",
+    "struct source :: PineStrategyHost :: BarCallers :: Retired #1",
+    "struct History #1",
+    "void append ( PineStrategyHost & host , const Words & row ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "spans . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "spans",
+   "scope": [
+    "namespace pineforge #1",
+    "struct source :: PineStrategyHost :: BarCallers :: Retired #1",
+    "struct History #1",
+    "void append ( PineStrategyHost & host , const Words & row ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "spans . append ( . . . )",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "next",
+   "scope": [
+    "namespace pineforge #1",
+    "struct source :: PineStrategyHost :: BarCallers :: Retired #1",
+    "struct History #1",
+    "template < class Less , class Fold > void edit ( PineStrategyHost & host , const Words & value , Less less , Prefix & prefix , Fold fold ) #1",
+    "const auto emit = [ & ] ( const Words & row ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "next . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "row",
+   "scope": [
+    "namespace pineforge #1",
+    "struct source :: PineStrategyHost :: BarCallers :: Retired #1",
+    "const RequestChartCaller * find ( std :: int64_t open ) const noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "row = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "read",
+   "scope": [
+    "namespace pineforge #1",
+    "struct source :: PineStrategyHost :: BarCallers :: Retired #1",
+    "const RequestChartCaller * find ( std :: int64_t open ) const noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "read = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "read",
+   "scope": [
+    "namespace pineforge #1",
+    "struct source :: PineStrategyHost :: BarCallers :: Retired #1",
+    "void revise ( PineStrategyHost & host , const RequestChartCaller & row ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "read = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "retired",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: uint64_t source :: PineStrategyHost :: request_caller_id ( const RequestCallerKey & key ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "retired . insert ( . . . )",
    "ordinal": 1
   },
   {
@@ -43265,6 +45012,78 @@
    ],
    "cls": "grow",
    "spelling": "request_caller_ids_ . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "row",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: optional < std :: uint64_t > source :: PineStrategyHost :: BarCallers :: retired_id ( const RequestCallerKey & key ) const noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "row = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "history",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: retire_before ( PineStrategyHost & host , const RequestChartCaller & live , bool paired , BarCallers :: Retired & next ) #1",
+    "walk_bars ( [ & ] ( const RequestCallerKey & key , std :: int64_t second , std :: uint64_t caller ) #1",
+    "if ( key . first < ( input ? last_input_ : live . open_ms ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "history . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "remaining",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: retire_before ( PineStrategyHost & host , const RequestChartCaller & live , bool paired , BarCallers :: Retired & next ) #1",
+    "walk_bars ( [ & ] ( const RequestCallerKey & key , std :: int64_t second , std :: uint64_t caller ) #1",
+    "else if ( ! paired || caller ! = live . caller + input ) #1",
+    "if ( ! remaining ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "next",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: advance_chart_callers ( std :: int64_t open_ms ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "next = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "make_shared",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: advance_chart_callers ( std :: int64_t open_ms ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "chart_rows",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: advance_chart_callers ( std :: int64_t open_ms ) #1",
+    "const auto fold = [ & ] ( const RequestChartCaller & row ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "chart_rows . append ( . . . )",
    "ordinal": 1
   },
   {
@@ -43284,10 +45103,62 @@
    "symbol": "row",
    "scope": [
     "namespace pineforge #1",
+    "auto source :: PineStrategyHost :: find_chart_caller ( std :: int64_t open_ms ) const noexcept -> const RequestChartCaller * #1",
+    "if ( bars && bars -> retired ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "row = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "row",
+   "scope": [
+    "namespace pineforge #1",
     "auto source :: PineStrategyHost :: find_chart_caller ( std :: int64_t open_ms ) const noexcept -> const RequestChartCaller * #1"
    ],
    "cls": "assign",
    "spelling": "row = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "row",
+   "scope": [
+    "namespace pineforge #1",
+    "auto source :: PineStrategyHost :: record_chart_caller ( const RequestCallerKey & key , int interval , int input , std :: int64_t close_ms ) -> RequestChartCaller & #1",
+    "if ( bars && bars -> retired ) #1",
+    "if ( at ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "row = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "row",
+   "scope": [
+    "namespace pineforge #1",
+    "auto source :: PineStrategyHost :: record_chart_caller ( const RequestCallerKey & key , int interval , int input , std :: int64_t close_ms ) -> RequestChartCaller & #1",
+    "if ( bars && bars -> retired ) #1",
+    "if ( at ) #1",
+    "if ( row . open_ms ! = key . first ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "row = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "read",
+   "scope": [
+    "namespace pineforge #1",
+    "auto source :: PineStrategyHost :: record_chart_caller ( const RequestCallerKey & key , int interval , int input , std :: int64_t close_ms ) -> RequestChartCaller & #1",
+    "if ( bars && bars -> retired ) #1",
+    "if ( at ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "read = . . .",
    "ordinal": 1
   },
   {
@@ -43635,7 +45506,7 @@
     "namespace pineforge #1",
     "std :: shared_ptr < TimeframeAggregator :: PeriodSource > source :: PineStrategyHost :: counted_date_source ( MultiDayFeeds & feeds , const std :: string & timeframe ) const #1",
     "class CountedDates final : public Source #1",
-    "private : bool listed ( int64_t ms , int64_t & open , int64_t & next ) const #1"
+    "bool listed ( int64_t ms , int64_t & open , int64_t & next ) const #1"
    ],
    "cls": "assign",
    "spelling": "next = . . .",
@@ -43662,17 +45533,6 @@
    ],
    "cls": "assign",
    "spelling": "security_input_tf_ = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "daily_stamp_calendar_",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: scheduler_prepare_security_sequence ( PineScheduler :: InputView bars ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "daily_stamp_calendar_ = . . .",
    "ordinal": 1
   },
   {
@@ -45683,7 +47543,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #3",
-    "IntradayBucket intraday_bucket ( int64_t ms , int64_t bucket_sec , IntradayClock & anchor , const std :: vector < int64_t > * late_opens , int64_t prefix_open_ms , bool civil = false , const SessionDates :: value_type * listed = nullptr , internal :: FeedCell * cell = nullptr ) #1"
+    "IntradayBucket intraday_bucket ( int64_t ms , int64_t bucket_sec , IntradayClock & anchor , const internal :: PeriodStamps * late_opens , int64_t prefix_open_ms , bool civil = false , const SessionDates :: value_type * listed = nullptr , internal :: FeedCell * cell = nullptr ) #1"
    ],
    "cls": "assign",
    "spelling": "tz = . . .",
@@ -45713,35 +47573,37 @@
   },
   {
    "file": "src/timeframe.cpp",
+   "symbol": "late",
+   "scope": [
+    "namespace pineforge #1",
+    "template < class Stamps > static Stamps collect_late_opens ( const std :: string & tz , const std :: string & session , const Stamps & stamps , detail :: FeedTimes input , int n_input , const std :: string & directory ) #1",
+    "+ + k ) #1",
+    "if constexpr ( std :: is_same_v < Stamps , internal :: PeriodStamps > ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "late . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "late",
+   "scope": [
+    "namespace pineforge #1",
+    "template < class Stamps > static Stamps collect_late_opens ( const std :: string & tz , const std :: string & session , const Stamps & stamps , detail :: FeedTimes input , int n_input , const std :: string & directory ) #1",
+    "+ + k ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "late . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
    "symbol": "native_late_day_opens",
    "scope": [
     "namespace pineforge #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/timeframe.cpp",
-   "symbol": "late",
-   "scope": [
-    "namespace pineforge #1",
-    "std :: vector < int64_t > internal :: late_day_opens ( const std :: string & tz , const std :: string & session , const std :: vector < int64_t > & stamps , detail :: FeedTimes input , int n_input ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/timeframe.cpp",
-   "symbol": "late",
-   "scope": [
-    "namespace pineforge #1",
-    "std :: vector < int64_t > internal :: late_day_opens ( const std :: string & tz , const std :: string & session , const std :: vector < int64_t > & stamps , detail :: FeedTimes input , int n_input ) #1",
-    "+ + k ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "late . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -45782,10 +47644,77 @@
   },
   {
    "file": "src/timeframe.cpp",
+   "symbol": "new:?",
+   "scope": [
+    "namespace pineforge #1",
+    "struct SessionDates :: Extent #1"
+   ],
+   "cls": "alloc",
+   "spelling": "new",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "empty_range",
+   "scope": [
+    "namespace pineforge #1",
+    "const SessionDates :: value_type * SessionDates :: begin ( ) const noexcept #1"
+   ],
+   "cls": "decl",
+   "spelling": "value_type",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "extent_",
+   "scope": [
+    "namespace pineforge #1",
+    "void SessionDates :: prepare ( std :: size_t n , const std :: string & directory , ScratchIoPolicy io ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "plain_",
+   "scope": [
+    "namespace pineforge #1",
+    "void SessionDates :: emplace_back ( int64_t open , int64_t close ) #1",
+    "if ( ! extent_ ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "plain_ . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "next",
+   "scope": [
+    "namespace pineforge #1",
+    "void SessionDates :: admit ( const std :: string & directory , ScratchIoPolicy io ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "next . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
    "symbol": "tz",
    "scope": [
     "namespace pineforge #1",
-    "bool build_native_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < int64_t > & stamps , const Bar * input_bars , int n_input , std :: size_t projection_cache_bytes , const std :: string & scratch_directory , const std :: vector < std :: pair < int64_t , int64_t > > & days ) #1"
+    "bool build_native_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const internal :: PeriodStamps & stamps , const Bar * input_bars , int n_input , std :: size_t projection_cache_bytes , const std :: string & scratch_directory , const SessionDates & days ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "tz = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "tz",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: build_calendar_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const SessionDates & days , std :: size_t projection_cache_bytes , const std :: string & scratch_directory ) #1"
    ],
    "cls": "assign",
    "spelling": "tz = . . .",
@@ -45796,40 +47725,7 @@
    "symbol": "stamps",
    "scope": [
     "namespace pineforge #1",
-    "bool build_native_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < int64_t > & stamps , const Bar * input_bars , int n_input , std :: size_t projection_cache_bytes , const std :: string & scratch_directory , const std :: vector < std :: pair < int64_t , int64_t > > & days ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "stamps = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/timeframe.cpp",
-   "symbol": "late_opens",
-   "scope": [
-    "namespace pineforge #1",
-    "bool build_native_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < int64_t > & stamps , const Bar * input_bars , int n_input , std :: size_t projection_cache_bytes , const std :: string & scratch_directory , const std :: vector < std :: pair < int64_t , int64_t > > & days ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "late_opens = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/timeframe.cpp",
-   "symbol": "tz",
-   "scope": [
-    "namespace pineforge #1",
-    "void internal :: build_calendar_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < std :: pair < int64_t , int64_t > > & days , std :: size_t projection_cache_bytes , const std :: string & scratch_directory ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "tz = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/timeframe.cpp",
-   "symbol": "stamps",
-   "scope": [
-    "namespace pineforge #1",
-    "void internal :: build_calendar_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < std :: pair < int64_t , int64_t > > & days , std :: size_t projection_cache_bytes , const std :: string & scratch_directory ) #1"
+    "void internal :: build_calendar_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const SessionDates & days , std :: size_t projection_cache_bytes , const std :: string & scratch_directory ) #1"
    ],
    "cls": "grow",
    "spelling": "stamps . reserve ( . . . )",
@@ -45840,21 +47736,10 @@
    "symbol": "stamps",
    "scope": [
     "namespace pineforge #1",
-    "void internal :: build_calendar_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const std :: vector < std :: pair < int64_t , int64_t > > & days , std :: size_t projection_cache_bytes , const std :: string & scratch_directory ) #1"
+    "void internal :: build_calendar_day_partition ( NativeDayPartition & out , const std :: string & tz , const std :: string & session , const SessionDates & days , std :: size_t projection_cache_bytes , const std :: string & scratch_directory ) #1"
    ],
    "cls": "grow",
    "spelling": "stamps . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/timeframe.cpp",
-   "symbol": "late_opens",
-   "scope": [
-    "namespace pineforge #1",
-    "bool internal :: intraday_bucket_changes ( int64_t prev_ms , int64_t curr_ms , int secs , const std :: string & tz , const std :: string & session ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "late_opens = . . .",
    "ordinal": 1
   },
   {
@@ -45893,18 +47778,6 @@
   },
   {
    "file": "src/timeframe.cpp",
-   "symbol": "late_opens",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #7",
-    "struct FeedState #1"
-   ],
-   "cls": "assign",
-   "spelling": "late_opens = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/timeframe.cpp",
    "symbol": "standalone_root",
    "scope": [
     "namespace pineforge #1",
@@ -45917,22 +47790,68 @@
   },
   {
    "file": "src/timeframe.cpp",
-   "symbol": "stamps",
+   "symbol": "plain_",
    "scope": [
-    "namespace pineforge #1"
+    "namespace pineforge #1",
+    "void internal :: TradeInstants :: reserve ( std :: size_t n , const std :: string & directory , ScratchIoPolicy io ) #1"
    ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
+   "cls": "grow",
+   "spelling": "plain_ . reserve ( . . . )",
    "ordinal": 1
   },
   {
    "file": "src/timeframe.cpp",
-   "symbol": "trade_instants",
+   "symbol": "rows_",
    "scope": [
-    "namespace pineforge #1"
+    "namespace pineforge #1",
+    "void internal :: TradeInstants :: reserve ( std :: size_t n , const std :: string & directory , ScratchIoPolicy io ) #1"
    ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
+   "cls": "assign",
+   "spelling": "rows_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "rows_",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: TradeInstants :: reserve ( std :: size_t n , const std :: string & directory , ScratchIoPolicy io ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "rows_",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: TradeInstants :: reserve ( std :: size_t n , const std :: string & directory , ScratchIoPolicy io ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows_ . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "rows_",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: TradeInstants :: push_back ( int64_t instant ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows_ . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/timeframe.cpp",
+   "symbol": "plain_",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: TradeInstants :: push_back ( int64_t instant ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "plain_ . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -45940,7 +47859,7 @@
    "symbol": "native_group_open_",
    "scope": [
     "namespace pineforge #1",
-    "void TimeframeAggregator :: set_native_periods ( std :: vector < int64_t > stamps , std :: vector < int64_t > trade_instants , CalendarPeriod feed_period ) #1"
+    "void TimeframeAggregator :: set_native_periods ( const internal :: PeriodStamps & stamps , const internal :: TradeInstants & trade_instants , CalendarPeriod feed_period , const std :: string & directory ) #1"
    ],
    "cls": "grow",
    "spelling": "native_group_open_ . reserve ( . . . )",
@@ -45951,8 +47870,8 @@
    "symbol": "native_group_open_",
    "scope": [
     "namespace pineforge #1",
-    "void TimeframeAggregator :: set_native_periods ( std :: vector < int64_t > stamps , std :: vector < int64_t > trade_instants , CalendarPeriod feed_period ) #1",
-    "+ + k ) #2"
+    "void TimeframeAggregator :: set_native_periods ( const internal :: PeriodStamps & stamps , const internal :: TradeInstants & trade_instants , CalendarPeriod feed_period , const std :: string & directory ) #1",
+    "+ + k ) #1"
    ],
    "cls": "grow",
    "spelling": "native_group_open_ . push_back ( . . . )",
@@ -45960,34 +47879,14 @@
   },
   {
    "file": "src/timeframe.cpp",
-   "symbol": "native_stamps_",
+   "symbol": "stamps",
    "scope": [
     "namespace pineforge #1",
-    "void TimeframeAggregator :: set_native_periods ( std :: vector < int64_t > stamps , std :: vector < int64_t > trade_instants , CalendarPeriod feed_period ) #1"
+    "internal :: PeriodStamps internal :: two_leg_trading_day_stamps ( const std :: string & tz , const std :: string & session , const Bar * bars , int n , const std :: string & directory ) #1",
+    "+ + i ) #1"
    ],
-   "cls": "assign",
-   "spelling": "native_stamps_ = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/timeframe.cpp",
-   "symbol": "late_opens",
-   "scope": [
-    "namespace pineforge #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/timeframe.cpp",
-   "symbol": "native_late_opens_",
-   "scope": [
-    "namespace pineforge #1",
-    "void TimeframeAggregator :: set_native_day_opens ( std :: vector < int64_t > late_opens ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "native_late_opens_ = . . .",
+   "cls": "grow",
+   "spelling": "stamps . reserve ( . . . )",
    "ordinal": 1
   },
   {
@@ -45995,18 +47894,7 @@
    "symbol": "stamps",
    "scope": [
     "namespace pineforge #1",
-    "std :: vector < int64_t > internal :: two_leg_trading_day_stamps ( const std :: string & tz , const std :: string & session , const Bar * bars , int n ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/timeframe.cpp",
-   "symbol": "stamps",
-   "scope": [
-    "namespace pineforge #1",
-    "std :: vector < int64_t > internal :: two_leg_trading_day_stamps ( const std :: string & tz , const std :: string & session , const Bar * bars , int n ) #1",
+    "internal :: PeriodStamps internal :: two_leg_trading_day_stamps ( const std :: string & tz , const std :: string & session , const Bar * bars , int n , const std :: string & directory ) #1",
     "+ + i ) #1"
    ],
    "cls": "grow",
@@ -46018,7 +47906,7 @@
    "symbol": "stamps",
    "scope": [
     "namespace pineforge #1",
-    "std :: vector < int64_t > internal :: two_leg_trading_day_stamps ( const std :: string & tz , const std :: string & session , const Bar * bars , int n ) #1"
+    "internal :: PeriodStamps internal :: two_leg_trading_day_stamps ( const std :: string & tz , const std :: string & session , const Bar * bars , int n , const std :: string & directory ) #1"
    ],
    "cls": "grow",
    "spelling": "stamps . push_back ( . . . )",

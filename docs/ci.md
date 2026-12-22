@@ -1241,6 +1241,12 @@ The subset job checks the submodule out with `GIT_LFS_SKIP_SMUDGE=1`, fetches
 the ~176 MB feed directly and checks every byte against the sha256 in the
 corpus's own Git-LFS pointer before running the probes.
 
+After the probes, the subset runs `test_report_channel_off_identity` on the
+strategy libraries it has just built. That test runs `docker/run_json.py` of one
+fixed older commit and of the tree on the same requests, with the report channel
+off, and compares every output byte. A shallow checkout fetches that one commit
+first.
+
 ## Documentation guards
 
 The documentation guards run fail-closed. Source-only `ci_preflight` stages include

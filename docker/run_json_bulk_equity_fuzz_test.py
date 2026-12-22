@@ -284,9 +284,8 @@ def _check_expectation(expect, outcome, stale, context):
     if expect[0] == "accept":
         assert failure is None, f"{context}: the strict path refused a valid sink: {failure!r}"
     elif expect[0] == _LATER:
-        assert failure is not None and failure[2:] == (
-            "report_result_invalid", {"field": expect[1], "reason": "nonfinite"}), (
-            f"{context}: expected the deferred nonfinite refusal, got {failure!r}")
+        assert failure is None, (context, failure)  # moved: an overflow carries on and prints absent
+        assert any(row[expect[1].split(".")[1]] is None for row in json.loads(outcome[0])["equity_curve"])
     elif expect[0] == "refuse":
         assert failure is not None, f"{context}: the strict path accepted a corrupted sink"
         assert len(expect) == 1 or any(part in failure[1] for part in expect[1:]), (

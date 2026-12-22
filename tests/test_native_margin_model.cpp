@@ -518,7 +518,7 @@ void successive_levels_on_one_leg() {
 }
 
 // ------------------------------------------------------------------- 7
-void margin_call_follows_applied() {
+void margin_call_precedes_applied() {
     auto s = margin_spec("l4-order");
     s.margin = model(0.5, 0.5, 0.5);
     MarginHost single;
@@ -546,7 +546,8 @@ void margin_call_follows_applied() {
         if (host.order[i] == margin_tag) margin_at = i;
     }
     CHECK(applied_at < host.order.size());
-    CHECK(margin_at == applied_at + 1);
+    // Settlement reports this liquidation before the halt offers its fill.
+    CHECK(margin_at + 1 == applied_at);
     // The cursor and the applied fill are on the journal's receipt.
     const auto receipts = events<no::MarginCallReceipt>(host);
     REQUIRE(receipts.size() == 1);
@@ -871,7 +872,7 @@ int main() {
     test("near-full-maintenance", nearly_parallel_slopes);
     test("repriced-superseded", repriced_under_superseded);
     test("successive-levels", successive_levels_on_one_leg);
-    test("margin-call-order", margin_call_follows_applied);
+    test("margin-call-order", margin_call_precedes_applied);
     test("rounded-requirement", rounded_requirement_at_equity);
     test("configuration-conflict", mutually_exclusive_configuration);
     test("maintenance-only-model", maintenance_only_model);

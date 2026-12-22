@@ -66,7 +66,7 @@ void receipt_window() {
     const auto total = core.cohort_receipt_count();
     require(core.retire_cohort_receipts(total) == limit && core.cohort_receipt_base() == total
             && core.cohort_receipts().empty(), "receipt retirement lost its position");
-    require(core.cohort_receipts().capacity() <= limit, "empty receipt window kept the entire burst");
+    require(core.cohort_receipt_view().capacity() <= limit, "empty receipt window kept the entire burst");
     core.cohort_remove(cohort, next);
     require(core.cohort_receipt_count() == total + 1 && !core.cohort_contains(cohort, next),
             "receipt after retirement did not commit");
@@ -121,7 +121,8 @@ void roster_window() {
         core.cohort_remove(cohort, members.back());
         members.pop_back();
     }
-    const auto& retained = core.nonempty_cohorts().at(cohort.value).origins;
+    const auto rosters = core.nonempty_cohorts();
+    const auto& retained = rosters.at(cohort.value).origins;
     require(retained == members && core.cohort_contains(cohort, members.front()),
             "retirement removed a terminal member");
     require(retained.capacity() <= limit, "one member pinned the whole roster allocation");
@@ -255,7 +256,7 @@ bool folded(const no::WorkingRequestCore& core, NativeEventRetention retention) 
             "historical roster order or membership changed");
     const auto total = Host::repeats + 5;
     if (core.cohort_receipt_count() != total) return false;
-    const auto& receipts = core.cohort_receipts();
+    const auto receipts = core.cohort_receipt_view();
     if (retention == NativeEventRetention::Window)
         return receipts.empty() && core.cohort_receipt_base() == total;
     return core.cohort_receipt_base() == 0 && receipts.size() == total

@@ -77,8 +77,8 @@ void cancel_after_collection() {
     double at_cancel = 0;
     host.notification = [&](Host& h, const no::ExecutionAppliedEvent& fill) {
         if (fill.request().label != "first") return;
-        // The opening round already collected call 0 for four. Selling
-        // two leaves 18 * 50 = 900 covered; there is no new call to cancel.
+        // The opening round sells two and the four already collected for
+        // call 0. The first reply sees 20 - 2 - 4 = 14 covered units.
         at_cancel = h.physical_position().signed_units;
         h.cancel_all();
     };
@@ -87,8 +87,8 @@ void cancel_after_collection() {
     // Rule 21 keeps the collected sale. At 60 the 18 - 4 = 14 left
     // need 420 against 950 - 14 * 40 = 390. Call 1 sells 4 * (30 / 30).
     const auto calls = events<no::MarginCallReceipt>(host);
-    if (at_cancel != 18 || calls.size() != 2) {
-        std::fprintf(stderr, "NOT COMPARED: units at cancel %g/18, margin receipts %zu/2\n",
+    if (at_cancel != 14 || calls.size() != 2) {
+        std::fprintf(stderr, "NOT COMPARED: units at cancel %g/14, margin receipts %zu/2\n",
                      at_cancel, calls.size());
         ++failures;
         return;

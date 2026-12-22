@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "batch.hpp"
+#include <cerrno>
+#include <climits>
+#include <ctime>
+#include <fcntl.h>
+#include <filesystem>
+#include <limits>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace pineforge::batch {
+namespace {
+static_assert(sizeof(pf_bar_t) == 48 && offsetof(pf_bar_t, timestamp) == 40);
+static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
+constexpr char chart_prefix[] = "pineforge:ohlcv:barc-le:v1";
+constexpr char aux_prefix[] = "pineforge:symbol-feed:barc-close-le:v1";
+constexpr int64_t stamp_max = 9007199254740991LL;
+string_view bytes(const void* data, std::size_t n) {
+    return {static_cast<const char*>(data), n};
+}
+Sha256 identity(bool auxiliary) {
+    Sha256 h;
+    h.update(auxiliary ? bytes(aux_prefix, sizeof aux_prefix) : bytes(chart_prefix, sizeof chart_prefix));
+    return h;
+}
+void hash_rows(Sha256& hash, const pf_bar_t* bars, const int64_t* ends, std::size_t size) {
+    if (!size) return;
+    if (!ends) hash.update(bytes(bars, size * sizeof(*bars)));
+    else for (std::size_t i = 0; i < size; ++i) {
+        hash.update(bytes(bars + i, sizeof(*bars)));
+        hash.update(bytes(ends + i, sizeof(*ends)));
+    }
+}
+bool within(int64_t stamp) { return stamp >= -stamp_max && stamp <= stamp_max; }
+bool valid(const pf_bar_t& row) {
+    return std::isfinite(row.open) && std::isfinite(row.high) && std::isfinite(row.low)
+        && std::isfinite(row.close) && !std::isinf(row.volume) && !(row.volume < 0);
+}
+int64_t end_time(int64_t stamp, const string& tf) {
+    int64_t n = std::stoll(tf);
+    if (tf.back() != 'M') {
+        int64_t step = tf.back() == 'S' ? 1000 : tf.back() == 'D' ? 86400000 :
+                       tf.back() == 'W' ? 604800000 : 60000;
+        return stamp + step * n;
+    }
+    const auto ms = (stamp % 1000 + 1000) % 1000;
+    std::time_t time = (stamp - ms) / 1000;
+    std::tm t{};
+    if (!::gmtime_r(&time, &t) || t.tm_year < -1899 || t.tm_year > 8099)
+        throw FeedInputError("invalid month", "feed_time_out_of_range");
+    const auto m = t.tm_mon + n;
+    t.tm_year += static_cast<int>(m / 12);
+    t.tm_mon = static_cast<int>(m % 12);
+    if (t.tm_year > 8099) throw FeedInputError("invalid month", "feed_time_out_of_range");
+    auto last = t;
+    ++last.tm_mon;
+    last.tm_mday = 0;
+    ::timegm(&last);
+    t.tm_mday = std::min(t.tm_mday, last.tm_mday);
+    return ::timegm(&t) * 1000 + ms;
+}
+
+// Field views point at the original input except when quotes must be unescaped.
+class Csv {
+    string_view input_;
+    vector<string_view> row_;
+    vector<std::unique_ptr<string>> escaped_;
+public:
+    explicit Csv(string_view input) : input_(input) { row_.reserve(8); }
+    int64_t line = 0;
+    const vector<string_view>& next() {
+        row_.clear();
+        escaped_.clear();
+        if (input_.empty()) return row_;
+        ++line;
+        for (;;) {
+            if (!input_.empty() && input_[0] == '"') {
+                input_.remove_prefix(1);
+                auto start = input_.data();
+                std::size_t i = 0;
+                std::unique_ptr<string> copy;
+                while (i < input_.size()) {
+                    char c = input_[i++];
+                    if (c == '\n' || (c == '\r' && (i == input_.size() || input_[i] != '\n'))) ++line;
+                    if (c != '"') continue;
+                    if (i == input_.size() || input_[i] != '"') break;
+                    if (!copy) copy = std::make_unique<string>();
+                    copy->append(start, input_.data() + i);
+                    start = input_.data() + ++i;
+                }
+                auto end = input_.data() + i;
+                if (end > start && end[-1] == '"') --end;
+                input_.remove_prefix(i);
+                auto tail = input_.substr(0, input_.find_first_of(",\r\n"));
+                input_.remove_prefix(tail.size());
+                if (!copy && tail.empty()) row_.emplace_back(start, end - start);
+                else {
+                    if (!copy) copy = std::make_unique<string>();
+                    copy->append(start, end);
+                    copy->append(tail);
+                    row_.emplace_back(*copy);
+                    escaped_.push_back(std::move(copy));
+                }
+            } else {
+                auto cell = input_.substr(0, input_.find_first_of(",\r\n"));
+                input_.remove_prefix(cell.size());
+                if (!row_.empty() || !cell.empty() || (!input_.empty() && input_[0] == ','))
+                    row_.push_back(cell);
+            }
+            if (input_.empty()) break;
+            char c = input_[0];
+            input_.remove_prefix(1);
+            if (c == ',') continue;
+            if (c == '\r' && !input_.empty() && input_[0] == '\n') input_.remove_prefix(1);
+            break;
+        }
+        return row_;
+    }
+    bool more() const { return !input_.empty(); }
+};
+
+template<class T>
+T number(string_view token) {
+    const auto first = token.find_first_not_of(" \t\r\n\v\f");
+    if (first == token.npos) throw std::invalid_argument("empty number");
+    token = token.substr(first, token.find_last_not_of(" \t\r\n\v\f") + 1 - first);
+    string compact;
+    if (token.find('_') != token.npos) {
+        auto digit = [](char c) { return c >= '0' && c <= '9'; };
+        for (std::size_t i = 0; i < token.size(); ++i) {
+            if (token[i] != '_') compact += token[i];
+            else if (!i || i + 1 == token.size() || !digit(token[i-1]) || !digit(token[i+1]))
+                throw std::invalid_argument("invalid digit separator");
+        }
+        token = compact;
+    }
+    if (token.front() == '+') {
+        token.remove_prefix(1);
+        if (token.empty() || token.front() == '-') throw std::invalid_argument("invalid sign");
+    }
+    T value{};
+    auto end = token.data() + token.size();
+    auto result = std::from_chars(token.data(), end, value);
+    if (result.ptr == end) {
+        if (result.ec == std::errc{}) {
+            if constexpr (std::is_floating_point_v<T>) {
+                if (std::isnan(value)) {
+                    if (token.size() != 3 + std::size_t(token.front() == '-'))
+                        throw std::invalid_argument("invalid NaN");
+                    return std::copysign(std::numeric_limits<double>::quiet_NaN(),
+                                         token.front() == '-' ? -1.0 : 1.0);
+                }
+            }
+            return value;
+        }
+        if constexpr (std::is_floating_point_v<T>) {
+            if (result.ec == std::errc::result_out_of_range)
+                return std::strtod(string(token).c_str(), nullptr);
+        }
+    }
+    throw std::invalid_argument("invalid number");
+}
+
+void validate_feed(const Bars& bars) {
+    for (int i = 0; i < bars.count; ++i) {
+        const auto start = bars.data()[i].timestamp, end = bars.ends()[i];
+        const bool more = i + 1 < bars.count;
+        if (more && bars.data()[i+1].timestamp <= start)
+            throw Failure("timestamps must increase", "symbol_feeds_refused", object({{"reason","feed_not_increasing"}}));
+        if (end <= start || (more && end > bars.data()[i+1].timestamp))
+            throw Failure("invalid close time", "symbol_feeds_refused", object({{"reason","feed_close_time_invalid"}}));
+    }
+}
+
+enum class CsvMode { Values, Snapshot, AuxSecurity };
+
+Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
+    const bool aux = !frame.empty();
+    const bool security = mode == CsvMode::AuxSecurity;
+    const string label = security ? "--aux-security-feed: " : aux ? "--symbol-feeds: " : "--ohlcv: ";
+    string raw;
+    try { raw = read_file(path); }
+    catch (const std::runtime_error& e) { throw FeedInputError(e.what(), "feed_unreadable"); }
+    string_view view(raw);
+    if ((aux || security) && view.substr(0, 3) == "\xef\xbb\xbf") view.remove_prefix(3);
+    Csv csv(view);
+    const auto& header = csv.next();
+    const char* names[] = {"open","high","low","close","volume","timestamp","time_close"};
+    std::array<std::size_t, 7> index{};
+    for (std::size_t k = 0; k < index.size(); ++k) {
+        index[k] = string::npos;
+        for (std::size_t i = 0; i < header.size(); ++i) if (header[i] == names[k]) index[k] = i;
+        if (aux && k != 4 && k != 6 && index[k] == string::npos)
+            throw Failure(string("no column ") + names[k], "symbol_feeds_refused",
+                          object({{"reason","feed_columns_missing"}}));
+    }
+    Bars bars;
+    if (mode != CsvMode::Values) bars.raw_digest = sha(raw);
+    bars.rows.reserve(raw.size() / 48);
+    if (aux) bars.closes.reserve(bars.rows.capacity());
+    auto hash = identity(aux);
+    std::size_t hashed = 0;
+    auto flush = [&] {
+        if (hashed == bars.rows.size()) return;
+        hash_rows(hash, bars.rows.data() + hashed, aux ? bars.closes.data() + hashed : nullptr,
+                  bars.rows.size() - hashed);
+        hashed = bars.rows.size();
+    };
+    while (csv.more()) {
+        const auto& row = csv.next();
+        if (row.empty()) continue;
+        auto cell = [&](std::size_t k) -> string_view {
+            if (!aux && index[k] == string::npos)
+                throw Failure(label + path + ": no column " + names[k], "chart_bars_unreadable",
+                              object({{"reason","columns"}}));
+            return index[k] < row.size() ? row[index[k]] : string_view{};
+        };
+        pf_bar_t b{};
+        try {
+            if (aux) b.timestamp = number<int64_t>(cell(5));
+            b.open = number<double>(cell(0));
+            b.high = number<double>(cell(1));
+            b.low = number<double>(cell(2));
+            b.close = number<double>(cell(3));
+            b.volume = aux && trim(cell(4)).empty() ? std::numeric_limits<double>::quiet_NaN()
+                                                    : number<double>(cell(4));
+            if (security && cell(5).find('_') != string_view::npos)
+                throw std::invalid_argument("expected a decimal timestamp");
+            if (!aux) b.timestamp = number<int64_t>(cell(5));
+            else {
+                if (!valid(b)) throw FeedInputError("invalid auxiliary row", "feed_value_invalid");
+                if (!within(b.timestamp)) throw FeedInputError("invalid auxiliary row", "feed_time_out_of_range");
+                auto close = trim(cell(6)).empty() ? end_time(b.timestamp, frame) : number<int64_t>(cell(6));
+                if (!within(close)) throw FeedInputError("invalid close", "feed_time_out_of_range");
+                bars.closes.push_back(close);
+            }
+        } catch (const std::invalid_argument&) {
+            throw Failure(label + path + " line " +
+                          std::to_string(csv.line) + ": not a number",
+                          aux ? "symbol_feeds_refused" : "chart_bars_unreadable",
+                          object({{"reason", aux ? "feed_value_not_number" : "value"}}));
+        }
+        bars.rows.push_back(b);
+        if (bars.rows.size() - hashed == 4096) flush();
+    }
+    flush();
+    if (bars.rows.size() > INT_MAX) throw FeedInputError("too many bars", "count");
+    bars.count = static_cast<int>(bars.rows.size());
+    if (aux) validate_feed(bars);
+    bars.digest = hash.hex_digest();
+    return bars;
+}
+
+std::shared_ptr<void> map_file(const string& path, int& count, bool close_file) {
+    int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    struct stat st{};
+    const char* reason = nullptr;
+    if (fd < 0 || ::fstat(fd, &st) || !S_ISREG(st.st_mode)) reason = "feed_unreadable";
+    else if (close_file) {
+        if (st.st_size != int64_t(count) * 8) reason = "close_file";
+    } else if (st.st_size <= 0) reason = "empty";
+    else if (st.st_size % 48) reason = "size";
+    else if (st.st_size / 48 > INT_MAX) reason = "count";
+    if (reason) {
+        if (fd >= 0) ::close(fd);
+        throw FeedInputError("invalid binary bar file: " + path, close_file ? "close_file" : reason);
+    }
+    if (!close_file) count = static_cast<int>(st.st_size / 48);
+    auto size = static_cast<std::size_t>(st.st_size);
+    auto p = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    ::close(fd);
+    if (p == MAP_FAILED)
+        throw FeedInputError("cannot map " + path, close_file ? "close_file" : "feed_unreadable");
+#ifdef MADV_SEQUENTIAL
+    ::madvise(p, size, MADV_SEQUENTIAL);
+#endif
+    return {p, [size](void* data) { ::munmap(data, size); }};
+}
+
+Bars binary_bars(const string& path, bool verify, bool aux) {
+    Bars b;
+    b.mapped = map_file(path, b.count, false);
+    Value meta;
+    const auto* p = b.data();
+    auto digest = [&](const string& field) {
+        const auto& d = meta.get(field);
+        return d.kind == Value::Kind::String && d.value.size() == 64 &&
+            d.value.find_first_not_of("0123456789abcdef") == string::npos;
+    };
+    auto bad_metadata = [&] {
+        throw Failure("sidecar does not match the bar/close files",
+                      aux ? "symbol_feeds_refused" : "chart_bars_unreadable",
+                      object({{"reason","sidecar"}}));
+    };
+    try {
+        meta = parse(read_file(path + ".json"));
+        const auto& tf = meta.get("tf");
+        if (meta.get("format").value != "pf_bar_t/v1" || meta.at("record_size").integer() != 48 ||
+            meta.at("count").integer() != b.count || meta.at("first_ts").integer() != p[0].timestamp ||
+            meta.at("last_ts").integer() != p[b.count-1].timestamp ||
+            meta.get("symbol").kind != Value::Kind::String || tf.kind != Value::Kind::String ||
+            tf.value.empty() || tf.value != timeframe(tf.value) || !digest("sha256") ||
+            (aux && !digest("close_sha256"))) bad_metadata();
+    } catch (const Failure&) { throw; }
+    catch (const std::runtime_error& e) { throw FeedInputError(e.what(), "sidecar"); }
+    if (aux) b.mapped_closes = map_file(std::filesystem::path(path).replace_extension(".close.bin").string(),
+                                        b.count, true);
+    auto hash = identity(aux);
+    Sha256 raw, closes;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(b.count);) {
+        auto n = std::min<std::size_t>((1024*1024)/48, b.count - i);
+        hash_rows(hash, p+i, aux ? b.ends()+i : nullptr, n);
+        if (verify) {
+            raw.update(bytes(p+i, n*48));
+            if (aux) closes.update(bytes(b.ends()+i, n*8));
+        }
+        for (auto end = i+n; i < end; ++i) {
+            if (!valid(p[i]))
+                throw Failure("binary bars: prices must be finite and volume nonnegative or NaN",
+                              aux ? "symbol_feeds_refused" : "chart_bars_unreadable",
+                              object({{"reason",aux ? "feed_value_invalid" : "value"}}));
+            if (aux) {
+                if (!within(p[i].timestamp) || !within(b.ends()[i]))
+                    throw Failure("binary bars: time outside the safe integer range",
+                                  "symbol_feeds_refused", object({{"reason","feed_time_out_of_range"}}));
+            } else if (i && p[i].timestamp <= p[i-1].timestamp)
+                throw Failure("timestamps must increase", "chart_bars_unreadable", object({{"reason","order"}}));
+        }
+    }
+    if (aux) validate_feed(b);
+    if (verify && (meta.at("sha256").value != raw.hex_digest() ||
+        (aux && meta.at("close_sha256").value != closes.hex_digest()))) bad_metadata();
+    b.digest = hash.hex_digest();
+    return b;
+}
+} // namespace
+
+Bars load_bars(const string& path, bool binary, bool verify, const string& frame, bool raw_hash) {
+    const unsigned one = 1;
+    if (*reinterpret_cast<const unsigned char*>(&one) != 1) throw Unsupported("big-endian bar layout");
+    return binary ? binary_bars(path, verify, !frame.empty())
+                  : csv_bars(path, frame, raw_hash ? CsvMode::Snapshot : CsvMode::Values);
+}
+
+Bars load_aux_security_bars(const string& path, std::optional<int64_t> before_ms) {
+    // Same-symbol requests take chart-shaped rows, without a close-time column.
+    // Both digests describe the whole snapshot, even when only a subset is fed.
+    Bars bars;
+    try {
+        bars = csv_bars(path, {}, CsvMode::AuxSecurity);
+    } catch (const std::runtime_error& error) {
+        throw Failure(error.what(), "security_feed_refused", object({{"reason","aux_feed_shape"}}));
+    }
+    if (before_ms) {
+        auto& rows = bars.rows;
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const pf_bar_t& row) {
+            return row.timestamp >= *before_ms;
+        }), rows.end());
+        bars.count = static_cast<int>(rows.size());
+    }
+    if (!bars.count)
+        throw Failure("--aux-security-feed: " + path + ": no bars", "security_feed_refused",
+                      object({{"reason","aux_feed_shape"}}));
+    return bars;
+}
+
+string bar_digest(const Bars& bars, bool auxiliary) {
+    auto hash = identity(auxiliary);
+    hash_rows(hash, bars.data(), auxiliary ? bars.ends() : nullptr, bars.count);
+    return hash.hex_digest();
+}
+void handoff(const Bars& bars, bool auxiliary) {
+    if (!std::getenv("PF_BATCH_DIAGNOSTIC_FD")) return;
+    // The proof covers the actual ABI span. The domain-prefixed provenance
+    // hash also contains closes for auxiliary feeds; the raw total does not.
+    const string kind = auxiliary ? "feed" : "chart";
+    constexpr char hex[] = "0123456789abcdef";
+    Sha256 raw;
+    string lines;
+    lines.reserve(65536);
+    for (int i = 0; i < bars.count; ++i) {
+        const auto row = bytes(bars.data() + i, sizeof(pf_bar_t));
+        raw.update(row);
+        lines += kind + " bar " + std::to_string(i) + " " + sha(row) + " ";
+        for (unsigned char byte : row) {
+            lines += hex[byte >> 4];
+            lines += hex[byte & 15];
+        }
+        if (auxiliary) lines += " " + std::to_string(bars.ends()[i]);
+        if (lines.size() >= 64000) {
+            diagnostic(lines);
+            lines.clear();
+        } else lines += '\n';
+    }
+    diagnostic(lines + kind + " total " + std::to_string(bars.count) + " " + raw.hex_digest());
+}
+
+namespace {
+struct Descriptor {
+    int fd;
+    Descriptor(const string& path, int flags) : fd(::open(path.c_str(),flags | O_CLOEXEC,0666)) {
+        check(fd >= 0,"cannot open " + path);
+    }
+    ~Descriptor() { if (fd >= 0) ::close(fd); }
+    void sync() { check(!::fsync(fd),"cannot sync converted bars"); }
+};
+void publish_file(Descriptor& dir, const string& path, string_view data) {
+    const auto part = path + ".tmp";
+    {
+        Descriptor output(part,O_CREAT | O_TRUNC | O_WRONLY);
+        write_all(output.fd,data);
+        output.sync();
+    }
+    check(!::rename(part.c_str(),path.c_str()),"cannot publish " + path);
+    dir.sync();
+}
+} // namespace
+
+int convert(int argc, char** argv) {
+    bool aux = false;
+    int modes = 0;
+    std::optional<string> symbol;
+    string tf;
+    vector<string> paths;
+    for (int i = 2; i < argc; ++i) {
+        string key = argv[i];
+        if (key == "--chart" || key == "--feed") {
+            ++modes;
+            aux = key == "--feed";
+        } else if (key == "--symbol" && i+1 < argc) symbol = argv[++i];
+        else if (key == "--tf" && i+1 < argc) tf = timeframe(argv[++i]);
+        else if (key.compare(0,2,"--") == 0) throw Unsupported("csv2bin " + key);
+        else paths.push_back(key);
+    }
+    if (modes != 1 || !symbol || tf.empty() || paths.size() != 2)
+        throw Unsupported("csv2bin arguments");
+    const auto bars = load_bars(paths[0],false,true,aux ? tf : "");
+    check(bars.count > 0,"csv2bin: no bars");
+    for (int i = 0; i < bars.count; ++i) {
+        const auto& row = bars.data()[i];
+        if (!valid(row)) throw std::runtime_error("csv2bin: invalid bar");
+        if (i && row.timestamp <= bars.data()[i-1].timestamp)
+            throw std::runtime_error("csv2bin: timestamps must increase");
+    }
+    namespace fs = std::filesystem;
+    const auto& path = paths[1];
+    const auto sidecar = path + ".json";
+    const auto closing = fs::path(path).replace_extension(".close.bin").string();
+    for (const auto& target : {path,sidecar,closing}) {
+        auto st = fs::symlink_status(target);
+        check(!fs::exists(st) || fs::is_regular_file(st),"invalid converter output: " + target);
+    }
+    auto parent = fs::path(path).parent_path();
+    Descriptor directory(parent.empty() ? "." : parent.string(),O_RDONLY | O_DIRECTORY);
+    if (!::unlink(sidecar.c_str())) directory.sync();
+    else check(errno == ENOENT,"cannot invalidate old sidecar");
+    const auto raw = bytes(bars.data(),sizeof(pf_bar_t)*bars.count);
+    publish_file(directory,path,raw);
+    auto meta = object();
+    if (aux) {
+        const auto ends = bytes(bars.ends(),sizeof(int64_t)*bars.count);
+        publish_file(directory,closing,ends);
+        meta["close_sha256"] = sha(ends);
+    }
+    meta["count"] = bars.count;
+    meta["first_ts"] = bars.data()[0].timestamp;
+    meta["format"] = "pf_bar_t/v1";
+    meta["last_ts"] = bars.data()[bars.count-1].timestamp;
+    meta["record_size"] = 48;
+    meta["sha256"] = sha(raw);
+    meta["symbol"] = *symbol;
+    meta["tf"] = tf;
+    publish_file(directory,sidecar,meta.dump() + "\n");
+    return 0;
+}
+} // namespace pineforge::batch

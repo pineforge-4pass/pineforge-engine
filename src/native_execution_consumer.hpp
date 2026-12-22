@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pineforge/cache_policy.hpp>
+#include <pineforge/detail/store_memory.hpp>
 #include <pineforge/detail/scratch_store.hpp>
 #include <pineforge/detail/scratch_array.hpp>
 #include <pineforge/detail/scratch_arena.hpp>
@@ -34,9 +35,31 @@
 #include <vector>
 #include "report_scratch.hpp"
 #include "report_trade_rows.hpp"
+#include "row_store.hpp"
 namespace pineforge::report { struct LiveReportPatch; }
 namespace pineforge::detail { struct NativeHistoryRegistryStats; struct StagedLot; struct LotTotals; }
 namespace pineforge::detail { struct MapStoreHolder; }
+
+namespace pineforge::detail {
+class MemoryPlan {
+public:
+    StoreMemory::Limits limits{};
+    TradeCachePolicy trade;
+    CacheDefaults::NativeWindows native;
+    CacheDefaults::LinkWindows link;
+    CacheDefaults::DeskWindows desk;
+    ScriptCachePolicy script;
+    std::size_t pages = CacheDefaults::default_spill_bytes;
+    std::size_t rows = StoreMemory::row_shares * 64 * 1024;
+};
+
+// The host keeps its independent C++ settings across descriptor resets.
+class PendingWindows : public CacheDefaults::LinkWindows {
+public:
+    std::unique_ptr<MemoryPlan> plan;
+    CacheDefaults::NativeWindows independent;
+};
+} // namespace pineforge::detail
 #define PINEFORGE_HAS_DEPENDENCY_SCRATCH_V1 1
 
 namespace pineforge::native_order {
@@ -322,10 +345,31 @@ public:
     std::shared_ptr<detail::ScratchRun> scratch_run() const noexcept;
     std::shared_ptr<detail::MapStoreHolder> script_store() const noexcept;
     const CacheDefaults& cache_policy_config() const noexcept { return cache_policy_config_; }
+    static void set_row_store_bytes(BacktestEngine& engine, std::size_t bytes) {
+        bound(engine).attempt_->row_store_bytes = bytes;
+    }
+    internal::RowStores& row_stores() noexcept { return attempt_->rows; }
+    const internal::RowStores& row_stores() const noexcept { return attempt_->rows; }
+    bool row_capacity_within_limit(const BacktestEngine& engine) const noexcept {
+        const auto& r = row_stores();
+        return engine.equity_curve_.capacity() <= r.equity.capacity(r.bytes)
+            && engine.broker_state_hashes_.capacity() <= r.hashes.capacity(r.bytes)
+            && engine.output_open_ms_.capacity() <= r.opens.capacity(r.bytes)
+            && engine.output_close_ms_.capacity() <= r.ends.capacity(r.bytes);
+    }
+    std::pair<std::size_t, std::size_t> placement_row_counts() const noexcept;
     const CacheDefaults& cache_policy_for_run() const noexcept {
         return cache_policy_preparing_ ? attempt_->cache : cache_policy_run_;
     }
-    void set_cache_policy_config(const CacheDefaults& policy) noexcept {
+    void set_cache_policy_config(const CacheDefaults& policy,
+                                 std::unique_ptr<detail::MemoryPlan> plan = {}) noexcept {
+        auto& native = requests_.instance_->configured;
+        if (link_config_->plan) native = link_config_->independent;
+        if (plan) {
+            link_config_->independent = native;
+            native = plan->native;
+        }
+        link_config_->plan = std::move(plan);
         cache_policy_config_ = policy;
     }
     const TradeCachePolicy& trade_cache_policy_for_run() const noexcept {
@@ -338,7 +382,7 @@ public:
         return cache_policy_preparing_ ? attempt_->link : *link_run_;
     }
     void set_link_windows(const CacheDefaults::LinkWindows& windows) noexcept {
-        *link_config_ = windows;
+        static_cast<CacheDefaults::LinkWindows&>(*link_config_) = windows;
     }
     const ScratchIoPolicy& scratch_io_policy_config() const noexcept {
         return scratch_io_policy_config_;
@@ -474,16 +518,28 @@ public:
     }
     // A host that owns its book reports the decisions it already made.
     // These journal writes never enqueue a second working order.
-    void stage_order_acceptance(native_order::RequestDefinition);
-    native_order::DefinitionRef take_order_acceptance(NativeStrategyHost&, std::uint64_t place);
-    native_order::Birth publish_accepted_order(NativeStrategyHost&, native_order::RequestDefinition definition);
+    struct OrderSource {
+        std::size_t label;
+        std::int64_t steps;
+    };
+    void stage_order_acceptance(native_order::RequestDefinition, OrderSource);
+    native_order::DefinitionRef take_order_acceptance(NativeStrategyHost&, std::uint64_t place,
+                                                      OrderSource* source = nullptr);
+    native_order::Birth publish_accepted_order(NativeStrategyHost&,
+                                               const std::shared_ptr<native_order::RequestDefinition>&);
     void publish_activation(NativeStrategyHost&, native_order::ActivatedEvent event);
     void publish_refused_match(NativeStrategyHost&, const native_order::ExecutionAppliedEvent& match);
+    using SettlementWriter = std::function<void(const native_order::ExecutionAppliedEvent&,
+                                                const NativeDecisionContext&)>;
+    using ChildOrder = std::function<std::shared_ptr<native_order::RequestDefinition>(std::size_t)>;
+    using ChildBirth = std::function<native_order::Birth(std::size_t)>;
     void publish_settled_execution(NativeStrategyHost& engine,
                                    native_order::ExecutionAppliedEvent event, double execution_fx,
                                    std::size_t child_count = 0,
-                                   const std::function<native_order::DefinitionRef(std::size_t)>& child_at = {},
-                                   const std::optional<native_order::MarginCallEvent>& call = {});
+                                   const ChildOrder& child_at = {},
+                                   const std::optional<native_order::MarginCallEvent>& call = {},
+                                   const SettlementWriter& write = {},
+                                   const ChildBirth& birth_at = {});
     void publish_cancelled_order(NativeStrategyHost&, native_order::DefinitionRef definition,
                                  native_order::CancelReason reason);
     // Compatibility boundary for the ledger writer. The machine's account
@@ -1042,6 +1098,14 @@ private:
         std::optional<native_order::RiskLimitKind> run_block;
         std::optional<native_order::RiskLimitKind> day_block;
         std::int64_t day_block_day = 0;
+
+        std::optional<native_order::NativeRiskEvent> loss(
+            const NativeRiskLimits&, double equity) const;
+        // Marks the peak and answers a breach of the drawdown limit.
+        std::optional<native_order::NativeRiskEvent> drawdown(
+            const NativeRiskLimits&, double equity);
+        std::optional<native_order::NativeRiskEvent> reached(
+            const NativeRiskLimits&, double equity);
     };
     struct ResolvedCandidate {
         native_order::ExecutionPlan physical = execution::Flatten{};
@@ -1148,26 +1212,34 @@ private:
         const NativeStrategyHost& engine, const native_order::ExecutionAppliedEvent& event,
         double marked_equity, double signed_units);
     void enqueue_applied_notification(AppliedNotification notification);
-    // Report every fill immediately. The last fill of a continuous
-    // leg belongs to the calculation at its destination.
+    // The FIFO holds each fill until the halt. Only the last fill
+    // supplies the cause of the calculation.
     using FillReceipt = std::optional<native_order::ExecutionAppliedEvent>;
     using BeforeApplied = std::function<void(const native_order::ExecutionAppliedEvent&)>;
-    void notify_collection(NativeStrategyHost& engine, const BeforeApplied& before = {});
-    void notify_applied(NativeStrategyHost& engine, std::size_t first);
-    void notify_applied(NativeStrategyHost& engine) { notify_applied(engine, notification_head_); }
+    void prepare_fill(const AppliedNotification&, const native_order::ExecutionAppliedEvent&,
+                      const BeforeApplied& before = {});
+    void finish_turn(NativeStrategyHost&, std::size_t first, const BeforeApplied&);
+    void finish_fill_batch(std::size_t first);
+    void notify_applied(NativeStrategyHost&, std::size_t prepared = 0,
+                        const NativeCurrentPointView* halt = nullptr,
+                        const SettlementWriter& write = {});
     std::size_t notification_count() const noexcept;
     void drain_applied_notifications(NativeStrategyHost& engine) {
         if (notification_head_ < notification_count() || !point_guards_)
             drain_queued_notifications(engine, notification_head_);
     }
-    void drain_queued_notifications(NativeStrategyHost& engine, std::size_t first,
-                                    std::optional<double>* pending_look = nullptr);
+    void drain_queued_notifications(NativeStrategyHost& engine, std::size_t first);
     void calculate_after_fill(NativeStrategyHost&, const NativeCurrentPointView&,
                               const native_order::ExecutionAppliedEvent&);
+    void finish_leg(NativeStrategyHost&, const NativeDriverPoint&, std::size_t print_start,
+                    FillReceipt* last = nullptr);
     void finish_fill_print(NativeStrategyHost& engine, FillReceipt* last = nullptr);
-    void invoke_print_end(NativeStrategyHost& engine, const NativeCurrentPointView& point);
-    void invoke_applied_callback(NativeStrategyHost& engine, const AppliedNotification& notification,
-                                 const BeforeApplied& before);
+    void release_fill_print(FillReceipt* last = nullptr);
+    void end_crossing(NativeStrategyHost& engine);
+    void invoke_print_end(NativeStrategyHost& engine);
+    void deliver_margin(NativeStrategyHost&, const AppliedNotification&);
+    template<class Action>
+    void invoke_applied_callback(NativeStrategyHost&, const AppliedNotification&, const Action&);
     void finish_callback(NativeStrategyHost& engine, uint64_t ordinal);
     std::vector<native_order::OpeningObservation> read_openings(
         const NativeStrategyHost& engine, const std::vector<native_order::RequestHandle>& handles,
@@ -1651,7 +1723,7 @@ private:
                                 FillReceipt last = {});
     ReplyRange calculate_waypoint(NativeStrategyHost&, const Bar&, const NativeDriverPoint&,
                                   const FillReceipt& last = {});
-    void settle_point_margin(NativeStrategyHost&, const NativeDriverPoint&);
+    void look_at_point(const NativeDriverPoint&);
     bool evaluate_turn(NativeStrategyHost&, const native_order::RequestHandle&,
                        native_order::EvaluationContext&, const NativeOrderLink::Delivery* = nullptr);
     auto receive_turn(NativeStrategyHost&, const NativeDriverPoint&, double from, bool continuous,
@@ -1659,6 +1731,7 @@ private:
     void deliver_turn(NativeStrategyHost&, const NativeDriverPoint&, double from, bool continuous,
                       NativeOrderLink::Activations&, const NativeOrderLink::Delivery*,
                       const NativeOrderLink::Take&, std::size_t first_activation = 0);
+    void collect_waiting_margin(NativeStrategyHost&, const NativeDriverPoint&);
     void trade_waiting_margin(NativeStrategyHost&, const NativeDriverPoint&, FillReceipt* last = nullptr);
     // A driver point at a live bar's close: the caller's coordinate under a
     // fresh ordinal and the given provenance, matching, recorded as a driver.
@@ -1671,11 +1744,12 @@ private:
                      const order_machine::Machine::Prints&, PieceValues&);
     void keep_print(NativeStrategyHost&, const NativeDriverPoint&, double from,
                     std::optional<bool> print, const order_machine::Account::Value&);
-    void match_path(NativeStrategyHost& engine, const NativeDriverPoint& point,
-                    std::optional<bool> print, double from_price,
-                    ReplyRange reply = {}, FillReceipt* last = nullptr);
+    // The first receipt after the last crossing whose print hook ran.
+    std::size_t match_path(NativeStrategyHost& engine, const NativeDriverPoint& point,
+                           std::optional<bool> print, double from_price, ReplyRange reply = {},
+                           FillReceipt* last = nullptr);
     void match_orders(NativeStrategyHost&, const NativeDriverPoint&, std::optional<bool> print,
-                      double from_price, ReplyRange reply, std::size_t& first_fill,
+                      double from_price, ReplyRange reply,
                       const std::function<bool()>& between);
     enum class Mark { Look, NewestLook, Fill, OpeningFill };
     void observe_halt(NativeStrategyHost& engine, const NativeDriverPoint& point) const;
@@ -1769,6 +1843,9 @@ private:
     void retarget_cohort_target_cache(const native_order::RequestHandle& predecessor,
                                       const native_order::RequestHandle& successor) noexcept;
     class CommandOpeningObservations;
+    bool opens_under_block(
+            const NativeStrategyHost&, const native_order::Request&, double units,
+            const native_order::CommandContext&) const;
     native_order::CommandContext make_command_context(
             const NativeStrategyHost&, const native_order::Request&, native_order::CommandSurface,
             CommandOpeningObservations&, std::optional<NativeOrderLink::Quote>&,
@@ -1804,27 +1881,17 @@ private:
     // bar is keyed on that bar's OWN open, so a bar never straddles two risk
     // days: its close point belongs to the day it opened in.
     std::optional<std::int64_t> risk_day(std::int64_t timestamp_ms) const;
-    // Compare closing equities before starting the new day.
-    void risk_roll_day(const NativeStrategyHost& engine, std::int64_t day);
-    // Fills and account looks share a day boundary and a running peak.
-    // Only the completed first round supplies the opening balance.
-    void risk_mark(const NativeStrategyHost& engine, std::int64_t timestamp_ms, double equity);
-    // One applied fill of the risk day at `coordinate`, counted before any
-    // evaluation. It never fires a breach: settlement is not a decision point.
-    void risk_note_fill(const NativeStrategyHost& engine, const NativeCoordinate& coordinate,
-                        const NativeAccountObservation& observation);
-    // The opening, the closing calculation and each applied drain own a mark.
-    void risk_evaluate(NativeStrategyHost& engine, const NativeCurrentPointView& point,
-                       CallbackPhase phase);
-    bool record_breach(NativeStrategyHost& engine, native_order::RiskLimitKind kind,
-                       double limit, double observed, const NativeCurrentPointView& point);
-    void risk_fire(NativeStrategyHost& engine, native_order::RiskLimitKind kind, double limit,
-                   double observed, const NativeCurrentPointView& point, CallbackPhase phase);
+    bool record_breach(NativeStrategyHost&, const native_order::NativeRiskEvent&);
+    native_order::RequestHandle risk_close(const native_order::NativeRiskEvent&);
     void fail_preparation(NativeStrategyHost& engine, const native_order::PreparationError& error,
                           NativeFailureOperation operation);
     void catch_up_timeline() noexcept;
     bool install_mutation(NativeStrategyHost& engine, native_order::PreparedMutation&& prepared,
                           NativeFailureOperation operation, uint64_t ordinal);
+    bool install_result(NativeStrategyHost&, const native_order::InstallResult&,
+                        NativeFailureOperation, uint64_t ordinal);
+    template<class... Events>
+    bool install_events(NativeStrategyHost&, uint64_t ordinal, Events&&...);
     // One request-core mutation as a call site received it (the direct request-core forms):
     // applied by a direct form (Installed), or prepared to be installed here
     // (a token, with set_direct_mutation(false)), or neither. core_step
@@ -1874,9 +1941,12 @@ private:
             native_order::ReplaceOptions options = {});
     void queue_group_member(std::uint64_t incarnation);
     void drain_group(NativeStrategyHost& engine, const native_order::EventId& cause,
-                     NativeFailureOperation operation);
+                     NativeFailureOperation operation,
+                     std::optional<native_order::Side> closed = std::nullopt);
     void drain_after_applied(NativeStrategyHost& engine, const native_order::EventId& applied,
-                             const native_order::RequestHandle& filler);
+                             const native_order::ExecutionAppliedEvent& fill,
+                             const native_order::PositionIdentity& before,
+                             const native_order::EvaluationContext& evaluation);
     void cover_position(NativeStrategyHost& engine, native_order::EvaluationContext eval);
     void drain_parent_terminal(NativeStrategyHost& engine, const native_order::EventId& cause,
                                const native_order::RequestHandle& parent,
@@ -1957,7 +2027,7 @@ private:
     class PumpScope {
     public:
         explicit PumpScope(NativeExecutionConsumer& consumer) noexcept
-            : consumer_(consumer), prior_(consumer.projection_deferred_) {
+            : consumer_(consumer), prior_(consumer.projection_deferred_), risk_(consumer) {
             consumer_.projection_deferred_ = true;
         }
         ~PumpScope() {
@@ -1974,6 +2044,7 @@ private:
     private:
         NativeExecutionConsumer& consumer_;
         bool prior_;
+        NativeOrderLink::RiskRound risk_;
     };
     bool projection_deferred_ = false;
     void present_refusal(NativeStrategyHost& engine, const char* text,
@@ -1986,6 +2057,7 @@ private:
     bool pre_open_birth_eligible(const native_order::RequestHandle&,
                                  const NativeDriverPoint&) const noexcept;
     void record_pre_open_birth(const native_order::Request&, const native_order::RequestHandle&);
+    void grant_opening(const NativeCoordinate&, const native_order::RequestHandle&);
     // The open activation grant of one handle at one point (begin_open_
     // activation): true only for a handle recorded under the scope, at the
     // exact Open point the scope began at -- ordinal, effective time and phase.
@@ -2048,11 +2120,13 @@ private:
         CacheDefaults cache;
         TradeCachePolicy trade;
         CacheDefaults::LinkWindows link;
+        std::size_t row_store_bytes = std::numeric_limits<std::size_t>::max();
+        internal::RowStores rows;
     };
     CacheDefaults cache_policy_config_{}, cache_policy_run_{};
     TradeCachePolicy trade_cache_config_{}, trade_cache_run_{};
     std::unique_ptr<AdmissionPolicies> attempt_ = std::make_unique<AdmissionPolicies>();
-    std::unique_ptr<CacheDefaults::LinkWindows> link_config_ = std::make_unique<CacheDefaults::LinkWindows>();
+    std::unique_ptr<detail::PendingWindows> link_config_ = std::make_unique<detail::PendingWindows>();
     std::unique_ptr<CacheDefaults::LinkWindows> link_run_ = std::make_unique<CacheDefaults::LinkWindows>();
     static_assert(2 * (sizeof(CacheDefaults) + sizeof(TradeCachePolicy))
                   + sizeof(attempt_) + sizeof(link_config_) + sizeof(link_run_)
@@ -2402,10 +2476,7 @@ private:
     // rest of its row (set_match_band_precheck). A choice between two
     // computations of the same values, so it is not run state either.
     bool match_band_precheck_ = true;
-    // deliver_intrabar_script's sub-bars and samples (the reused per-pump storage).
-    // Scratch cleared at every script bar, capacity only
-    // between bars, never read across one, folded into nothing.
-    std::vector<const Bar*> intrabar_sub_bars_;
+    // Sample workspace cleared at each script bar, never read across bars.
     std::vector<double> intrabar_samples_;
     // set_point_guards. Like match_row_reuse_, a choice between two
     // computations of the same values, not run state.
@@ -2926,9 +2997,10 @@ public:
     template<class Read>
     void stage_instrument_feed_rows(std::size_t count, Read read) {
         const auto budget = requests_.instance_->configured.feed_cache_bytes;
-        detail::ScratchArray<std::optional<NativeInstrumentFeedView>> descriptors(count, budget);
+        detail::ScratchArray<std::optional<NativeInstrumentFeedView>> descriptors(
+            count, budget, {}, {}, detail::Store::feeds);
         detail::ScratchArray<const NativeInstrumentFeedView*> slots(
-            count, budget - descriptors.resident_bytes());
+            count, budget - descriptors.resident_bytes(), {}, {}, detail::Store::feeds);
         for (std::size_t i = 0; i < count; ++i) {
             descriptors[i] = read(i);
             slots[i] = descriptors[i] ? &*descriptors[i] : nullptr;
@@ -3142,7 +3214,7 @@ class DormantBookScratchBacking final : public detail::ScratchBacking {
 public:
     explicit DormantBookScratchBacking(std::size_t page_size) noexcept;
     DormantBookScratchBacking(std::size_t page_size, CacheCapacity capacity) noexcept;
-    void prepare();
+    void prepare(detail::StoreLease* lease = nullptr);
     std::uint64_t page_count() const noexcept override;
     std::optional<std::uint64_t> arena_capacity_bytes() const noexcept override;
     const detail::ReportScratchIoError* carried_failure() const noexcept override;

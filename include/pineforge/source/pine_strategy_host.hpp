@@ -452,7 +452,7 @@ public:
                                NativeCalculationReason,
                                const native_order::ExecutionAppliedEvent*) final;
     void on_native_applied(const native_order::ExecutionAppliedEvent&,
-                           const NativeDecisionContext&) final;
+                           const NativeDecisionContext&) final {}
     native_order::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts&) const override;
     // The order machine's account keeps every open trade's run-up and
     // drawdown. The kernel doesn't sample them a second time.
@@ -614,8 +614,8 @@ public:
     // it as syminfo metadata ("symbol_calendar_*", set_syminfo_metadata), installed at run begin.
     // Without a calendar day for a bar, a later input at or after the
     // scheduled close can show that its leg's last slot went unprinted.
-    bool set_symbol_calendar(std::vector<std::pair<std::int64_t, std::int64_t>> sessions);
-    const std::vector<std::pair<std::int64_t, std::int64_t>>& symbol_calendar() const noexcept {
+    bool set_symbol_calendar(SessionDates sessions);
+    const SessionDates& symbol_calendar() const noexcept {
         static const internal::TradingSessions empty;
         const auto* days = trading_dates();
         return days ? *days : empty;
@@ -748,10 +748,8 @@ public:
 
 protected:
     struct BorrowedFeedSlot;
-    // The observer seam: on_native_applied is final, so a host that has to
-    // observe an applied event after the host itself has settled its rows
-    // overrides THIS instead. Called once per execution after its trade
-    // rows are complete. It observes; it does not admit, price or seal anything.
+    // The link calls this observer once the execution's rows are complete.
+    // It observes; it does not admit, price or seal anything.
     virtual void on_native_applied_event(const native_order::ExecutionAppliedEvent&,
                                          const NativeDecisionContext&) {}
     // Narrow test-facade configuration slots keep the frozen L0 oracle bodies
@@ -933,7 +931,7 @@ protected:
                                            const Series<double>& fallback) const {
         return source_input_series(key, fallback);
     }
-    // strategy.margin_liquidation_price reads the first adverse tick short of margin.
+    // strategy.margin_liquidation_price rounds down to a tick for longs and up for shorts.
     double margin_liquidation_price() const;
     void fixture_publish_source_series(const Bar& bar, bool new_history_slot) {
         scheduler_.fixture_publish_source_series(bar, new_history_slot);
@@ -1161,6 +1159,7 @@ private:
         int input_interval_index;
         std::int64_t close_ms;
     };
+    class RequestCallerIds;
     // A new chart open and the input that introduced it take consecutive
     // ids. Keep one origin for both keys and the chart history. The newest
     // chart can still be revised, so seal it only at the next open.
@@ -1188,6 +1187,15 @@ private:
         ::pineforge::detail::ScratchArray<Stretch> runs;
         std::size_t used = 0, count = 0;
         Row latest{};
+        // Unpaired input and chart keys expire with the paired keys.
+        // Keep them separate from the longer lived request sites.
+        std::unique_ptr<RequestCallerIds> unpaired;
+        struct Retired;
+        std::shared_ptr<Retired> retired;
+        std::size_t retired_keys() const noexcept;
+        std::size_t retired_charts() const noexcept;
+        std::optional<std::uint64_t> retired_id(const RequestCallerKey&) const noexcept;
+        void apply_charts(BrokerStateHashSink&) const noexcept;
         void append(PineStrategyHost&, Row, const RequestChartCaller* prior);
         Row at(std::size_t position) const noexcept;
         std::optional<std::uint64_t> find(const RequestCallerKey&) const noexcept;
@@ -1239,18 +1247,18 @@ private:
 
         void set_limit(std::size_t limit) noexcept { limit_ = std::max<std::size_t>(2, limit); }
         std::size_t resident_runs() const noexcept { return runs_.size(); }
+        bool full() const noexcept { return frozen_ || runs_.size() >= limit_ - 1; }
+        std::int64_t last_input() const noexcept { return last_input_; }
+        std::size_t chart_bytes_for_test() const noexcept;
         bool empty() const noexcept { return !bars_ && !frozen_ && runs_.empty(); }
         const std::shared_ptr<BarCallers>& bars() const noexcept { return bars_; }
         bool append_bar(PineStrategyHost&, BarCallers::Row, const RequestChartCaller* prior);
+        void retire_before(PineStrategyHost&, const RequestChartCaller&, bool paired, BarCallers::Retired&);
+        void hash(BrokerStateHashSink&) const;
         std::size_t size() const noexcept {
-            std::size_t rows = frozen_size() + (bars_ ? 2 * bars_->count : 0);
-            for (const auto& entry : runs_) {
-                const auto begin = entry.first.kind == input_kind ? entry.first.first : entry.first.second;
-                const auto span = static_cast<std::uint64_t>(entry.second.last)
-                    - static_cast<std::uint64_t>(begin);
-                rows += static_cast<std::size_t>(span) + 1;
-            }
-            return rows;
+            if (!bars_) return other_size();
+            return other_size() + 2 * bars_->count + bars_->retired_keys()
+                + (bars_->unpaired ? bars_->unpaired->other_size() : 0);
         }
         void clear() noexcept {
             retire();
@@ -1262,13 +1270,30 @@ private:
 
         template <typename Visit>
         void for_each(Visit&& emit) const {
-            if (!bars_) return walk_other(emit, 0);
-            // Merge two ordered projections of the same stretches with
-            // revisions and other callers. Only the latter can be frozen.
+            if (bars_) walk_bars(emit);
+            walk_other(emit, 0);
+        }
+
+    private:
+        std::size_t other_size() const noexcept {
+            std::size_t rows = frozen_size();
+            for (const auto& entry : runs_) {
+                const auto begin = entry.first.kind == input_kind ? entry.first.first : entry.first.second;
+                const auto span = static_cast<std::uint64_t>(entry.second.last)
+                    - static_cast<std::uint64_t>(begin);
+                rows += static_cast<std::size_t>(span) + 1;
+            }
+            return rows;
+        }
+        void emplace_other(const RequestCallerKey&, std::uint64_t caller);
+        template <typename Visit>
+        void walk_bars(Visit&& emit) const {
+            // Merge both projections with unpaired keys in dictionary order.
+            // All request site kinds sort after these two kinds.
             int kind = 1;
             std::size_t position = 0, run = 0;
             const auto drain = [&](const RequestCallerKey* stop) {
-                while (kind <= 2) {
+                while (bars_->count && kind <= 2) {
                     if (run + 1 < bars_->used && position == bars_->runs[run + 1].begin) ++run;
                     const auto row = position + 1 == bars_->count ? bars_->latest
                         : bars_->runs[run].at(position - bars_->runs[run].begin);
@@ -1281,15 +1306,17 @@ private:
                     }
                 }
             };
-            walk_other([&](RequestCallerKey key, std::int64_t second, std::uint64_t caller) {
-                key.second = second;
-                drain(&key);
-                emit(key, second, caller);
-            }, 0);
+            if (bars_->unpaired) {
+                bars_->unpaired->walk_other([&](RequestCallerKey key, std::int64_t second,
+                                                std::uint64_t caller) {
+                    key.second = second;
+                    drain(&key);
+                    emit(key, second, caller);
+                }, 0);
+            }
             drain(nullptr);
         }
 
-    private:
         std::shared_ptr<BarCallers> bars_;
         std::int64_t last_input_ = std::numeric_limits<std::int64_t>::min();
         std::int64_t last_open_ = std::numeric_limits<std::int64_t>::min();
@@ -1504,6 +1531,10 @@ private:
                                std::int64_t requested_slot, bool actual_complete,
                                const Bar* chart_bar = nullptr);
     std::uint64_t request_caller_id(const RequestCallerKey&);
+    static void hash_caller_key(BrokerStateHashSink&, const RequestCallerKey&,
+                                std::int64_t second, std::uint64_t caller);
+    static void hash_chart_caller(BrokerStateHashSink&, const RequestChartCaller&);
+    void advance_chart_callers(std::int64_t open_ms);
     std::size_t chart_caller_position(std::int64_t open_ms) const noexcept;
     const RequestChartCaller* find_chart_caller(std::int64_t open_ms) const noexcept;
     RequestChartCaller& record_chart_caller(const RequestCallerKey&, int interval,
@@ -1600,6 +1631,7 @@ private:
     void declare_risk(Row row, Set set, Forward forward);
     bool historical_tail_enabled() const noexcept { return realtime_tail_ || probe_suppress_tail_logic_; }
     void count_broker_fill();
+    void record_settlement(const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&);
     void scheduler_prepare_script_run(PineScheduler::InputView,
                                       bool static_eligible, int expected_script_bars,
                                       bool script_bar_geometry);
@@ -2097,7 +2129,7 @@ protected:
     // named since the last run began (index -> open / close,
     // "symbol_calendar_*"), installed and consumed when a run begins. Run
     // inputs, as the feed is: they fold into no hash.
-    std::vector<std::pair<std::int64_t, std::int64_t>> symbol_calendar_;
+    SessionDates symbol_calendar_;
     struct CalendarField {
         long long index;
         double value;

@@ -183,20 +183,6 @@ struct Run {
     Run& operator=(const Run&) = delete;
 };
 
-void expect_g(const Run& run, const char* field, const char* reason) {
-    CHECK(run.rc == PF_NATIVE_E_RUN_FAILED);
-    CHECK(run.code == "engine_command_value_invalid");
-    const std::string expected = std::string("{\"field\":\"") + field
-        + "\",\"reason\":\"" + reason + "\",\"stage\":\"risk\"}";
-    if (run.code != "engine_command_value_invalid" || run.args != expected) {
-        std::fprintf(stderr, "[%s] got code=%s args=%s; expected engine_command_value_invalid %s\n",
-                     row, run.code.c_str(), run.args.c_str(), expected.c_str());
-    }
-    CHECK(run.args == expected);
-    CHECK(run.report.total_trades == 0);
-    CHECK(run.report.trades_len == 0);
-}
-
 void compare_money(const Run& a, const Run& b) {
     CHECK(a.rc == PF_NATIVE_OK && b.rc == PF_NATIVE_OK);
     CHECK(a.code.empty() && b.code.empty());
@@ -233,7 +219,10 @@ void row19_threshold_overflow() {
     for (const Risk risk : {Risk::Drawdown, Risk::Intraday}) {
         row = risk == Risk::Drawdown ? "row19_drawdown_threshold" : "row19_intraday_threshold";
         Run run(Shape::Flat, risk, 0x1p1023, true, 10000.0, std::vector<double>(40, 100.0));
-        expect_g(run, "risk.threshold", "numeric_overflow");
+        Run control(Shape::Flat, Risk::Absent, 0, false, 10000.0, std::vector<double>(40, 100.0));
+        compare_money(run, control); // moved: an overflow carries on and prints absent
+        CHECK(run.rc == PF_NATIVE_OK && run.code.empty() && run.script.calls == 40); // moved: an overflow carries on and prints absent
+        CHECK(run.report.total_trades == 0 && run.report.net_profit == 0); // moved: an overflow carries on and prints absent
         CHECK(run.script.commands == 0);
     }
 }
@@ -243,7 +232,9 @@ void row19_nonfinite_equity_skip() {
     std::vector<double> prices(40, 0x1p1022);
     prices[0] = prices[1] = 100.0;
     Run run(Shape::MarkOnly, Risk::Fills, 0.0, false, 10000.0, prices);
-    expect_g(run, "risk.equity", "nonfinite");
+    // Four units marked at 2^1022 overflow; the fill counter still sees one fill.
+    CHECK(run.rc == PF_NATIVE_OK && run.code.empty());
+    CHECK(run.script.calls == 40);
     CHECK(run.script.commands == 1);
     CHECK(run.script.applied == 1); // The finite opening settled before the bad mark.
 }

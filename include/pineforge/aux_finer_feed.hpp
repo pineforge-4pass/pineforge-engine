@@ -24,6 +24,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -90,16 +91,21 @@ public:
     const std::string& timeframe() const noexcept { return timeframe_; }
     int seconds() const noexcept { return seconds_; }
 
-    // Cuts the bars into one slice per chart bar: a bar belongs to the latest
-    // chart bar that opens at or before it, for at most one chart period. A
-    // bar before the first chart bar, or after the last one's period, is
-    // outside the run and ignored. On a refusal no range is left.
+    // Borrow the run's chart until clear_ranges() or the next preparation.
+    // Its timestamps must stay valid and fixed. Each open starts a slice;
+    // a fixed period also bounds it, as does the last calendar bar's nominal
+    // period when it has one. Ignore wider coverage outside the chart.
+    // On a refusal no range is left.
     Refusal prepare_ranges(const Bar* chart_bars, int n_chart,
                            const std::string& chart_timeframe,
                            const std::string& coarser_timeframe);
     Refusal prepare_ranges(const Bar*, int, const std::string&, const std::string&,
                            std::size_t, const std::string&, ScratchIoPolicy);
     void clear_ranges() noexcept;
+    // Forget the borrowed chart and the cursor when the run's batch input is
+    // released, and keep the digest, so a state hash read afterwards does not
+    // move. slice() answers false until the next preparation.
+    void release_chart() noexcept;
 
     // The slice [begin, end) of chart bar `chart_index`. False when the chart
     // bar holds no bar of this feed, or no range was prepared.
@@ -111,11 +117,23 @@ public:
     std::uint64_t digest() const noexcept { return digest_; }
 
 private:
+    struct Chart {
+        const Bar* bars = nullptr;
+        std::size_t count = 0;
+        std::uint64_t period_ms = 0;
+
+        std::size_t slice_end(const detail::AuxBars& rows, std::size_t index,
+                              std::size_t first) const;
+    };
+
     detail::AuxBars bars_;
     std::string timeframe_;
     int seconds_ = 0;
-    detail::AuxOffsets chart_begin_;
-    detail::AuxOffsets chart_end_;
+    Chart chart_;
+    // Derived lookup cursor. An empty slice still has a next starting row.
+    mutable std::size_t chart_index_ = std::numeric_limits<std::size_t>::max();
+    mutable std::size_t chart_begin_ = 0;
+    mutable std::size_t chart_end_ = 0;
     std::uint64_t digest_ = 1469598103934665603ULL;
 };
 

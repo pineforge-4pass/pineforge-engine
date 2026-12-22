@@ -14,8 +14,8 @@ inline namespace engine_script_run_v23 {
 // is warmup (cursor zero); subsequent cursors are committed-message counts.
 class LiveReportAccumulator {
 public:
-    // The curve for the exact ratios stays resident: one point per report
-    // point of the stream. For a short stream or a test.
+    // The ratio curve stays resident while it fits. Longer streams read the
+    // engine's recorded prefix with the presented last point overlaid.
     explicit LiveReportAccumulator(std::uint64_t ratio_interval = 1);
     // A long stream. The curve for the exact ratios lives in an anonymous
     // scratch file in `scratch_directory` (the engine's curve scratch writer;

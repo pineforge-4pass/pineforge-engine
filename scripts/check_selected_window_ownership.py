@@ -32,15 +32,19 @@ NATIVE_ORDER_DESCRIPTOR_PROVIDERS = {
     "ReadThroughCacheStats": "include/pineforge/detail/read_through_cache.hpp",
     "CacheCapacity": "include/pineforge/detail/cache_capacity.hpp",
 }
-# These three later D6 decisions are a closed part of the contract, so a
-# manifest cannot erase a KEEP or turn it back into a producer obligation.
+# These decisions cannot be erased or turned back into failure producers.
+CONTINUE = "continue; print non-finite values as absent"
 KEPT_BRANCH_DECISIONS = {
+    "engine.src/engine_execution.cpp.fee": {
+        "file": "src/engine_execution.cpp", "d6_row": 11, "outcome": CONTINUE},
+    "engine.src/engine_report.cpp.risk": {
+        "file": "src/engine_report.cpp", "d6_row": 19, "outcome": CONTINUE},
     "engine.src/native_order.cpp.relative_price": {
         "file": "src/native_order.cpp", "d6_row": 17, "outcome": "native refusal"},
     "engine.src/engine_execution.cpp.settlement": {
-        "file": "src/engine_execution.cpp", "d6_row": 21, "outcome": "engine_invariant"},
+        "file": "src/engine_execution.cpp", "d6_row": 21, "outcome": CONTINUE},
     "engine.src/engine_orders.cpp.settlement": {
-        "file": "src/engine_orders.cpp", "d6_row": 22, "outcome": "engine_invariant"},
+        "file": "src/engine_orders.cpp", "d6_row": 22, "outcome": CONTINUE},
 }
 CPP_TOKEN = re.compile(
     r'//[^\n]*|/\*.*?\*/|(?:u8|u|U|L)?R"(?P<raw>[^ ()\\\t\r\n]{0,16})\(.*?\)(?P=raw)"'
@@ -485,7 +489,8 @@ def python_producers(root, findings):
     rows = []
     for path in sorted((root / "docker").glob("*.py")):
         text = read(path)
-        if not any(code in text for code in (S, G, R, X)):
+        # A dynamic failure code can remove the last literal from a producer.
+        if not any(code in text for code in (S, G, R, X, "_Failure")):
             continue
         tree = ast.parse(text, filename=str(path))
         assignments = py_assignments(tree)
@@ -688,14 +693,17 @@ def check_kept_branches(doc, cpp_files, findings):
             findings.add("kept-branch-decision", f"{name}: decision keys differ from closed schema")
         for key, value in KEPT_BRANCH_DECISIONS.get(name, {}).items():
             if row.get(key) != value:
-                findings.add("kept-branch-decision", f"{name}: {key} differs from D6 KEEP decision")
+                findings.add("kept-branch-decision", f"{name}: {key} differs from D6 decision")
         reason = row.get("reason")
-        if (not isinstance(reason, str) or "\n" in reason or "\r" in reason
-                or not reason.startswith("decided KEEP by L6, 10-13;")
-                or not reason.endswith("user effect unchanged")):
-            findings.add("kept-branch-decision", f"{name}: missing one-line L6 KEEP reason")
+        if (not isinstance(reason, str) or not reason.strip() or "\n" in reason or "\r" in reason
+                or (row.get("outcome") == CONTINUE
+                    and reason != "moved: an overflow carries on and prints absent")
+                or (row.get("outcome") == "native refusal" and
+                    not (reason.startswith("decided KEEP by L6, 10-13;")
+                         and reason.endswith("user effect unchanged")))):
+            findings.add("kept-branch-decision", f"{name}: missing one-line D6 reason")
         if name in obligated:
-            findings.add("kept-branch-decision", f"{name}: KEEP is still a producer obligation")
+            findings.add("kept-branch-decision", f"{name}: D6 decision is still a producer obligation")
         anchor = row.get("anchor")
         if (not isinstance(anchor, dict) or set(anchor) != {"function", "literal"}
                 or any(not isinstance(value, str) or not IDENT.fullmatch(value)
@@ -715,25 +723,28 @@ def check_kept_branches(doc, cpp_files, findings):
 
 def check_kept_branch_producers(cpp_files, constants, findings):
     # Scan the actual calls regardless of which rows the manifest contains.
-    # Settlement stage OR settlement.row is forbidden in both settlement
-    # files; native arming's field is forbidden irrespective of its stage.
-    for file in ("src/engine_execution.cpp", "src/engine_orders.cpp", "src/native_order.cpp"):
+    # A different stage must not let a retired failure field back in.
+    for file in ("src/engine_execution.cpp", "src/engine_orders.cpp", "src/native_order.cpp",
+                 "src/engine_report.cpp", "src/native_execution_consumer.cpp",
+                 "src/source/order_link_book.cpp", "src/engine_value_invalid.hpp"):
         cpp = cpp_files.get(file)
         if cpp is None:
             findings.add("kept-branch-producer", f"{file}: source file absent")
             continue
         definitions = {f["index"] for f in cpp.definitions()}
-        for callee, index, _, args in cpp.calls({"engine_command_value_invalid_or_count"}):
+        for callee, index, _, args in cpp.calls({"engine_command_value_invalid_or_count",
+                                                 "throw_engine_command_value_invalid"}):
             if index in definitions or len(args) != 3:
                 continue  # malformed calls are already producer-call findings
             field = field_value(args[0], constants)
             stages = enum_values(args[1], "EngineValueStage")
-            forbidden = (field == ("literal", "relative_price.level") if file == "src/native_order.cpp"
-                         else "settlement" in stages or field == ("literal", "settlement.row"))
+            forbidden = ("settlement" in stages or "fee" in stages
+                         or field in (("literal", "settlement.row"), ("literal", "fee.commission"),
+                                      ("literal", "risk.equity"), ("literal", "relative_price.level")))
             if forbidden:
                 stage = ",".join(sorted(stages)) or "<unresolved>"
                 findings.add("kept-branch-producer",
-                             f"{file}: {callee} stage {stage} field {field[1]} contradicts KEEP")
+                             f"{file}: {callee} stage {stage} field {field[1]} contradicts D6")
 
 
 def check_sinks(root, doc, rows, cpp_files, findings):
@@ -945,7 +956,10 @@ def scalar_type(node, environment, resolving=frozenset()):
             return {"kind": "integer", "null_allowed": False}
         if name == "bool":
             return {"kind": "boolean", "null_allowed": False}
-        if name in {"float", "round", "_num", "max", "min"}:
+        # Prove a named scalar before its nullable conversion hides the source.
+        if name == "_num" and len(node.args) == 1 and isinstance(node.args[0], ast.Name):
+            scalar_type(node.args[0], environment, resolving)
+        if name in {"float", "round", "_num", "max", "min", "_extreme"}:
             return {"kind": "number", "null_allowed": name == "_num"}
     if isinstance(node, ast.IfExp):
         left = scalar_type(node.body, environment, resolving)
@@ -1036,7 +1050,7 @@ def record_array_element(builder, block, value):
     # Conversions may read the proven row and its index. The trade producer
     # also has the existing optional incarnation argument; no other source
     # or attribute receiver is admitted, even inside a conversion call.
-    names = {row, "i", "int", "float", "bool"}
+    names = {row, "i", "int", "float", "bool", "_num"}
     if block == "trades":
         names.update({"trade_entry_incarnations", "callable", "len"})
         arguments = [node for node in builder.args.args if node.arg == "trade_entry_incarnations"]
@@ -1071,7 +1085,7 @@ def reconstruct_schema(root, findings):
     # serializer is a new reconstruction obligation, not an automatic pass.
     stats_text = ast.unparse(stats)
     if not all(fragment in stats_text for fragment in
-               ("s._fields_", "keys.get(name, name)", "_num(v, report_metric=True) if ctype is ctypes.c_double else int(v)",
+               ("s._fields_", "keys.get(name, name)", "_num(v) if ctype is ctypes.c_double else int(v)",
                 "EQUITY_REPORT_KEYS if isinstance(s, EquityStatsC) else {}")):
         raise InputError("unrecognized _stats_dict serializer; update the independent reconstruction")
     builder = function(tree, "build_report_dict")

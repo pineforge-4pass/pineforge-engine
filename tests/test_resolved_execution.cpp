@@ -339,25 +339,13 @@ void quoted_fee_overrides_unsuitable_modeled_rate() {
 
     Book modeled;
     modeled.fee(CommissionType::PERCENT, std::numeric_limits<double>::infinity());
-    const auto before = modeled.fingerprint();
-#ifdef PINEFORGE_VALUE_TRIPWIRE
-    const auto refused = modeled.settle(order_action::Transact{2},100);
-    CHECK(refused.status==execution::Status::InvalidAccounting);
-    CHECK(refused.closed_units==0 && refused.opened_units==0);
-#else
-    bool caught = false;
-    try {
-        modeled.settle(order_action::Transact{2},100);
-    } catch (const coded<std::runtime_error>& error) {
-        caught = true;
-        CHECK(error.run_failure_code()==RunFailureCode::engine_command_value_invalid);
-        const auto& args = error.run_failure().args;
-        CHECK(args && *args=="{\"field\":\"fee.commission\",\"reason\":\"numeric_overflow\",\"stage\":\"fee\"}");
-    }
-    CHECK(caught);
-#endif
-    CHECK(modeled.fingerprint()==before && modeled.position()==0);
-    CHECK(modeled.lots().empty() && modeled.rows().empty() && modeled.actions().empty());
+    // Two units at 100 with an infinite percentage cost an infinite ticket.
+    const auto charged = modeled.settle(order_action::Transact{2},100);
+    CHECK(charged.status==execution::Status::Applied);
+    CHECK(charged.opened_units==2 && modeled.position()==2);
+    CHECK(std::isinf(charged.current_ticket) && charged.current_ticket>0);
+    CHECK(std::isinf(modeled.marked(100)) && modeled.marked(100)<0);
+    CHECK(modeled.lots().size()==1 && modeled.rows().empty() && modeled.actions().size()==1);
 }
 
 void zero_fee_waiver_and_rebate() {

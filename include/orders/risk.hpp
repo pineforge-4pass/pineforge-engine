@@ -91,12 +91,10 @@ public:
     // Mark the whole book, including all fees,
     // at the first account look after one or more fills took units.
     void drawdown(double equity) {
-        if (!cuts_since_look_) return;
-        cuts_since_look_ = 0;
-        peak_ = std::max(peak_, equity);
-        if (limits.drawdown.active()) {
+        const auto loss = om::mark_drawdown(cuts_since_look_, peak_, equity);
+        if (loss && limits.drawdown.active()) {
             const double limit = limits.drawdown.threshold(peak_);
-            if (peak_ - equity >= limit) reach(Reason::Drawdown, drawdown_reached_);
+            if (*loss >= limit) reach(Reason::Drawdown, drawdown_reached_, pending_);
         }
     }
 
@@ -109,7 +107,7 @@ public:
     }
 
     void look_loss(double equity) {
-        if (loss_at(equity)) reach(Reason::LossPerDay, loss_reached_);
+        if (loss_at(equity)) reach(Reason::LossPerDay, loss_reached_, pending_);
     }
 
     void look_loss(double equity, double price) {
@@ -155,13 +153,11 @@ public:
             limits.drawdown.threshold(std::max(peak_, equity));
         if (watching_loss()) loss_limit();
 
-        // A loss or drawdown close from the closing fills waits for the
-        // next open. The fill cap can send its balance order at once.
-        Reason due = Reason::None;
-        if (!after_close || pending_ == Reason::None) {
-            if (at_cap()) reach(Reason::FillsPerDay, fills_reached_);
-            due = std::exchange(pending_, Reason::None);
-        }
+        // After closing fills only the fill cap can send at once. A close
+        // sent now also satisfies any loss or drawdown waiting for the open.
+        Reason due = after_close ? Reason::None : pending_;
+        if (at_cap()) reach(Reason::FillsPerDay, fills_reached_, due);
+        if (due != Reason::None) pending_ = Reason::None;
         // While the limit holds, even a lot opened later by a waiting
         // order cannot trigger a margin call.
         if (daily_blocked() || drawdown_reached_) {
@@ -206,10 +202,10 @@ private:
     }
 
     // Finish the whole round before closing. Simultaneous limits share a close.
-    void reach(Reason reason, bool& reached) {
+    static void reach(Reason reason, bool& reached, Reason& slot) {
         if (reached) return;
         reached = true;
-        if (pending_ == Reason::None) pending_ = reason;
+        if (slot == Reason::None) slot = reason;
     }
 
     double peak_;

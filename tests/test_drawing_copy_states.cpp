@@ -33,7 +33,7 @@ void deleted_copy(const char* kind, DrawingArena<Rec>& arena, Handle source,
     const Handle result = copy(arena, source);
     check(live_count(arena, 1) && arena.order().front() == result.id
           && arena.alive(result.id) && !arena.alive(source.id), kind, "only the copy is live");
-    check(arena.alive(result.id) && fields(std::as_const(arena).at(result.id)),
+    check(arena.alive(result.id) && fields(*std::as_const(arena).at(result.id)),
           kind, "copy lost the last live fields");
 }
 
@@ -139,7 +139,7 @@ auto replay_archive(Arena& labels, int) -> decltype(labels.archive_bytes(), void
     }
     check(labels.alive(copy.id) && pf_label_get_x(labels, copy) == 7
           && pf_label_get_y(labels, copy) == 11 && pf_label_get_text(labels, copy) == text
-          && labels.at(copy.id).xloc == XLoc::bar_time && labels.at(copy.id).yloc == YLoc::belowbar,
+          && labels.at(copy.id)->xloc == XLoc::bar_time && labels.at(copy.id)->yloc == YLoc::belowbar,
           "label", "last replay lost the final fields");
 }
 

@@ -110,10 +110,10 @@ int main() {
     const auto sunday = friday + 2 * day;
     const auto missing = na<std::int64_t>();
     // A Sunday opening is masked on the symbol, even though its Monday end
-    // is listed for the explicit argument. A single overnight window and
-    // the prior unmasked argument clock both retain their end-day answers.
+    // is listed for the explicit argument. A single window tests its end day.
     if (!check_close("1800-0235,0930-1200:23456", sunday, missing, sunday + 15 * minute) ||
         !check_close("1800-0235:23456", friday, missing, missing) ||
-        !check_close("1800-0235,0930-1200", friday, missing, missing)) return 1;
+        // Derived, not measured: Friday's piece files under Monday, derived by the trading-day rule (ii).
+        !check_close("1800-0235,0930-1200", friday, friday + 15 * minute, missing)) return 1;
     return 0;
 }

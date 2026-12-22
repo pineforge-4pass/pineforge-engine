@@ -2225,7 +2225,11 @@ class RealTree(unittest.TestCase):
         # appends to the shared source (U2467).
         # expectation corrected: 1763 -> 1766, because the drawing spill file,
         # staged history and shared mutex (U2791-U2793) remain OPEN.
-        expected_open = 1766
+        # expectation corrected: 1766 -> 1865, because 95 new unreviewed groups
+        # and 4 new inventory groups (U2794-U2892) remain OPEN.
+        # expectation corrected: 1865 -> 1821, because 46 groups with no live
+        # sites retire and two enter (U2893 row_, U2894 next). They remain OPEN.
+        expected_open = 1821
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

@@ -159,9 +159,9 @@ class FdLibrary(summaries.SummaryLibrary):
         result.max_drawdown = min(
             (value - max(prefixes[:index + 1]) for index, value in enumerate(prefixes)),
             default=0.)
-        invalid = next((index + 1 for row in self.trade_rows for index in range(4, 12)
-                        if row[index] is None or not math.isfinite(row[index])), 0)
-        result.nonfinite_t_field = invalid
+        if not math.isfinite(prefixes[-1]):
+            result.max_drawdown = float("nan")
+        result.nonfinite_t_field = 0  # moved: an overflow carries on and prints absent
         result.complete = 1
         if self.fd_fault == "summary-incomplete":
             result.complete = 0
@@ -542,16 +542,21 @@ def test_fd_rejects_incomplete_or_inconsistent_summary(tmp_path, fault):
 
 
 @pytest.mark.parametrize("field", full.TRADE_FLOATS)
-def test_fd_nonfinite_trade_failure_matches_file(tmp_path, field):
+def test_fd_absent_trade_keeps_file_counts(tmp_path, field):
     source = bars.csv_file(tmp_path)
-    reference = invoke(source, FdLibrary(bad_field=field),
-                       ["--report-sink", str(tmp_path / "bad.sink")])
+    path = tmp_path / "bad.sink"
+    status, text, errors = invoke(source, FdLibrary(bad_field=field),
+                                  ["--report-sink", str(path)])
+    assert json.loads(text)["report_sink"] == summaries.read_reference(path)
+    reference = status, json.dumps(projection(text), separators=(",", ":"), allow_nan=False) + "\n", errors
     with Stream() as stream:
         actual = invoke(source, FdLibrary(bad_field=field),
                         ["--report-sink-fd", str(stream.writer)], no_files=True)
     assert reference == actual
-    assert actual[0] == 1 and actual[2] == ""
-    assert json.loads(actual[1])["args"] == {"field": "trades." + field, "reason": "nonfinite"}
+    assert actual[0] == 0 and actual[2] == ""  # moved: an overflow carries on and prints absent
+    assert stream.data == path.read_bytes()
+    rows = [json.loads(line) for line in stream.data.splitlines() if line.startswith(b'["T",')]
+    assert len(rows) == len(PNLS) and rows[-1][1 + full.TRADE_FIELDS.index(field)] is None
 
 
 def test_fd_summary_overflow_keeps_canonical_validation(tmp_path):
@@ -559,8 +564,8 @@ def test_fd_summary_overflow_keeps_canonical_validation(tmp_path):
     with Stream() as stream:
         status, text, stderr = invoke(source, FdLibrary(fd_fault="summary-overflow"),
                                      ["--report-sink-fd", str(stream.writer)], no_files=True)
-    assert status == 1 and stderr == ""
-    assert json.loads(text)["args"] == {"field": "summary.max_drawdown", "reason": "nonfinite"}
+    assert status == 0 and stderr == ""  # moved: an overflow carries on and prints absent
+    assert json.loads(text)["summary"]["max_drawdown"] is None
 
 
 @pytest.mark.parametrize("extra", [

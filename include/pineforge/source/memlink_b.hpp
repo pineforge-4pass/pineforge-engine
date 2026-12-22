@@ -24,9 +24,13 @@ namespace pineforge::source::detail {
 template<class Row>
 class MemlinkRows {
     static_assert(std::is_trivially_copyable_v<Row>);
+    using Store = ::pineforge::detail::Store;
+    Store id_;
+    ::pineforge::detail::StoreLease lease_;
 public:
     MemlinkRows() : MemlinkRows(CacheDefaults::LinkWindows{}.roster_window_bytes / 2) {}
-    explicit MemlinkRows(std::size_t bytes) : capacity_(bytes / sizeof(Row)) {
+    explicit MemlinkRows(std::size_t bytes, Store id = Store::roster)
+        : id_(id), capacity_(bytes / sizeof(Row)) {
         file_.bound_cache();
     }
     void configure(const std::string& directory, const ScratchIoPolicy& policy) {
@@ -62,14 +66,17 @@ public:
         if (!rows_.capacity() && capacity_) {
             try {
                 capacity_ = std::min(capacity_, rows_.max_size());
+                capacity_ = lease_.resize(id_, capacity_ * sizeof(Row)) / sizeof(Row);
                 rows_.reserve(capacity_);
             } catch (const std::bad_alloc&) {
+                lease_.reset();
                 capacity_ = 0;
             }
         }
         const auto cached = size_ < capacity_ ? std::min(count, capacity_ - size_) : 0;
         if (count > cached) {
             file_.open("pineforge-adapter");
+            file_.attribute(id_);
             file_.write(offset(size_ + cached), values + cached, (count - cached) * sizeof(Row));
         }
         if (cached) rows_.insert(rows_.end(), values, values + cached);
@@ -90,6 +97,7 @@ public:
     void clear() noexcept {
         size_ = 0;
         std::vector<Row>().swap(rows_);
+        lease_.reset();
         file_.clear();
     }
     void swap(MemlinkRows& other) noexcept { std::swap(*this, other); }

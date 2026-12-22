@@ -502,23 +502,25 @@ void drawing_history() {
         require(labels.spilled_records() == 101 && scope.resident_bytes() <= policy.resident_bytes,
                 "label history stayed resident");
         const auto saved = labels;
-        auto& raw = labels.at(first.id);
+        auto held = labels.at(first.id);
+        auto& raw = *held;
         // G2: an escaped record owns the decoded text even for a deleted ID.
         require(scope.resident_bytes() >= text.size() && raw.text == text, "label text pin");
         raw.text = "new bytes";
         const auto changed = labels;
         labels = saved;
-        const auto& restored = std::as_const(labels).at(first.id);
+        auto held_restored = std::as_const(labels).at(first.id);
+        const auto& restored = *held_restored;
         const double expected = -0.0;
         // G3: all deleted record fields, including signed zero and embedded NUL, round-trip.
         require(!restored.alive && restored.x == 7 && restored.text == text &&
                 restored.xloc == XLoc::bar_time && restored.yloc == YLoc::abovebar &&
                 std::memcmp(&restored.y, &expected, sizeof expected) == 0, "deleted label bytes");
         // G3: an edit through an old raw ID is part of that branch's checkpoint.
-        require(changed.at(first.id).text == "new bytes" &&
+        require(changed.at(first.id)->text == "new bytes" &&
                 pf_label_get_text(labels, first).empty(), "drawing branch isolation");
     }
-    // G2: raw pins end with the arena owners.
+    // G2: the holders and arenas have all gone out of scope.
     require(scope.resident_bytes() == 0, "drawing pins leaked");
     {
         DrawingArena<LabelRec> slots(drawing_bound(2));
@@ -529,7 +531,7 @@ void drawing_history() {
         const auto checkpoint = slots;
         pf_label_set_text(slots, live, "edited");
         // G2: a raw slot borrow keeps the original checkpoint bytes pinned.
-        require(checkpoint.at(live.id).text == text && scope.resident_bytes() >= text.size(),
+        require(checkpoint.at(live.id)->text == text && scope.resident_bytes() >= text.size(),
                 "slot text pin");
         // G3: a later update cannot overwrite the checkpoint's text.
         require(pf_label_get_text(slots, live) == "edited", "slot text edit");

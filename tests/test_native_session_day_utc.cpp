@@ -539,8 +539,8 @@ void test_break_label_reads_its_reopening() {
         CHECK(!f.opens);
         CHECK(!f.closes);
     }
-    // Friday through Monday each have one (the session has no weekday mask).
-    CHECK(noon >= 4);
+    // The weekend day has no hours when the hours carry no days: only Friday and Monday reach noon.
+    CHECK(noon == 2);
 }
 
 // ── 3. cost ────────────────────────────────────────────────────────────────

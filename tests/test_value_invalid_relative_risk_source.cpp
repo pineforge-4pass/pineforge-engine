@@ -194,29 +194,27 @@ struct Run {
     Run& operator=(const Run&) = delete;
 };
 
-void expect_g(const Run& run, const char* field, const char* stage) {
-    CHECK(run.code == "engine_command_value_invalid");
-    const std::string expected = std::string("{\"field\":\"") + field
-        + "\",\"reason\":\"numeric_overflow\",\"stage\":\"" + stage + "\"}";
-    if (run.code != "engine_command_value_invalid" || run.args != expected) {
-        std::fprintf(stderr, "[%s] got code=%s args=%s; expected engine_command_value_invalid %s\n",
-                     row, run.code.c_str(), run.args.c_str(), expected.c_str());
-    }
-    CHECK(run.args == expected);
-    CHECK(run.status == 1);
-}
-
 void row15_finite_relative_sum_overflow() {
-    for (const Shape shape : {Shape::Profit, Shape::Loss, Shape::Trail,
-                              Shape::PendingProfit, Shape::PendingLoss}) {
-        row = shape == Shape::Profit ? "row15_known_profit_sum"
-            : shape == Shape::Loss ? "row15_known_loss_sum"
-            : shape == Shape::Trail ? "row15_known_trail_sum"
-            : shape == Shape::PendingProfit ? "row15_fill_profit_sum" : "row15_fill_loss_sum";
+    struct Case { Shape shape; const char* name; int exit_bar; bool open; };
+    const Case cases[] = {
+        {Shape::Profit, "row15_known_profit_sum", 3, false},
+        {Shape::Loss, "row15_known_loss_sum", 3, false},
+        {Shape::Trail, "row15_known_trail_sum", 39, true},
+        {Shape::PendingProfit, "row15_fill_profit_sum", 1, false},
+        {Shape::PendingLoss, "row15_fill_loss_sum", 1, false},
+    };
+    for (const auto& [shape, name, exit_bar, open] : cases) {
+        row = name;
         Run run(shape, 0x1p1023, 0x1p1023, 0x1p1023,
                 shape == Shape::Loss || shape == Shape::PendingLoss);
-        expect_g(run, "relative_price.level", "relative_price");
-        CHECK(run.report.total_trades == 0);
+        CHECK(run.status == 0 && run.code.empty() && run.host && run.host->calls == 40); // moved: an overflow carries on and prints absent
+        CHECK(run.report.total_trades == 1 && run.report.trades_len == 1 && run.report.trades);
+        if (run.report.trades && run.report.trades_len == 1) {
+            const auto& t = run.report.trades[0];
+            CHECK(t.entry_price == 0x1p1023 && t.qty == 1 && t.pnl == 0);
+            CHECK(t.entry_bar_index == 1 && t.exit_bar_index == exit_bar);
+            CHECK(t.exit_price == 0x1p1023 && t.open_at_end == open);
+        }
     }
 }
 
@@ -284,12 +282,16 @@ void overflowing_mark_without_a_risk_limit() {
             {entry, entry, entry, entry, 1, 1700000220000LL},
         };
         host.run(bars, 4, "1", "1");
-        CHECK(host.calls == 3);
-        CHECK(host.last_run_status() == 1);
-        auto* handle = static_cast<BacktestEngine*>(&host);
-        CHECK(text(strategy_get_last_error_code(handle)) == "engine_command_value_invalid");
-        CHECK(text(strategy_get_last_error_args(handle)) ==
-              R"({"field":"risk.equity","reason":"nonfinite","stage":"risk"})");
+        CHECK(host.calls == 4);
+        CHECK(host.last_run_status() == 0 && host.last_error().empty());
+        ReportC report{};
+        host.fill_report(&report);
+        CHECK(report.equity_curve_len == 4 && report.equity_curve);
+        if (report.equity_curve_len == 4 && report.equity_curve) {
+            CHECK(std::isnan(report.equity_curve[2].equity));
+            CHECK(report.equity_curve[3].equity == 0x1.8p1023);
+        }
+        BacktestEngine::free_report(&report);
     }
 }
 
@@ -299,9 +301,16 @@ void row18_threshold_overflow() {
             : shape == Shape::Intraday ? "row18_marked_intraday_threshold"
                                        : "row18_preclose_intraday_threshold";
         Run run(shape, 0x1p1023, 10000.0, 100.0);
-        expect_g(run, "risk.threshold", "risk");
-        if (shape != Shape::Preclose) CHECK(run.report.total_trades == 0);
-        else {
+        // The percentage times the account balance overflows before division by 100.
+        CHECK(run.status == 0 && run.code.empty() && run.args.empty()); // moved: an overflow carries on and prints absent
+        CHECK(run.host && run.host->calls == (shape == Shape::Preclose ? 3 : 40));
+        CHECK(run.report.total_trades == (shape == Shape::Drawdown ? 0 : 1)); // moved: an overflow carries on and prints absent
+        if (run.report.trades && run.report.trades_len == 1) {
+            const auto& t = run.report.trades[0];
+            CHECK(t.qty == 1 && t.entry_price == 100 && t.exit_price == 99 && t.pnl == -1);
+            CHECK(t.open_at_end == (shape == Shape::Intraday));
+        }
+        if (shape == Shape::Preclose) {
             CHECK(run.host && run.host->calls == 3);
             int closed = 0;
             if (run.host) {

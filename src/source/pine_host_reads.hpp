@@ -118,12 +118,15 @@ struct TimeframeChangeState : NativeHostState {
     std::uint64_t run = 0;
     std::size_t budget;
     std::size_t used = 0;
+    ::pineforge::detail::StoreLease lease;
     std::uint64_t reads = 0;
     std::vector<TimeframeChangePeriods> partitions;
     std::size_t resident_bytes() const noexcept {
         return used + partitions.capacity() * sizeof(TimeframeChangePeriods);
     }
     std::optional<PineReplayRiskConfig> initial_limits;
+    // Reapplying a clamped order term on a declaration emits a warning.
+    bool pending_clamp = false;
     SettingEdits next;
 };
 
@@ -221,6 +224,7 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> timeframe_change_periods(
     }
     rows.insert(position(), TimeframeChangePeriods{key, periods, charge, ++state.reads});
     state.used += charge;
+    state.lease.resize(::pineforge::detail::Store::partitions, state.resident_bytes());
     return periods;
 }
 

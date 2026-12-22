@@ -85,10 +85,7 @@ int on_bar(void* user, const pf_bar_t*, const pf_native_decision_v1*) {
     return 0;
 }
 
-void run_case(int field, double value, bool refuses) {
-    // Mutation: remove this field's finite_value() call in write_e. The
-    // recorder then advances count_e/continues callbacks; a later metrics
-    // refusal cannot satisfy this test's immediate-writer-refusal assertions.
+void run_case(int field, double value, bool absent) {
     Pipe pipe;
     Host host;
     host.field = field;
@@ -151,32 +148,17 @@ void run_case(int field, double value, bool refuses) {
     fd_trace.record("before draining reader");
     const auto bytes = pipe.drain();
     fd_trace.record("after draining reader");
-    if (refuses) {
-        // A failed run's partial report can itself refuse the poisoned scratch
-        // point. Both public failure statuses must retain the typed cause.
-        require((status == PF_NATIVE_E_RUN_FAILED || status == PF_NATIVE_E_STATE)
-                && strategy_last_run_status(host.handle) == 1,
-                "C run/capture did not report failure");
-        require(host.callbacks == 2 && receipt.count_e == 0, "writer did not refuse the first E");
-        pf_native_state_v1 state{};
-        state.struct_size = static_cast<std::uint32_t>(sizeof state);
-        require(strategy_native_state_v1(host.handle, &state) == PF_NATIVE_OK
-                && state.lifecycle == PF_NATIVE_LIFECYCLE_FAILED, "native run did not fail");
-        const char* code = strategy_get_last_error_code(host.handle);
-        const char* args = strategy_get_last_error_args(host.handle);
-        require(code && std::string(code) == "report_result_invalid", "C boundary changed code");
-        const std::string expected = std::string("{\"field\":\"equity_curve.")
-            + (field == 0 ? "equity" : "open_profit") + "\",\"reason\":\"nonfinite\"}";
-        require(args && std::string(args) == expected, "C boundary changed field/reason");
-        require(receipt.complete == 0 && receipt.sha256_hex[0] == '\0' && bytes.empty(),
-                "failed writer published bytes or completion");
-    } else {
-        require(status == PF_NATIVE_OK && strategy_last_run_status(host.handle) == 0,
-                "finite C run failed");
-        require(host.callbacks == bar_count && receipt.complete == 1
-                && receipt.count_e == bar_count && bytes.find("{\"trailer\":") != std::string::npos,
-                "finite C fd stream did not complete");
-    }
+    require(status == PF_NATIVE_OK && strategy_last_run_status(host.handle) == 0, "run failed"); // moved: an overflow carries on and prints absent
+    require(host.callbacks == bar_count && receipt.complete == 1, "incomplete run"); // moved: an overflow carries on and prints absent
+    require(receipt.count_e == bar_count && receipt.sha256_hex[0] && bytes.find("{\"trailer\":") != std::string::npos,
+            "missing equity rows or trailer"); // moved: an overflow carries on and prints absent
+    const std::string first = "[\"E\"," + std::to_string(start)
+        + (absent ? (field == 0 ? ",null,0.0]" : ",10000.0,null]") : ",10000.0,0.0]");
+    require(bytes.find(first) != std::string::npos, "wrong first equity point"); // moved: an overflow carries on and prints absent
+    pf_native_state_v1 state{};
+    state.struct_size = sizeof state;
+    require(strategy_native_state_v1(host.handle, &state) == PF_NATIVE_OK
+            && state.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED, "native lifecycle failed"); // moved: an overflow carries on and prints absent
     fd_trace.record("final assertion");
     require(fd_trace.unchanged(), fd_trace.message("borrowed fd changed"));
     strategy_native_host_free(host.handle);

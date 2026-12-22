@@ -221,11 +221,13 @@ namespace {
 struct ExitScratchStorage {
     // Fixed geometry, independent of bars, handles and text widths.
     static constexpr std::size_t page_size = 512;
+    ::pineforge::detail::StoreLease lease;
     std::unique_ptr<pineforge::detail::ScratchBacking> backing;
     CommandScratchStore store;
 
     ExitScratchStorage(ScratchKeyOrder order, CacheCapacity capacity)
-        : backing(make_command_scratch_backing(page_size, capacity)),
+        : backing(make_command_scratch_backing(page_size, capacity.reserve_lines(
+              lease, ::pineforge::detail::Store::projection, page_size))),
           store{{2, page_size, 1, 1, order,
                  pineforge::detail::ScratchOpenMode::create_empty}, backing.get()} {
         exit_scratch_check(store.status(), store);

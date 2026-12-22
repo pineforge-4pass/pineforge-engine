@@ -911,7 +911,7 @@ template<class... T> std::uint64_t put_request_version(CommandScratchStore& stor
     const auto count = owner->external_openings->count();
     if (!owner->openings.empty() || count > owner->openings.max_size())
         exit_scratch_failure(ScratchStatus::programming_error);
-    MemlinkRows<std::byte> snapshot(owner_bytes);
+    MemlinkRows<std::byte> snapshot(owner_bytes, ::pineforge::detail::Store::owners);
     const auto word = [&](std::uint64_t value) {
         std::array<std::byte, 8> bytes;
         PayloadOutput out(0, {bytes.data(), bytes.size()});

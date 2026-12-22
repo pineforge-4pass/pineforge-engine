@@ -16,6 +16,67 @@ namespace pineforge::order_machine::storage {
 struct NameReads {
     static std::uint64_t count(const Pool& pool) { return pool.file_.backing_reads(); }
     static std::uint64_t writes(const Pool& pool) { return pool.file_writes_; }
+
+    static bool lookup_steps() {
+        // A row's highest bit selects its extent in one step. For bytes,
+        // dividing by the first piece size gives the same selection with
+        // one index adjustment. Neither search needs a second pass.
+        constexpr std::size_t limit = 1;
+        const auto check = [](const char* kind, std::size_t key, std::size_t expected,
+                              auto lookup, bool& ok) {
+            std::size_t steps = 0;
+            const auto piece = lookup([&] { ++steps; });
+            if (!ok) return; // Report the first failure for each search.
+            if (piece != expected || (expected && !steps)) {
+                std::cerr << "NOT COMPARED: " << kind << ' ' << key << " expected piece " << expected
+                          << " and a counted search beyond piece zero, got " << piece
+                          << " and " << steps << " steps\n";
+                ok = false;
+            } else if (steps > limit) {
+                std::cerr << "FAIL: " << kind << ' ' << key << " took " << steps
+                          << " lookup steps, limit " << limit << '\n';
+                ok = false;
+            }
+        };
+
+        bool rows_ok = true;
+        const auto row = [&](std::size_t number, std::size_t expected) {
+            check("name row", number, expected, [=](auto step) {
+                return NameRows<Text>::piece(number - 1, step);
+            }, rows_ok);
+        };
+        // Extents hold 1, 2, 4, ... rows. Visit both sides of every boundary.
+        std::size_t expected = 0;
+        for (std::size_t number = 1; number <= 5000; ++number) {
+            if (number == (std::size_t{2} << expected)) ++expected;
+            row(number, expected);
+        }
+        row(1'000'000, 19);
+
+        constexpr auto unit = Pool::first_piece;
+        Pool pool(4 * unit);
+        pool.allocate(3 * unit);
+        if (pool.pieces_ != 3 || pool.usage().spilled) {
+            std::cerr << "NOT COMPARED: expected 3 resident pieces without spill, got "
+                      << pool.pieces_ << " pieces and spill=" << pool.usage().spilled << '\n';
+            return false;
+        }
+        bool bytes_ok = true;
+        const auto byte = [&](std::size_t offset, std::size_t index) {
+            check("resident offset", offset, index, [&](auto step) {
+                return pool.resident_piece(offset, step);
+            }, bytes_ok);
+        };
+        byte(0, 0);
+        byte(unit - 1, 0);
+        byte(unit, 1);
+        byte(unit + 1, 1);
+        byte(2 * unit - 1, 1);
+        byte(2 * unit, 2);
+        byte(2 * unit + 1, 2);
+        byte(3 * unit - 1, 2);
+        return rows_ok && bytes_ok;
+    }
 };
 } // namespace pineforge::order_machine::storage
 
@@ -75,7 +136,7 @@ bool fresh_ids() {
                   << state.seen_at.size() << " positions\n";
         return false;
     }
-    return true;
+    return storage::NameReads::lookup_steps();
 }
 
 bool tree_reads() {

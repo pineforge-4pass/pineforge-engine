@@ -269,7 +269,7 @@ void differential(const Directory& directory, bool clear_events) {
     require(event_oracle.last_error().empty() && event_oracle.output_events_len() == 2000,
             "legacy event oracle population");
     for (int i = 0; i < event_oracle.output_events_len(); ++i) {
-        const auto& e = *event_oracle.output_event_at(i);
+        const auto e = *event_oracle.output_event_at(i);
         require(e.sequence == static_cast<std::uint64_t>(i + 1), "rollback changed sequence");
         events.push_back("[\"V\"," + std::to_string(e.sequence) + ','
             + std::to_string(e.output_index) + ',' + std::to_string(e.bar_index) + ','

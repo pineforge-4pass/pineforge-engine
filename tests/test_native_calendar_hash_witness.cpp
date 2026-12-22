@@ -569,8 +569,8 @@ const Pinned kPinned[] = {
     {"utc_year_end", 0xb941690ef38812a2ULL, 1200, 1200, 1200, 0, 0, 4800, 112, 16},
     {"ny_masked_dst", 0xa01f619809a8a8bcULL, 1400, 1400, 1400, 0, 0, 5600, 168, 24},
     {"tokyo_lunch", 0x2ec04b88881e49acULL, 1200, 1200, 1200, 0, 0, 4800, 101, 14},
-    {"london_dst", 0xfa652480d4640d2eULL, 400, 400, 400, 0, 0, 1600, 80, 11},
-    {"posix_overnight", 0xc07057fe81564f56ULL, 140, 140, 140, 0, 0, 560, 67, 9},
+    {"london_dst", 0x0194e291be972530ULL, 400, 400, 400, 0, 0, 1600, 80, 11},
+    {"posix_overnight", 0xc1a86c0dd482ae54ULL, 140, 140, 140, 0, 0, 560, 67, 9},
     {"fixed_offset", 0x484ca66d57dc239dULL, 900, 900, 900, 0, 0, 3600, 136, 19},
     // expectation corrected (KERNEL-EDGE, v19): the calendar-closed final
     // daily bucket is calculated at batch end, including its last trade.

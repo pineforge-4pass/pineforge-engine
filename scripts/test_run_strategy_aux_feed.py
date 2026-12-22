@@ -451,5 +451,14 @@ class SecondAuxSecurityRunnerTests(unittest.TestCase):
             {"length": "3"})
 
 
+class CorpusFeedMetadataTests(unittest.TestCase):
+    def test_ohlcv_end_ms_is_corpus_metadata(self) -> None:
+        self.assertTrue(rs._is_corpus_metadata_key("ohlcv_end_ms"))
+
+    def test_undeclared_feed_bounds_stay_out_of_script_inputs(self) -> None:
+        params = {"ohlcv_end_ms": 1777578300000, "ohlcv_start_ms": 1, "input_tf": "5"}
+        self.assertEqual(rs.corpus_input_values(params, declared_input_names=()), {})
+
+
 if __name__ == "__main__":
     unittest.main()

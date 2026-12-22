@@ -6,6 +6,7 @@
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "metrics_streaming_stop_fixture.hpp"
+#include "../src/report_value_invalid.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -765,40 +766,31 @@ void held_rows() {
     });
 }
 
-struct Failure {
-    std::string code, args, message;
-    bool operator==(const Failure& other) const {
-        return code == other.code && args == other.args && message == other.message;
-    }
-};
-
-template<class Function>
-Failure failure_of(Function function) {
-    try {
-        function();
-    } catch (const std::exception& error) {
-        const auto value = classify_run_failure(error);
-        return {run_failure_code_name(value.code), value.args ? *value.args : "{}", error.what()};
-    }
-    return {};
-}
-
 void numeric_rows() {
-    for (const auto* kind : {"monthly-overflow", "earlier-point", "final-open-first"}) {
+    struct Case {
+        const char* kind;
+        double second_equity, final_open;
+        double printed_equity, printed_open;
+        double pf_equity_stats_t::*absent;
+    };
+    const double inf = std::numeric_limits<double>::infinity();
+    const double absent = std::numeric_limits<double>::quiet_NaN();
+    const Case cases[] = {
+        {"monthly-overflow", 1e100, 0.0, 1e100, 0.0, &pf_equity_stats_t::sharpe_monthly},
+        {"earlier-point", inf, 0.0, absent, 0.0, &pf_equity_stats_t::max_equity_runup},
+        {"final-open-first", inf, inf, absent, absent, &pf_equity_stats_t::open_pl},
+    };
+    for (const auto& test : cases) {
+        const auto* kind = test.kind;
         row(std::string("numeric-order-") + kind, [=](const std::string& name) {
-            // A zero closed balance at the first mark leaves its percentage
-            // undefined, so the first return still tests monthly overflow.
-            std::vector<pf_equity_point_t> points{
-                {month_start(0), 1e-300, 1e-300}, {month_start(1), 1e100, 0.0},
-                {month_start(2), 1e300, 0.0}, {month_start(3), 100.0, 0.0}};
-            if (std::string(kind) != "monthly-overflow")
-                points[1].equity = std::numeric_limits<double>::infinity();
-            if (std::string(kind) == "final-open-first")
-                points.back().open_profit = std::numeric_limits<double>::infinity();
-            const auto expected = failure_of([&] {
-                (void)compute_equity_stats(std::as_const(points).data(), points.size(), kInputs.initial_capital,
-                    "UTC", kInputs.first_open, kInputs.last_close, 0, kInputs.net_profit);
-            });
+            // The first monthly ratio exceeds binary64. A non-finite second
+            // mark also overflows the rise from the low on the first point.
+            const std::vector<pf_equity_point_t> points{
+                {month_start(0), 1e-300, 1e-300}, {month_start(1), test.second_equity, 0.0},
+                {month_start(2), 1e300, 0.0}, {month_start(3), 100.0, test.final_open}};
+            ReportC direct{}, streamed{};
+            direct.metrics.equity = compute_equity_stats(points.data(), points.size(), kInputs.initial_capital,
+                "UTC", kInputs.first_open, kInputs.last_close, 0, kInputs.net_profit);
             auto fold = make_fold(name, points);
             EquityMetricsFold summary;
             for (const auto& point : points) {
@@ -808,12 +800,21 @@ void numeric_rows() {
             }
             MetricsStreamingResultV1 result;
             CHECK(name, fold->finish(result) == MetricsStreamingStatusV1::Ok);
-            const auto ratios = ratios_for(summary.first_pass(), result, monthly_result(name, *fold));
-            const auto actual = failure_of([&] {
-                (void)finalize_equity_metrics(summary.first_pass(), kInputs, &ratios);
-            });
-            CHECK(name, !expected.code.empty());
-            CHECK(name, actual == expected);
+            CHECK(name, !result.failure_code && !result.failure_field && !result.failure_reason); // moved: an overflow carries on and prints absent
+            const auto first = summary.first_pass();
+            const auto ratios = ratios_for(first, result, monthly_result(name, *fold));
+            CHECK(name, ratios.matches(first));
+            streamed.metrics.equity = finalize_equity_metrics(first, kInputs, &ratios);
+            report::publish_scalars(direct);
+            report::publish_scalars(streamed);
+            same_equity(name, direct.metrics.equity, streamed.metrics.equity); // moved: an overflow carries on and prints absent
+            CHECK(name, std::isnan(direct.metrics.equity.*test.absent)); // moved: an overflow carries on and prints absent
+            CHECK(name, std::isnan(streamed.metrics.equity.*test.absent)); // moved: an overflow carries on and prints absent
+            auto second = points[1], last = points.back();
+            report::publish_point(second);
+            report::publish_point(last);
+            CHECK(name, same(second.equity, test.printed_equity)); // moved: an overflow carries on and prints absent
+            CHECK(name, same(last.open_profit, test.printed_open)); // moved: an overflow carries on and prints absent
         });
     }
 }

@@ -133,6 +133,8 @@ class SelectedSinkLibrary(selected.FakeLib):
                 setattr(block, name, (index + 1) / 7 if kind is ctypes.c_double else index)
         report.metrics.all.profit_factor = float("nan")
         report.metrics.all.num_trades = sum(not t.open_at_end for t in self._trades)
+        report.metrics.all.num_wins = sum(not t.open_at_end and t.pnl > 0 for t in self._trades)
+        report.metrics.all.num_losses = sum(not t.open_at_end and t.pnl < 0 for t in self._trades)
         report.metrics.equity.open_pl = -0.
         if self.path is None or self.fault == "retained-arrays":
             report.trades, report.trades_len = self._trades, len(self.pnls)
@@ -395,7 +397,7 @@ def test_selected_validation_checks_the_first_equity_point_once(
 
 @pytest.mark.parametrize("fault", [
     "truncated", "hash", "receipt", "incomplete", "curve-count",
-    "anchor-time", "anchor-profit", "anchor-equity", "anchor-null", "retained-arrays",
+    "anchor-time", "anchor-profit", "anchor-equity", "retained-arrays",
 ])
 def test_selected_sink_faults_never_publish_a_report(tmp_path, monkeypatch, fault):
     library = SelectedSinkLibrary(selected.full_plan(), fault=fault)
@@ -403,27 +405,31 @@ def test_selected_sink_faults_never_publish_a_report(tmp_path, monkeypatch, faul
     assert library.installed, "the selected sink must be exercised"
     document = json.loads(text)
     assert status == 1 and stderr == ""
-    # Main's finite-result guard precedes selected anchor consistency checks.
-    # A nonfinite native E is null on this wire, with the same typed R as
-    # the array route's malformed-anchor test in test_run_json_selected_window.
-    expected_code = "report_result_invalid" if fault == "anchor-null" else "engine_invariant"
-    assert document["code"] == expected_code and "summary" not in document
-    if fault == "anchor-null":
-        assert document["args"] == {"field": "equity_curve.equity", "reason": "nonfinite"}
+    assert document["code"] == "engine_invariant" and "summary" not in document
     assert len(text.splitlines()) == 1 and writers[0].phase == "result_assembly"
     assert library.closed == library.installed
     assert not Path(library.installed[0]).exists()
 
 
+def test_absent_anchor_keeps_the_selected_curve(tmp_path, monkeypatch):
+    library = SelectedSinkLibrary(selected.full_plan(), fault="anchor-null")
+    status, text, stderr, _, writers = invoke(tmp_path, monkeypatch, library=library)
+    assert (status, stderr) == (0, "")  # moved: an overflow carries on and prints absent
+    curve = json.loads(text)["equity_curve"]
+    assert len(curve) == library.plan["window_script_bars"] + 1
+    assert curve[0] == {"time_ms": selected.T, "open_profit": 0.0, "equity": None}
+    assert writers[0].phase == "completed" and library.closed == library.installed
+    assert library.installed and not Path(library.installed[0]).exists()
+
+
 @pytest.mark.parametrize("field", sinks.TRADE_FLOATS)
-def test_selected_sink_null_trade_keeps_the_existing_failure(tmp_path, monkeypatch, field):
+def test_selected_sink_null_trade_keeps_the_row(tmp_path, monkeypatch, field):
     status, text, stderr, library, writers = invoke(
         tmp_path, monkeypatch, library=SelectedSinkLibrary(selected.full_plan(), bad_field=field))
-    assert library.installed and status == 1 and stderr == ""
+    assert library.installed and status == 0 and stderr == ""  # moved: an overflow carries on and prints absent
     document = json.loads(text)
-    assert document["code"] == "report_result_invalid"
-    assert document["args"] == {"field": "trades." + field, "reason": "nonfinite"}
-    assert writers[0].phase == "result_assembly"
+    assert len(document["trades"]) == len(library.pnls) and document["trades"][-1][field] is None
+    assert writers[0].phase == "completed"  # moved: an overflow carries on and prints absent
 
 
 def test_selected_serialization_failure_drops_the_prepared_report(tmp_path, monkeypatch):

@@ -354,7 +354,7 @@ void one_leg_grids() {
     clipped.daily.front().timestamp = clipped.chart.front().timestamp;
 
     struct PartitionRequests : Requests {
-        const std::vector<Millis>& day_stamps = chart_day_partition_.stamps;
+        const internal::PeriodStamps& day_stamps = chart_day_partition_.stamps;
     };
 
     // This window has no per-leg grid. Its clipped daily stamp stays at

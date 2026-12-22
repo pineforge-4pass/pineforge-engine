@@ -36,7 +36,8 @@ struct PositionTailSpill::State {
           cache(cache_bytes ? std::min(cache_bytes, kPageBytes) : kPageBytes,
                 cache_bytes, this, read_backing) {}
     State(const std::string& directory, CacheCapacity capacity)
-        : file(directory), cache(kPageBytes, capacity, this, read_backing) {}
+        : file(directory), cache(kPageBytes, capacity, this, read_backing,
+            ::pineforge::detail::ReadThroughCacheAllocator::shared<::pineforge::detail::Store::position>()) {}
 
     static void read_backing(void* context, std::uint64_t offset,
                              void* destination, std::size_t size) {

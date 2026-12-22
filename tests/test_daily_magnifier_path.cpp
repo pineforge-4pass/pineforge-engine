@@ -256,6 +256,111 @@ void only_the_uncovered_day_uses_its_range() {
     const auto trade = host.get_report_trade(0);
     CHECK(trade.entry_time == 3 * day && trade.entry_price == 95 && trade.open_at_end);
 }
+
+const Bar signal_day{104, 110, 100, 105, 1, day};
+const Bar signal_minute{104, 109, 101, 105, 1, day};
+
+void short_at_daily_low(Daily& host, int) {
+    if (host.live_position_size() != 0) return;
+    const auto& bar = host.chart.back();
+    host.strategy_entry("short", false, none, bar.low, 1);
+    host.strategy_exit("cover", "short", bar.low - (bar.high - bar.low), bar.high);
+}
+
+bool closed_book(const Daily& host, int count, const char* row) {
+    if (host.last_run_status() == 0 && host.last_error().empty()
+        && host.trade_count() == count && host.report_trade_count() == count) return true;
+    std::cerr << row << ": NOT COMPARED: expected status 0, " << count
+              << " closed trades and " << count << " report rows, got "
+              << host.last_run_status() << ", " << host.trade_count() << " and "
+              << host.report_trade_count() << " " << host.last_error() << '\n';
+    ++failures;
+    return false;
+}
+
+bool short_fill(const Trade& trade, int entry_day, double entry, int exit_day, double exit) {
+    return !trade.is_long && trade.qty == 1 && !trade.open_at_end
+        && trade.entry_bar_index == entry_day - 1 && trade.entry_time == entry_day * day
+        && trade.exit_bar_index == exit_day - 1 && trade.exit_time == exit_day * day
+        && trade.entry_price == entry && trade.exit_price == exit;
+}
+
+void daily_low_alone_cannot_cover_short() {
+    // Derived, not measured: day 1 sets 100, 110 and 100 - (110 - 100) = 90.
+    // Day 2 crosses 100 on the way to 98. Only the chart touches 90;
+    // the hours stop at 91. Day 3 falls from 96 through 90 to 89: cover at 90.
+    Daily host(short_at_daily_low);
+    host.play({signal_day, {105, 108, 90, 96, 2, 2 * day}, {96, 100, 88, 94, 1, 3 * day}},
+              {signal_minute, {105, 107, 98, 99, 1, 2 * day}, {99, 101, 91, 96, 1, 2 * day + hour},
+               {96, 99, 89, 94, 1, 3 * day}});
+    if (!closed_book(host, 1, __func__)) return;
+    CHECK(short_fill(host.get_trade(0), 2, 100, 3, 90));
+}
+
+void hourly_low_then_high_stops_short() {
+    // Derived, not measured: day 1 sets entry 100, stop 110 and limit 90.
+    // Day 2 falls to 98 through 100, then rises to 111 through 110: both
+    // fills are on day 2. The daily open of 107 is nearer 112 than 97.
+    Daily host(short_at_daily_low);
+    host.play({signal_day, {107, 112, 97, 107, 2, 2 * day}},
+              {signal_minute, {107, 108, 98, 102, 1, 2 * day},
+               {102, 111, 101, 107, 1, 2 * day + hour}});
+    if (!closed_book(host, 1, __func__)) return;
+    CHECK(short_fill(host.get_trade(0), 2, 100, 2, 110));
+}
+
+void hourly_high_before_short_cannot_stop_it() {
+    // Derived, not measured: day 2 visits 111 before crossing 100 down to 98.
+    // The stop at 110 is still waiting at that high. After entry the rebound
+    // ends at 102, above the 90 limit. Day 3 crosses 110 on the way to 111.
+    Daily host(short_at_daily_low);
+    host.play({signal_day, {102, 112, 97, 102, 2, 2 * day}, {102, 112, 100, 105, 1, 3 * day}},
+              {signal_minute, {102, 111, 101, 107, 1, 2 * day},
+               {107, 108, 98, 102, 1, 2 * day + hour}, {102, 111, 101, 105, 1, 3 * day}});
+    if (!closed_book(host, 1, __func__)) return;
+    CHECK(short_fill(host.get_trade(0), 2, 100, 3, 110));
+}
+
+void daily_prefix_then_hourly_stops() {
+    // Derived, not measured: no minutes yet. Day 2 walks 102 -> 97 -> 112,
+    // selling at 100 and covering at 110. Its close sets 97, 112 and 82.
+    // Day 3's hours visit 113 before selling at 97 on the fall to 95.
+    // The daily low would come first. Only day 4 rises past 112 after entry.
+    Daily host(short_at_daily_low);
+    host.play({signal_day, {102, 112, 97, 102, 2, 2 * day},
+               {102, 114, 94, 102, 2, 3 * day}, {102, 114, 100, 105, 1, 4 * day}},
+              {{102, 113, 101, 107, 1, 3 * day}, {107, 108, 95, 102, 1, 3 * day + hour},
+               {102, 113, 101, 105, 1, 4 * day}});
+    if (!closed_book(host, 2, __func__)) return;
+    CHECK(short_fill(host.get_trade(0), 2, 100, 2, 110));
+    CHECK(short_fill(host.get_trade(1), 3, 97, 4, 112));
+}
+
+void rebuilt_days_match_minutes_alone() {
+    // Derived, not measured: day 2 reaches 98 then 111, selling at 100
+    // and covering at 110. The new limit is 98 - (111 - 98) = 85.
+    // Day 3 falls through 98 to 96, then through 85 to 84: both fills on day 3.
+    const std::vector<Bar> minutes{signal_day, {107, 108, 98, 102, 1, 2 * day},
+        {102, 111, 101, 107, 1, 2 * day + hour}, {107, 108, 96, 98, 1, 3 * day},
+        {98, 99, 84, 90, 1, 3 * day + hour}};
+    Daily split(short_at_daily_low);
+    split.play({signal_day, {107, 111, 98, 107, 2, 2 * day}, {107, 108, 84, 90, 2, 3 * day}},
+               minutes);
+    Daily plain(short_at_daily_low);
+    plain.run(minutes.data(), static_cast<int>(minutes.size()), "1", "1D", true);
+    if (!closed_book(split, 2, "rebuilt days") || !closed_book(plain, 2, "minutes alone")) return;
+    CHECK(short_fill(split.get_trade(0), 2, 100, 2, 110));
+    CHECK(short_fill(split.get_trade(1), 3, 98, 3, 85));
+    for (int i = 0; i < 2; ++i) {
+        const auto a = split.get_trade(i);
+        const auto b = plain.get_trade(i);
+        CHECK(a.is_long == b.is_long && a.qty == b.qty);
+        CHECK(a.entry_bar_index == b.entry_bar_index && a.entry_time == b.entry_time
+              && a.entry_price == b.entry_price);
+        CHECK(a.exit_bar_index == b.exit_bar_index && a.exit_time == b.exit_time
+              && a.exit_price == b.exit_price);
+    }
+}
 } // namespace
 
 int main() {
@@ -270,5 +375,10 @@ int main() {
     margin_at_small_open<false>();
     closing_call_before_stop_at_shared_open();
     only_the_uncovered_day_uses_its_range();
+    daily_low_alone_cannot_cover_short();
+    hourly_low_then_high_stops_short();
+    hourly_high_before_short_cannot_stop_it();
+    daily_prefix_then_hourly_stops();
+    rebuilt_days_match_minutes_alone();
     return failures ? 1 : 0;
 }

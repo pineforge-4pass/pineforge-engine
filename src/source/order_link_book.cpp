@@ -110,38 +110,37 @@ native_order::Trigger order_trigger(order_machine::Trigger price, const native_o
 
 } // namespace
 
-native_order::RequestDefinition OrderLink::Run::child_order(
+memlink_a::Accepted::Record OrderLink::Run::child_order(
         native_order::RequestHandle parent, bool parent_buy, order_machine::Ticket cover,
-        const std::string& id, std::size_t index, const order_machine::Leg& leg,
+        std::size_t index, const order_machine::Leg& leg,
         std::optional<double> level, order_machine::Ticket place) const {
     using namespace native_order;
-    RequestDefinition definition;
+    memlink_a::Accepted::Record row;
     const auto waiting = pending_children.find({parent.incarnation, cover, index});
-    definition.handle = {parent.run, waiting ? waiting->ticket : place};
-    if (waiting) definition.birth = waiting->birth;
-    auto& request = definition.request;
-    request.intent = HostSized{HostSizedKind::Close, std::nullopt};
-    request.label = id;
-    request.comment = texts.at(leg.client_terms);
-    request.owner = WaitForApplied{parent, NativeArmVisibility::PendingUntilArmed,
-                                  NativeArmFirstMatch::AfterArmPrint, NativeArmScope::Book};
-    request.call_ordinal = cover;
-    request.group = Member{cover, -1 - static_cast<std::int64_t>(index), GroupEffect::Reduce};
+    row.place = place;
+    row.run = parent.run;
+    row.incarnation = waiting ? waiting->ticket : place;
+    if (waiting) row.birth = waiting->birth;
+    row.parent = parent.incarnation;
+    row.call = row.cover = cover;
+    row.index = index;
+    row.text = leg.client_terms;
     if (!level && !leg.from_opening) level = leg.level;
     if (!level) {
         const auto side = parent_buy ? order_machine::Side::Sell : order_machine::Side::Buy;
         const bool above = order_machine::Price{leg.kind}.reached_above(side);
-        request.anchor = FromOwnerFill{above ? leg.level : -leg.level, false,
-                                       NativeAnchorRounding::Directional};
+        row.anchor = FromOwnerFill{above ? leg.level : -leg.level, false,
+                                   NativeAnchorRounding::Directional};
     }
-    request.trigger = order_trigger({{leg.kind, level.value_or(0)}, leg.offset}, request.anchor);
-    return definition;
+    row.trigger = order_trigger({{leg.kind, level.value_or(0)}, leg.offset}, row.anchor);
+    return row;
 }
 
-native_order::RequestDefinition OrderLink::Run::placement(const order_machine::Order& order) const {
+native_order::RequestDefinition OrderLink::Run::placement(const order_machine::Order& order,
+                                                          std::size_t ref) const {
     const bool buy = order.side == order_machine::Side::Buy;
     Notes::Local text;
-    const auto note = notes.read(machine.sender(order).ref, &text);
+    const auto note = notes.read(ref, &text);
     native_order::RequestDefinition definition;
     definition.handle = {NativeExecutionConsumer::bound(host).request_core().identity(), order.place};
     auto& request = definition.request;
@@ -174,13 +173,15 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
     for (auto it = first; it != orders.end(); ++it) {
         const auto& order = *it;
         if (order.margin || order.close) continue;
-        auto receipt = consumer.take_order_acceptance(host, order.place);
+        NativeExecutionConsumer::OrderSource source{};
+        auto receipt = consumer.take_order_acceptance(host, order.place, &source);
         if (!receipt) {
-            auto kept = std::make_shared<native_order::RequestDefinition>(placement(order));
-            kept->birth = consumer.publish_accepted_order(host, *kept);
+            source = {machine.sender(order).ref, order.steps};
+            auto kept = std::make_shared<native_order::RequestDefinition>(placement(order, source.label));
+            consumer.publish_accepted_order(host, kept);
             receipt = std::move(kept);
         }
-        accepted.set(order.place, receipt);
+        accepted.set(order.place, receipt, source.label, source.steps);
     }
     // A cover amendment always takes a fresh number. A surviving cover
     // already has every eligible leg of every surviving parent, even if
@@ -213,9 +214,9 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
                     ? std::exchange(available, 0) : machine.reserve_ticket();
                 if (!ticket)
                     throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {}, "child order identity exhausted");
-                auto child = child_order(parent, buy, cover.number, cover.terms.key, i, leg,
-                                         std::nullopt, ticket);
-                const auto birth = consumer.publish_accepted_order(host, std::move(child));
+                const auto child = child_order(parent, buy, cover.number, i, leg, std::nullopt, ticket);
+                const auto birth = consumer.publish_accepted_order(host,
+                    child.definition(cover.terms.key, texts.at(child.text)));
                 // The journal names both kinds now. Only a distance has
                 // a preassigned place in the machine's matching queue.
                 added.items.push_back({key, {ticket, birth, leg.from_opening ? ticket : 0}});
@@ -303,7 +304,9 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     request.comment = part.comment;
     request.call_ordinal = incarnation;
     const bool buy = fill.side == order_machine::Side::Buy;
-    const double before = order_machine::book_units(static_cast<double>(fill.steps) + fill.left, market.step);
+    const double before = fill.left
+        ? order_machine::book_units(static_cast<double>(fill.steps) + fill.left, market.step)
+        : event.filled_working;
     const double left = order_machine::book_units(fill.left, market.step);
     request.intent = native_order::Transact{buy ? before : -before};
     request.trigger = order_trigger(fill.trigger, request.anchor);
@@ -471,7 +474,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     using order_machine::Steps;
     using execution::Status;
     const char* action = fill.taken.empty() ? "open" : "close";
-    if (!std::isfinite(part.price)) require_applied(Status::InvalidPrice, action, part.incarnation);
     if (entry_lots.size() != host.pyramid_entries_.size())
         require_applied(Status::InvalidBook, action, part.incarnation);
 
@@ -482,9 +484,10 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     stage.incoming = fill.side == order_machine::Side::Buy ? PositionSide::LONG : PositionSide::SHORT;
     if (fill.steps <= 0 || fill.opened < 0 || fill.opened > fill.steps)
         require_applied(Status::InvalidQuantity, action, part.incarnation);
-    stage.opening = book_units(fill.opened, market.step);
+    const double whole = event.filled_working;
+    stage.opening = fill.opened == fill.steps ? whole : book_units(fill.opened, market.step);
     const Steps closing_steps = fill.steps - fill.opened;
-    stage.closed = book_units(closing_steps, market.step);
+    stage.closed = closing_steps == fill.steps ? whole : book_units(closing_steps, market.step);
     stage.closes = closing_steps != 0;
     const auto cuts = std::max({entry_lots.size(), rows.size(), fill.taken.size()});
     stage.prepare(host, entry_lots.size(), closing_steps ? cuts : 0);
@@ -495,7 +498,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     for (auto ticket : entry_lots) left.push_back(held.at(ticket).steps);
 
     // The ticket and its shares use the sizes booked on this fill.
-    const double whole = event.filled_working;
     stage.ticket = order_action::commission_basis(host.execution_ticket(part, whole, rate), whole);
     Steps due = closing_steps;
     const auto take = [&](std::size_t i, Steps count) {
@@ -506,7 +508,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         left.set(i, left[i] - count);
         due -= count;
         stage.closing_indices.push_back(i);
-        const double quantity = book_units(count, market.step);
+        const double quantity = count == closing_steps ? stage.closed : book_units(count, market.step);
         stage.closing_quantities.push_back(quantity);
         if (left[i]) {
             auto& kept = stage.survivors[i];
@@ -556,40 +558,17 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         ++survivors;
     }
     stage.survivors.resize(survivors);
-    stage.after_qty = book_units(total, market.step);
-    // Check the charges in booking order, with any opening share last.
-    double fees = 0.0;
-    for (std::size_t i = 0; i < stage.closing_quantities.size(); ++i) {
-        const double cost = stage.close_slices ? stage.close_slices[i].exit_commission
-            : order_action::commission_share(stage.ticket, stage.closing_quantities[i]);
-        if (!std::isfinite(cost)) {
-            engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
-                                                  EngineValueReason::nonfinite);
-            require_applied(Status::InvalidAccounting, action, part.incarnation);
-        }
-        fees = checked_execution_fee(fees + cost);
-        if (!std::isfinite(fees))
-            require_applied(Status::InvalidAccounting, action, part.incarnation);
-    }
-    if (fill.opened) {
-        double opening_fee = order_action::commission_share(stage.ticket, stage.opening);
+    stage.after_qty = total == fill.opened ? stage.opening : book_units(total, market.step);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        opening_fee = internal::fixture_execution_value("fee.opening", opening_fee);
+    if (fill.opened)
+        stage.ticket.amount = internal::fixture_execution_value("fee.opening", stage.ticket.amount);
 #endif
-        checked_execution_fee(opening_fee);
-        fees = checked_execution_fee(fees + opening_fee);
-        if (!std::isfinite(fees))
-            require_applied(Status::InvalidAccounting, action, part.incarnation);
-    }
     stage.after_price = order_machine::booked_average({}, stage.after_qty, survivors,
         [&](std::size_t i) {
             const auto& lot = stage.survivors[i];
             return std::pair{lot.price, lot.qty};
         }, part.price, stage.opening);
 
-    checked_execution_fee(stage.ticket.amount);
-    if (!std::isfinite(stage.ticket.amount))
-        require_applied(Status::InvalidAccounting, action, part.incarnation);
     stage.phase = PineStrategyHost::NativeSettlementStage::Phase::Ready;
     stage.status = Status::Applied;
     stage.exit_from_bracket = note.kind == Note::Exit;
@@ -652,7 +631,6 @@ bool OrderLink::Run::book_children() {
         Steps left = 0;
         std::size_t turn = 0;
         ClosedLotExcursion excursion;
-        double outstanding = 0;
     };
     order_machine::storage::Rows<Opening> originals(settlement_pool);
     originals.resize(count);
@@ -669,7 +647,7 @@ bool OrderLink::Run::book_children() {
             || lots[lot.index].qty != book_units(lot.steps, market.step)
             || originals[lot.index].left)
             return false;
-        originals.set(lot.index, {lot.steps, order.size(), {}, host.open_entry_commission(lots[lot.index])});
+        originals.set(lot.index, {lot.steps, order.size(), {}});
         order.push_back(lot.index);
     }
 
@@ -677,7 +655,6 @@ bool OrderLink::Run::book_children() {
     struct Slice {
         std::size_t lot, child;
         Steps steps;
-        double outstanding;
     };
     order_machine::storage::Rows<Slice> slices(settlement_pool);
     slices.reserve(child_rows);
@@ -695,8 +672,7 @@ bool OrderLink::Run::book_children() {
             if (taken <= 0 || taken != std::min(original.left, wanted))
                 return false;
             original.left -= taken;
-            slices.push_back({lot, child, taken,
-                lots[lot].entry_fee(book_units(original.left, market.step))});
+            slices.push_back({lot, child, taken});
             original.excursion.favorable += cut.run_up;
             original.excursion.adverse += std::abs(cut.drawdown);
             originals.set(lot, original);
@@ -725,31 +701,21 @@ bool OrderLink::Run::book_children() {
         whole.push_back(std::move(row));
     }
 
-    // Validate all the account receipts before publishing the first child.
+    // Reserve counter space for the whole group before publishing the first child.
     if (fifo) {
         std::int64_t wins = host.win_trades_count_, losses = host.loss_trades_count_;
         std::int64_t evens = host.eventrades_count_;
-        auto prefix = host.trade_list_fold();
-        auto sums = host.closed_profit_sums();
         for (std::size_t i = 0; i < slices.size(); ++i) {
             const auto cut = rows[i];
             const auto slice = slices[i];
-            auto row = reported_cut(cut, book_units(slice.steps, market.step), settings.point_value, rate);
-            sums.add(cut.profit);
-            auto original = originals[slice.lot];
-            original.outstanding = slice.outstanding;
-            originals.set(slice.lot, original);
-            double outstanding = 0;
-            for (const auto& item : originals) outstanding += item.outstanding;
-            internal::set_close_total(row, prefix, outstanding);
-            if (!internal::closed_row_all_finite(row) || !(row.qty > 0) || !sums.finite()
-                || !std::isfinite(row.cumulative_pnl)) {
+            const auto row = reported_cut(cut, book_units(slice.steps, market.step), settings.point_value, rate);
+            if (!(row.qty > 0)) {
                 for (const auto& opening : originals) {
                     const auto child = children[opening.turn];
                     settle(child, child.label, true);
                 }
                 throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                              "non-finite amended trade row");
+                                              "invalid amended trade quantity");
             }
             if (row.pnl > 0) ++wins;
             else if (row.pnl < 0) ++losses;

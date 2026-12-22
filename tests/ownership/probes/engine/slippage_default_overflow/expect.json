@@ -1,13 +1,9 @@
 {
-  "outcome": "failed",
-  "code": "engine_command_value_invalid",
-  "args": {
-    "field": "slippage.fill_price",
-    "stage": "slippage",
-    "reason": "numeric_overflow"
-  },
+  "outcome": "completed",
+  "code": null,
+  "args": {},
   "min_trades": 0,
-  "label": "G",
-  "pinned_by": "EN-132 D6 FINAL row 14; revision 3 section 4 / Appendix B",
+  "label": "control",
+  "pinned_by": "D6 14: finite budget buys no units; moved: an overflow carries on and prints absent",
   "native_boundary_control": "tests/test_value_invalid_fee_slip_settle.cpp"
 }

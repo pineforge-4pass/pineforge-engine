@@ -31,6 +31,10 @@ constexpr Case opening[] = {
     {"F5", Side::Buy, Request::Entry},
     // Derived from rule 13's one order at the open (family case F6)
     {"F6", Side::Buy, Request::Order},
+    // Derived from rule 13's one order in the close's second round (family case F7)
+    {"F7", Side::Sell, Request::Close, true},
+    // Derived from rule 13's one order in the close's second round (family case F8)
+    {"F8", Side::Buy, Request::Close, true},
 };
 
 constexpr double step = 0.5, capital = 500, fraction = 0.5, entry = 100, gap = 100;

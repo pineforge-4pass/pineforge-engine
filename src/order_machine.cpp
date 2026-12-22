@@ -262,19 +262,11 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Slice<Leg>& legs, co
                 next.offset = leg.offset;
             }
             const double value = leg.from_opening ? lot.opened_at + d * leg.level : leg.level;
-            // Check each distance before a nearer absolute price can hide an overflow.
-            if (leg.from_opening && std::isfinite(leg.level) && std::isfinite(lot.opened_at)
-                && !std::isfinite(value))
-                engine_command_value_invalid_or_count<RelativeLevelOverflow>("relative_price.level",
-                    EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
             // Count a start toward zero, one tick farther out for a rising price.
             // Reflect only a negative fraction so whole counts keep their signed range.
             const double ticks = kind == Price::Trail && tick > 0 ? value / tick : 0;
             const double candidate = ticks < std::trunc(ticks)
                 ? 0.0 - project_level(-value) : project_level(value);
-            if (!project && leg.from_opening && !std::isfinite(candidate))
-                engine_command_value_invalid_or_count("relative_price.level",
-                    EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
             // Compare working levels: a wrapped product can reverse their order.
             if (!p.level || d * (candidate - *p.level) < 0)
                 p = {kind, candidate, i};
@@ -1956,6 +1948,11 @@ Outcomes Machine::cancel_index(const storage::Index<>& tickets, const Cover* suc
 
 Outcomes Machine::cancel_selected(const storage::Index<>& tickets, const Targets* targets,
                                   const Cover* successor, const Group& continuing) {
+    return remove_selected(tickets, targets, successor, &continuing);
+}
+
+Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets* targets,
+                                  const Cover* successor, const Group* continuing) {
     ++book_revision_;
     Outcomes result(output_);
     Withdrawals withdrawals{result, state_.here};
@@ -2005,7 +2002,7 @@ Outcomes Machine::cancel_selected(const storage::Index<>& tickets, const Targets
     }
     for (const auto& [kind, name, team] : groups) {
         const Group group{kind, match_->load(name)};
-        if (group.kind == Group::Cancel && team != continuing_team && !(group == continuing))
+        if (continuing && group.kind == Group::Cancel && team != continuing_team && !(group == *continuing))
             removed |= act(group, nullptr, nullptr, &withdrawals);
         else leave(group, team);
     }
@@ -2493,7 +2490,7 @@ Fill Machine::take_current(Order order, double price, const Preferred& first) {
 }
 
 bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive,
-                    std::size_t pending) {
+                    std::size_t pending, const storage::SavedTerms& terms) {
     auto& order = due.order;
     // The last lot after earlier turns gives a scoped market its side
     // before slippage, even if the position turned at this print.
@@ -2508,7 +2505,6 @@ bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
         price = internal::fixture_execution_value("slippage.fill", price);
 #endif
-        checked_slippage_fill_price(price);
     }
     const auto first = [&](const Lot& lot) {
         if (due.owner) return lot.number == due.owner;
@@ -2545,7 +2541,7 @@ bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
                 portion.ticket_steps = preferred ? amount : cut.steps;
                 const auto part = fill(portion, round, raw, at, std::cref(own), affected);
                 if (!fills.output_) fills = Fills(output_, match_);
-                fills.append(part);
+                fills.append(part, terms);
                 if (part.refused) return part;
                 if (part.taken.size() != 1 || part.taken.front().lot != cut.lot
                     || part.taken.front().steps != cut.steps)
@@ -2563,7 +2559,7 @@ bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
         auto settled = fill(due, round, raw, at, preferred, affected);
         // Retain both pools on the first published row, even for a refusal.
         if (!fills.output_) fills = Fills(output_, match_);
-        fills.append(settled);
+        fills.append(settled, terms);
         traded = !settled.refused;
         return settled;
     };
@@ -3247,7 +3243,7 @@ std::pair<bool, std::size_t> Machine::rounds(Round& round, Fills& fills, const A
             Turn due = round.load(row);
             row.order.place = 0; // no longer pending when its fill frees the name
             turn.set(i, row);
-            traded |= offer(due, round, fills, receive, --round.pending);
+            traded |= offer(due, round, fills, receive, --round.pending, row.order.terms);
         }
         // A fill may have withdrawn a later turn. Compact only after the
         // entire pass, reading each survivor with its final quantity.

@@ -10,7 +10,7 @@
         "bars.csv": "c4b0d57cab8fb1c6d2febdb5a55892eae9166b587aca07e58da0722188e012e9",
         "syminfo.json": "9b0a94d4a3c6a3d7e59aceef79008b56bb0ece06528803883f4d76cbc1e448e3",
         "run.json": "70dc9aee310653010c226e983e009b7a52b2ba8be9fb45b79ff500190ea61e37",
-        "expect.json": "43896518e1d2d254a024a87365f1a154e704909ab5087d50009e5bf3585e4ea2",
+        "expect.json": "9ca4148d1049e3af42e22751ddf27f535ae1245d751d9ac0f89218261923deac",
         "NOTES.md": "a54dd9e8008e8633183a26394f87b94ad42cc0df48929a6b3949d648f1477e12"
       }
     }
@@ -33,8 +33,7 @@
       "reasons": ["nonfinite", "invalid_unicode", "numeric_overflow"]
     },
     "engine_command_value_invalid": {
-      "fields": ["sizing.quantity", "sizing.basis", "margin.required", "fee.commission",
-                 "slippage.fill_price", "relative_price.level", "risk.threshold", "risk.equity"],
+      "fields": ["sizing.quantity", "sizing.basis", "slippage.fill_price"],
       "stages": ["sizing", "margin", "fee", "slippage", "relative_price", "risk", "settlement"],
       "reasons": ["nonfinite", "invalid_unicode", "numeric_overflow"]
     },
@@ -96,7 +95,7 @@
     {"id": "source.admit_strategy_close_token", "file": "src/source/pine_value_admission.cpp", "anchor": "admit_strategy_close_token", "producer": "strategy_value_invalid", "stage": null, "fields": [
       {"field": "close.id", "reasons": ["invalid_unicode"]}, {"field": "close.comment", "reasons": ["invalid_unicode"]}
     ]},
-    {"id": "source.admit_strategy_close_all", "file": "src/source/pine_value_admission.cpp", "anchor": "admit_strategy_close_all", "producer": "strategy_value_invalid", "stage": null, "fields": [], "policy": "No value arguments; no S outcome can be invented. Derived close quantities remain G(sizing); settlement row guards keep engine_invariant under D6 rows 21/22."},
+    {"id": "source.admit_strategy_close_all", "file": "src/source/pine_value_admission.cpp", "anchor": "admit_strategy_close_all", "producer": "strategy_value_invalid", "stage": null, "fields": [], "policy": "No value arguments; derived close quantities remain G(sizing). D6 rows 21/22 book the row and print non-finite values as absent."},
     {"id": "source.admit_strategy_exit", "file": "src/source/pine_value_admission.cpp", "anchor": "admit_strategy_exit", "producer": "strategy_value_invalid", "stage": null, "fields": [
       {"field": "exit.id", "reasons": ["invalid_unicode"]}, {"field": "exit.from_entry", "reasons": ["invalid_unicode"]},
       {"field": "exit.comment", "reasons": ["invalid_unicode"]}, {"field": "exit.oca_name", "reasons": ["invalid_unicode"]}
@@ -126,11 +125,6 @@
       {"field": "entry.limit_price", "reasons": ["numeric_overflow"]}, {"field": "entry.stop_price", "reasons": ["numeric_overflow"]},
       {"field": "order.limit_price", "reasons": ["numeric_overflow"]}, {"field": "order.stop_price", "reasons": ["numeric_overflow"]}
     ]},
-    {"id": "engine.src/source/order_link_book.cpp.fee", "file": "src/source/order_link_book.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "fee", "fields": [{"field": "fee.commission", "reasons": ["nonfinite"]}]},
-    {"id": "engine.src/source/order_link_calls.cpp.margin", "file": "src/source/order_link_calls.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "margin", "fields": [{"field": "margin.required", "reasons": ["nonfinite"]}]},
-    {"id": "engine.src/source/order_link_calls.cpp.risk", "file": "src/source/order_link_calls.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "risk", "fields": [{"field": "risk.threshold", "reasons": ["numeric_overflow"]}]},
-    {"id": "engine.src/order_machine.cpp.relative_price", "file": "src/order_machine.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "relative_price", "fields": [{"field": "relative_price.level", "reasons": ["numeric_overflow"]}]},
-    {"id": "engine.src/engine_report.cpp.risk", "file": "src/engine_report.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "risk", "fields": [{"field": "risk.equity", "reasons": ["nonfinite"]}]},
     {"id": "engine.src/native_order_link.cpp.sizing", "file": "src/native_order_link.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "sizing", "fields": [
       {"field": "sizing.basis", "reasons": ["nonfinite"]}, {"field": "sizing.quantity", "reasons": ["nonfinite", "numeric_overflow"]}
     ]},
@@ -139,12 +133,6 @@
     ]},
     {"id": "engine.src/native_execution_consumer.cpp.sizing", "file": "src/native_execution_consumer.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "sizing", "fields": [{"field": "sizing.quantity", "reasons": ["numeric_overflow"]}]},
     {"id": "engine.src/native_execution_consumer.cpp.slippage", "file": "src/native_execution_consumer.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "slippage", "fields": [{"field": "slippage.fill_price", "reasons": ["nonfinite"]}]},
-    {"id": "engine.src/native_execution_consumer.cpp.risk", "file": "src/native_execution_consumer.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "risk", "fields": [
-      {"field": "risk.equity", "reasons": ["nonfinite"]}, {"field": "risk.threshold", "reasons": ["nonfinite", "numeric_overflow"]}
-    ]},
-    {"id": "engine.src/engine_execution.cpp.fee", "file": "src/engine_execution.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "fee", "fields": [{"field": "fee.commission", "reasons": ["nonfinite", "numeric_overflow"]}]},
-    {"id": "engine.src/engine_value_invalid.hpp.slippage", "file": "src/engine_value_invalid.hpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "slippage", "fields": [{"field": "slippage.fill_price", "reasons": ["numeric_overflow"]}]},
-    {"id": "engine.src/engine_value_invalid.hpp.fee", "file": "src/engine_value_invalid.hpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "fee", "fields": [{"field": "fee.commission", "reasons": ["numeric_overflow"]}]},
     {"id": "report._validate_report_result", "file": "docker/run_json.py", "anchor": "_validate_report_result", "producer": "report_result_invalid", "stage": null, "fields": [
       {"field": "trades.entry_price", "reasons": ["nonfinite"]}, {"field": "trades.exit_price", "reasons": ["nonfinite"]},
       {"field": "trades.qty", "reasons": ["nonfinite"]}, {"field": "trades.pnl", "reasons": ["nonfinite"]},
@@ -263,21 +251,33 @@
       {"field": "equity_curve.net_profit_sum", "reasons": ["nonfinite"]},
       {"field": "equity_curve.equity_term", "reasons": ["nonfinite"]}
     ]},
-    {"id": "report.build_report_dict", "file": "docker/run_json.py", "anchor": "build_report_dict", "producer": "report_result_invalid", "stage": null, "fields": [
-      {"field": "trades.pnl", "reasons": ["nonfinite"]}, {"field": "summary.max_drawdown", "reasons": ["nonfinite"]}
-    ]},
     {"id": "report._sink_summary", "file": "docker/run_json.py", "anchor": "_sink_summary", "producer": "report_result_invalid", "stage": null, "fields": [
       {"field": "trades.entry_price", "reasons": ["nonfinite"]}, {"field": "trades.exit_price", "reasons": ["nonfinite"]},
       {"field": "trades.qty", "reasons": ["nonfinite"]}, {"field": "trades.pnl", "reasons": ["nonfinite"]},
       {"field": "trades.pnl_pct", "reasons": ["nonfinite"]}, {"field": "trades.max_runup", "reasons": ["nonfinite"]},
-      {"field": "trades.max_drawdown", "reasons": ["nonfinite"]}, {"field": "trades.commission", "reasons": ["nonfinite"]},
-      {"field": "summary.max_drawdown", "reasons": ["nonfinite"]}
+      {"field": "trades.max_drawdown", "reasons": ["nonfinite"]}, {"field": "trades.commission", "reasons": ["nonfinite"]}
     ]},
     {"id": "report._main", "file": "docker/run_json.py", "anchor": "_main", "producer": "report_result_invalid", "stage": null, "fields": [{"field": "report.document", "reasons": ["nonfinite"]}]},
     {"id": "post._post_boundary_failure", "file": "docker/run_json.py", "anchor": "_post_boundary_failure", "producer": "report_post_execution_failed", "stage": null, "fields": [], "phases": ["result_assembly", "results_digest", "serialization"], "reasons": ["resource", "io", "exception"]},
     {"id": "post._post_boundary_engine_failure", "file": "docker/run_json.py", "anchor": "_post_boundary_engine_failure", "producer": "report_post_execution_failed", "stage": null, "fields": [], "phases": ["result_assembly", "results_digest", "serialization"], "reasons": ["resource", "exception"]}
   ],
   "kept_branches": [
+    {
+      "id": "engine.src/engine_execution.cpp.fee",
+      "file": "src/engine_execution.cpp",
+      "anchor": {"function": "execution_ticket", "literal": "order_ticket"},
+      "outcome": "continue; print non-finite values as absent",
+      "d6_row": 11,
+      "reason": "moved: an overflow carries on and prints absent"
+    },
+    {
+      "id": "engine.src/engine_report.cpp.risk",
+      "file": "src/engine_report.cpp",
+      "anchor": {"function": "sample_equity_point", "literal": "set_curve_marks"},
+      "outcome": "continue; print non-finite values as absent",
+      "d6_row": 19,
+      "reason": "moved: an overflow carries on and prints absent"
+    },
     {
       "id": "engine.src/native_order.cpp.relative_price",
       "file": "src/native_order.cpp",
@@ -289,18 +289,18 @@
     {
       "id": "engine.src/engine_execution.cpp.settlement",
       "file": "src/engine_execution.cpp",
-      "anchor": {"function": "prepare_native_settlement_commit", "literal": "InvalidAccounting"},
-      "outcome": "engine_invariant",
+      "anchor": {"function": "prepare_native_settlement_commit", "literal": "build_native_settlement_close_rows"},
+      "outcome": "continue; print non-finite values as absent",
       "d6_row": 21,
-      "reason": "decided KEEP by L6, 10-13; settlement.row InvalidAccounting already fails as engine_invariant; user effect unchanged"
+      "reason": "moved: an overflow carries on and prints absent"
     },
     {
       "id": "engine.src/engine_orders.cpp.settlement",
       "file": "src/engine_orders.cpp",
-      "anchor": {"function": "closed_row_all_finite", "literal": "isfinite"},
-      "outcome": "engine_invariant",
+      "anchor": {"function": "record_close_trade", "literal": "add_closed_profit"},
+      "outcome": "continue; print non-finite values as absent",
       "d6_row": 22,
-      "reason": "decided KEEP by L6, 10-13; EN-134 build_close_trade_with_costs close/range-end settlement.row guard retains engine_invariant; user effect unchanged"
+      "reason": "moved: an overflow carries on and prints absent"
     }
   ],
   "admission_routes": [
@@ -344,7 +344,7 @@
     {"id": "native_order.Transact", "file": "include/pineforge/order_action.hpp", "anchor": "Transact", "owner": "caller", "fields": ["signed_units", "roundoff"], "policy": "The caller supplies the signed transaction and the rounding remainder of its sum. The engine owns admitted book arithmetic."},
     {"id": "native_order.Flatten", "file": "include/pineforge/execution.hpp", "anchor": "Flatten", "owner": "caller", "fields": [], "policy": "The native intent aliases execution::Flatten: quantity-free caller command, with resolved close sizing and settlement owned by the engine."},
     {"id": "native_order.CohortHandle", "file": "include/pineforge/native_order.hpp", "anchor": "CohortHandle", "owner": "caller", "fields": ["value"], "policy": "Native run-scoped identity; invalid caller handle is a native refusal, generated corruption is engine_invariant."},
-    {"id": "native_order.ReverseTo", "file": "include/pineforge/native_order.hpp", "anchor": "ReverseTo", "owner": "caller", "fields": ["signed_units"], "policy": "Caller literal target at native submit; derived reversal sizing is G(sizing); settlement row guards keep engine_invariant under D6 rows 21/22."},
+    {"id": "native_order.ReverseTo", "file": "include/pineforge/native_order.hpp", "anchor": "ReverseTo", "owner": "caller", "fields": ["signed_units"], "policy": "Caller literal target at native submit; derived reversal sizing is G(sizing). D6 rows 21/22 book the row and print non-finite values as absent."},
     {"id": "native_order.HostSized", "file": "include/pineforge/native_order.hpp", "anchor": "HostSized", "owner": "caller", "fields": ["kind", "side"], "policy": "Caller typed sizing declaration. Invalid derived terms are G(sizing), finite domain refusals stay native refusals."},
     {"id": "native_order.CashValue", "file": "include/pineforge/native_order.hpp", "anchor": "CashValue", "owner": "caller", "fields": ["cash"], "policy": "Literal native cash basis is caller-owned; basis conversion after admission is G(sizing)."},
     {"id": "native_order.EquityFraction", "file": "include/pineforge/native_order.hpp", "anchor": "EquityFraction", "owner": "caller", "fields": ["fraction"], "policy": "Literal native fraction is caller-owned; marked-equity multiplication is G(sizing), preserving finite non-positive-equity no-order semantics."},
@@ -374,9 +374,9 @@
     {"id": "native_order.FillPointPriority", "file": "include/pineforge/native_order.hpp", "anchor": "FillPointPriority", "owner": "caller", "fields": ["open", "path"], "policy": "The submitter supplies the priorities at the open and on the price path. The engine orders equal priorities by level, then by the request's call ordinal, then by queue sequence."},
     {"id": "native_order.Request", "file": "include/pineforge/native_order.hpp", "anchor": "Request", "owner": "caller", "fields": ["intent", "label", "comment", "trigger", "capacity", "owner", "group", "anchor", "fill_priority", "destination", "call_ordinal"], "policy": "Every native request schema field is caller-owned at native submit/replace. No native-host value inherits a strategy class. Generated native projection is engine_invariant, later invalid derived values are G."},
     {"id": "admit_strategy_entry", "file": "src/source/pine_value_admit_doors.hpp", "anchor": "admit_strategy_entry", "owner": "source", "fields": ["id", "is_long", "limit_price", "stop_price", "qty", "comment", "oca_name", "oca_type", "qty_type"], "policy": "Derived from the locked text: an infinite opening price isn't given; no TradingView reading. Text and finite price conversion use S. Nonfinite quantity keeps the default. Orders before the selected start never reach admission."},
-    {"id": "admit_strategy_close", "file": "src/source/pine_value_admit_doors.hpp", "anchor": "admit_strategy_close", "owner": "source", "fields": ["id", "comment", "qty", "qty_percent", "immediately"], "policy": "Text uses S; defined quantity/percent defaults and typed flag stay. Computed book quantity is G(sizing); settlement row guards keep engine_invariant under D6 rows 21/22."},
+    {"id": "admit_strategy_close", "file": "src/source/pine_value_admit_doors.hpp", "anchor": "admit_strategy_close", "owner": "source", "fields": ["id", "comment", "qty", "qty_percent", "immediately"], "policy": "Text uses S; defined quantity/percent defaults and typed flag stay. Computed book quantity is G(sizing). D6 rows 21/22 book the row and print non-finite values as absent."},
     {"id": "admit_strategy_close_token", "file": "src/source/pine_value_admit_doors.hpp", "anchor": "admit_strategy_close_token", "owner": "source", "fields": ["id", "comment", "qty", "qty_percent", "immediately", "callsite_token"], "policy": "Same admission as close; callsite_token is generated identity and corruption is engine_invariant."},
-    {"id": "admit_strategy_close_all", "file": "src/source/pine_value_admit_doors.hpp", "anchor": "admit_strategy_close_all", "owner": "source", "fields": [], "policy": "No value arguments; derived sizing is G; settlement row guards keep engine_invariant under D6 rows 21/22."},
+    {"id": "admit_strategy_close_all", "file": "src/source/pine_value_admit_doors.hpp", "anchor": "admit_strategy_close_all", "owner": "source", "fields": [], "policy": "No value arguments; derived sizing is G. D6 rows 21/22 book the row and print non-finite values as absent."},
     {"id": "admit_strategy_exit", "file": "src/source/pine_value_admit_doors.hpp", "anchor": "admit_strategy_exit", "owner": "source", "fields": ["id", "from_entry", "limit_price", "stop_price", "trail_points", "trail_offset", "trail_price", "qty_percent", "comment", "qty", "oca_name", "profit_ticks", "loss_ticks", "comment_profit", "comment_loss", "comment_trailing"], "policy": "Text uses S. Rule 9 needs a lot or waiting order. Recorded on TradingView (2026-12-15): infinite prices and distances are admitted. An unbounded offset leaves the trail without a stop. Overflow adding finite distances to the lot price uses G(relative_price)."},
     {"id": "admit_strategy_exit_cancel_bracket", "file": "src/source/pine_value_admit_doors.hpp", "anchor": "admit_strategy_exit_cancel_bracket", "owner": "source", "fields": ["exit_id", "from_entry", "comment"], "policy": "All text uses S(invalid_unicode); unmatched valid IDs keep no-op behaviour."},
     {"id": "admit_strategy_cancel", "file": "src/source/pine_value_admit_doors.hpp", "anchor": "admit_strategy_cancel", "owner": "source", "fields": ["id"], "policy": "Text uses S(invalid_unicode); unmatched valid IDs remain no-op."},
@@ -513,11 +513,11 @@
       {"path": "summary.losses", "kind": "integer", "null_allowed": false, "owner": "producer", "detection": ["C"], "reasons": ["type_schema"]},
       {"path": "summary.bars_processed", "kind": "integer", "null_allowed": false, "owner": "producer", "detection": ["C"], "reasons": ["type_schema"]},
       {"path": "summary.win_rate_pct", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["C"], "reasons": ["nonfinite"]},
-      {"path": "summary.net_pnl", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["C"], "reasons": ["nonfinite"]},
-      {"path": "summary.avg_trade", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["C"], "reasons": ["nonfinite"]},
-      {"path": "summary.best_trade", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["C"], "reasons": ["nonfinite"]},
-      {"path": "summary.worst_trade", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["C"], "reasons": ["nonfinite"]},
-      {"path": "summary.max_drawdown", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["C"], "reasons": ["nonfinite"]},
+      {"path": "summary.net_pnl", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["C"], "reasons": ["nonfinite"]},
+      {"path": "summary.avg_trade", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["C"], "reasons": ["nonfinite"]},
+      {"path": "summary.best_trade", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["C"], "reasons": ["nonfinite"]},
+      {"path": "summary.worst_trade", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["C"], "reasons": ["nonfinite"]},
+      {"path": "summary.max_drawdown", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["C"], "reasons": ["nonfinite"]},
       {"path": "metrics.all.num_trades", "kind": "integer", "null_allowed": false, "owner": "producer", "detection": ["M", "C"], "reasons": ["type_schema"]},
       {"path": "metrics.all.num_wins", "kind": "integer", "null_allowed": false, "owner": "producer", "detection": ["M", "C"], "reasons": ["type_schema"]},
       {"path": "metrics.all.num_losses", "kind": "integer", "null_allowed": false, "owner": "producer", "detection": ["M", "C"], "reasons": ["type_schema"]},
@@ -631,18 +631,18 @@
       {"path": "trades[*].entry_incarnation", "kind": "integer", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["type_schema"]},
       {"path": "trades[*].side", "kind": "string", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["invalid_unicode", "type_schema"], "values": ["long", "short"]},
       {"path": "trades[*].open_at_end", "kind": "boolean", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["type_schema"]},
-      {"path": "trades[*].entry_price", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
-      {"path": "trades[*].exit_price", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
-      {"path": "trades[*].qty", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
-      {"path": "trades[*].pnl", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
-      {"path": "trades[*].pnl_pct", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
-      {"path": "trades[*].max_runup", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
-      {"path": "trades[*].max_drawdown", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
-      {"path": "trades[*].commission", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
-      {"path": "trades[*].entry_commission", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
+      {"path": "trades[*].entry_price", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
+      {"path": "trades[*].exit_price", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
+      {"path": "trades[*].qty", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
+      {"path": "trades[*].pnl", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
+      {"path": "trades[*].pnl_pct", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
+      {"path": "trades[*].max_runup", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
+      {"path": "trades[*].max_drawdown", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
+      {"path": "trades[*].commission", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
+      {"path": "trades[*].entry_commission", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
       {"path": "equity_curve[*].time_ms", "kind": "integer", "null_allowed": false, "owner": "producer", "detection": ["E", "C"], "reasons": ["type_schema"]},
-      {"path": "equity_curve[*].equity", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["E", "C"], "reasons": ["nonfinite"]},
-      {"path": "equity_curve[*].open_profit", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["E", "C"], "reasons": ["nonfinite"]}
+      {"path": "equity_curve[*].equity", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["E", "C"], "reasons": ["nonfinite"]},
+      {"path": "equity_curve[*].open_profit", "kind": "number", "null_allowed": true, "owner": "producer", "detection": ["E", "C"], "reasons": ["nonfinite"]}
     ]
   }
 }

@@ -30,8 +30,8 @@ struct StagedValues {
     StagedValues(const InputsMap& values, const std::vector<std::int64_t>& times,
                  const std::vector<double>& quotes, const CacheDefaults::LinkWindows& policy,
                  const std::string& directory, ScratchIoPolicy io)
-        : inputs(order_machine::storage::make_pool(policy.input_window_bytes)),
-          timestamps(order_machine::storage::make_pool(policy.fx_window_bytes)),
+        : inputs(order_machine::storage::make_pool(policy.input_window_bytes, ::pineforge::detail::Store::inputs)),
+          timestamps(order_machine::storage::make_pool(policy.fx_window_bytes, ::pineforge::detail::Store::rates)),
           rates(timestamps.pool()), snapshot_bytes(policy.snapshot_window_bytes) {
         auto& pool = *inputs.pool();
         pool.set_scratch(directory, io);
@@ -1496,31 +1496,16 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
         f.s("pineforge-source-request-callers/v2");
         f.u(request_next_caller_);
         f.u(request_next_runtime_instance_);
-        f.u(request_caller_ids_.size());
-        request_caller_ids_.for_each(
-            [&f](const RequestCallerKey& key, std::int64_t second, std::uint64_t caller) {
-                f.i(key.kind);
-                f.i(key.first);
-                f.i(second);
-                f.i(key.third);
-                f.u(key.occurrence);
-                f.s(key.text);
-                f.u(caller);
-            });
+        request_caller_ids_.hash(f);
         const auto& prefix = request_chart_prefix_;
-        f.u(prefix.count + request_chart_callers_.size());
-        const auto fold_chart = [&f](const RequestChartCaller& row) {
-            f.i(row.open_ms);
-            f.u(row.caller);
-            f.i(row.interval_index);
-            f.i(row.input_interval_index);
-            f.i(row.close_ms);
-        };
+        const auto& bars = request_caller_ids_.bars();
+        f.u((bars ? bars->retired_charts() : 0) + prefix.count + request_chart_callers_.size());
+        if (bars) bars->apply_charts(f);
         prefix.walk([&](const auto* rows, std::size_t n) {
-            for (std::size_t i = 0; i < n; ++i) fold_chart(rows[i]);
+            for (std::size_t i = 0; i < n; ++i) hash_chart_caller(f, rows[i]);
             return true;
         });
-        for (const auto& row : request_chart_callers_) fold_chart(row);
+        for (const auto& row : request_chart_callers_) hash_chart_caller(f, row);
     }
     // The chart's pro_name decides how a bare ticker request reads
     // (chart_reads_bare_ticker), so it is run state. The symbol-data digest

@@ -1248,29 +1248,13 @@ Observed observe(const Scenario& s, bool magnifier, bool recording, bool portabl
         std::fprintf(stderr, "NOT COMPARED %s fills: %s\n", run.c_str(), error.what());
         throw;
     }
-    const auto* overflow = report_failure_checks::annualization_overflow(expected.required);
     ReportC report{};
-    bool rejected = false;
-    try {
-        host.fill_report(&report);
-        if (overflow)
-            std::fprintf(stderr, "FAIL %s %s actual=report expected=nonfinite\n", run.c_str(), overflow);
-        CHECK(overflow == nullptr);
-    } catch (const std::exception& error) {
-        if (!overflow || !report_failure_checks::is_nonfinite(error, overflow)) {
-            std::fprintf(stderr, "FAIL %s report actual=%s expected=%s\n",
-                         run.c_str(), error.what(), overflow ? overflow : "finite result");
-            BacktestEngine::free_report(&report);
-            throw;
-        }
-        CHECK(report_failure_checks::is_nonfinite(error, overflow));
-        rejected = true;
-    }
-    if (rejected) {
-        // Metric assembly precedes the report's hash-array copy. Read the
-        // recorded execution rows directly after checking the report failure.
-        out.rows = host.recorded_hashes();
-    } else {
+    host.fill_report(&report); // moved: an overflow carries on and prints absent
+    {
+        // moved: an overflow carries on and prints absent
+        for (auto* e : {&expected.required, &expected.possible})
+            for (auto* value : {&e->cagr, &e->calmar, &e->sharpe_bar, &e->sortino_bar})
+                if (!std::isfinite(*value)) *value = std::numeric_limits<double>::quiet_NaN();
         out.compared = compare_equity(run, report.metrics.equity, expected);
         for (std::int64_t i = 0; i < report.broker_state_hash_len; ++i)
             out.rows.push_back(report.broker_state_hash[i]);

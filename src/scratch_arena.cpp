@@ -534,7 +534,7 @@ void ScratchArena::write(Region& region, std::uint64_t offset,
 
 bool ScratchRun::fit_rows(Part& part, std::uint64_t bytes) noexcept {
 #if defined(__linux__) && defined(MFD_CLOEXEC)
-    const auto limit = share(budget_);
+    const auto limit = pool_bytes();
     if (!bytes || bytes > limit) return false;
     const auto page = static_cast<std::size_t>(::getpagesize());
     const auto charge = (static_cast<std::size_t>(bytes) + page - 1) / page * page;
@@ -574,6 +574,7 @@ bool ScratchRun::fit_rows(Part& part, std::uint64_t bytes) noexcept {
     const auto tail = std::min<std::size_t>(bytes, old);
     if (tail > part.size) std::memset(part.rows + part.size, 0, tail - part.size);
     view_bytes_ = view_bytes_ - old + charge;
+    account_pages();
     part.row_bytes = charge;
     return true;
 #else
@@ -587,6 +588,7 @@ void ScratchRun::release_rows(Part& part) noexcept {
     ::munmap(part.rows, part.row_bytes);
     ::close(part.memory);
     view_bytes_ -= part.row_bytes;
+    account_pages();
     part.rows = nullptr;
     part.row_bytes = 0;
     part.memory = -1;

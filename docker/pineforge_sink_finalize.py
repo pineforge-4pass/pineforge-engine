@@ -128,10 +128,8 @@ overlong fragment is 3 even at EOF. Interleaved record types are legal.
 E times may repeat but may not decrease; T numbers start at 1, O rows at 0,
 both contiguous, and K occurs at most once, as in LineWriter. The strict
 reader remains the sole JSON, header, field and trailer parser.
-An E-row null equity/open_profit is refused with event=sink_refused,
-exit_code=3, code=report_result_invalid and
-args={field: equity_curve.<field>, reason: nonfinite} (in the sole receipt
-when M=2).
+Null E and T doubles represent absent values. Both delivery modes retain
+the original rows, including their nulls, in the verified stream.
 """
 from __future__ import annotations
 
@@ -141,6 +139,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+import math
 import errno
 import io
 import json
@@ -311,7 +310,7 @@ class _Quota:
 def _check_equity(record) -> None:
     # SinkReader pins the E schema: time, equity, open_profit, in that order.
     for name, value in zip(record.fields[1:], record.values[1:]):
-        if value is None:
+        if value is not None and not math.isfinite(value):
             field = "equity_curve." + name
             raise _Failure(3, f"the report result {field} is not finite",
                            failure_code="report_result_invalid",

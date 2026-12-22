@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -104,6 +105,29 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         std::optional<int64_t> next, std::optional<int64_t> caller_close,
         bool confirmed, const SessionDates& dates,
         const std::string& timezone, const std::string& session) {
+    // An intraday chart contributes whole bars to a request in days.
+    // Finer observations inherit their caller's open, even at the final
+    // traded instant of a clipped bar. Extended charts retain their own
+    // pre- and post-market observations.
+    if (aggregator.calendar_period() == CalendarPeriod::DAY && tf_is_intraday(script_tf_)) {
+        const auto width = internal::tf_to_clock_seconds(script_tf_) * int64_t{1000};
+        const auto step = internal::tf_to_clock_seconds(input) * int64_t{1000};
+        std::optional<int64_t> open = bar.timestamp;
+        if (step > 0 && step < width) {
+            if (caller_close) {
+                open = *caller_close - width;
+            } else if (const auto chart = NativeExecutionConsumer::bound(*this)
+                                              .script_calendar_interval(bar.timestamp)) {
+                open = chart->eligible_open_ms;
+                if (chart->open_ms <= std::numeric_limits<int64_t>::max() - width)
+                    caller_close = chart->open_ms + width;
+            } else {
+                open.reset();
+            }
+        }
+        if (open && !TradingCalendarScope::holds_chart_open(*open, timezone, session))
+            return {aggregator.current(), false, 0};
+    }
     if (!dates.empty() && aggregator.is_active()) {
         const auto requested = native_calendar::parse_timeframe(target);
         const auto period = requested
@@ -128,9 +152,15 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
                     horizon = std::min(horizon, *next);
                     // A raw input off the regular grid can still belong to
                     // this period. Include it before publishing the close.
-                    if (horizon >= period->close && (!day || *next < day->second)) {
+                    if (horizon >= period->close && requested->unit() == native_calendar::TimeframeUnit::Day
+                        && caller_close && *next < *caller_close) {
+                        horizon = bar.timestamp;
+                    } else if (horizon >= period->close && (!day || *next < day->second)) {
                         const auto after = dated_period(dates, *next, *requested, timezone, session);
-                        if (after && after->open == period->open) horizon = bar.timestamp;
+                        if (after && after->open == period->open
+                            && (requested->unit() != native_calendar::TimeframeUnit::Day
+                                || TradingCalendarScope::holds_chart_open(*next, timezone, session)))
+                            horizon = bar.timestamp;
                     }
                 }
                 return aggregator.feed(bar, *period, horizon);
@@ -173,9 +203,13 @@ AggregatedBar BacktestEngine::aggregate_security_input(
     if (confirmed && state.aggregator.supports_fixed_completion())
         confirmed = script_tf_seconds_ > 0
             && (feed_tf == script_tf_ || internal::tf_to_clock_seconds(feed_tf) == script_tf_seconds_);
+    // A directly subscribed series runs outside the host's calculation
+    // scope. Its own symbol supplies the schedule, not any enclosing run.
+    const TradingCalendarScope trading_days(nullptr, &daily_stamp_calendar_, &syminfo_);
     // A known successor can identify the last input of a short session.
     AggregatedBar ab = aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
         next, std::nullopt, confirmed, daily_stamp_calendar_, syminfo_.timezone, syminfo_.session);
+    if (!ab.sub_bar_count && state.aggregator.calendar_period() == CalendarPeriod::DAY) return ab;
     // The consumer owns the chart pairing, including for a native host
     // without a source adapter. Only a primary chart input closes both.
     if (ab.current_reached_end && feed_tf == security_input_tf_

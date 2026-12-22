@@ -186,7 +186,9 @@ private:
             slots * page_bytes(), page_payload_bytes(),
             ReadThroughCacheReplacement::direct_mapped,
             ReadThroughCacheWritePolicy::write_through},
-            ReadThroughCacheBacking{this, read_page, nullptr});
+            ReadThroughCacheBacking{this, read_page, nullptr},
+            ReadThroughCacheAllocator::shared<std::is_integral_v<Row>
+                ? Store::calendar : Store::recorded>());
     }
     static ReadThroughCacheIoResult read_page(
             void* context, ReadThroughCacheKey key, ScratchBuffer destination) noexcept {
@@ -363,6 +365,11 @@ public:
     FeedProjection<Row> finish(std::size_t capacity_bytes, const Allocator& allocation) {
         if (published_) throw std::logic_error("feed projection already published");
         std::shared_ptr<const FeedReader<Row>> provider;
+        if (!reader_ && StoreMemory::current) {
+            constexpr auto id = std::is_integral_v<Row> ? Store::calendar : Store::recorded;
+            constexpr auto page = kRows * sizeof(Row);
+            if (!StoreMemory::current->take(id, page, false)) spill_to_scratch(allocation);
+        }
         if (reader_) {
             flush();
             provider = reader_;
@@ -425,13 +432,16 @@ class FeedColumn {
                 first = index - index % rows.size();
                 const auto n = std::min(rows.size(), source.size() - first);
                 Projection::increment(source.stats_.read_calls);
-                source.load_page(first, rows.data(), n);
+                if (rows.size() == Projection::rows_per_page())
+                    source.load_page(first, rows.data(), n);
+                else source.read_backing(first, rows.data(), n);
                 loaded = n;
             }
             return rows[index - first];
         }
     };
     struct Storage {
+        StoreLease lease;
         Projection projection;
         std::vector<Row> resident;
         Page walk, lookup;
@@ -447,7 +457,9 @@ public:
     public:
         Builder(std::size_t count, std::size_t bytes, const std::string& directory,
                 ScratchIoPolicy io) : bytes_(bytes) {
-            if (count <= bytes / sizeof(Row)) storage_->resident.reserve(count);
+            if (count <= bytes / sizeof(Row) &&
+                storage_->lease.resize(Store::instruments, count * sizeof(Row), false) == count * sizeof(Row))
+                storage_->resident.reserve(count);
             else builder_.emplace(directory, false, io);
         }
         void append(const Row& row) {
@@ -460,10 +472,14 @@ public:
             if (builder_) {
                 const auto workspace = Projection::transfer_workspace_bytes()
                     * (std::is_same_v<Row, Bar> ? 2 : 1);
-                storage_->projection = builder_->finish(bytes_ - std::min(bytes_, workspace));
-                storage_->walk.rows.resize(Projection::rows_per_page());
+                const auto full = !StoreMemory::current ||
+                    ((!StoreMemory::current->limited() || workspace <= bytes_) && storage_->lease.resize(Store::instruments,
+                        workspace, false) == workspace);
+                const auto rows = full ? Projection::rows_per_page() : 1;
+                storage_->projection = builder_->finish(full ? bytes_ - std::min(bytes_, workspace) : 0);
+                storage_->walk.rows.resize(rows);
                 if constexpr (std::is_same_v<Row, Bar>)
-                    storage_->lookup.rows.resize(Projection::rows_per_page());
+                    storage_->lookup.rows.resize(rows);
                 column.count_ = storage_->projection.size();
             } else {
                 column.count_ = storage_->resident.size();
@@ -514,7 +530,7 @@ public:
             for (std::size_t i = 0; i < count_;) {
                 const auto n = std::min(Projection::rows_per_page(), count_ - i);
                 const auto& page = s.walk.contains(i) ? s.walk : s.lookup;
-                if (page.contains(i))
+                if (page.contains(i) && page.loaded >= n)
                     std::memcpy(rows.data() + i, page.rows.data(), n * sizeof(Row));
                 else
                     s.projection.read(i, rows.data() + i, n);

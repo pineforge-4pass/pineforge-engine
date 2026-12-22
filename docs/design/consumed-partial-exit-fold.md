@@ -58,20 +58,20 @@ hash request would put the work on the per-bar path. The scheduler calls
 (`src/source/pine_scheduler_native.cpp:1059`) or before the early return for
 an already published stream bar (`scheduler_record_broker_hash` at
 `src/source/pine_scheduler_native.cpp:1001-1004`). With recording enabled,
-the host appends `broker_state_hash` (`src/source/pine_strategy_host.cpp:4455`).
+the host appends `broker_state_hash` (`src/source/pine_strategy_host.cpp:4959`).
 
-`on_native_bar` (`src/source/pine_strategy_host.cpp:940-943`) delegates the
-close to `on_native_recalculate` (`src/source/pine_strategy_host.cpp:945`).
-After the scheduler runs, `recording` (`src/source/pine_strategy_host.cpp:987-990`),
+`on_native_bar` (`src/source/pine_strategy_host.cpp:999-1002`) delegates the
+close to `on_native_recalculate` (`src/source/pine_strategy_host.cpp:1004`).
+After the scheduler runs, `recording` (`src/source/pine_strategy_host.cpp:1049-1052`),
 the last batch bar or a terminal realtime sub-bar triggers
-`capture_script_continuation_hash` (`src/source/pine_strategy_host.cpp:992`).
+`capture_script_continuation_hash` (`src/source/pine_strategy_host.cpp:1054`).
 That call replaces the last recorded row with a fresh `broker_state_hash`
-only when recording is enabled and a row exists (`src/source/pine_strategy_host.cpp:829-830`).
+only when recording is enabled and a row exists (`src/source/pine_strategy_host.cpp:883-884`).
 Terminal input updates also call `capture_script_continuation_hash`
-(`src/source/pine_strategy_host.cpp:851`). Without recording, that refresh
+(`src/source/pine_strategy_host.cpp:906`). Without recording, that refresh
 does not call the broker hash; explicit broker/stream hash queries still do.
 The broker hash reaches `hash_host_extension` (`src/engine_state_hash.cpp:180`).
-The host calls `adapter_.hash_state` (`src/source/pine_state_hash.cpp:1578`).
+The host calls `adapter_.hash_state` (`src/source/pine_state_hash.cpp:1563`).
 The adapter's `hash_state` (`src/source/pine_state_hash.cpp:517-519`) hashes
 exit scratch and records each per-entry exit child's `consumed` flag
 (`src/source/pine_state_hash.cpp:697-699`). The two broker hash calls on

@@ -436,11 +436,11 @@ struct Pinned {
 // expectation corrected: continuation and broker hashes only; trades, digests and points hold.
 const Pinned kPinned[] = {
     {Feed::Tiling, false, "k24-lower-tiling",
-     {39, 0xd2ac6e3a775d5206ull, 4800ull, 17356586161856217482ull, 17752517271209664093ull}},
+     {39, 0xd2ac6e3a775d5206ull, 4800ull, 8146376384815556971ull, 948645056609026923ull}},
     {Feed::Ragged, false, "k24-lower-ragged",
-     {39, 0xd1675820a42f7e8cull, 2120ull, 6118738634743766603ull, 16628673237870729257ull}},
+     {39, 0xd1675820a42f7e8cull, 2120ull, 7512013840222221214ull, 14218084662685603760ull}},
     {Feed::Tiling, true, "k24-lower-raw",
-     {39, 0xd1675820a42f7e8cull, 960ull, 807497529459118025ull, 9515935934296970655ull}},
+     {39, 0xd1675820a42f7e8cull, 960ull, 8054054362527971734ull, 11144257611366502960ull}},
 };
 
 void the_selected_sub_bars_feed_the_same_run() {

@@ -158,14 +158,14 @@ BAR_VIEW_READS = {
         'const auto count = source ? active_bar_views_.lower_count : lower.bars.size();',
         'path_spec, lower.bars.empty() ? nullptr : lower.bars.data(),',
         'static_cast<int>(lower.bars.size()), NativeInputPolicy::Batch);',
-        'lower->bars.begin(), lower->bars.end(), begin,',
-        'for (; candidate != lower->bars.end() && candidate->timestamp < end; ++candidate) {',
+        'const auto first = std::lower_bound(lower->bars.begin(), lower->bars.end(), begin, earlier);',
+        'const auto after = std::lower_bound(first, lower->bars.end(), end, earlier);',
         # Appended bars must follow the declared feed.
         'const auto& declared = spec_ptr()->auxiliary_feed->bars;',
         'spec && spec->auxiliary_feed ? spec->auxiliary_feed->bars.size() : 0;',
         'const auto& declared = spec_ptr()->auxiliary_feed->bars;',
         # Consumed blocks are counted from the end of the declared feed.
-        'const auto declared = spec_ptr()->auxiliary_feed->bars.size();',
+        'const auto first = spec_ptr()->auxiliary_feed->bars.size() + live.auxiliary_base;',
         'const std::size_t total = feed.bars.size;',
         '? feed.bars.data[at].timestamp <= horizon.open_ms',
         ': feed.close_ms[at] <= horizon.last_traded_close_ms;',
@@ -236,6 +236,23 @@ BAR_VIEW_READS = {
         # same step as its open. A row that does not starts another stretch.
         'row.chart.close_ms += elapsed;',
         '|| b.close_ms < a.close_ms || static_cast<std::uint64_t>(b.close_ms) - a.close_ms != elapsed',
+        # A retired chart caller is packed with its close, for disk and hash.
+        'std::uint64_t(row.input_interval_index), std::uint64_t(row.close_ms)};',
+        # request_caller_id asks the shared caller rows (BarCallers), not a feed.
+        'const auto& bars = request_caller_ids_.bars();',
+        'f.i(row.close_ms);',
+        # Retiring moves the resident chart callers of those shared rows to the
+        # retired store. It compares and drops the pointer and reads no bar.
+        'const auto& bars = request_caller_ids_.bars();',
+        'if (prefix.bars && prefix.bars != bars) return;',
+        '} else if (prefix.bars) {',
+        'const bool paired = prefix.bars && tail.size() == 1',
+        'prefix.bars.reset();',
+        # find_chart_caller and record_chart_caller look in the retired store
+        # first. A retired chart that is revised gets its new close.
+        'const auto& bars = request_caller_ids_.bars();',
+        'const auto& bars = request_caller_ids_.bars();',
+        'row.close_ms = close_ms;',
         # Here bars names the shared caller rows (BarCallers), not a feed. A chart
         # revised before the resident rows gets its new close.
         'if (prefix.bars && pos <= prefix.count && key.first < tail.front().open_ms) {',
@@ -246,7 +263,11 @@ BAR_VIEW_READS = {
         'const bool first = tail.empty() && !prefix.count && !request_caller_ids_.bars();',
         'if (first || (prefix.bars && prefix.bars == request_caller_ids_.bars()',
         'prefix.bars = request_caller_ids_.bars();',
+        # request_body_caller writes a retired chart's new interval back.
+        'const auto& bars = request_caller_ids_.bars();',
         'return {row.caller, row.open_ms, row.close_ms, false,',
+        # The parent of a later body can be a retired chart caller.
+        'const auto& bars = request_caller_ids_.bars();',
         ': bar.timestamp >= parent.open_ms && bar.timestamp < parent.close_ms);',
         # same_symbol_sites_routable compares a feed's first open with the data
         # window and with the first requested open; it reads no price or close.

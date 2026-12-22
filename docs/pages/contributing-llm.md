@@ -263,7 +263,7 @@ decision, and removing one is a regression:
 
 **kernel** — the Pine-agnostic half of the engine: matching, fills, sizing,
 margin, settlement, indicators, calendars. Buildable alone as
-`PineForge::kernel` CMakeLists.txt:191 with `PINEFORGE_BUILD_SOURCE_LAYER`
+`PineForge::kernel` CMakeLists.txt:192 with `PINEFORGE_BUILD_SOURCE_LAYER`
 CMakeLists.txt:43 off.
 
 **adapter** — `src/source/` and `src/compat/pine/`: the TradingView-parity
@@ -289,7 +289,7 @@ placeholders). It counts rows that ran, so a skipped row does not pad it.
 
 **receipt** — the recorded evidence an ABI-comparison row needs (a prepared
 historical provider). Under `PINEFORGE_REQUIRE_ABI_RECEIPTS`
-CMakeLists.txt:65 a missing receipt fails the row instead of skipping it.
+CMakeLists.txt:66 a missing receipt fails the row instead of skipping it.
 
 **epoch** — an `inline namespace <name>_v<n>` (or a `"pineforge-…/v<n>"` hash
 domain) that gates link and identity compatibility. `scripts/check_doc_lint.py`

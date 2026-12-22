@@ -1,0 +1,5 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
+    list(APPEND TEST_SOURCES test_drawing_borrow)
+    pineforge_add_unit_test(test_drawing_borrow)
+    set_tests_properties(test_drawing_borrow PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
+endif()

@@ -520,7 +520,7 @@ inline std::uint64_t core_value(const no::WorkingRequestCore& core) {
     }
     f.u(core.cohort_receipt_base());
     f.u(core.cohort_receipt_count());
-    for (const auto& receipt : core.cohort_receipts()) {
+    for (const auto& receipt : core.cohort_receipt_view()) {
         f.e(receipt.operation);
         f.e(receipt.status);
         fold(f, receipt.cohort);
@@ -579,7 +579,7 @@ public:
             fold(f, roster.handle);
             fold_vector(f, roster.origins);
         }
-        const auto& cohort_receipts = core.cohort_receipts();
+        const auto cohort_receipts = core.cohort_receipt_view();
         const auto base = core.cohort_receipt_base();
         f.u(base);
         f.u(core.cohort_receipt_count());

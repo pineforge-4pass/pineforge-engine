@@ -57,7 +57,6 @@ constexpr int64_t kNyNov1Midnight = 1761969600000;     // 2025-11-01 00:00 EDT 2
 constexpr int64_t kNyNov2Midnight = 1762056000000;     // 2025-11-02 00:00 EDT 25h
 constexpr int64_t kNyNov3Midnight = 1762146000000;     // 2025-11-03 00:00 EST
 constexpr int64_t kNyMar8_1700 = 1741471200000;        // 2025-03-08 17:00 EST
-constexpr int64_t kNyMar9_1700 = 1741554000000;        // 2025-03-09 17:00 EDT
 constexpr int64_t kNyMar8_1800 = 1741474800000;        // 2025-03-08 18:00 EST
 constexpr int64_t kNyMar8_2200 = 1741489200000;        // 2025-03-08 22:00 EST
 constexpr int64_t kNyMar9_0300 = 1741503600000;        // 2025-03-09 03:00 EDT (first >= 02:00)
@@ -73,7 +72,6 @@ constexpr int64_t kNyNov2_1200 = 1762102800000;        // 2025-11-02 12:00 EST
 constexpr int64_t kNyNov2_0100Early = 1762059600000;   // 2025-11-02 01:00 EDT fold=0
 constexpr int64_t kNyNov2_0100Late = 1762063200000;    // 2025-11-02 01:00 EST fold=1
 constexpr int64_t kNyNov2_0130Early = 1762061400000;   // 2025-11-02 01:30 EDT
-constexpr int64_t kNyNov2_0200 = 1762066800000;        // 2025-11-02 02:00 EST
 constexpr int64_t kNyMar7_0930 = 1741357800000;        // Fri 2025-03-07 09:30 EST
 constexpr int64_t kNyMar7_1600 = 1741381200000;        // Fri 2025-03-07 16:00 EST
 constexpr int64_t kNyMar10_0930 = 1741613400000;       // Mon 2025-03-10 09:30 EDT
@@ -130,7 +128,6 @@ constexpr int64_t kUtcJun9_1430 = 1749479400000;
 constexpr int64_t kUtcJun9_1530 = 1749483000000;
 constexpr int64_t kUtcJun9_1600 = 1749484800000;
 constexpr int64_t kUtcJun10_0900 = 1749546000000;
-constexpr int64_t kNyMar9_0930 = 1741527000000;
 constexpr int64_t kNyMar9_1600 = 1741550400000;
 constexpr int64_t kNyMar10_0245 = 1741589100000;  // Mon 02:45 EDT, after DST
 constexpr int64_t kUtcJun8_1200 = 1749384000000;       // Sunday 2025-06-08 12:00
@@ -520,13 +517,15 @@ static void test_dst_oracles() {
     auto fx = must_cal("1700-1700", "America/New_York");
     auto c3 = must_iv(fx, d, kNyMar8_1700);
     CHECK_EQ(c3.open_ms, kNyMar8_1700);
-    CHECK_EQ(c3.last_traded_close_ms, kNyMar9_1700);
-    CHECK_EQ(c3.last_traded_close_ms - c3.open_ms, 82800000);
+    // The weekend day has no hours when the hours carry no days.
+    CHECK_EQ(c3.last_traded_close_ms, kNyMar8_1700);
+    CHECK_EQ(c3.last_traded_close_ms - c3.open_ms, 0);
 
     auto ovn = must_cal("1800-1700", "America/New_York");
     auto ov = must_iv(ovn, d, kNyMar8_1800);
     CHECK_EQ(ov.open_ms, kNyMar8_1800);
-    CHECK_EQ(ov.last_traded_close_ms, kNyMar9_1700);
+    // The weekend day has no hours when the hours carry no days.
+    CHECK_EQ(ov.last_traded_close_ms, kNyMar8_1800);
 }
 
 static void test_overnight_spanning_gap() {
@@ -535,8 +534,9 @@ static void test_overnight_spanning_gap() {
     auto d = must_tf("D");
     auto iv = must_iv(cal, d, kNyMar8_2200);
     CHECK_EQ(iv.open_ms, kNyMar8_2200);
-    CHECK_EQ(iv.last_traded_close_ms, kNyMar9_0300);
-    CHECK(in_session(cal, kNyMar8_2200));
+    // The weekend day has no hours when the hours carry no days.
+    CHECK_EQ(iv.last_traded_close_ms, kNyMar8_2200);
+    CHECK(!in_session(cal, kNyMar8_2200));
     CHECK(!in_session(cal, kNyMar9_0300));
 }
 
@@ -564,10 +564,11 @@ static void test_fold_and_gap_resolve() {
     auto d = must_tf("D");
     auto ia = must_iv(a, d, kNyNov2Midnight);
     auto ib = must_iv(b, d, kNyNov2_0100Early);
-    CHECK_EQ(ia.last_traded_close_ms, kNyNov2_0100Early);
+    // The weekend day has no hours when the hours carry no days.
+    CHECK_EQ(ia.last_traded_close_ms, kNyNov2Midnight);
     CHECK_EQ(ib.open_ms, kNyNov2_0100Early);
-    CHECK_EQ(ia.last_traded_close_ms, ib.open_ms);
-    CHECK_EQ(ib.last_traded_close_ms, kNyNov2_0200);
+    CHECK(ia.last_traded_close_ms != ib.open_ms);
+    CHECK_EQ(ib.last_traded_close_ms, kNyNov2_0100Early);
 }
 
 static void test_call_order_independence() {
@@ -792,14 +793,12 @@ static void test_codex_audit_regressions() {
     CHECK_EQ(swapped_iv.open_ms, kUtcJun9_0900);
     CHECK(swapped_iv.open_ms != kUtcJun9_1300);
 
-    // DST gap collapsing both ends of Sunday 0200-0245 omits that instance
-    // only; 0930-1600 remains, and Monday 02:00-02:45 still covers the
-    // Sunday cycle's pre-origin morning.
     auto gapw = must_cal("0930-1600,0200-0245", "America/New_York");
-    CHECK(in_session(gapw, kNyMar9_1200));
+    // Derived, not measured: Friday's piece files under Monday, derived by the trading-day rule (ii).
+    CHECK(!in_session(gapw, kNyMar9_1200));
     CHECK(!in_session(gapw, kNyMar9_0300));
     auto gap_iv = must_iv(gapw, d, kNyMar9_1200);
-    CHECK_EQ(gap_iv.open_ms, kNyMar9_0930);
+    CHECK_EQ(gap_iv.open_ms, kNyMar7_0930);
     CHECK_EQ(gap_iv.last_traded_close_ms, kNyMar10_0245);
     CHECK(gap_iv.last_traded_close_ms != kNyMar9_1600);
 }
@@ -1243,12 +1242,13 @@ static void test_uncached_nonutc_batch_watchdog() {
     CHECK(!timed_out);
     CHECK(completed);
     CHECK(result.has_day == 1);
-    CHECK(result.span_count == 1);
+    // The weekend day has no hours when the hours carry no days.
+    CHECK(result.span_count == 0);
     CHECK_EQ(result.origin_ms, kNyMar9_0100);
     CHECK_EQ(result.next_origin_ms, kNyMar10_0100);
     CHECK_EQ(result.ordinal, kNyMar9Ordinal);
-    CHECK_EQ(result.span_start_ms, kNyMar9_0100);
-    CHECK_EQ(result.span_end_ms, kNyMar9_0300);
+    CHECK_EQ(result.span_start_ms, 0);
+    CHECK_EQ(result.span_end_ms, 0);
 }
 
 static std::string independent_zoneinfo_root() {

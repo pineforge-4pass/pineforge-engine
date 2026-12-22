@@ -1061,10 +1061,15 @@ def test_deferred_spool_failure_keeps_report_refusal_precedence(
 
         actual, expected = run(False), run(True)
         support.assert_same(actual, expected)
-        if competing == "none":
+        if competing in ("none", "trade", "equity", "summary", "metric"):  # moved: an overflow carries on and prints absent
             assert actual.failure[2:5] == (
                 "report sink write failed", "report_sink_failed", {"reason": "scratch_io"})
-            assert type(actual.error.__cause__) is OSError
+            for outcome in (actual, expected):
+                assert outcome.failure[6] == 1 and outcome.report == b""
+                assert outcome.error.code_args == {"reason": "scratch_io"}
+                cause = outcome.error.__cause__
+                assert type(cause) is OSError and cause.errno == errno.ENOSPC
+                assert cause.strerror == "injected column storage failure"
         else:
             assert actual.failure[3] != "report_sink_failed"
 

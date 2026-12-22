@@ -165,10 +165,9 @@ void test_liquidation_price_and_no_adverse_call() {
     CHECK(margin_rows(host) == 0);
     CHECK(near(host.position(), -10.0));
     CHECK(near(host.average(), 100.0));
-    // At 100 equity and margin are both 1000, which is enough. At 100.01
-    // equity is 1000 - 10 * 0.01 = 999.90 and the margin 1000.10.
-    // expectation corrected: 100 -> 100.01, the first tick short of margin.
-    CHECK(near(host.liquidation_price(), 100.01));
+    // Short: (1000 / 10 + 1000 / 10) / 2 = 100. Ceil(100 / 0.01) = 10000.
+    // expectation corrected: 100.01 -> 100, because the level is already on a tick.
+    CHECK(near(host.liquidation_price(), 100.0));
     CHECK(std::isfinite(host.liquidation_price()));
 }
 

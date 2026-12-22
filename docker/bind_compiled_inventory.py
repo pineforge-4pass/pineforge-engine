@@ -175,7 +175,7 @@ def _publish(directory: str, out: str, text: str) -> None:
 def main(argv: Optional[List[str]] = None) -> int:
     # Isolated runpy callers do not add this tool's companion directory.
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from run_json import TV_COMPAT_LIMITS, nonnegative_limit, tv_compat_from_environment
+    from run_json import COMPAT_LIMITS, nonnegative_limit, compat_limits_from_environment
 
     parser = argparse.ArgumentParser(
         prog=PROG, allow_abbrev=False,
@@ -190,11 +190,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                         default=os.environ.get("PINEFORGE_MAX_INVENTORY_BYTES"),
                         help="Maximum inventory bytes; unset or 0 = unlimited.")
     parser.add_argument("--tv-compat", action="store_true",
-                        default=tv_compat_from_environment(),
+                        dest="compat_limits", default=compat_limits_from_environment(),
                         help="Use the runner's compatibility default unless a limit is explicit.")
     args = parser.parse_args(argv)
-    if args.tv_compat and args.max_inventory_bytes is None:
-        args.max_inventory_bytes = TV_COMPAT_LIMITS["max_inventory_bytes"]
+    if args.compat_limits and args.max_inventory_bytes is None:
+        args.max_inventory_bytes = COMPAT_LIMITS["max_inventory_bytes"]
     try:
         inventory = _read_inventory(args.inventory, args.max_inventory_bytes)
         cpp_bytes = _read_bytes(args.cpp, "compiled C++ source")

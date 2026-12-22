@@ -44,7 +44,8 @@ void test_stale_status_and_sink() {
     CHECK(arena.access_status(-1) == DrawingAccessStatus::invalid);
     CHECK(arena.access_status(arena.size()) == DrawingAccessStatus::invalid);
 
-    LabelRec& sink = arena.at(old.id);
+    auto held_sink = arena.at(old.id);
+    LabelRec& sink = *held_sink;
     sink.x = 777;
     sink.y = 777.0;
     sink.text.assign("stale\0payload", 13);
@@ -52,7 +53,8 @@ void test_stale_status_and_sink() {
     sink.yloc = YLoc::belowbar;
     sink.alive = true;
 
-    const LabelRec& missing = std::as_const(arena).at(old.id);
+    auto held_missing = std::as_const(arena).at(old.id);
+    const LabelRec& missing = *held_missing;
     CHECK(missing.x == na<std::int64_t>());
     CHECK(is_na(missing.y));
     CHECK(missing.text.empty());
@@ -61,11 +63,13 @@ void test_stale_status_and_sink() {
     CHECK(!missing.alive);
     CHECK(&missing != &sink);
     CHECK(missing.text == na<std::string>());
-    CHECK(&missing == &detail::DrawingBuiltinAccess::read(arena, old));
+    CHECK(&missing == &*detail::DrawingBuiltinAccess::read(arena, old));
 
-    const LabelRec& helper_missing = pf_require_live(std::as_const(arena), old);
+    auto held_helper_missing = pf_require_live(std::as_const(arena), old);
+    const LabelRec& helper_missing = *held_helper_missing;
     CHECK(&helper_missing == &missing);
-    LabelRec& helper_sink = pf_require_live(arena, old);
+    auto held_helper_sink = pf_require_live(arena, old);
+    LabelRec& helper_sink = *held_helper_sink;
     CHECK(&helper_sink == &sink);
     CHECK(helper_sink.x == na<std::int64_t>());
     CHECK(is_na(helper_sink.y));
@@ -84,7 +88,7 @@ void test_stale_status_and_sink() {
     check_no_throw([&] { pf_label_set_y(arena, old, 2.0); }, "pf_label_set_y(arena, old, 2.0)");
     check_no_throw([&] { pf_label_set_text(arena, old, "ignored"); },
                    "pf_label_set_text(arena, old, \"ignored\")");
-    CHECK(&std::as_const(arena).at(live.id) == &before_edit.at(live.id));
+    CHECK(&*std::as_const(arena).at(live.id) == &*before_edit.at(live.id));
     CHECK(helper_sink.text.empty());
     check_no_throw([&] { (void)pf_label_get_x(arena, old); },
                    "pf_label_get_x(arena, old)");
@@ -98,63 +102,67 @@ void test_stale_status_and_sink() {
 
     // Raw alive=false remains an occupied record, independently of builtin
     // missingness.  erase remains a no-op for that flag-only mutation.
-    arena.at(live.id).alive = false;
+    arena.at(live.id)->alive = false;
     CHECK(arena.access_status(live.id) == DrawingAccessStatus::present);
     CHECK(is_na(pf_label_get_x(arena, live)));
     auto direct = arena;
-    pf_require_live(direct, live).text = "updated";
+    pf_require_live(direct, live)->text = "updated";
     pf_label_set_text(arena, live, "updated");
-    CHECK(std::as_const(arena).at(live.id).text == std::as_const(direct).at(live.id).text);
+    CHECK(std::as_const(arena).at(live.id)->text == std::as_const(direct).at(live.id)->text);
     pf_label_delete(arena, live);
     CHECK(arena.occupied_slots() == 1);
     CHECK(arena.order().size() == 1 && arena.order().front() == live.id);
-    arena.at(live.id).alive = true;
+    arena.at(live.id)->alive = true;
     CHECK(pf_label_get_x(arena, live) == 20);
 
     // Releasing the sink interval actually releases out-of-line text, rather
     // than retaining its capacity through clear().
     global_allocation::recording = true;
-    arena.at(old.id).text.assign(4096, 'z');
+    arena.at(old.id)->text.assign(4096, 'z');
     CHECK(global_allocation::live_bytes > 0);
     (void)arena.at(old.id);
     CHECK(global_allocation::live_bytes == 0);
     global_allocation::recording = false;
 
     global_allocation::recording = true;
-    arena.at(old.id).text.assign(4096, 'c');
+    arena.at(old.id)->text.assign(4096, 'c');
     global_allocation::recording = false;
     DrawingArena<LabelRec> copy = arena;
     CHECK(global_allocation::live_bytes == 0); // source copy boundary
-    LabelRec& copy_sink = copy.at(old.id);
-    LabelRec& arena_sink = arena.at(old.id);
+    auto held_copy_sink = copy.at(old.id);
+    LabelRec& copy_sink = *held_copy_sink;
+    auto held_arena_sink = arena.at(old.id);
+    LabelRec& arena_sink = *held_arena_sink;
     CHECK(&copy_sink != &arena_sink);
     copy_sink.text = "copy sink";
     arena_sink.text = "arena sink";
     CHECK(copy_sink.text == "copy sink");
     CHECK(arena_sink.text == "arena sink");
 
-    const LabelRec& copy_na = std::as_const(copy).at(old.id);
-    const LabelRec& arena_na = std::as_const(arena).at(old.id);
+    auto held_copy_na = std::as_const(copy).at(old.id);
+    const LabelRec& copy_na = *held_copy_na;
+    auto held_arena_na = std::as_const(arena).at(old.id);
+    const LabelRec& arena_na = *held_arena_na;
     CHECK(&copy_na == &arena_na);
     CHECK(&copy_na != &copy_sink);
     CHECK(copy_na.text.empty() && arena_na.text.empty());
 
     global_allocation::recording = true;
-    arena.at(old.id).text.assign(4096, 'a');
-    copy.at(old.id).text.assign(4096, 'b');
+    arena.at(old.id)->text.assign(4096, 'a');
+    copy.at(old.id)->text.assign(4096, 'b');
     global_allocation::recording = false;
     copy = arena;
     CHECK(global_allocation::live_bytes == 0); // both assignment boundaries
 
     global_allocation::recording = true;
-    arena.at(old.id).text.assign(4096, 's');
+    arena.at(old.id)->text.assign(4096, 's');
     global_allocation::recording = false;
     DrawingArena<LabelRec>& alias = arena;
     alias = alias;
     CHECK(global_allocation::live_bytes == 0);
 
     global_allocation::recording = true;
-    copy.at(old.id).text.assign(4096, 'm');
+    copy.at(old.id)->text.assign(4096, 'm');
     global_allocation::recording = false;
     DrawingArena<LabelRec> moved = std::move(copy);
     CHECK(global_allocation::live_bytes == 0);
@@ -195,7 +203,8 @@ void test_stale_geometry_is_typed() {
     CHECK(is_na(pf_line_get_y1(lines, line)));
     CHECK(is_na(pf_line_get_y2(lines, line)));
     CHECK(is_na(pf_line_get_price(lines, line, 10)));
-    const auto& absent_line = std::as_const(lines).at(line.id);
+    auto held_line = std::as_const(lines).at(line.id);
+    const auto& absent_line = *held_line;
     // The normal price calculation sees the same degenerate coordinates.
     DrawingArena<LineRec> geometry;
     const Line same_points = pf_line_new(geometry, absent_line.x1, absent_line.y1,
@@ -222,7 +231,8 @@ void test_stale_geometry_is_typed() {
     CHECK(is_na(pf_box_get_right(boxes, box)));
     CHECK(is_na(pf_box_get_top(boxes, box)));
     CHECK(is_na(pf_box_get_bottom(boxes, box)));
-    const auto& absent_box = std::as_const(boxes).at(box.id);
+    auto held_box = std::as_const(boxes).at(box.id);
+    const auto& absent_box = *held_box;
     CHECK(absent_box.left == INT64_MIN && absent_box.right == INT64_MIN);
     CHECK(std::isnan(absent_box.top) && std::isnan(absent_box.bottom));
     CHECK(static_cast<int>(absent_box.xloc) == -1 && !absent_box.alive);

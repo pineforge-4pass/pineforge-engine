@@ -11,10 +11,12 @@
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
 #include "multi_day_periods.hpp"
+#include "order_link_hash_prefix.hpp"
 #include "order_link_run.hpp"
 #include "../engine_internal.hpp"
 #include "../native_feed_period.hpp"
 #include "../report_replay.hpp"
+#include "../report_value_invalid.hpp"
 #include "../session_grid_policy.hpp"
 #include "../strategy_module_symbol.hpp"
 #include "../timezone.hpp"
@@ -81,6 +83,7 @@ struct SourceExitScratchRun {
     // The native consumer retains this run through source-adapter destruction.
     // Geometry is fixed independently of the bar and order populations.
     const std::size_t page_size = command_scratch_page_size();
+    ::pineforge::detail::StoreLease lease;
     std::unique_ptr<::pineforge::detail::ScratchBacking> exit_backing;
     ::pineforge::detail::CommandScratchStore exit{
         command_scratch_config(page_size, source::detail::exit_scratch_key_order()),
@@ -89,7 +92,8 @@ struct SourceExitScratchRun {
     source::detail::ExitScratchVersionsProduction exit_versions;
 
     SourceExitScratchRun(CacheCapacity capacity, const CacheDefaults::LinkWindows& policy)
-        : exit_backing(source::detail::make_command_scratch_backing(page_size, capacity)),
+        : exit_backing(source::detail::make_command_scratch_backing(page_size,
+              capacity.reserve_lines(lease, ::pineforge::detail::Store::exit, page_size))),
           exit_versions(exit, policy) {
         if (exit.status() != ::pineforge::detail::ScratchStatus::ok) {
             if (exit.status() == ::pineforge::detail::ScratchStatus::io_error) // the store carries a refused workspace allocation
@@ -252,6 +256,12 @@ source::PineStrategyHost::PineStrategyHost(compat::pine::CapAttachment cap)
         [](void* owner) noexcept {
             auto& host = *static_cast<PineStrategyHost*>(owner);
             host.scheduler_.release_batch_input();
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+            // The batch input is gone, so the finer feed must not keep
+            // pointing at it, even when the run ended before its last bar.
+            if (host.aux_security_finer_feed_ && !host.scheduler_.retains_stream())
+                host.aux_security_finer_feed_->release_chart();
+#endif
             const auto failed = [&host](const char* operation, const std::exception& error) {
                 // Cleanup cannot throw or replace the original run failure.
                 if (host.last_run_status_) return;
@@ -364,6 +374,21 @@ Settings apply_overrides(Settings config, const StrategyOverrides& overrides) {
             overrides.max_unfilled_orders);
     return config;
 }
+
+// An earlier patch must stay in place while it still supplies any field.
+// The empty patch also configures the host, even without a supplied field.
+std::uint64_t override_fields(const StrategyOverrides& value) {
+    const bool supplied[] = {
+        !std::isnan(value.initial_capital), !std::isnan(value.commission_value),
+        !std::isnan(value.default_qty_value), value.pyramiding >= 0, value.slippage >= 0,
+        value.commission_type >= 0, value.default_qty_type >= 0,
+        value.process_orders_on_close >= 0, value.calc_on_order_fills >= 0,
+        value.close_entries_rule >= 0, value.max_unfilled_orders >= 0
+    };
+    std::uint64_t fields = 1;
+    for (bool field : supplied) fields = (fields << 1) | field;
+    return fields;
+}
 } // namespace
 
 StagedConfiguration source::PineStrategyHost::staged_configuration() const {
@@ -398,6 +423,14 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     // Script statements last one run. Restore the host's starting limits
     // before projecting the next run, including its explicit arguments.
     restore_host_limits();
+    if (::pineforge::detail::StoreMemory::current) {
+        const auto& windows = NativeExecutionConsumer::bound(*this).host_windows();
+        symbol_feed_views_.admit(::pineforge::detail::Store::instruments, windows.feed_window_bytes,
+                                report_scratch_directory(), scratch_io_policy_for_run());
+        for (auto* field : {symbol_calendar_opens_.get(), symbol_calendar_closes_.get()})
+            if (field) field->admit(::pineforge::detail::Store::days, windows.calendar_window_bytes,
+                                    report_scratch_directory(), scratch_io_policy_for_run());
+    }
     if (args.syminfo) {
         syminfo_ = *args.syminfo;
         // A missing declaration uses the handle's step for this call.
@@ -487,9 +520,25 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
 
     adapter_.reset_for_run();
     lot_excursion_fx_ = std::numeric_limits<double>::quiet_NaN();
-    for (auto& tape : recorded_series_)
-        tape.second.rows.set_capacity_bytes(tape.second.cache_capacity_override.value_or(
-            cache_policy_for_run().recorded_series_pages.capacity_bytes));
+    for (auto& tape : recorded_series_) {
+        auto& rows = tape.second.rows;
+        const auto bytes = tape.second.cache_capacity_override.value_or(
+            cache_policy_for_run().recorded_series_pages.capacity_bytes);
+        const auto& memory = ::pineforge::detail::StoreMemory::current;
+        using Resident = ::pineforge::detail::ResidentFeedReader<RecordedSeriesRow>;
+        if (memory && dynamic_cast<const Resident*>(rows.reader().get()) &&
+            !memory->take(::pineforge::detail::Store::recorded, rows.transfer_workspace_bytes(), false)) {
+            // A tape supplied before the limit was known may be a short
+            // resident input. Migrate its single page on admission.
+            using Tape = ::pineforge::detail::FeedProjection<RecordedSeriesRow>;
+            std::array<RecordedSeriesRow, Tape::rows_per_page()> page;
+            rows.reader()->read(0, page.data(), rows.size());
+            ::pineforge::detail::FeedProjectionBuilder<RecordedSeriesRow> builder(
+                report_scratch_directory(), false, scratch_io_policy_for_run());
+            for (std::size_t i = 0; i < rows.size(); ++i) builder.append(page[i]);
+            rows = builder.finish(bytes);
+        } else rows.set_capacity_bytes(bytes);
+    }
     auto& consumer = NativeExecutionConsumer::bound(*this);
     auto command_scratch = std::make_shared<SourceExitScratchRun>(
         cache_policy_for_run().exit_pages, consumer.link_windows());
@@ -734,7 +783,12 @@ bool source::PineStrategyHost::ordered_sessions(const internal::TradingSessions&
 // The symbol calendar the C ABI named day by day (set_syminfo_metadata): every
 // day of the count it announced, or the run fails naming what is missing.
 void source::PineStrategyHost::install_symbol_calendar_metadata() {
-    if (symbol_calendar_days_ < 0) return;
+    if (symbol_calendar_days_ < 0) {
+        // A direct setting can predate the budget, or outlive a prior run.
+        symbol_calendar_.admit(report_scratch_directory(), scratch_io_policy_for_run());
+        symbol_calendar_.discard_pages();
+        return;
+    }
     // The announced days are this run's: taken whole, so a later run's
     // announcement starts from none (a day it leaves out is missing, never
     // an earlier run's).
@@ -745,7 +799,12 @@ void source::PineStrategyHost::install_symbol_calendar_metadata() {
     // The announcement replaces the calendar: one it cannot install leaves
     // none behind for a later run to read.
     symbol_calendar_.clear();
-    std::vector<std::pair<std::int64_t, std::int64_t>> sessions;
+    SessionDates sessions;
+    // Do not size scratch from an unfulfilled announcement. The missing
+    // index still wins over any ordering error earlier in the sequence.
+    const auto supplied = opens && closes ? std::min(opens->size(), closes->size()) : 0;
+    sessions.prepare(std::min<std::size_t>(count, supplied),
+                     report_scratch_directory(), scratch_io_policy_for_run());
     for (long long i = 0; i < count; ++i) {
         // Indices are nonnegative and sorted. The first missing index
         // ends the walk, so every index up to it equals its ordinal.
@@ -770,13 +829,14 @@ void source::PineStrategyHost::install_symbol_calendar_metadata() {
                                         {{"field", "session_calendar"}},
                                         "symbol calendar: session days out of order");
     }
+    sessions.discard_pages();
     symbol_calendar_ = std::move(sessions);
 }
 
-bool source::PineStrategyHost::set_symbol_calendar(
-        std::vector<std::pair<std::int64_t, std::int64_t>> sessions) {
+bool source::PineStrategyHost::set_symbol_calendar(SessionDates sessions) {
     if (!ordered_sessions(sessions)) return false;
-    assign_setting("calendar", symbol_calendar_, std::move(sessions));
+    // Pending edits keep the vector wire format and its original hash.
+    assign_setting("calendar", symbol_calendar_, std::move(sessions).take_values());
     return true;
 }
 
@@ -839,6 +899,7 @@ void source::PineStrategyHost::on_native_input(
         set_request_data_start(bar.timestamp);
     if (detail::run_phase(*this) == NativeRunPhase::Realtime)
         stream_warmup_mode_ = false;
+    advance_chart_callers(context.script_interval.open_ms);
     const std::uint64_t input_caller = request_input_caller(context);
     const std::uint64_t chart_caller = input_caller != 0
         ? request_chart_caller_for(context.script_interval.open_ms) : 0;
@@ -867,6 +928,10 @@ void source::PineStrategyHost::on_native_tick(
     if (source_prepare_failed_) return;
     const bool realtime = detail::run_phase(*this) == NativeRunPhase::Realtime;
     if (realtime) stream_warmup_mode_ = false;
+    // Prints in one slot can have different labels. Keep them all until
+    // the first print in a later slot.
+    if (context.decision.coordinate.input_interval_index > request_caller_ids_.last_input())
+        advance_chart_callers(context.decision.script_interval.open_ms);
     const std::uint64_t input_caller = request_input_caller(context.decision);
     const std::uint64_t chart_caller = input_caller != 0
         ? request_chart_caller_for(context.decision.script_interval.open_ms) : 0;
@@ -952,6 +1017,9 @@ void source::PineStrategyHost::on_native_recalculate(
         scheduler_.play_chart_bar(bar, context, false, *this, reason);
         return;
     }
+    // A chart without input has no input callback to advance the window.
+    if (context.coordinate.input_interval_index < 0)
+        advance_chart_callers(context.script_interval.open_ms);
     const std::uint64_t body_caller = request_body_caller(context);
     PineRequestCallerScope caller_scope(*this, body_caller, body_caller);
     if (reason == NativeCalculationReason::Tick && config_.calc_on_every_history_tick) {
@@ -1018,7 +1086,7 @@ void present_close_orders(const native_order::ExecutionAppliedEvent& event,
                           const TradeLedger& trades, ::pineforge::detail::StreamActions& actions);
 }
 
-void source::PineStrategyHost::on_native_applied(
+void source::PineStrategyHost::record_settlement(
         const native_order::ExecutionAppliedEvent& event,
         const NativeDecisionContext& context) {
     if (source_prepare_failed_) return;
@@ -1055,6 +1123,11 @@ ClosedLotExcursion source::PineStrategyHost::closed_lot_excursion(
 // Metadata retains the supplied number. Only the order terms are rounded.
 // Reuse this conversion when a new declaration supplies fresh defaults.
 namespace {
+bool clamped_term(const std::unordered_map<std::string, double>& metadata) {
+    const auto term = metadata.find("backtest_fill_limits_assumption");
+    return term != metadata.end() && (!std::isfinite(term->second) || term->second < 0);
+}
+
 void set_order_term(PineStrategyConfig& config, const std::string& key, double value) {
     if (key != "backtest_fill_limits_assumption") return;
     if (std::isfinite(value) && value >= 0.0) {
@@ -1080,6 +1153,7 @@ void source::PineStrategyHost::finish_settings() {
     if (!held || held->next.empty() || settings_in_use()) return;
     restore_host_limits();
     auto next = std::move(held->next);
+    held->pending_clamp = false;
     for (const auto& edit : next) edit(nullptr);
 }
 
@@ -1107,7 +1181,9 @@ void source::PineStrategyHost::configure_pine_strategy(const PineStrategyConfig&
                      value.backtest_fill_limits_assumption);
         value.backtest_fill_limits_assumption = 0;
     }
-    write_setting("declaration", [this](const PineStrategyConfig& declaration) {
+    const auto* held = detail::held_host_run(*this);
+    const bool diagnostic = (held && held->pending_clamp) || clamped_term(syminfo_metadata_);
+    write_setting({"declaration", diagnostic ? 0u : 1u}, [this](const PineStrategyConfig& declaration) {
         source_configuration_.configured = true;
         config_ = apply_overrides(declaration, override_);
         for (const auto& [key, number] : syminfo_metadata_)
@@ -1120,7 +1196,7 @@ void source::PineStrategyHost::configure_pine_strategy(const PineStrategyConfig&
 void source::PineStrategyHost::set_strategy_override(const StrategyOverrides& overrides) {
     guard_native_mutation("set_strategy_override");
     admit_overrides(overrides);
-    write_setting("override", [this](const StrategyOverrides& value) {
+    write_setting({"override", override_fields(overrides)}, [this](const StrategyOverrides& value) {
         source_configuration_.configured = true;
         override_ = apply_overrides(override_, value);
         config_ = apply_overrides(config_, value);
@@ -1137,8 +1213,10 @@ void source::PineStrategyHost::set_syminfo_session(const std::string& session) {
 template<class Row, class Set, class Forward>
 void source::PineStrategyHost::declare_risk(Row row, Set set, Forward forward) {
     const auto& run = detail::run_consumer(*this);
-    if (!run.in_run_begin() && !run.calculating())
-        return write_setting("risk", set, row);
+    if (!run.in_run_begin() && !run.calculating()) {
+        const auto kind = detail::PineIntentPayload{row}.index();
+        return write_setting({"risk", std::uint64_t{1} << kind}, set, row);
+    }
     auto& initial = detail::timeframe_change_state(*this)->initial_limits;
     if (!initial) initial = adapter_.capture_replay_risk_config();
     detail::capture_risk_row(*this, config_, row);
@@ -1633,8 +1711,9 @@ bool source::PineStrategyHost::history_advances_new_bar() const noexcept {
     return scheduler_.history_advances_new_bar();
 }
 
-
 double source::PineStrategyHost::prev_chart_close() const {
+    if (const auto* site = foreign_context_)
+        return site->eval.ta_bar_index > 0 ? site->eval.current_bar.close : na<double>();
     return scheduler_.previous_chart_close();
 }
 
@@ -1775,9 +1854,14 @@ void source::PineStrategyHost::set_syminfo_metadata(
             throw coded<std::invalid_argument>(RunFailureCode::setting_rejected,
                 {{"input", key}, {"reason", "integer_out_of_range"}}, "integer out of range");
     }
-    write_setting("metadata", [this](const std::string& name, double number) {
+    auto* held = key == "backtest_fill_limits_assumption" && settings_in_use()
+        ? detail::timeframe_change_state(*this) : nullptr;
+    const bool diagnostic = held && (held->pending_clamp || clamped_term(syminfo_metadata_)
+                                      || !std::isfinite(value) || value < 0);
+    write_setting({"metadata", diagnostic ? 0u : 1u}, [this](const std::string& name, double number) {
         install_metadata(name, number);
     }, key, value);
+    if (diagnostic) held->pending_clamp = true;
 }
 
 void source::PineStrategyHost::install_metadata(const std::string& key, double value) {
@@ -2034,6 +2118,8 @@ void source::PineStrategyHost::DeliveryStack::push(PineStrategyHost& host,
     if (frames_.size() < limit) {
         if (frames_.size() == frames_.capacity())
             frames_.reserve(std::min(limit, 2 * frames_.size() + 1));
+        if (auto& memory = ::pineforge::detail::StoreMemory::current)
+            memory->hold(::pineforge::detail::Store::delivery, frames_.capacity() * sizeof(frame));
         frames_.push_back(frame);
     } else {
         const auto index = depth_ - frames_.size();
@@ -2059,6 +2145,8 @@ void source::PineStrategyHost::DeliveryStack::pop_back() noexcept {
 }
 
 void source::PineStrategyHost::DeliveryStack::clear() noexcept {
+    if (auto& memory = ::pineforge::detail::StoreMemory::current)
+        memory->hold(::pineforge::detail::Store::delivery, 0);
     older_.reset();
     std::vector<RequestDeliveryFrame>().swap(frames_);
     depth_ = 0;
@@ -2149,7 +2237,8 @@ void source::PineStrategyHost::BarCallers::append(
                 const auto capacity = std::max<std::size_t>(1, 2 * used);
                 ::pineforge::detail::ScratchArray<Stretch> more(
                     capacity, capacity <= limit ? capacity * sizeof(Stretch) : 0,
-                    host.report_scratch_directory(), host.scratch_io_policy_for_run());
+                    host.report_scratch_directory(), host.scratch_io_policy_for_run(),
+                    ::pineforge::detail::Store::callers);
                 if (used) std::copy_n(runs.data(), used, more.data());
                 more.discard_pages();
                 runs = std::move(more);
@@ -2349,7 +2438,7 @@ std::optional<std::uint64_t> source::PineStrategyHost::RequestCallerIds::frozen_
 
 void source::PineStrategyHost::RequestCallerIds::freeze(
         const RequestCallerKey* insert, std::uint64_t caller) {
-    const auto total = size() - (bars_ ? 2 * bars_->count : 0) + (insert != nullptr);
+    const auto total = other_size() + (insert != nullptr);
     if (!total || total >= std::numeric_limits<std::size_t>::max() / sizeof(Frozen::Row) / 2)
         throw coded<std::length_error>(RunFailureCode::scratch_capacity_exceeded,
                                        {{"resource", "layout"}}, "request caller extent");
@@ -2446,7 +2535,11 @@ void source::PineStrategyHost::RequestCallerIds::freeze(
 std::optional<std::uint64_t> source::PineStrategyHost::RequestCallerIds::find(
         const RequestCallerKey& key) const noexcept {
     if (bars_ && (key.kind == 1 || key.kind == 2)) {
-        if (const auto caller = bars_->find(key)) return caller;
+        if (const auto caller = bars_->retired_id(key)) return caller;
+        if (bars_->count) {
+            if (const auto caller = bars_->find(key)) return caller;
+        }
+        return bars_->unpaired ? bars_->unpaired->find(key) : std::nullopt;
     }
     auto covering = runs_.end();
     if (const Hint* placed = bracket(key)) {
@@ -2537,13 +2630,34 @@ source::PineStrategyHost::RequestCallerIds::static_run_tail(
 
 void source::PineStrategyHost::RequestCallerIds::emplace(
         const RequestCallerKey& key, std::uint64_t caller) {
-    if (key.kind == 1) last_input_ = std::max(last_input_, key.first);
-    if (key.kind == 2) last_open_ = std::max(last_open_, key.first);
+    if (key.kind == 1 || key.kind == 2) {
+        auto& last = key.kind == 1 ? last_input_ : last_open_;
+        last = std::max(last, key.first);
+        if (!bars_) bars_ = std::make_shared<BarCallers>();
+        if (!bars_->unpaired) {
+            bars_->unpaired = std::make_unique<RequestCallerIds>();
+            bars_->unpaired->set_limit(limit_);
+        }
+        return bars_->unpaired->emplace_other(key, caller);
+    }
+    emplace_other(key, caller);
+}
+
+void source::PineStrategyHost::RequestCallerIds::emplace_other(
+        const RequestCallerKey& key, std::uint64_t caller) {
     // Only fixed coordinates belong in the run-count window. Insert a
     // variable-length key directly into the ordered scratch merge.
     if (!key.text.empty()) return freeze(&key, caller);
     // A split may insert both a tail and the requested row.
-    if (runs_.size() > limit_ - 2) freeze();
+    auto limit = limit_;
+    if (auto& memory = ::pineforge::detail::StoreMemory::current) {
+        constexpr auto width = ::pineforge::detail::StoreMemory::caller_bytes;
+        static_assert(sizeof(decltype(runs_)::value_type) + 4 * sizeof(void*) <= width);
+        const auto room = memory->hold(::pineforge::detail::Store::callers,
+                                       std::min(limit, runs_.size() + 2) * width);
+        limit = std::max<std::size_t>(2, room / width);
+    }
+    if (runs_.size() > limit - 2) freeze();
 #ifndef NDEBUG
     ++detail::request_caller_insertions_for_test;
 #endif
@@ -2648,13 +2762,329 @@ void source::PineStrategyHost::RequestCallerIds::emplace(
     if (runs_.size() != rows) remember(added);
 }
 
+// Inputs, chart keys and chart rows have different positions in the hash.
+// Each prefix must accept the seed left by all preceding fields.
+struct source::PineStrategyHost::BarCallers::Retired {
+    using Prefix = ::pineforge::detail::HashPrefix;
+    Prefix inputs, opens, charts;
+
+    // The two kinds of key and the editable chart have independent order.
+    // Repeated blocks cover both alternating offsets and periodic callers.
+    // Store signed coordinates as words so differences wrap without overflow.
+    using Words = std::array<std::uint64_t, 5>;
+    static std::int64_t number(std::uint64_t word) noexcept {
+        std::int64_t value;
+        std::memcpy(&value, &word, sizeof(value));
+        return value;
+    }
+    static Words pack(const RequestCallerKey& key, std::int64_t second, std::uint64_t caller) {
+        return {std::uint64_t(key.first), std::uint64_t(second), std::uint64_t(key.third),
+                key.occurrence, caller};
+    }
+    static RequestCallerKey unpack(const Words& row, std::uint8_t kind) {
+        return {kind, number(row[0]), number(row[1]), number(row[2]), row[3], {}};
+    }
+    static Words pack(const RequestChartCaller& row) {
+        return {std::uint64_t(row.open_ms), row.caller, std::uint64_t(row.interval_index),
+                std::uint64_t(row.input_interval_index), std::uint64_t(row.close_ms)};
+    }
+    static RequestChartCaller chart(const Words& row) {
+        return {number(row[0]), row[1], int(number(row[2])), int(number(row[3])), number(row[4])};
+    }
+
+    // No default member values: ScratchArray needs a type that is complete
+    // inside this class. append() below clears each span before its first row.
+    struct Span {
+        std::array<Words, 8> first;
+        Words step;
+        std::size_t count, period;
+        Words at(std::size_t i) const noexcept {
+            if (!period) return first[i];
+            auto row = first[i % period];
+            for (std::size_t j = 0; j < row.size(); ++j) row[j] += (i / period) * step[j];
+            return row;
+        }
+        bool append(const Words& row) {
+            if (count < first.size()) first[count] = row;
+            else if (count == first.size()) {
+                // A shorter period is valid only if it regenerates every
+                // previously admitted word and the incoming row exactly.
+                for (period = 1; period <= count; ++period) {
+                    const auto& next = period == count ? row : first[period];
+                    for (std::size_t j = 0; j < row.size(); ++j) step[j] = next[j] - first[0][j];
+                    if (at(count) != row) continue;
+                    std::size_t i = period;
+                    while (i < count && at(i) == first[i]) ++i;
+                    if (i == count) break;
+                }
+            } else if (at(count) != row) return false;
+            ++count;
+            return true;
+        }
+    };
+    struct History {
+        ::pineforge::detail::ScratchArray<Span> spans;
+        std::size_t used = 0;
+        void append(PineStrategyHost& host, const Words& row) {
+            if (used && spans[used - 1].append(row)) return;
+            if (used == spans.size()) {
+                const auto capacity = std::max<std::size_t>(8, 2 * used);
+                ::pineforge::detail::ScratchArray<Span> more(capacity, 8 * sizeof(Span),
+                    host.report_scratch_directory(), host.scratch_io_policy_for_run());
+                if (used) std::copy_n(spans.data(), used, more.data());
+                more.discard_pages();
+                spans = std::move(more);
+            }
+            spans[used] = Span{};
+            spans[used++].append(row);
+            if (used % 256 == 0) spans.discard_pages();
+        }
+        template<class Less>
+        std::optional<Words> lower_bound(Less less) const noexcept {
+            if (!used || less(spans[used - 1].at(spans[used - 1].count - 1))) return {};
+            std::size_t lo = 0, hi = used;
+            while (lo < hi) {
+                const auto mid = lo + (hi - lo) / 2;
+                const auto& span = spans[mid];
+                if (less(span.at(span.count - 1))) lo = mid + 1;
+                else hi = mid;
+            }
+            const auto& span = spans[lo];
+            lo = 0;
+            hi = span.count;
+            while (lo < hi) {
+                const auto mid = lo + (hi - lo) / 2;
+                if (less(span.at(mid))) lo = mid + 1;
+                else hi = mid;
+            }
+            return span.at(lo);
+        }
+        template<class Visit> void walk(Visit visit) const {
+            for (std::size_t i = 0; i < used; ++i)
+                for (std::size_t j = 0; j < spans[i].count; ++j) visit(spans[i].at(j));
+        }
+        // Only a late edit needs to replay a prefix. Stream it in sorted
+        // order into new spans, never a flat copy of the chart history.
+        template<class Less, class Fold>
+        void edit(PineStrategyHost& host, const Words& value, Less less, Prefix& prefix, Fold fold) {
+            History next;
+            Prefix rebuilt;
+            const auto emit = [&](const Words& row) {
+                next.append(host, row);
+                fold(rebuilt, row);
+            };
+            bool pending = true;
+            walk([&](const Words& row) {
+                if (pending && !less(row, value)) {
+                    emit(value);
+                    pending = false;
+                    if (!less(value, row)) return;
+                }
+                emit(row);
+            });
+            if (pending) emit(value);
+            *this = std::move(next);
+            prefix = rebuilt;
+        }
+    };
+    History input_rows, open_rows, chart_rows;
+    mutable RequestChartCaller read{};
+
+    const RequestChartCaller* find(std::int64_t open) const noexcept {
+        const auto row = chart_rows.lower_bound([&](const Words& r) { return number(r[0]) < open; });
+        if (!row || number((*row)[0]) != open) return nullptr;
+        read = chart(*row);
+        return &read;
+    }
+    static void fold_key(Prefix& prefix, const RequestCallerKey& key, std::int64_t second,
+                         std::uint64_t caller) {
+        for (auto& seed : prefix.basis) hash_caller_key(seed, key, second, caller);
+        ++prefix.folded;
+    }
+    static void fold_chart(Prefix& prefix, const RequestChartCaller& row) {
+        for (auto& seed : prefix.basis) hash_chart_caller(seed, row);
+        ++prefix.folded;
+    }
+    bool insert(PineStrategyHost& host, const RequestCallerKey& key, std::uint64_t caller) {
+        auto& history = key.kind == 1 ? input_rows : open_rows;
+        const auto less = [&](const Words& a, const Words& b) {
+            return unpack(a, key.kind) < unpack(b, key.kind);
+        };
+        const auto value = pack(key, key.second, caller);
+        if (!history.lower_bound([&](const Words& row) { return less(row, value); })) return false;
+        history.edit(host, value, less, key.kind == 1 ? inputs : opens,
+            [&](Prefix& prefix, const Words& row) {
+                const auto prior = unpack(row, key.kind);
+                fold_key(prefix, prior, prior.second, row[4]);
+            });
+        return true;
+    }
+    void revise(PineStrategyHost& host, const RequestChartCaller& row) {
+        chart_rows.edit(host, pack(row),
+            [](const Words& a, const Words& b) { return number(a[0]) < number(b[0]); },
+            charts, [](Prefix& prefix, const Words& value) { fold_chart(prefix, chart(value)); });
+        read = row;
+    }
+
+    static void apply(BrokerStateHashSink& sink, const Prefix& prefix) noexcept {
+        // Use the same seed expansion as HashPrefix::apply. The caller
+        // already wrote the count for the entire sequence.
+        const auto h = sink.h;
+        const auto& basis = prefix.basis;
+        sink.h = basis[h % 256].h + (h / 256) * (basis[256].h - basis[0].h);
+    }
+};
+
 std::uint64_t source::PineStrategyHost::request_caller_id(
         const RequestCallerKey& key) {
     const auto found = request_caller_ids_.find(key);
     if (found) return *found;
     const std::uint64_t caller = request_next_caller_++;
+    const auto& bars = request_caller_ids_.bars();
+    if ((key.kind == 1 || key.kind == 2) && bars && bars->retired
+        && bars->retired->insert(*this, key, caller)) return caller;
     request_caller_ids_.emplace(key, caller);
     return caller;
+}
+
+std::optional<std::uint64_t> source::PineStrategyHost::BarCallers::retired_id(
+        const RequestCallerKey& key) const noexcept {
+    if (!retired) return {};
+    const auto& history = key.kind == 1 ? retired->input_rows : retired->open_rows;
+    const auto row = history.lower_bound([&](const auto& r) { return Retired::unpack(r, key.kind) < key; });
+    if (!row || key < Retired::unpack(*row, key.kind)) return {};
+    return (*row)[4];
+}
+
+std::size_t source::PineStrategyHost::BarCallers::retired_keys() const noexcept {
+    return retired ? retired->inputs.folded + retired->opens.folded : 0;
+}
+
+std::size_t source::PineStrategyHost::BarCallers::retired_charts() const noexcept {
+    return retired ? retired->charts.folded : 0;
+}
+
+void source::PineStrategyHost::BarCallers::apply_charts(BrokerStateHashSink& sink) const noexcept {
+    if (retired) Retired::apply(sink, retired->charts);
+}
+
+std::size_t source::PineStrategyHost::RequestCallerIds::chart_bytes_for_test() const noexcept {
+    if (!bars_) return 0;
+    std::size_t bytes = bars_->retired ? sizeof(*bars_->retired) : 0;
+    if (const auto& history = bars_->retired) {
+        bytes += (history->input_rows.spans.size() + history->open_rows.spans.size()
+                  + history->chart_rows.spans.size()) * sizeof(BarCallers::Retired::Span);
+    }
+    if (const auto& keys = bars_->unpaired) {
+        bytes += sizeof(*keys) + keys->runs_.size() * sizeof(decltype(runs_)::value_type);
+        if (keys->frozen_)
+            bytes += sizeof(Frozen) + Frozen::extent(keys->frozen_size()) + keys->frozen_->text_bytes;
+    }
+    return bytes;
+}
+
+void source::PineStrategyHost::hash_caller_key(
+        BrokerStateHashSink& f, const RequestCallerKey& key, std::int64_t second,
+        std::uint64_t caller) {
+    f.i(key.kind);
+    f.i(key.first);
+    f.i(second);
+    f.i(key.third);
+    f.u(key.occurrence);
+    f.s(key.text);
+    f.u(caller);
+}
+
+void source::PineStrategyHost::hash_chart_caller(
+        BrokerStateHashSink& f, const RequestChartCaller& row) {
+    f.i(row.open_ms);
+    f.u(row.caller);
+    f.i(row.interval_index);
+    f.i(row.input_interval_index);
+    f.i(row.close_ms);
+}
+
+void source::PineStrategyHost::RequestCallerIds::hash(BrokerStateHashSink& f) const {
+    f.u(size());
+    const auto* retired = bars_ ? bars_->retired.get() : nullptr;
+    if (retired) BarCallers::Retired::apply(f, retired->inputs);
+    for_each([&](const RequestCallerKey& key, std::int64_t second, std::uint64_t caller) {
+        if (retired && key.kind > input_kind) {
+            BarCallers::Retired::apply(f, retired->opens);
+            retired = nullptr;
+        }
+        hash_caller_key(f, key, second, caller);
+    });
+    if (retired) BarCallers::Retired::apply(f, retired->opens);
+}
+
+void source::PineStrategyHost::RequestCallerIds::retire_before(
+        PineStrategyHost& host, const RequestChartCaller& live, bool paired, BarCallers::Retired& next) {
+    // A chart revision changes neither original key. Keep every key at
+    // the latest input index because a print can still reuse it.
+    std::unique_ptr<RequestCallerIds> remaining;
+    walk_bars([&](const RequestCallerKey& key, std::int64_t second, std::uint64_t caller) {
+        const bool input = key.kind == input_kind;
+        if (key.first < (input ? last_input_ : live.open_ms)) {
+            auto& history = input ? next.input_rows : next.open_rows;
+            history.append(host, BarCallers::Retired::pack(key, second, caller));
+            auto& prefix = input ? next.inputs : next.opens;
+            BarCallers::Retired::fold_key(prefix, key, second, caller);
+        } else if (!paired || caller != live.caller + input) {
+            if (!remaining) {
+                remaining = std::make_unique<RequestCallerIds>();
+                remaining->set_limit(limit_);
+            }
+            remaining->emplace_other(key, caller);
+        }
+    });
+    bars_->unpaired = std::move(remaining);
+    bars_->count = paired ? 1 : 0;
+    bars_->used = 0;
+    if (!paired) bars_->runs.clear();
+}
+
+void source::PineStrategyHost::advance_chart_callers(std::int64_t open_ms) {
+    auto& tail = request_chart_callers_;
+    if (tail.empty() || open_ms < tail.back().open_ms) return;
+    const auto& bars = request_caller_ids_.bars();
+    if (!bars) return;
+    auto& prefix = request_chart_prefix_;
+    const auto window = std::max<std::size_t>(1,
+        NativeExecutionConsumer::bound(*this).host_windows().caller_window_runs);
+    if (prefix.bars && prefix.bars != bars) return;
+    const bool full = bars->unpaired && bars->unpaired->full();
+    if (open_ms == tail.back().open_ms) {
+        // A long chart can fill the input window before its next open.
+        if (!full) return;
+    } else if (prefix.bars) {
+        if (tail.size() == 1 && bars->used < window && prefix.changed < window && !full) return;
+    } else if (prefix.count < window) {
+        return;
+    }
+    const bool paired = prefix.bars && tail.size() == 1
+        && bars->latest.input == request_caller_ids_.last_input();
+
+    // The next input can still deliver the preceding chart's body.
+    // Keep that chart and its caller until the following advance.
+    auto next = bars->retired ? bars->retired : std::make_shared<BarCallers::Retired>();
+    const auto fold = [&](const RequestChartCaller& row) {
+        next->chart_rows.append(*this, BarCallers::Retired::pack(row));
+        BarCallers::Retired::fold_chart(next->charts, row);
+    };
+    prefix.walk([&](const auto* rows, std::size_t n) {
+        for (std::size_t i = 0; i < n; ++i) fold(rows[i]);
+        return true;
+    });
+    for (std::size_t i = 0; i + 1 < tail.size(); ++i) fold(tail[i]);
+    request_caller_ids_.retire_before(*this, tail.back(), paired, *next);
+    bars->retired = std::move(next);
+    prefix.count = prefix.changed = 0;
+    if (!paired) {
+        prefix.bars.reset();
+        prefix.edits.clear();
+        tail.erase(tail.begin(), tail.end() - 1);
+    }
 }
 
 void source::PineStrategyHost::ChartCallerPrefix::discard(
@@ -2697,7 +3127,8 @@ auto source::PineStrategyHost::ChartCallerPrefix::edit(
         const auto capacity = std::max<std::size_t>(1, 2 * changed);
         ::pineforge::detail::ScratchArray<Edit> next(
             capacity, capacity <= limit ? capacity * sizeof(Edit) : 0,
-            host.report_scratch_directory(), host.scratch_io_policy_for_run());
+            host.report_scratch_directory(), host.scratch_io_policy_for_run(),
+            ::pineforge::detail::Store::callers);
         if (changed) std::copy_n(edits.data(), changed, next.data());
         next.discard_pages();
         edits = std::move(next);
@@ -2731,6 +3162,10 @@ std::size_t source::PineStrategyHost::chart_caller_position(std::int64_t open_ms
 
 auto source::PineStrategyHost::find_chart_caller(std::int64_t open_ms) const noexcept
         -> const RequestChartCaller* {
+    const auto& bars = request_caller_ids_.bars();
+    if (bars && bars->retired) {
+        if (const auto* row = bars->retired->find(open_ms)) return row;
+    }
     const auto& prefix = request_chart_prefix_;
     const auto pos = chart_caller_position(open_ms);
     if (pos == prefix.count + request_chart_callers_.size()) return nullptr;
@@ -2741,6 +3176,25 @@ auto source::PineStrategyHost::find_chart_caller(std::int64_t open_ms) const noe
 auto source::PineStrategyHost::record_chart_caller(
         const RequestCallerKey& key, int interval, int input, std::int64_t close_ms)
         -> RequestChartCaller& {
+    const auto& bars = request_caller_ids_.bars();
+    if (bars && bars->retired) {
+        auto& past = *bars->retired;
+        const auto at = past.chart_rows.lower_bound([&](const auto& row) {
+            return BarCallers::Retired::number(row[0]) < key.first;
+        });
+        if (at) {
+            auto row = BarCallers::Retired::chart(*at);
+            if (row.open_ms != key.first) {
+                row = {key.first, request_caller_id(key), interval, input, close_ms};
+            } else {
+                row.input_interval_index = input;
+                row.close_ms = close_ms;
+            }
+            if (BarCallers::Retired::pack(row) != *at) past.revise(*this, row);
+            else past.read = row;
+            return past.read;
+        }
+    }
     auto& prefix = request_chart_prefix_;
     auto& tail = request_chart_callers_;
     const auto pos = chart_caller_position(key.first);
@@ -2767,7 +3221,8 @@ auto source::PineStrategyHost::record_chart_caller(
     }
 
     const RequestChartCaller row{key.first, request_caller_id(key), interval, input, close_ms};
-    const auto limit = std::max<std::size_t>(1,
+    const auto& memory = ::pineforge::detail::StoreMemory::current;
+    const auto limit = memory && memory->limited() ? std::size_t{1} : std::max<std::size_t>(1,
         NativeExecutionConsumer::bound(*this).host_windows().caller_window_runs);
     if (pos < prefix.count || (pos == prefix.count && tail.size() == limit)) {
         // An earlier open belongs before the resident window.
@@ -2857,7 +3312,12 @@ std::uint64_t source::PineStrategyHost::request_body_caller(
                                      at.input_interval_index, 0, {}},
                                     at.interval_index, at.input_interval_index,
                                     context.script_interval.last_traded_close_ms);
-    row.interval_index = at.interval_index;
+    if (row.interval_index != at.interval_index) {
+        row.interval_index = at.interval_index;
+        const auto& bars = request_caller_ids_.bars();
+        if (bars && bars->retired && &row == &bars->retired->read)
+            bars->retired->revise(*this, row);
+    }
     return row.caller;
 }
 
@@ -2937,6 +3397,13 @@ source::PineStrategyHost::request_runtime_parent(
         }
         return true;
     });
+    // An earlier body can be active at a different execution timestamp.
+    const auto& bars = request_caller_ids_.bars();
+    if (!parent.caller && bars && bars->retired) {
+        bars->retired->chart_rows.walk([&](const auto& row) {
+            if (row[1] == request_active_chart_caller_) parent = binding(BarCallers::Retired::chart(row));
+        });
+    }
     return parent;
 }
 
@@ -3019,6 +3486,8 @@ void source::PineStrategyHost::pop_request_delivery() noexcept {
 
 void source::PineStrategyHost::reset_request_delivery_state() noexcept {
     request_caller_ids_.clear();
+    if (auto& memory = ::pineforge::detail::StoreMemory::current)
+        memory->hold(::pineforge::detail::Store::callers, 2 * ::pineforge::detail::StoreMemory::caller_bytes);
     request_caller_ids_.set_limit(NativeExecutionConsumer::bound(*this).host_windows().caller_window_runs);
     request_chart_prefix_ = ChartCallerPrefix{};
     std::vector<RequestChartCaller>().swap(request_chart_callers_);
@@ -3241,6 +3710,12 @@ void source::PineRuntimeSecurityCursor::feed(
     const auto* dates = owner ? owner->trading_dates() : nullptr;
     const auto aggregate = [&] {
         if (!dates || dates->empty()) {
+            if (owner && period_ == CalendarPeriod::DAY && tf_is_intraday(chart_timeframe)) {
+                const auto days = owner->scoped_trading_days();
+                if (!days.holds_chart_open(chart_open, timezone, session))
+                    return AggregatedBar{aggregator.current(), false, 0};
+                return aggregator.feed(event.bar);
+            }
             if (completed_only && aggregator.supports_fixed_completion())
                 return aggregator.feed(event.bar, std::nullopt, std::nullopt,
                                        NativeCloseConfirmation{true});
@@ -3250,6 +3725,7 @@ void source::PineRuntimeSecurityCursor::feed(
         return owner->aggregate_request_input(aggregator, event.bar, owner->input_tf_, timeframe,
             std::nullopt, std::nullopt, completed_only, *dates, timezone, session);
     }();
+    if (!aggregate.sub_bar_count && period_ == CalendarPeriod::DAY) return;
     if (aggregate.earlier_completion) publish(aggregate.earlier_completion->bar, true);
     publish(aggregate.bar, aggregate.is_complete);
 }
@@ -3385,23 +3861,28 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::cou
         MultiDayFeeds& feeds, const std::string& timeframe) const {
     // Beyond the dated roster the existing generator supplies the run's
     // partition. Inside it, a scheduled date counts even without a print.
+    const auto trading_days = scoped_trading_days();
     auto fallback = make_multi_day_period_source(feeds);
     const auto tf = native_calendar::parse_timeframe(timeframe);
-    if (!fallback || symbol_calendar().empty() || !calendar_hours() || !tf) return fallback;
+    if (!fallback || !tf) return fallback;
     using Source = TimeframeAggregator::PeriodSource;
     class CountedDates final : public Source {
     public:
         CountedDates(const OwnedAllocator<CountedDates>& allocation, const PineStrategyHost& host,
                      native_calendar::Timeframe tf, std::shared_ptr<Source> ordinary)
-            : allocation_(allocation), dates_(host.symbol_calendar()), calendar_(*host.calendar_hours()),
+            : allocation_(allocation), host_(host),
               tf_(std::move(tf)), ordinary_(std::move(ordinary)) {}
         bool stamp_at(int64_t ms, int64_t& stamp, bool& last) override {
+            const auto scope = host_.scoped_trading_days();
+            ms = filed_open(ms);
             int64_t next = 0;
             if (!listed(ms, stamp, next)) return ordinary_->stamp_at(ms, stamp, last);
             last = false;
             return true;
         }
         bool period_bounds(int64_t ms, int64_t& open, int64_t& next) override {
+            const auto scope = host_.scoped_trading_days();
+            ms = filed_open(ms);
             return listed(ms, open, next) || ordinary_->period_bounds(ms, open, next);
         }
         int64_t last_stamp() const override { return ordinary_->last_stamp(); }
@@ -3415,13 +3896,20 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::cou
             pineforge::observe_owned_storage(out, *ordinary_);
         }
     private:
+        int64_t filed_open(int64_t ms) const {
+            const auto& symbol = host_.syminfo_;
+            const auto day = internal::TradingCalendarScope::corrected_day(ms, symbol.timezone, symbol.session);
+            return day && day->at != ms ? day->bounds.open : ms;
+        }
         bool listed(int64_t ms, int64_t& open, int64_t& next) const {
-            const auto& dates = dates_;
+            const auto& dates = host_.symbol_calendar();
+            if (dates.empty() || !host_.calendar_hours()) return false;
+            const auto& calendar = *host_.calendar_hours();
             const auto it = std::upper_bound(dates.begin(), dates.end(), ms,
                 [](int64_t t, const auto& row) { return t < row.first; });
             if (it == dates.begin()) return false;
             const auto bounds = dated_period(dates, (it - 1)->first, tf_,
-                                             calendar_.timezone(), calendar_.literal());
+                                             calendar.timezone(), calendar.literal());
             if (!bounds) return false;
             const auto after = std::lower_bound(it, dates.end(), bounds->close,
                 [](const auto& row, int64_t end) { return row.first < end; });
@@ -3431,8 +3919,7 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::cou
             return true;
         }
         OwnedAllocator<CountedDates> allocation_;
-        const SessionDates& dates_;
-        const native_calendar::SessionCalendar& calendar_;
+        const PineStrategyHost& host_;
         native_calendar::Timeframe tf_;
         std::shared_ptr<Source> ordinary_;
     };
@@ -3734,11 +4221,12 @@ bool source::PineStrategyHost::report_terminal_quote_eligible() const {
 bool source::PineStrategyHost::report_terminal_quote_applied(const ReportC& report) const {
     if (!report_terminal_quote_eligible() || report.equity_curve_len == 0
         || report.equity_curve[report.equity_curve_len - 1].time_ms != report_quote_time_ms_) return false;
+    const double quote = pineforge::report::number(round_to_mintick(report_quote_close_));
     std::size_t rows = 0;
     for (int index = 0; index < report.trades_len; ++index) {
         const auto& row = report.trades[index];
         if (!row.open_at_end) continue;
-        if (row.exit_time != report_quote_time_ms_ || row.exit_price != round_to_mintick(report_quote_close_))
+        if (row.exit_time != report_quote_time_ms_ || !internal::same_quote(row.exit_price, quote))
             return false;
         ++rows;
     }
@@ -3782,11 +4270,6 @@ void source::PineStrategyHost::present_report(ReportC* out) const {
         context.account_fx = fx;
         const auto mark = build_close_trade_with_costs(lot, row.qty, price, row.is_long != 0,
             allocated_entry_commission(lot, row.qty), calc_commission_at(price, row.qty, fx), context);
-        // settlement safety guard (an invariant), not Pine parity. The price
-        // test is implied by the predicate (the mark carries it as exit_price);
-        // no mutant can kill it alone.
-        if (!internal::closed_row_all_finite(mark) || !std::isfinite(price))
-            throw std::logic_error("non-finite terminal-quote report row");
         row.exit_time = report_quote_time_ms_;
         row.exit_price = price;
         // A new quote changes the estimated exit cost, not the paid entry fee.
@@ -4013,26 +4496,48 @@ void source::PineStrategyHost::SessionFlags::update(
         std::optional<std::int64_t> before, Next next, Slot calendar_slot, Edges clipped_edges) {
     auto& clock = host.chart_clock_;
     const bool chart = !host.foreign_context_ && clock.period.has_value();
-    const bool intraday = facts.in_session
-        && (chart ? *clock.period : calendar_period_for(host.session_timeframe())) == CalendarPeriod::NONE;
+    const bool fixed = (chart ? *clock.period : calendar_period_for(host.session_timeframe()))
+        == CalendarPeriod::NONE;
+    // The market flag reads the recurring regular hours, never a dated entry.
+    market = facts.in_session;
+    // Chart flags are published before the script callback opens its clock.
+    const auto trading_days = host.scoped_trading_days();
+    const auto& symbol = host.syminfo_;
+    const auto stamp = facts.script_bar_open_ms;
+    const auto corrected = fixed
+        ? internal::TradingCalendarScope::corrected_day(stamp, symbol.timezone, symbol.session)
+        : std::nullopt;
+    // Filing this piece under a later date does not move its own edges.
+    if (corrected && corrected->at != stamp) {
+        first = first_regular = facts.opens_session_day;
+        last = last_regular = host.realtime_tail_ ? facts.closes_session_day_open_ended
+                                                 : facts.closes_session_day;
+        return;
+    }
+    if (corrected) {
+        calendar = native_calendar::kept_calendar(corrected->hours, symbol.timezone);
+        facts.in_session = passes_session_filter(corrected->hours, symbol.timezone, stamp);
+        facts.opens_session_day = facts.in_session && (!before || *before < corrected->bounds.open);
+        if (!facts.in_session)
+            facts.closes_session_day = facts.closes_session_day_open_ended = false;
+    }
+    const bool intraday = fixed && facts.in_session;
     std::optional<native_calendar::CalendarUse> use;
-    if (chart && calendar) use.emplace(clock.flags, calendar->literal(), calendar->timezone());
+    if (chart && calendar && !corrected) use.emplace(clock.flags, calendar->literal(), calendar->timezone());
     // Where a day on file holds this bar and the script bar published before
     // it, an in-session intraday bar opens its day exactly when the two
     // trading dates differ: the dates time_tradingday names
     // (pine_time_tradingday_calendar). A bar no day on file holds keeps the
     // kernel's session-day answer.
-    if (intraday && before) {
-        const auto days = host.scoped_trading_days();
-        if (const auto previous = days.held_trading_date(*before)) {
-            if (const auto current = days.held_trading_date(facts.script_bar_open_ms))
+    if (intraday && before && !corrected) {
+        if (const auto previous = trading_days.held_trading_date(*before)) {
+            if (const auto current = trading_days.held_trading_date(stamp))
                 facts.opens_session_day = *previous != *current;
         }
     }
     const auto* active_hours = calendar
         ? &native_calendar::schedule_at(*calendar, facts.script_bar_open_ms) : nullptr;
     const bool several_windows = active_hours && active_hours->windows().size() > 1;
-    market = facts.in_session;
     first = first_regular = facts.opens_session_day;
     last = last_regular = host.realtime_tail_ ? facts.closes_session_day_open_ended
                                               : facts.closes_session_day;
@@ -4048,7 +4553,9 @@ void source::PineStrategyHost::SessionFlags::update(
     // calendar day can show that a leg's scheduled last slot was skipped (#1468).
     if (intraday && seconds > 0) {
         std::optional<std::int64_t> day_end;
-        if (host.foreign_context_) {
+        if (corrected) {
+            day_end = corrected->bounds.close;
+        } else if (host.foreign_context_) {
             const auto* days = active_native_day_partition();
             if (days && !days->empty()) day_end = days->last_bound;
         }
@@ -4103,7 +4610,7 @@ void source::PineStrategyHost::SessionFlags::update(
             return std::nullopt;
         };
         const auto instant = facts.script_interval.eligible_open_ms;
-        const auto generation = chart ? clock.flags.generation : 0;
+        const auto generation = chart && !corrected ? clock.flags.generation : 0;
         std::optional<native_calendar::NativeSessionDay> direct;
         const native_calendar::NativeSessionDay* day = nullptr;
         if (generation) {
@@ -4148,7 +4655,7 @@ void source::PineStrategyHost::SessionFlags::update(
         && !(facts.opens_session_day
              && same_session_day(*calendar, *before, facts.script_interval.eligible_open_ms))) {
         first = first_regular = starts_session(*calendar, *before, facts.script_interval.eligible_open_ms,
-                                               chart ? &clock.flag_day : nullptr);
+                                               chart && !corrected ? &clock.flag_day : nullptr);
     }
     if (const auto after = next()) {
         if (const auto split = exchange_break(*calendar, calendar_slot(), facts.script_bar_open_ms, *after))
@@ -4207,7 +4714,10 @@ void source::PineStrategyHost::SessionFlags::update_extended_session_day(
     const auto closing_print = [&](std::int64_t stamp) {
         const auto& hours = host.calendar_hours();
         if (!hours) return false;
-        const auto day = native_calendar::session_day_at(*hours, at);
+        const auto corrected = internal::TradingCalendarScope::corrected_day(at, tz, session);
+        const auto* calendar = corrected ? native_calendar::kept_calendar(corrected->hours, tz) : &*hours;
+        if (!calendar) return false;
+        const auto day = native_calendar::session_day_at(*calendar, at);
         if (!day || day->spans.empty() || day->spans.back().second != stamp || !day->holds(stamp))
             return false;
         const auto bars = host.calendar_input();
@@ -4452,6 +4962,7 @@ void source::PineStrategyHost::scheduler_record_broker_hash() {
     as_native_consumer(execution_consumer()).request_core().rethrow_book_read_failure();
     last_script_continuation_hash_ = execution;
     last_script_continuation_valid_ = true;
+    prepare_recorded_hash();
     broker_state_hashes_.push_back(broker_state_hash());
 }
 
@@ -5069,14 +5580,18 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
     if (foreign_context_ ? foreign_context_->eval.ta_bar_index == 0 : source_bar_index_ == 0) return false;
     using Unit = native_calendar::TimeframeUnit;
     const auto period = native_calendar::parse_timeframe(tf);
-    // One day: where a day on file holds both bars, they compare by trading
-    // date, the date time_tradingday names (pine_time_tradingday_calendar). A
-    // bar no day on file holds keeps the session-day answer below.
+    // Every day count needs two held opens. Only a single day can be
+    // compared directly by date; larger periods use the partition below.
     if (period && period->unit() == Unit::Day
-        && period->count() == 1 && tz == syminfo_.timezone && session == syminfo_.session) {
+        && tz == syminfo_.timezone && session == syminfo_.session) {
         const auto days = scoped_trading_days();
-        if (const auto before = days.held_trading_date(prev_ms)) {
-            if (const auto now = days.held_trading_date(curr_ms)) return *before != *now;
+        if (!tf_is_daily_or_higher(session_timeframe())
+            && (!days.holds_chart_open(prev_ms, tz, session)
+                || !days.holds_chart_open(curr_ms, tz, session))) return false;
+        if (period->count() == 1) {
+            if (const auto before = days.held_trading_date(prev_ms)) {
+                if (const auto now = days.held_trading_date(curr_ms)) return *before != *now;
+            }
         }
     }
     if (!period
@@ -5137,9 +5652,9 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
 
 internal::TradingCalendarScope source::PineStrategyHost::scoped_trading_days() const {
     if (foreign_context_)
-        return {nullptr, foreign_context_->dates.get(), syminfo_.timezone, syminfo_.session};
+        return {nullptr, foreign_context_->dates.get(), &syminfo_};
     return {has_native_daily_feed() ? &chart_day_partition_ : nullptr,
-            &symbol_calendar_, syminfo_.timezone, syminfo_.session};
+            &symbol_calendar_, &syminfo_};
 }
 
 std::int64_t source::PineStrategyHost::pine_time_tradingday_calendar(std::int64_t bar_ms) const {

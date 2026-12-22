@@ -90,7 +90,8 @@ Plan plan_schedule(const State& before, std::uint32_t cadence, const Event* even
                 point.at_ms = position_ms;
                 point.phase = phase;
                 point.finality = finality;
-                if (!rows) rows = std::make_shared<detail::NativeRows<Point>>(bytes, directory, io);
+                if (!rows) rows = std::make_shared<detail::NativeRows<Point>>(
+                    bytes, directory, io, nullptr, detail::Store::points);
                 rows->push_back(point);
             }
             ++planned;

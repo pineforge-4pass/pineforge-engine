@@ -652,26 +652,9 @@ void compare_walk(const Walk& w, double capital, const std::string& tz) {
         data, n, capital, tz, w.first_open, w.last_close, w.in_market, w.net_profit);
     report_failure_checks::apply_proportional_annualization(want, data, n, capital);
 
-    if (const char* field = report_failure_checks::annualization_overflow(want)) {
-        // Remaining overflow is strict on all three entries;
-        // only the exposure denominator differs between them.
-        CHECK(report_failure_checks::rejects_nonfinite(field, [&] {
-            (void)metrics::compute_equity_stats(
-                data, n, capital, tz, w.first_open, w.last_close, w.in_market, w.net_profit);
-        }));
-        CHECK(report_failure_checks::rejects_nonfinite(field, [&] {
-            (void)metrics::compute_equity_stats(
-                data, n, capital, tz, w.first_open, w.last_close, w.in_market, w.net_profit, n);
-        }));
-        if (n >= 1) {
-            CHECK(report_failure_checks::rejects_nonfinite(field, [&] {
-                (void)metrics::compute_equity_stats(
-                    data, n, capital, tz, w.first_open, w.last_close,
-                    w.in_market, w.net_profit, n - 1);
-            }));
-        }
-        return;
-    }
+    // moved: an overflow carries on and prints absent
+    // Keep the complete reference walk, including any overflowing result.
+    // These raw folds precede conversion to an absent report value.
 
     // The old entry, and the overload given the count the old entry gives it.
     const pf_equity_stats_t old_entry = metrics::compute_equity_stats(

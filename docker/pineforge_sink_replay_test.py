@@ -134,8 +134,9 @@ def test_reordered_closes_use_list_order_within_the_settlement_cutoff(tmp_path):
 
 @pytest.mark.parametrize(
     "values",
-    [(5_000.0, 2.5, 17.0), (12_345.0, 0.25, -6.0)],
-    ids=["positive-profit", "negative-profit"],
+    [(5_000.0, 2.5, 17.0), (12_345.0, 0.25, -6.0),
+     (5_000.0, None, 17.0), (None, 2.5, 17.0), (5_000.0, 2.5, None)],  # moved: an overflow carries on and prints absent
+    ids=["positive-profit", "negative-profit", "null", "absent-capital", "absent-profit"],
 )
 def test_companion_has_exactly_one_s_record_and_its_own_receipt(values):
     records, reader = _read(_companion(
@@ -161,7 +162,6 @@ def test_companion_has_exactly_one_s_record_and_its_own_receipt(values):
         ["S", 5_000.0, 2.5, 17.0, 99.0],
         ["S", "5000.0", 2.5, 17.0],
         ["S", True, 2.5, 17.0],
-        ["S", 5_000.0, None, 17.0],
         ["S", 5_000.0, float("nan"), 17.0],
         ["S", 5_000.0, float("inf"), 17.0],
     ],
@@ -170,7 +170,6 @@ def test_companion_has_exactly_one_s_record_and_its_own_receipt(values):
         "long",
         "string",
         "boolean",
-        "null",
         "nan",
         "infinity",
     ],

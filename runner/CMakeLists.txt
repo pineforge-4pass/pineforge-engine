@@ -1,3 +1,80 @@
+if(PINEFORGE_BUILD_BATCH_RUNNER)
+    add_executable(pineforge-run
+        batch_main.cpp batch_json.cpp batch_run.cpp batch_bars.cpp batch_feeds.cpp
+        batch_sink.cpp batch_scan.cpp batch_report.cpp batch_replay.cpp batch_provenance.cpp batch_window.cpp)
+    target_compile_features(pineforge-run PRIVATE cxx_std_17)
+    target_compile_options(pineforge-run PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
+    target_include_directories(pineforge-run PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(pineforge-run PRIVATE PineForge::pineforge ${CMAKE_DL_LIBS})
+    # The planner links its own kernel. It must not participate in resolving
+    # calls made *inside* a subsequently loaded strategy module.
+    add_dependencies(pineforge-run pineforge_window_plan)
+    target_compile_definitions(pineforge-run PRIVATE
+        PF_BATCH_PLANNER_PATH="${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:pineforge_window_plan>")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(pineforge-run PRIVATE "-Wl,--exclude-libs,ALL")
+    endif()
+    if(PINEFORGE_BUILD_TESTS)
+        add_executable(test_batch_scan EXCLUDE_FROM_ALL batch_scan_test.cpp batch_scan.cpp batch_json.cpp)
+        target_include_directories(test_batch_scan PRIVATE ${PROJECT_SOURCE_DIR}/src)
+        target_link_libraries(test_batch_scan PRIVATE PineForge::pineforge)
+        # Reuse the existing module without the auxiliary setter.
+        if(TARGET run_json_stdout_strategy)
+            add_library(batch_aux_security_strategy MODULE
+                ${PROJECT_SOURCE_DIR}/tests/batch_aux_security_strategy.cpp)
+            target_link_libraries(batch_aux_security_strategy PRIVATE PineForge::pineforge)
+            target_compile_options(batch_aux_security_strategy PRIVATE -ffp-contract=off)
+            foreach(case read pair dangling empty tf_word tf_negative tf_range missing rejected cut ctypes)
+                add_test(NAME test_batch_aux_security_${case}
+                    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_aux_security.py
+                        ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>
+                        $<TARGET_FILE:run_json_stdout_strategy>)
+            endforeach()
+            # That module has no memory limit setter either.
+            foreach(case minimum usage flag report paths missing unset entrypoint)
+                add_test(NAME test_batch_memory_limit_${case}
+                    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_memory_limit.py
+                        ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>
+                        $<TARGET_FILE:run_json_stdout_strategy>)
+            endforeach()
+            foreach(case magnifier_samples warmup repeats)
+                add_test(NAME test_batch_count_${case}
+                    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_memory_limit.py
+                        ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>
+                        $<TARGET_FILE:run_json_stdout_strategy>)
+            endforeach()
+        endif()
+        if(TARGET own_feeds_strategy)
+            foreach(case own_daily own_absent own_week own_missing_day own_shape own_dup own_record)
+                add_test(NAME test_batch_${case}
+                    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_own_feeds.py
+                        ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:own_feeds_strategy>)
+            endforeach()
+            add_test(NAME test_entrypoint_own_feeds
+                COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_own_feeds.py
+                    own_entrypoint $<TARGET_FILE:pineforge-run> $<TARGET_FILE:own_feeds_strategy>)
+        endif()
+    endif()
+    install(TARGETS pineforge-run pineforge_window_plan
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT batch
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT batch)
+    install(FILES
+        ${PROJECT_SOURCE_DIR}/docker/pineforge_report_supervise.py
+        ${PROJECT_SOURCE_DIR}/docker/pineforge_report_deadlines.py
+        ${PROJECT_SOURCE_DIR}/docker/pineforge_sink_finalize.py
+        ${PROJECT_SOURCE_DIR}/docker/pf_sink.py
+        ${PROJECT_SOURCE_DIR}/docker/run_failure_codes.json
+        DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT batch)
+    # The image stages the batch host once, before per-request strategy compilation.
+    add_custom_target(pineforge-run-image
+        COMMAND ${CMAKE_COMMAND} --install "${PROJECT_BINARY_DIR}" --component batch
+        DEPENDS pineforge-run pineforge_window_plan
+        VERBATIM)
+endif()
+
+# The live runner's targets follow; a batch-only build skips them.
+if(PINEFORGE_BUILD_LIVE_RUNNER)
+
 # Dependencies belong only to the optional executable, not PineForge::pineforge.
 find_package(SQLite3 REQUIRED)
 find_package(CURL 8.14.1 REQUIRED)
@@ -1092,4 +1169,5 @@ if(PINEFORGE_BUILD_TESTS)
         test_native_live_replay_order_events_service_native_config
         test_native_live_replay_order_events_report_variants_native_config PROPERTIES TIMEOUT 0)
     set_tests_properties(test_native_live_replay_order_events_websocket_native_config PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 endif()

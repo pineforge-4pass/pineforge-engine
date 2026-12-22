@@ -240,6 +240,45 @@ def test_skip_run_judges_existing_csvs_and_explains_the_skipped_pass(tmp_path):
     assert "skipped (SKIP_RUN=1)" in result.stdout
 
 
+@pytest.mark.parametrize("has_base, shallow, ctest_status, code", [
+    (True, True, 0, 0), (False, True, 0, 0), (False, False, 0, 2), (True, True, 8, 1),
+], ids=["base-present", "base-fetched", "base-missing", "test-fails"])
+def test_a_built_subset_runs_the_report_off_identity_test(
+        tmp_path, has_base, shallow, ctest_status, code):
+    root, env, _probes, _log = subset_fixture(tmp_path)
+    del env["SKIP_BUILD"]
+    base = "b" * 40
+    identity = root / "tests" / "report_channel" / "test_off_identity.py"
+    identity.parent.mkdir(parents=True)
+    identity.write_text(f'BASE = "{base}"\n', encoding="utf-8")
+    steps = root / "steps.txt"
+    binaries = root / "fixture-bin"
+    record = f'printf \'%s\\n\' "${{0##*/}} $*" >> "{steps}"\n'
+    git = (binaries / "git").read_text(encoding="utf-8").removeprefix("#!/bin/sh\n")
+    for name, body in {
+        "uname": "echo Linux\n",
+        "cmake": record,
+        "ctest": record + f"exit {ctest_status}\n",
+        "git": (f'case "$1 $2" in\n'
+                f'"cat-file -e") exit {0 if has_base else 1} ;;\n'
+                f'"rev-parse --is-shallow-repository") echo {str(shallow).lower()}; exit 0 ;;\n'
+                f'"fetch --quiet") {record}exit 0 ;;\nesac\n' + git),
+    }.items():
+        command = binaries / name
+        command.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        command.chmod(0o755)
+    result = run_subset(root, env)
+    assert result.returncode == code, result.stdout + result.stderr
+    # The first two lines are the subset's own configure and build.
+    after_subset = steps.read_text(encoding="utf-8").splitlines()[2:]
+    fetch = [f"git fetch --quiet --no-tags --depth 1 origin {base}"]
+    run = ["cmake --build build-subset -j 2 --target report_off_input_strategy",
+           "ctest --test-dir build-subset -R ^test_report_channel_off_identity$"
+           " --no-tests=error --output-on-failure"]
+    assert after_subset == ([] if code == 2 else run if has_base else fetch + run)
+    assert ("TradingView parity holds" in result.stdout) == (code == 0)
+
+
 def test_help_prints_the_complete_header_and_sink_cost(tmp_path):
     root, env, _probes, _log = subset_fixture(tmp_path)
     result = run_subset(root, env, "--help")

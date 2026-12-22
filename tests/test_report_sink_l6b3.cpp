@@ -206,7 +206,7 @@ void expected_rows(const BacktestEngine& host, const ReportC& report, const std:
         file << "]\n";
     }
     for (int i = 0; i < host.output_events_len(); ++i) {
-        const auto& row = *host.output_event_at(i);
+        const auto row = *host.output_event_at(i);
         file << "[\"V\"," << row.sequence << ',' << row.output_index << ',' << row.bar_index
              << ',' << time_token(row.bar_open_ms) << ',' << time_token(row.bar_close_ms)
              << ',' << row.ordinal_in_bar << ',' << row.phase << ',' << row.confirmed

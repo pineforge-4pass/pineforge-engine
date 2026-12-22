@@ -608,12 +608,13 @@ std::optional<bool> working_is_buy_on(const OrderIntent& intent, const Authority
     return std::nullopt;
 }
 
-bool opposite_group_sides(const ExecutionAppliedEvent& fill, const Request& recipient,
-                          const Authority& authority) noexcept {
-    // A transaction that only closed units still declares its side. The
-    // unsigned closed quantity of a pure close cannot tell us which way it traded.
-    const auto side = fill.opened_units != 0.0 ? side_from_opened(fill.opened_units)
-                                              : declared_side(fill.request().intent);
+bool opposite_group_sides(const ExecutionAppliedEvent& fill, std::optional<Side> closed,
+                          const Request& recipient, const Authority& authority) noexcept {
+    // A transaction that only closed units still declares its side. Any other
+    // fill that only closed units traded against `closed`, the side held before it.
+    auto side = fill.opened_units != 0.0 ? side_from_opened(fill.opened_units)
+                                         : declared_side(fill.request().intent);
+    if (!side && closed) side = *closed == Side::Long ? Side::Short : Side::Long;
     const auto buy = working_is_buy_on(recipient.intent, authority);
     return side && buy && (*side == Side::Long) != *buy;
 }
@@ -1407,9 +1408,10 @@ public:
         : tail_(rows), cache_(sizeof(Record),
               cache_reads ? detail::window_payload_bytes(rows, sizeof(Record)) : 0,
               this, read_backing) {}
-    TailLog(std::size_t rows, CacheCapacity capacity)
-        : tail_(rows), cache_(tail_line_bytes(capacity, sizeof(Record)),
-              capacity.payload_bytes(sizeof(Record)), this, read_backing) {}
+    TailLog(std::size_t rows, CacheCapacity capacity, detail::Store id,
+            detail::ReadThroughCacheAllocator allocator)
+        : tail_(rows, id), cache_(tail_line_bytes(capacity, sizeof(Record)),
+              capacity.payload_bytes(sizeof(Record)), this, read_backing, allocator) {}
     void set_directory(const std::string& directory) { file_.set_directory(directory); }
     uint64_t base() const noexcept { return base_; }
     uint64_t size() const noexcept { return flushed_ + tail_size_; }
@@ -1871,6 +1873,37 @@ void archive_refused(Ar& ar, T& item) {
     }
 }
 
+// Follow the archive schema without reading external ranges or walking
+// their elements. A commit cannot allocate or do I/O to measure its row.
+// Charge each retained definition reference conservatively, even if the
+// working book or a neighbouring event also holds it.
+struct JournalPayloadBytes {
+    static constexpr bool saving = true;
+    std::size_t bytes = 0;
+    void raw(const void*, std::size_t) noexcept {}
+    template<class T>
+    void operator()(const T& item) noexcept {
+        if constexpr (std::is_same_v<T, std::string>) {
+            const auto address = reinterpret_cast<std::uintptr_t>(item.data());
+            const auto object = reinterpret_cast<std::uintptr_t>(&item);
+            if (address < object || address - object >= sizeof(item)) bytes += item.capacity() + 1;
+        } else if constexpr (std::is_same_v<T, DefinitionRef>) {
+            if (item) {
+                bytes += sizeof(RequestDefinition);
+                (*this)(item->request);
+            }
+        } else if constexpr (IsVector<T>::value) {
+            bytes += item.capacity() * sizeof(typename T::value_type);
+        } else if constexpr (IsOptional<T>::value) {
+            if (item) (*this)(*item);
+        } else if constexpr (IsVariant<T>::value) {
+            std::visit([this](const auto& value) { (*this)(value); }, item);
+        } else if constexpr (!std::is_trivially_copyable_v<T>) {
+            archive_io(*this, const_cast<T&>(item));
+        }
+    }
+};
+
 // The external openings of a bound close (BindOpenings, OpeningsClose): how
 // many, then each opening's handle in the readback's order. A reload freezes
 // the list again, so a spilled row or a paged event keeps its membership
@@ -1882,6 +1915,7 @@ void archive_refused(Ar& ar, T& item) {
 // written inline even when the list crosses a journal transfer boundary.
 template <class Ar>
 void archive_external_openings(Ar& ar, std::shared_ptr<const OpeningReadback>& external) {
+    if constexpr (std::is_same_v<Ar, JournalPayloadBytes>) return;
     std::uint64_t count = 0;
     if constexpr (Ar::saving) {
         count = external ? external->count() : 0;
@@ -2128,20 +2162,12 @@ struct WorkingRequestCore::JournalStore {
     detail::NativeCoreRegistration core_registration;
     std::unique_ptr<detail::NativeHistoryOwner> managed_history;
     std::size_t cohort_bytes = 0;
+    detail::StoreLease cohort_charge;
     std::unique_ptr<detail::DiskIdTable<std::uint64_t>> cohort_index;
     std::string cohort_directory;
     std::shared_ptr<detail::ScratchRun> cohort_run = detail::ScratchRun::current();
     detail::NativeRowPrefix cohort_prefix;
     std::size_t cohort_retired = 0;
-    // Only a reader asking for a whole list pays for a copy. Drop the
-    // affected copy on a change and both copies when the core changes hands.
-    using Rosters = std::map<std::uint64_t, CohortRoster>;
-    std::unique_ptr<Rosters> roster_list;
-    std::unique_ptr<std::vector<CohortReceipt>> receipt_list;
-    void release_cohort_lists() noexcept {
-        roster_list.reset();
-        receipt_list.reset();
-    }
     bool released = false;
     // Construction policy for the three lazy tail stores. Keeping physical
     // policy in this existing opaque owner preserves the public core layout.
@@ -2183,13 +2209,26 @@ struct WorkingRequestCore::JournalStore {
         detail::ScratchRecordInfo info;
         check(detail::journal_codec::find(*codec, position, info));
         const detail::journal_codec::StoreSource source(*codec, info.handle, info.value_bytes);
+        const auto slot = codec_next % codec_values.size();
+        const bool transient = transfer && info.value_bytes > payload_bytes;
+        if (!transient) prepare_reload(slot, info.value_bytes);
+        else if (extra_frames.limited() && info.value_bytes > kSpillPageBytes) release_large_slots();
         CommandEvent value;
-        check(read_stored_journal_event(source, {codec_page.data(), codec_page.size()}, value, &session));
+        try {
+            check(read_stored_journal_event(source, {codec_page.data(), codec_page.size()}, value, &session));
+        } catch (...) {
+            if (!transient && extra_frames.limited()) { evict(slot); charge(); }
+            throw;
+        }
         // A visitor needs the decoded value only until its callback returns.
-        if (transfer && info.value_bytes > payload_bytes) return transfer->emplace(std::move(value));
-        const auto slot = codec_next++ % codec_values.size();
+        if (transient) return transfer->emplace(std::move(value));
+        ++codec_next;
         codec_values[slot] = std::move(value);
         codec_positions[slot] = position;
+        if (extra_frames.limited()) {
+            reload_excess[slot] = excess(payload(*codec_values[slot]));
+            charge(slot);
+        }
         return *codec_values[slot];
     }
     // A page holds a contiguous prefix of one chunk, up to kChunk events.
@@ -2289,6 +2328,13 @@ struct WorkingRequestCore::JournalStore {
     };
     static_assert(sizeof(Chunk) == kChunk * sizeof(std::optional<CommandEvent>),
                   "resident journal chunk contains exactly kChunk event slots");
+    static_assert(sizeof(Chunk) + kSpillPageBytes <= detail::StoreMemory::journal_frame);
+    detail::StoreLease commit_frames, reload_frames;
+    mutable detail::StoreLease extra_frames;
+    std::size_t chunk_charge = 0;
+    std::size_t commit_payload = 0;
+    // The page journal and the bound codec are alternative backings.
+    mutable std::array<std::size_t, 4> reload_excess{};
     struct Cached {
         bool valid = false;
         uint64_t page_no = 0;
@@ -2328,7 +2374,50 @@ struct WorkingRequestCore::JournalStore {
     explicit JournalStore(const RunIdentity& identity)
         : core_registration(identity), session(identity.session_key) {
         cohort_prefix.configure({}, {});
+        if (detail::StoreMemory::current && detail::StoreMemory::current->limited())
+            extra_frames.resize(detail::Store::events, 0);
         chunks.reserve(kMaxResident / kChunk + 4);
+    }
+    static std::size_t payload(const CommandEvent& event) noexcept {
+        JournalPayloadBytes size;
+        size(event);
+        return size.bytes;
+    }
+    static std::size_t excess(std::size_t bytes) noexcept {
+        return bytes - std::min(bytes, kSpillPageBytes);
+    }
+    void evict(std::size_t i) const noexcept {
+        cache[i].valid = false;
+        cache[i].events.clear();
+        codec_values[i].reset();
+        reload_excess[i] = 0;
+    }
+    // Frames already pay for their first payload. Lease only the excess,
+    // alongside optional chunks. Never evict the row being returned. If it
+    // alone exceeds the grant, it is the one working row until the next miss.
+    void charge(std::size_t keep = 4) const noexcept {
+        if (!extra_frames.limited()) return;
+        auto wanted = chunk_charge + excess(commit_payload);
+        for (auto bytes : reload_excess) wanted += bytes;
+        for (std::size_t i = 0; i < reload_excess.size(); ++i) {
+            if (extra_frames.resize(detail::Store::events, wanted) == wanted) return;
+            if (i != keep) {
+                wanted -= reload_excess[i];
+                evict(i);
+            }
+        }
+        extra_frames.resize(detail::Store::events, wanted);
+    }
+    void prepare_reload(std::size_t slot, std::uint64_t bytes) const noexcept {
+        if (!extra_frames.limited()) return;
+        evict(slot);
+        reload_excess[slot] = excess(bytes);
+        charge(slot);
+    }
+    void release_large_slots() const noexcept {
+        for (std::size_t i = 0; i < reload_excess.size(); ++i)
+            if (reload_excess[i]) evict(i);
+        charge();
     }
     void release() noexcept {
         released = true;
@@ -2343,6 +2432,9 @@ struct WorkingRequestCore::JournalStore {
         spare.reset();
         cache = {};
         spill.reset();
+        commit_frames.reset();
+        reload_frames.reset();
+        extra_frames.reset();
         // The codec is borrowed. Drop its readback cache and the borrow.
         codec = nullptr;
         decltype(codec_page){}.swap(codec_page);
@@ -2353,6 +2445,8 @@ struct WorkingRequestCore::JournalStore {
     // is charged to a core whose reservations and history stay resident.
     void prepare_spill() {
         if (!spill) {
+            reload_frames.resize(detail::Store::journal,
+                                 cache.size() * detail::StoreMemory::journal_frame);
             auto storage = std::make_unique<SpillStorage>();
             for (Cached& slot : cache) slot.events.reserve(kChunk);
             spill = std::move(storage);
@@ -2374,10 +2468,8 @@ struct WorkingRequestCore::JournalStore {
     void release_pages() noexcept {
         pages.reset();
         data.reset();
-        for (Cached& slot : cache) {
-            slot.valid = false;
-            slot.events.clear();
-        }
+        for (std::size_t i = 0; i < cache.size(); ++i) evict(i);
+        charge();
         cache_next = 0;
     }
     const CommandEvent& resident_at(uint64_t position) const {
@@ -2395,6 +2487,7 @@ struct WorkingRequestCore::JournalStore {
             // these legacy reference slots for an oversized command.
             if (source.size() <= payload_bytes) {
                 const auto slot = codec_next++ % codec_values.size();
+                if (extra_frames.limited()) prepare_reload(slot, payload(event));
                 codec_values[slot] = std::move(event);
                 codec_positions[slot] = end;
             }
@@ -2402,6 +2495,10 @@ struct WorkingRequestCore::JournalStore {
             return;
         }
         const uint64_t relative = end - chunk0_base;
+        if (extra_frames.limited()) {
+            commit_payload += payload(event);
+            charge();
+        }
         chunks[static_cast<std::size_t>(relative / kChunk)]
             ->slot[static_cast<std::size_t>(relative % kChunk)].emplace(std::move(event));
         ++end;
@@ -2422,10 +2519,12 @@ struct WorkingRequestCore::JournalStore {
             check(detail::journal_codec::finish(*codec, status));
             first = new_first;
             for (std::size_t i = 0; i != codec_values.size(); ++i)
-                if (codec_values[i] && codec_positions[i] < first) codec_values[i].reset();
+                if (codec_values[i] && codec_positions[i] < first) evict(i);
+            charge();
             return;
         }
         while (first < new_first) {
+            if (extra_frames.limited()) commit_payload -= payload(resident_at(first));
             const uint64_t relative = first - chunk0_base;
             chunks[static_cast<std::size_t>(relative / kChunk)]
                 ->slot[static_cast<std::size_t>(relative % kChunk)].reset();
@@ -2437,12 +2536,13 @@ struct WorkingRequestCore::JournalStore {
             chunk0_base += kChunk;
         }
         if (chunks.empty()) chunk0_base = first;
+        charge();
     }
     // Writes the oldest resident events that fit, up to their chunk's end,
     // as one sealed page and drops exactly that prefix. Everything that can
     // throw comes before publishing the page or changing the resident prefix.
-    void spill_front_chunk() {
-        const uint64_t chunk_end = std::min<uint64_t>(end, chunk0_base + kChunk);
+    void spill_front_chunk(uint64_t stop = std::numeric_limits<uint64_t>::max()) {
+        const uint64_t chunk_end = std::min({end, chunk0_base + kChunk, stop});
         if (chunk_end <= first) return;
         if (!spill) prepare_spill();
         // Try packing complete events first, leaving space for the seal.
@@ -2509,10 +2609,17 @@ struct WorkingRequestCore::JournalStore {
         // the next spill starts at page_end, even when it is not aligned.
         drop_front(page_end);
     }
+    bool payload_full() const noexcept {
+        return extra_frames.limited() && commit_payload >= kSpillPageBytes;
+    }
     // Room for `incoming` more events: spill while the resident part would
     // pass its bound, then make sure the chunks that will hold them exist.
     void make_room(std::size_t incoming) {
         if (codec) return;
+        // An append itself must not throw. Move a full payload to the
+        // journal at the next reservation, before another command commits.
+        if (incoming && payload_full())
+            while (resident_count()) spill_front_chunk();
         while (incoming > limit - resident_count() && resident_count()) {
             spill_front_chunk();
         }
@@ -2520,6 +2627,10 @@ struct WorkingRequestCore::JournalStore {
         const uint64_t need = end + incoming;
         uint64_t have = chunk0_base + static_cast<uint64_t>(chunks.size()) * kChunk;
         while (have < need) {
+            if (detail::StoreMemory::current && !detail::StoreMemory::current->limited())
+                commit_frames.resize(detail::Store::journal, (chunks.size() + 1) * sizeof(Chunk));
+            else commit_frames.resize(detail::Store::journal, std::min<std::size_t>(2, chunks.size() + 1)
+                                                             * detail::StoreMemory::journal_frame);
             // A recycled chunk is empty: drop_front reset every slot it held.
             std::unique_ptr<Chunk> chunk = spare ? std::move(spare) : std::make_unique<Chunk>();
             chunks.reserve(chunks.size() + 1);
@@ -2527,21 +2638,27 @@ struct WorkingRequestCore::JournalStore {
             have += kChunk;
         }
     }
-    // The page holding the spilled absolute `position`.
-    bool page_for_position(uint64_t position, uint64_t* page_no, JournalPage* page) const {
+    // The last successful pivot is the predecessor. Keep its row through
+    // the search so a cold directory never has to fetch it a second time.
+    template<class Key>
+    bool preceding_page(uint64_t value, Key key, uint64_t& number, JournalPage& found) const {
         uint64_t low = pages.base();
         uint64_t high = pages.size();
         while (low < high) {
             const uint64_t middle = low + (high - low) / 2;
-            if (pages.get(middle).first_position <= position) low = middle + 1;
+            const auto row = pages.get(middle);
+            if (row.*key <= value) {
+                found = row;
+                number = middle;
+                low = middle + 1;
+            }
             else high = middle;
         }
-        if (low == pages.base()) return false;
-        const JournalPage found = pages.get(low - 1);
-        if (position - found.first_position >= found.count) return false;
-        *page_no = low - 1;
-        *page = found;
-        return true;
+        return low != pages.base();
+    }
+    bool page_for_position(uint64_t position, uint64_t* page_no, JournalPage* page) const {
+        return preceding_page(position, &JournalPage::first_position, *page_no, *page)
+            && position - page->first_position < page->count;
     }
     template<class Decode>
     void read_page(const JournalPage& page, unsigned char* bytes, Decode decode) const {
@@ -2598,21 +2715,46 @@ struct WorkingRequestCore::JournalStore {
         }
         return ReadStatus::ok;
     }
-    const std::vector<CommandEvent>& load(uint64_t page_no, const JournalPage& page) const {
+    // Reading a cold row may have to give up the commit payload too.
+    // Its absolute positions survive this spill. Finish it before decoding,
+    // while no reference into the new slot has been published.
+    void make_reload_room() {
+        if (extra_frames.limited() && commit_payload > kSpillPageBytes)
+            while (resident_count()) spill_front_chunk();
+    }
+    const std::vector<CommandEvent>& load(uint64_t page_no, const JournalPage& page) {
         for (const Cached& slot : cache) {
             if (slot.valid && slot.page_no == page_no) return slot.events;
         }
         if (!spill) throw detail::ScratchIoError(EIO, "native o1 journal page is missing");
+        make_reload_room();
         Cached& slot = cache[cache_next];
         // Invalidate before replacing a page: a failed read/decode must never
         // leave a partially replaced event vector under its old cache key.
         slot.valid = false;
         slot.events.clear();
-        read_page(page, spill->read[cache_next].data(), [&](ByteReader& in) {
-            LoadAr ar{in};
-            slot.events.resize(static_cast<std::size_t>(page.count));
-            for (CommandEvent& event : slot.events) ar(event);
-        });
+        if (extra_frames.limited()) {
+            const auto transfers = page.length / kSealedPageBytes + (page.length % kSealedPageBytes != 0);
+            const auto seals = transfers * kPageSealBytes;
+            prepare_reload(cache_next, page.length - std::min(page.length, seals));
+        }
+        try {
+            read_page(page, spill->read[cache_next].data(), [&](ByteReader& in) {
+                LoadAr ar{in};
+                slot.events.resize(static_cast<std::size_t>(page.count));
+                for (CommandEvent& event : slot.events) ar(event);
+            });
+        } catch (...) {
+            evict(cache_next);
+            charge();
+            throw;
+        }
+        if (extra_frames.limited()) {
+            std::size_t bytes = 0;
+            for (const auto& event : slot.events) bytes += payload(event);
+            reload_excess[cache_next] = excess(bytes);
+            charge(cache_next);
+        }
         cache_next = (cache_next + 1) % cache.size();
         slot.page_no = page_no;
         slot.first_position = page.first_position;
@@ -2621,7 +2763,7 @@ struct WorkingRequestCore::JournalStore {
         return slot.events;
     }
     // The retained event at an absolute position.
-    const CommandEvent& at(uint64_t position, std::optional<CommandEvent>* transfer = nullptr) const {
+    const CommandEvent& at(uint64_t position, std::optional<CommandEvent>* transfer = nullptr) {
         if (codec) return codec_at(position, transfer);
         if (position >= first) return resident_at(position);
         // A page already decoded answers without a look at the page table.
@@ -2639,6 +2781,8 @@ struct WorkingRequestCore::JournalStore {
         // A spanning page holds just one event. Keep ordinary pages cached
         // for the next row, but do not pin a spanning value for a visitor.
         if (transfer && page.length > kSealedPageBytes && spill) {
+            make_reload_room();
+            if (extra_frames.limited()) release_large_slots();
             read_page(page, spill->read[cache_next].data(), [&](ByteReader& in) {
                 LoadAr ar{in};
                 ar(transfer->emplace());
@@ -2647,7 +2791,7 @@ struct WorkingRequestCore::JournalStore {
         }
         return load(page_no, page).at(static_cast<std::size_t>(position - page.first_position));
     }
-    uint64_t ordinal_at(uint64_t position) const {
+    uint64_t ordinal_at(uint64_t position) {
         if (!codec) return event_ordinal(at(position));
         detail::ScratchRecordInfo info;
         check(detail::journal_codec::find(*codec, position, info));
@@ -2663,7 +2807,7 @@ struct WorkingRequestCore::JournalStore {
     // journal's ordinals ascend with positions. The resident part is bisected
     // directly; for a target before it the page table is bisected by ordinal
     // and exactly one page is read.
-    uint64_t upper_bound_position(uint64_t ordinal, uint64_t low) const {
+    uint64_t upper_bound_position(uint64_t ordinal, uint64_t low) {
         if (codec) {
             uint64_t high = end;
             while (low < high) {
@@ -2686,16 +2830,9 @@ struct WorkingRequestCore::JournalStore {
         // Every resident event is above the target; only spilled ones can be
         // at or below it, and only those from `low` on are retained.
         if (low >= first) return first;
-        uint64_t lo = pages.base();
-        uint64_t hi = pages.size();
-        while (lo < hi) {
-            const uint64_t middle = lo + (hi - lo) / 2;
-            if (pages.get(middle).first_ordinal <= ordinal) lo = middle + 1;
-            else hi = middle;
-        }
-        if (lo == pages.base()) return low;
-        const uint64_t page_no = lo - 1;
-        const JournalPage page = pages.get(page_no);
+        uint64_t page_no = 0;
+        JournalPage page{};
+        if (!preceding_page(ordinal, &JournalPage::first_ordinal, page_no, page)) return low;
         const std::vector<CommandEvent>& events = load(page_no, page);
         std::size_t a = 0;
         std::size_t b = events.size();
@@ -2706,7 +2843,7 @@ struct WorkingRequestCore::JournalStore {
         }
         return std::max<uint64_t>(low, page.first_position + a);
     }
-    std::optional<uint64_t> find_ordinal(uint64_t ordinal, uint64_t low) const {
+    std::optional<uint64_t> find_ordinal(uint64_t ordinal, uint64_t low) {
         const uint64_t above = upper_bound_position(ordinal, low);
         if (above == low || ordinal_at(above - 1) != ordinal) return std::nullopt;
         return above - 1;
@@ -2723,7 +2860,15 @@ ReadStatus WorkingRequestCore::visit_journal_payload(std::size_t absolute, std::
 
 void WorkingRequestCore::set_journal_cache_bytes(std::size_t bytes) noexcept {
     journal_->payload_bytes = instance_->policy.event_payload_bytes;
-    const auto chunks = bytes / sizeof(JournalStore::Chunk);
+    auto chunks = bytes / sizeof(JournalStore::Chunk);
+    if (detail::StoreMemory::current && detail::StoreMemory::current->limited()) {
+        constexpr auto frame = detail::StoreMemory::journal_frame;
+        constexpr auto extra = JournalStore::kMaxResident / JournalStore::kChunk - 1;
+        const auto request = std::min(extra, (bytes - detail::StoreMemory::journal_minimum) / frame);
+        chunks = 1 + journal_->extra_frames.resize(detail::Store::events, request * frame) / frame;
+        journal_->chunk_charge = (chunks - 1) * frame;
+        journal_->extra_frames.resize(detail::Store::events, journal_->chunk_charge);
+    }
     journal_->limit = JournalStore::kChunk * std::clamp<std::size_t>(
         chunks, 1, JournalStore::kMaxResident / JournalStore::kChunk);
 }
@@ -2775,7 +2920,9 @@ const detail::ScratchReadback& journal_readback(const WorkingRequestCore& core) 
 // The group-effect keys: a resident tail over an external fixed-record log.
 struct WorkingRequestCore::ReceiptStore {
     TailLog<ReceiptRec, 64> log;
-    ReceiptStore(std::size_t rows, CacheCapacity capacity) : log(rows, capacity) {}
+    ReceiptStore(std::size_t rows, CacheCapacity capacity)
+        : log(rows, capacity, detail::Store::receipts,
+              detail::ReadThroughCacheAllocator::shared<detail::Store::receipts>()) {}
 };
 
 // The id lists of resolutions that spent a long chain, and the index that
@@ -2783,7 +2930,9 @@ struct WorkingRequestCore::ReceiptStore {
 struct WorkingRequestCore::ChainSegments {
     ExtFile ids;
     TailLog<ChainSegmentRec, 16> index;
-    ChainSegments(std::size_t rows, CacheCapacity capacity) : index(rows, capacity) {}
+    ChainSegments(std::size_t rows, CacheCapacity capacity)
+        : index(rows, capacity, detail::Store::segments,
+                detail::ReadThroughCacheAllocator::shared<detail::Store::segments>()) {}
     void set_directory(const std::string& directory) {
         ids.set_directory(directory);
         index.set_directory(directory);
@@ -3514,14 +3663,18 @@ WorkingRequestCore::EventBatch::~EventBatch() noexcept {
     if (journal.first > first_) {
         journal.chunks.clear();
         journal.first = journal.chunk0_base = first_;
+        journal.commit_payload = 0;
     } else {
         for (auto pos = first_; pos < journal.end; ++pos) {
+            if (journal.extra_frames.limited())
+                journal.commit_payload -= JournalStore::payload(journal.resident_at(pos));
             const auto relative = pos - journal.chunk0_base;
             journal.chunks[relative / JournalStore::kChunk]
                 ->slot[relative % JournalStore::kChunk].reset();
         }
     }
     journal.end = first_;
+    journal.charge();
     journal.pages.rewind(pages_);
     journal.data.rewind(extent_);
 }
@@ -3537,6 +3690,19 @@ void WorkingRequestCore::EventBatch::push(CommandEvent event) {
         journal.check(journal.codec->put(key, source, handle));
         core_.note_chain_birth(event);
     } else {
+        // The reservation already fits the entire batch by count, or
+        // emptied the old tail if the batch is longer than the window.
+        // Bytes are known only as rows arrive. Seal the committed prefix
+        // separately, checkpointing every successful page in case the
+        // next write throws. Only pages after this checkpoint may rewind.
+        if (journal.extra_frames.limited() && journal.first < first_ &&
+            (journal.payload_full() || journal.resident_count() >= journal.limit)) {
+            while (journal.first < first_) {
+                journal.spill_front_chunk(first_);
+                pages_ = journal.pages.size();
+                extent_ = journal.data.size();
+            }
+        }
         journal.make_room(1);
         core_.append_event(std::move(event));
     }
@@ -3969,22 +4135,15 @@ CohortRoster WorkingRequestCore::cohort_roster(CohortHandle handle) const {
     return copy_roster(handle, cohort_origins(handle));
 }
 
-const std::map<std::uint64_t, CohortRoster>&
+std::map<std::uint64_t, CohortRoster>
 WorkingRequestCore::nonempty_cohorts() const noexcept {
-    if (!journal_) {
-        static const JournalStore::Rosters empty;
-        return empty;
+    std::map<std::uint64_t, CohortRoster> rows;
+    if (!journal_) return rows;
+    for (const auto& row : cohort_lookup()) {
+        if (!row.origins.empty())
+            rows.emplace_hint(rows.end(), row.handle.value, copy_roster(row.handle, row.origins));
     }
-    auto& list = journal_->roster_list;
-    if (!list) {
-        auto rows = std::make_unique<JournalStore::Rosters>();
-        for (const auto& row : cohort_lookup()) {
-            if (!row.origins.empty())
-                rows->emplace_hint(rows->end(), row.handle.value, copy_roster(row.handle, row.origins));
-        }
-        list = std::move(rows);
-    }
-    return *list;
+    return rows;
 }
 
 WorkingRequestCore::CohortView WorkingRequestCore::cohorts() const noexcept {
@@ -4034,7 +4193,9 @@ void WorkingRequestCore::edit_cohort(
         const auto found = cohorts_.find(handle.value);
         if (found == cohorts_.end()) {
             if (!add) return;
-            if (available >= node + sizeof(root)) {
+            const auto next = used + node + sizeof(root);
+            if (available >= node + sizeof(root) &&
+                journal_->cohort_charge.resize(detail::Store::order, next, false) == next) {
                 cohorts_.emplace(handle.value, std::vector<RequestHandle>{root});
                 used += node + sizeof(root);
                 return;
@@ -4049,6 +4210,7 @@ void WorkingRequestCore::edit_cohort(
                 if (members.empty()) {
                     used -= node + members.capacity() * sizeof(root);
                     cohorts_.erase(found);
+                    journal_->cohort_charge.resize(detail::Store::order, used);
                 }
                 return;
             }
@@ -4056,10 +4218,12 @@ void WorkingRequestCore::edit_cohort(
                 members.insert(where, root);
                 return;
             }
-            if (available >= sizeof(root)) {
+            const auto extra = std::min(members.capacity(), available / sizeof(root));
+            const auto next = used + extra * sizeof(root);
+            if (extra && journal_->cohort_charge.resize(detail::Store::order, next, false) == next) {
                 const auto position = where - members.begin();
                 const auto old = members.capacity();
-                members.reserve(old + std::min(old, available / sizeof(root)));
+                members.reserve(old + extra);
                 used += (members.capacity() - old) * sizeof(root);
                 members.insert(members.begin() + position, root);
                 return;
@@ -4090,9 +4254,10 @@ void WorkingRequestCore::edit_cohort(
         // Reuse the released roster allowance for tree pages. Nearby targets
         // share the same path even when the run has no shared scratch pages.
         // A core without a run would keep the pages after its rosters empty.
+        journal_->cohort_charge.reset();
         if (journal_->cohort_run)
-            index->set_cache_capacity({std::min(instance_->policy.order_cache_bytes,
-                                                detail::IdTableReadCache::kCacheBytes)});
+            index->set_cache_capacity({journal_->cohort_charge.resize(detail::Store::order,
+                std::min(instance_->policy.order_cache_bytes, detail::IdTableReadCache::kCacheBytes))});
     }
 
     const auto key = cohort_key(handle.value, root.incarnation);
@@ -4156,7 +4321,7 @@ void WorkingRequestCore::cohort_remove(CohortHandle cohort, RequestHandle origin
 void WorkingRequestCore::configure_cohort_storage(
         const std::string& directory, ScratchIoPolicy io) {
     journal_->cohort_directory = directory;
-    journal_->cohort_prefix.configure(directory, io);
+    journal_->cohort_prefix.configure(directory, io, detail::Store::requests);
 }
 
 void WorkingRequestCore::commit_cohort_receipt(
@@ -4183,12 +4348,8 @@ void WorkingRequestCore::commit_cohort_receipt(
         history_candidate.emplace(journal_->managed_history->stage(
             detail::NativeHistoryRecordKind::cohort_receipt, source));
     }
-    if (canonical) {
-        edit_cohort(receipt.cohort, *canonical, receipt.operation);
-        journal_->roster_list.reset();
-    }
+    if (canonical) edit_cohort(receipt.cohort, *canonical, receipt.operation);
     cohort_receipts_.push_back(receipt);
-    journal_->receipt_list.reset();
     if (history_candidate) {
         history_candidate->accept();
         journal_->managed_history->publish(detail::NativeHistoryRecordKind::cohort_receipt);
@@ -4223,24 +4384,19 @@ CohortReceipt WorkingRequestCore::cohort_receipt_at(std::size_t index) const {
     return prefix.at(cohort_receipts_, journal_->cohort_retired + index);
 }
 
-const std::vector<CohortReceipt>& WorkingRequestCore::cohort_receipts() const noexcept {
+std::vector<CohortReceipt> WorkingRequestCore::cohort_receipts() const noexcept {
     // A wholly resident window already has the requested representation.
     if (!journal_ || !journal_->cohort_prefix.count) return cohort_receipts_;
-    auto& list = journal_->receipt_list;
-    if (!list) {
-        const auto view = cohort_receipt_view();
-        auto rows = std::make_unique<std::vector<CohortReceipt>>();
-        rows->reserve(view.size());
-        for (const auto& receipt : view) rows->push_back(receipt);
-        list = std::move(rows);
-    }
-    return *list;
+    const auto view = cohort_receipt_view();
+    std::vector<CohortReceipt> rows;
+    rows.reserve(view.size());
+    for (const auto& receipt : view) rows.push_back(receipt);
+    return rows;
 }
 
 std::size_t WorkingRequestCore::retire_cohort_receipts(std::size_t through) noexcept {
     if (through <= cohort_receipts_base_ || !journal_) return 0;
     const auto count = std::min(through, cohort_receipt_count()) - cohort_receipts_base_;
-    if (count) journal_->receipt_list.reset();
     auto& prefix = journal_->cohort_prefix;
     auto& retired = journal_->cohort_retired;
     const auto cold = std::min(count, prefix.count - retired);
@@ -4263,7 +4419,8 @@ bool WorkingRequestCore::authenticate_receipt_outcome(const CommandEvent& event,
                                                       const EventId& cause,
                                                       const RequestHandle& recipient,
                                                       GroupEffect effect,
-                                                      const ExecutionAppliedEvent* fill) const {
+                                                      const ExecutionAppliedEvent* fill,
+                                                      std::optional<Side> closed) const {
     if (const auto* reduced = std::get_if<ReservationReducedEvent>(&event)) {
         return effect == GroupEffect::Reduce && reduced->cause == cause
             && reduced->recipient == recipient && reduced->effect == GroupEffect::Reduce
@@ -4281,7 +4438,7 @@ bool WorkingRequestCore::authenticate_receipt_outcome(const CommandEvent& event,
         if (effect != GroupEffect::Reduce) return false;
         if (std::holds_alternative<RemainingProjectionFlattenAll>(cancelled->unexecuted))
             return as_flatten(cancelled->request().intent) != nullptr;
-        return fill && opposite_group_sides(*fill, cancelled->request(), cancelled->prior_authority);
+        return fill && opposite_group_sides(*fill, closed, cancelled->request(), cancelled->prior_authority);
     }
     return false;
 }
@@ -4475,7 +4632,7 @@ GroupEffectReceipt WorkingRequestCore::group_effect_receipt(std::size_t index) c
 // log by position, and both handles of a key are the core's own run.
 WorkingRequestCore::ReceiptLookup WorkingRequestCore::receipt_lookup(
         const EventId& cause, const RequestHandle& recipient, GroupEffect effect,
-        const ExecutionAppliedEvent* fill) const {
+        const ExecutionAppliedEvent* fill, std::optional<Side> closed) const {
     assert(cause.ordinal > retired_through_ && "native group receipt lookup is below the window");
     const uint64_t base = group_effect_receipt_base();
     const uint64_t count = group_effect_receipt_count();
@@ -4509,7 +4666,7 @@ WorkingRequestCore::ReceiptLookup WorkingRequestCore::receipt_lookup(
     // A retired cause never reaches this lookup or keeps a key.
     if (found.outcome > retired_through_) {
         const CommandEvent* event = event_at(EventId{identity_, found.outcome});
-        if (!event || !authenticate_receipt_outcome(*event, cause, recipient, effect, fill)) {
+        if (!event || !authenticate_receipt_outcome(*event, cause, recipient, effect, fill, closed)) {
             return ReceiptLookup::Conflict;
         }
     }
@@ -4658,7 +4815,6 @@ WorkingRequestCore& WorkingRequestCore::operator=(WorkingRequestCore&& other) no
     live_ = std::move(other.live_);
     book_spill_ = std::move(other.book_spill_);
     journal_ = std::move(other.journal_);
-    if (journal_) journal_->release_cohort_lists();
     last_ordinal_ = other.last_ordinal_;
     last_incarnation_ = other.last_incarnation_;
     epoch_ = other.epoch_;
@@ -4711,17 +4867,19 @@ void WorkingRequestCore::reset(RunIdentity identity) {
         journal_->check(detail::journal_codec::clear(*journal_->codec));
         auto journal = std::move(journal_);
         for (auto& value : journal->codec_values) value.reset();
+        journal->reload_excess = {};
+        journal->charge();
         journal->first = journal->end = 0;
         journal->issued.reset();
         journal->codec_next = 0;
         journal->session = identity.session_key;
         journal->cohort_index.reset();
         journal->cohort_bytes = 0;
+        journal->cohort_charge.reset();
         journal->cohort_prefix.release();
         journal->cohort_retired = 0;
         journal->cohort_run = detail::ScratchRun::current();
         std::vector<CohortReceipt>().swap(cohort_receipts_);
-        journal->release_cohort_lists();
         clear_unbound();
         identity_ = std::move(identity);
         instance_ = std::move(instance);
@@ -6201,6 +6359,40 @@ bool WorkingRequestCore::effective_host_units_at_step(const PendingAdjustments& 
     return true;
 }
 
+Preparation<PreparedMutation> WorkingRequestCore::prepare_book_binding(
+        const RequestHandle& target, const EvaluationContext& context,
+        const PositionNonflat& book, uint64_t& next_timeline_ordinal) {
+    std::size_t index = 0;
+    if (classify(target, &index) != TargetKind::Live)
+        return NoChange{NoChangeReason::NotWorking};
+    const auto& live = live_[index];
+    if (!std::holds_alternative<UnboundBookClose>(live.authority))
+        return NoChange{NoChangeReason::NoTransition};
+    const auto ordinal = usable_ordinal(next_timeline_ordinal);
+    MutationPlan plan = begin_plan();
+    const auto bound = kept_book_close(book, context, identity_, ordinal);
+    if (binds_kept(live, book)) {
+        plan.skipped_ordinal = ordinal;
+    } else {
+        CloseBoundEvent event;
+        event.ordinal = ordinal;
+        event.definition = live.definition;
+        event.cycle = book.cycle;
+        event.side = book.side;
+        event.cursor = context.cursor;
+        event.before = live.authority;
+        event.after = bound;
+        plan.events.emplace_back(std::move(event));
+    }
+    LiveRequest updated = live;
+    updated.authority = bound;
+    updated.allowance = evaluated_allowance(live, context.cursor.point.ordinal);
+    plan.live_change = kLiveUpdate;
+    plan.live_index = index;
+    plan.live_row = std::move(updated);
+    return finish_mutation(std::move(plan));
+}
+
 Preparation<PreparedMutation> WorkingRequestCore::prepare_evaluation(
         const RequestHandle& target,
         const EvaluationContext& context,
@@ -6258,41 +6450,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_evaluation(
         if (!nonflat || nonflat->cycle <= 0) {
             return PreparationError{CoreFailure::MissingObservation, EventId{identity_, 0}, target};
         }
-        if (binds_kept(live, *nonflat)) {
-            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            MutationPlan plan = begin_plan();
-            LiveRequest updated = live;
-            updated.authority = kept_book_close(*nonflat, context, identity_, ordinal);
-            updated.allowance = evaluated_allowance(live, context.cursor.point.ordinal);
-            plan.live_change = kLiveUpdate;
-            plan.live_index = live_index;
-            plan.live_row = std::move(updated);
-            plan.skipped_ordinal = ordinal;
-            return finish_mutation(std::move(plan));
-        }
-        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        MutationPlan plan = begin_plan();
-        LiveRequest updated = live;
-        BookClose bound;
-        bound.cycle = nonflat->cycle;
-        bound.side = nonflat->side;
-        bound.binding_event = EventId{identity_, ordinal};
-        bound.binding_cursor = context.cursor;
-        CloseBoundEvent bound_event;
-        bound_event.ordinal = ordinal;
-        bound_event.definition = live.definition;
-        bound_event.cycle = bound.cycle;
-        bound_event.side = bound.side;
-        bound_event.cursor = context.cursor;
-        bound_event.before = live.authority;
-        bound_event.after = bound;
-        updated.authority = bound;
-        updated.allowance = evaluated_allowance(live, context.cursor.point.ordinal);
-        plan.events.emplace_back(std::move(bound_event));
-        plan.live_change = kLiveUpdate;
-        plan.live_index = live_index;
-        plan.live_row = std::move(updated);
-        return finish_mutation(std::move(plan));
+        return prepare_book_binding(target, context, *nonflat, next_timeline_ordinal);
     }
 
     const auto scope = bound_scope_empty(live.authority, observation);
@@ -7361,7 +7519,7 @@ InstallResult WorkingRequestCore::install_execution(PreparedExecution&& prepared
     if (facts.result.status != execution::Status::Applied) return InstallError::WrongCoreOrRun;
     if (facts.result.closed_units != impl.proposal.inspected_closed_units
         || facts.result.opened_units != impl.proposal.inspected_opened_units
-        || facts.result.current_ticket != impl.proposal.inspected_current_ticket) {
+        || !internal::same_quote(facts.result.current_ticket, impl.proposal.inspected_current_ticket)) {
         return InstallError::WrongCoreOrRun;
     }
 
@@ -7594,7 +7752,6 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
 
     if (!std::isfinite(proposal.inspected_closed_units) || proposal.inspected_closed_units < 0.0
         || !std::isfinite(proposal.inspected_opened_units)
-        || !std::isfinite(proposal.resolved_price)
         || (proposal.resolved_price <= 0.0 && proposal.inspected_opened_units != 0.0
             && !has_explicit_units(live.request().intent))) {
         return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
@@ -7719,7 +7876,7 @@ InstallResult WorkingRequestCore::apply_execution(
     if (facts.result.status != execution::Status::Applied) return InstallError::WrongCoreOrRun;
     if (facts.result.closed_units != proposal.inspected_closed_units
         || facts.result.opened_units != proposal.inspected_opened_units
-        || facts.result.current_ticket != proposal.inspected_current_ticket) {
+        || !internal::same_quote(facts.result.current_ticket, proposal.inspected_current_ticket)) {
         return InstallError::WrongCoreOrRun;
     }
     LiveRequest& live = live_[values->live_index];
@@ -7776,13 +7933,13 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
 
 Preparation<PreparedMutation> WorkingRequestCore::prepare_group_receipt(
         const EventId& applied, const RequestHandle& recipient,
-        uint64_t& next_timeline_ordinal, bool chosen) {
+        uint64_t& next_timeline_ordinal, Chosen chosen) {
     require_identity(identity_);
     // The cause is copied: the receipt lookup below reads journal pages and
     // may evict the cached page this event would otherwise be read from.
     std::optional<CommandEvent> cause;
     if (const CommandEvent* found = event_at(applied)) cause = *found;
-    const auto payload = cause ? group_cause(*cause, chosen) : std::nullopt;
+    const auto payload = cause ? group_cause(*cause, chosen.by_machine) : std::nullopt;
     if (!payload || !payload->definition) {
         return PreparationError{CoreFailure::InvalidCause, applied, recipient};
     }
@@ -7794,7 +7951,8 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_receipt(
     if (member->effect == GroupEffect::Reduce && !(payload->fill->filled_working > 0.0)) {
         return NoChange{NoChangeReason::NoTransition};
     }
-    const ReceiptLookup lookup = receipt_lookup(applied, recipient, member->effect, payload->fill);
+    const ReceiptLookup lookup =
+        receipt_lookup(applied, recipient, member->effect, payload->fill, chosen.closed);
     if (lookup == ReceiptLookup::Present) return NoChange{NoChangeReason::AlreadyApplied};
     if (lookup == ReceiptLookup::Conflict) {
         return PreparationError{CoreFailure::ConflictingReceipt, applied, recipient};
@@ -7811,7 +7969,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_receipt(
         return NoChange{NoChangeReason::NotWorking};
     }
     const LiveRequest& live = live_[live_index];
-    if ((!chosen && !group_recipient(*member, live))
+    if ((!chosen.by_machine && !group_recipient(*member, live))
         || live.birth().acceptance_ordinal >= payload->ordinal) {
         return PreparationError{CoreFailure::InvalidCause, applied, recipient};
     }
@@ -7824,7 +7982,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_receipt(
 
     if (member->effect == GroupEffect::Cancel
         || std::holds_alternative<RemainingFlattenAll>(live.remaining)
-        || opposite_group_sides(*payload->fill, live.request(), live.authority)) {
+        || opposite_group_sides(*payload->fill, chosen.closed, live.request(), live.authority)) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
         plan.events.emplace_back(make_cancelled(
                 ordinal, live, CancelReason::Group, applied,
@@ -7903,12 +8061,12 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
 
 Preparation<Installed> WorkingRequestCore::apply_group_receipt(
         const EventId& applied, const RequestHandle& recipient,
-        uint64_t& next_timeline_ordinal, bool chosen) {
+        uint64_t& next_timeline_ordinal, Chosen chosen) {
     require_identity(identity_);
     // Copied for the same reason as in prepare_group_effect.
     std::optional<CommandEvent> cause;
     if (const CommandEvent* found = event_at(applied)) cause = *found;
-    const auto payload = cause ? group_cause(*cause, chosen) : std::nullopt;
+    const auto payload = cause ? group_cause(*cause, chosen.by_machine) : std::nullopt;
     if (!payload || !payload->definition) {
         return PreparationError{CoreFailure::InvalidCause, applied, recipient};
     }
@@ -7920,7 +8078,8 @@ Preparation<Installed> WorkingRequestCore::apply_group_receipt(
     if (member->effect == GroupEffect::Reduce && !(payload->fill->filled_working > 0.0)) {
         return NoChange{NoChangeReason::NoTransition};
     }
-    const ReceiptLookup lookup = receipt_lookup(applied, recipient, member->effect, payload->fill);
+    const ReceiptLookup lookup =
+        receipt_lookup(applied, recipient, member->effect, payload->fill, chosen.closed);
     if (lookup == ReceiptLookup::Present) return NoChange{NoChangeReason::AlreadyApplied};
     if (lookup == ReceiptLookup::Conflict) {
         return PreparationError{CoreFailure::ConflictingReceipt, applied, recipient};
@@ -7935,7 +8094,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_receipt(
         return NoChange{NoChangeReason::NotWorking};
     }
     LiveRequest& live = live_[live_index];
-    if ((!chosen && !group_recipient(*member, live))
+    if ((!chosen.by_machine && !group_recipient(*member, live))
         || live.birth().acceptance_ordinal >= payload->ordinal) {
         return PreparationError{CoreFailure::InvalidCause, applied, recipient};
     }
@@ -7959,7 +8118,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_receipt(
 
     if (effect == GroupEffect::Cancel
         || std::holds_alternative<RemainingFlattenAll>(live.remaining)
-        || opposite_group_sides(*payload->fill, live.request(), live.authority)) {
+        || opposite_group_sides(*payload->fill, chosen.closed, live.request(), live.authority)) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
         return end_with_receipt(make_cancelled(
                 ordinal, live, CancelReason::Group, applied,
@@ -8373,10 +8532,13 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_parent_terminal(
         int64_t fallback_decision_time_ms,
         int fallback_decision_bar_index) {
     require_identity(identity_);
-    const CommandEvent* event = event_at(terminal_or_replaced);
-    if (!event) {
+    const auto* borrowed = event_at(terminal_or_replaced);
+    if (!borrowed) {
         return PreparationError{CoreFailure::InvalidCause, terminal_or_replaced, child};
     }
+    // Classifying a spilled child can consult another journal row.
+    std::optional<CommandEvent> parent;
+    const auto* event = journal_->extra_frames.limited() ? &parent.emplace(*borrowed) : borrowed;
     std::size_t live_index = 0;
     if (classify(child, &live_index) != TargetKind::Live) {
         return NoChange{NoChangeReason::NotWorking};
@@ -8447,10 +8609,12 @@ Preparation<Installed> WorkingRequestCore::apply_parent_terminal(
         int64_t fallback_decision_time_ms,
         int fallback_decision_bar_index) {
     require_identity(identity_);
-    const CommandEvent* event = event_at(terminal_or_replaced);
-    if (!event) {
+    const auto* borrowed = event_at(terminal_or_replaced);
+    if (!borrowed) {
         return PreparationError{CoreFailure::InvalidCause, terminal_or_replaced, child};
     }
+    std::optional<CommandEvent> parent;
+    const auto* event = journal_->extra_frames.limited() ? &parent.emplace(*borrowed) : borrowed;
     std::size_t live_index = 0;
     if (classify(child, &live_index) != TargetKind::Live) {
         return NoChange{NoChangeReason::NotWorking};
@@ -8524,8 +8688,9 @@ struct WorkingRequestCore::SuccessorRootIndex {
     mutable detail::ReadThroughWindow cache;
 
     SuccessorRootIndex(std::size_t rows, CacheCapacity capacity)
-        : tail(rows), cache(tail_line_bytes(capacity, sizeof(Row)),
-              capacity.payload_bytes(sizeof(Row)), this, read_backing) {
+        : tail(rows, detail::Store::roots), cache(tail_line_bytes(capacity, sizeof(Row)),
+              capacity.payload_bytes(sizeof(Row)), this, read_backing,
+              detail::ReadThroughCacheAllocator::shared<detail::Store::roots>()) {
         file.set_store(detail::ScratchStore::successor_roots);
     }
     explicit SuccessorRootIndex(const std::shared_ptr<detail::ScratchSlab>& owner,

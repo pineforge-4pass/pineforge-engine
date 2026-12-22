@@ -61,8 +61,8 @@ CacheDefaults copy_cache_policy_v1(
         reject_cache_policy("value_above_maximum", "cache policy entry array is not representable");
     if (count != 0 && !descriptor->entries)
         reject_cache_policy("unparseable_value", "cache policy entries pointer is null");
-    // The header keeps contiguous kind values, including retired kinds.
-    constexpr std::size_t kind_count = PF_CACHE_KIND_PROJECTION_EXIT_PAGES;
+    constexpr std::size_t store_count = PF_CACHE_KIND_PROJECTION_EXIT_PAGES;
+    constexpr std::size_t kind_count = store_count + 1;
     // With duplicates forbidden, more entries than declared kinds cannot
     // describe a valid policy. This is a shape check, not a data/cache limit.
     if (count > kind_count)
@@ -72,9 +72,10 @@ CacheDefaults copy_cache_policy_v1(
         const pf_cache_policy_entry_v1 entry = descriptor->entries[i];
         if (entry.reserved != 0)
             reject_cache_policy("unparseable_value", "cache policy entry reserved word is nonzero");
-        if (entry.kind == 0 || entry.kind > kind_count)
+        const bool total = entry.kind == PF_CACHE_KIND_TOTAL_MEMORY;
+        if (!total && (entry.kind == 0 || entry.kind > store_count))
             reject_cache_policy("unknown_key", "cache policy kind is unsupported");
-        const auto kind_index = static_cast<std::size_t>(entry.kind - 1);
+        const auto kind_index = total ? store_count : static_cast<std::size_t>(entry.kind - 1);
         if (seen[kind_index])
             reject_cache_policy("ambiguous_key", "cache policy kind is duplicated");
         if (entry.capacity_bytes > std::numeric_limits<std::size_t>::max())

@@ -71,17 +71,6 @@ double projected_entry_cost(double carried, order_action::CommissionBasis ticket
     return carried + order_action::commission_share(ticket, opening);
 }
 
-double checked_modeled_execution_commission(double value) {
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    value = internal::fixture_execution_value("fee.modeled", value);
-#endif
-    if (!std::isfinite(value)) {
-        engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
-                                              EngineValueReason::numeric_overflow);
-    }
-    return value;
-}
-
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
 using internal::fixture_execution_value;
 
@@ -272,7 +261,7 @@ SettlementPathCounts settlement_path_counts() noexcept {
 // or returned as authority to apply an earlier inspection/projection.
 struct BacktestEngine::NativeSettlementRows {
     struct Closes {
-        detail::ScratchArray<TradeLedger::StagedRecord> records;
+        detail::StageRows<TradeLedger::StagedRecord> records;
         using Iterator = order_machine::storage::Reader<Closes, Trade>;
         Iterator begin() const { return {this, 0}; }
         Iterator end() const { return {this, size()}; }
@@ -377,28 +366,14 @@ bool BacktestEngine::NativeSettlementStage::OneLot::finish(
         const BacktestEngine& engine, const execution::Fill& fill, double quote_fx) {
     fx = quote_fx;
     quote(engine, fill);
+    // Leave an unrepresentable charge or total to the full stage.
     double sum = 0.0;
     const double costs[2] = {order_action::commission_share(ticket, closing),
                              order_action::commission_share(ticket, opening)};
     for (int index = closes ? 0 : 1; index < 2; ++index) {
-        double cost = costs[index];
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        cost = fixture_execution_value("fee.one_lot.cost", cost);
-#endif
-        if (!std::isfinite(cost)) {
-            engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
-                                                  EngineValueReason::nonfinite);
-            return false;
-        }
+        if (!std::isfinite(costs[index])) return false;
         sum += costs[index];
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        sum = fixture_execution_value("fee.one_lot.sum", sum);
-#endif
-        if (!std::isfinite(sum)) {
-            engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
-                                                  EngineValueReason::numeric_overflow);
-            return false;
-        }
+        if (!std::isfinite(sum)) return false;
     }
     // Leave a change of unit to the full stage, before any lot is booked.
     const auto unit = settlement_unit(engine);
@@ -463,18 +438,8 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
         row = &*built;
     }
     auto sums = engine.closed_profit_sums();
-    if (row) {
-        // The preview stage keeps its money-only check: the staged route has no
-        // full-row check before its commit stage either, and the fused and staged
-        // transcripts must fail at the same step. The full-row settlement safety
-        // guard (an invariant, not Pine parity) sits in OneLot::prepare below.
-        if (!std::isfinite(row->pnl) || !std::isfinite(row->commission))
-            return invalid_projection(Status::InvalidAccounting);
-        sums.add(row->pnl);
-    }
+    if (row) sums.add(row->pnl);
     const double realized = engine.initial_capital_ + sums.net();
-    if (!std::isfinite(realized))
-        return invalid_projection(Status::InvalidAccounting);
 
     const double account_fx = fx;
     const double pv = engine.syminfo_.pointvalue;
@@ -483,10 +448,6 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
     const double open = engine.position_profit_at(
         opening > 0.0 ? incoming : PositionSide::FLAT, after_price, after_qty, fill.price, fx);
     const double equity = realized + (open - remaining);
-    if (!std::isfinite(remaining) || !std::isfinite(equity)
-        || !std::isfinite(after_qty)
-        || !std::isfinite(ticket.amount))
-        return invalid_projection(Status::InvalidAccounting);
 
     execution::AccountEffectProjection out;
     out.status = Status::Applied;
@@ -508,14 +469,13 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
         out.cycle_after = engine.next_position_cycle_seq_;
         out.signed_units_after = incoming == PositionSide::SHORT ? -after_qty : after_qty;
     }
-    if (!std::isfinite(out.resulting_abs_notional)
-        || !std::isfinite(out.signed_units_after))
+    if (!std::isfinite(out.signed_units_after))
         return invalid_projection(Status::InvalidAccounting);
     return out;
 }
 
 execution::Status BacktestEngine::NativeSettlementStage::OneLot::prepare(
-        const BacktestEngine& engine, const Trade* row) const {
+        const BacktestEngine& engine, const Trade*) const {
     using execution::Status;
     std::int64_t next_cycle = engine.next_position_cycle_seq_;
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
@@ -525,16 +485,7 @@ execution::Status BacktestEngine::NativeSettlementStage::OneLot::prepare(
         && (next_cycle <= 0 || next_cycle == std::numeric_limits<int64_t>::max()))
         throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
                                          "position cycle sequence exhausted");
-    if (!std::isfinite(after_qty) || !std::isfinite(after_price))
-        return Status::InvalidAccounting;
-
-    auto sums = engine.closed_profit_sums();
-    if (row) {
-        if (!internal::closed_row_all_finite(*row))
-            return Status::InvalidAccounting;
-        sums.add(row->pnl);
-    }
-    return sums.finite() ? Status::Applied : Status::InvalidAccounting;
+    return std::isfinite(after_qty) ? Status::Applied : Status::InvalidAccounting;
 }
 
 execution::Status BacktestEngine::NativeSettlementStage::OneLot::preview(
@@ -638,7 +589,7 @@ execution::Status BacktestEngine::validate_native_settlement_book(double& held) 
     const auto unit = settlement_unit(*this);
     Balance balance;
     for (const auto& lot : pyramid_entries_) {
-        if (!std::isfinite(lot.qty) || lot.qty <= 0.0 || !std::isfinite(lot.price))
+        if (!std::isfinite(lot.qty) || lot.qty <= 0.0)
             return Status::InvalidBook;
         if (!balance.try_add(lot.qty, unit).steps) return Status::InvalidBook;
     }
@@ -740,7 +691,8 @@ void BacktestEngine::stage_native_settlement(
     CloseScopeInspection selection;
     std::optional<OpeningIndex> ids;
     if (selected) {
-        ids.emplace(order_machine::storage::make_pool(cache_policy_for_run().lot_cache_bytes));
+        ids.emplace(order_machine::storage::make_pool(cache_policy_for_run().lot_cache_bytes,
+                                                     detail::Store::lots));
         ids->pool()->set_scratch(report_scratch_directory(), scratch_io_policy_for_run());
         selection = inspect_selected_opening_set(
             *selected, action, position_cycle_seq_, pyramid_entries_, *ids, settlement_unit(*this));
@@ -842,32 +794,6 @@ void BacktestEngine::finish_native_settlement_stage(
     stage.ticket = quote_execution_commissions(fill, stage.fx, stage.closing_quantities.data(),
         stage.closing_quantities.size(), stage.opening,
         "fee.staged.units", "fee.staged.ticket");
-    double sum = 0.0;
-    // Check every charge in booking order, including the opening last.
-    stage.closing_quantities.push_back(stage.opening);
-    for (double units : stage.closing_quantities) {
-        double cost = order_action::commission_share(stage.ticket, units);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        cost = fixture_execution_value("fee.staged.cost", cost);
-#endif
-        if (!std::isfinite(cost)) {
-            engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
-                                                  EngineValueReason::nonfinite);
-            fail(Status::InvalidAccounting);
-            return;
-        }
-        sum += cost;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        sum = fixture_execution_value("fee.staged.sum", sum);
-#endif
-        if (!std::isfinite(sum)) {
-            engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
-                                                  EngineValueReason::numeric_overflow);
-            fail(Status::InvalidAccounting);
-            return;
-        }
-    }
-    stage.closing_quantities.pop_back();
     auto book = stage.prefix.count ? stage.prefix.steps
         : order_action::BookSteps{declared_step(execution_consumer_slot_.ptr.get())};
     const auto* orders = NativeExecutionConsumer::settlement_book(*this);
@@ -1080,9 +1006,9 @@ void BacktestEngine::build_native_settlement_close_rows(
     // numeric images can spill as one bounded array, without a second
     // index/payload pair or another call to the lot excursion provider.
     auto& records = rows.closed_trades.records;
-    records = detail::ScratchArray<TradeLedger::StagedRecord>(
-        stage.closing_indices.size(), cache_policy_for_run().lot_cache_bytes,
-        report_scratch_directory(), scratch_io_policy_for_run());
+    auto bytes = cache_policy_for_run().lot_cache_bytes;
+    records.prepare(stage.closing_indices.size(), bytes,
+                    report_scratch_directory(), scratch_io_policy_for_run());
     const auto* consumer = execution_consumer_slot_.ptr
         ? &as_native_consumer(*execution_consumer_slot_.ptr) : nullptr;
     const auto independent = !stage.close_slices && consumer && consumer->state_spec() && fill.incarnation
@@ -1112,7 +1038,7 @@ void BacktestEngine::build_native_settlement_close_rows(
         if (trade.pnl > 0) ++rows.wins;
         else if (trade.pnl < 0) ++rows.losses;
         else ++rows.evens;
-        records[i] = TradeLedger::stage_numeric(trade);
+        records.push_back(TradeLedger::stage_numeric(trade));
     }
 }
 
@@ -1149,21 +1075,16 @@ execution::Status BacktestEngine::prepare_native_settlement_commit(
         && (next_position_cycle_seq_ <= 0
             || next_position_cycle_seq_ == std::numeric_limits<int64_t>::max()))
         throw std::overflow_error("position cycle sequence exhausted");
-    if (!std::isfinite(stage.after_qty) || !std::isfinite(stage.after_price))
+    if (!std::isfinite(stage.after_qty))
         return Status::InvalidAccounting;
 
-    auto sums = closed_profit_sums();
-    std::size_t cut = 0;
-    for (const auto& trade : rows.closed_trades) {
-        if (!internal::closed_row_all_finite(trade))
-            return Status::InvalidAccounting;
-        sums.add(stage.booked_profit(*this, cut++, trade));
-    }
+    // Money stays in the book as computed, including infinities and NaNs.
+    // Only a published report turns those numbers into absent values.
     if (auto* sample = order_machine::storage::SettlementUsage::active) {
         sample->closes = std::max(sample->closes, rows.closed_trades.size());
         sample->ledger_bytes = std::max(sample->ledger_bytes, rows.closed_trades.cache_bytes());
     }
-    return sums.finite() ? Status::Applied : Status::InvalidAccounting;
+    return Status::Applied;
 }
 
 execution::Status BacktestEngine::preview_native_settlement_commit(
@@ -1182,6 +1103,13 @@ execution::Status BacktestEngine::preview_native_settlement_commit(
     return NativeSettlementStage::OneLot::preview_keeping(
         *this, reversal, fill, context, account, row_pnl, nullptr);
 }
+
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+bool BacktestEngine::NativeSettlementStage::OneLot::fixture_fused(const NativeSettlementStage& stage) {
+    return !(settlement_path_mode.load(std::memory_order_relaxed) & kSettlementStagedOnly)
+        && !stage.survivor_count() && stage.closing_indices.size() <= 1;
+}
+#endif
 
 auto BacktestEngine::NativeSettlementStage::OneLot::read(
         const NativeSettlementStage& stage, internal::SettlementEntry entry) -> std::optional<OneLot> {
@@ -1563,10 +1491,6 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
             ? -abs_units
             : position_side_ == PositionSide::LONG ? abs_units : 0.0;
         if (!std::isfinite(out.resulting_abs_units)
-            || !std::isfinite(out.resulting_abs_notional)
-            || !std::isfinite(out.realized_balance)
-            || !std::isfinite(out.remaining_entry_cost)
-            || !std::isfinite(out.marked_equity)
             || !std::isfinite(out.signed_units_after))
             return invalid_projection(Status::InvalidAccounting);
         return out;
@@ -1601,13 +1525,9 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
     auto sums = closed_profit_sums();
     std::size_t cut = 0;
     for (const auto& trade : rows.closed_trades) {
-        if (!std::isfinite(trade.pnl) || !std::isfinite(trade.commission))
-            return invalid_projection(Status::InvalidAccounting);
         sums.add(stage.booked_profit(*this, cut++, trade));
     }
     const double realized = initial_capital_ + sums.net();
-    if (!std::isfinite(realized))
-        return invalid_projection(Status::InvalidAccounting);
 
     const double fx = stage.fx;
     const double pv = syminfo_.pointvalue;
@@ -1616,7 +1536,7 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
         : stage.opening > 0.0 ? stage.incoming : PositionSide::FLAT;
     double remaining = stage.prefix.fees;
     for (const auto& lot : stage.survivors) {
-        if (!std::isfinite(lot.qty) || lot.qty <= 0.0 || !std::isfinite(lot.price))
+        if (!std::isfinite(lot.qty) || lot.qty <= 0.0)
             return invalid_projection(Status::InvalidAccounting);
         remaining += allocated_entry_commission(pyramid_entries_[lot.index], lot.qty);
     }
@@ -1624,10 +1544,6 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
     const double open = position_profit_at(
         resulting_side, stage.after_price, stage.after_qty, fill.price, fx);
     const double equity = realized + (open - remaining);
-    if (!std::isfinite(remaining) || !std::isfinite(equity)
-        || !std::isfinite(stage.after_qty)
-        || !std::isfinite(stage.ticket.amount))
-        return invalid_projection(Status::InvalidAccounting);
 
     execution::AccountEffectProjection out;
     out.status = Status::Applied;
@@ -1654,8 +1570,7 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
         out.signed_units_after = stage.incoming == PositionSide::SHORT
             ? -stage.after_qty : stage.after_qty;
     }
-    if (!std::isfinite(out.resulting_abs_notional)
-        || !std::isfinite(out.signed_units_after))
+    if (!std::isfinite(out.signed_units_after))
         return invalid_projection(Status::InvalidAccounting);
     return out;
 }
@@ -1667,8 +1582,12 @@ double BacktestEngine::execution_ticket(const execution::Fill& fill, double unit
     terms.fee_kind = static_cast<order_machine::Terms::Fee>(commission_type_);
     terms.fee = commission_value_;
     const double ticket = order_machine::order_ticket(terms, fx, fill.price, units).amount;
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
     return commission_type_ == CommissionType::CASH_PER_ORDER
-        ? ticket : checked_modeled_execution_commission(ticket);
+        ? ticket : internal::fixture_execution_value("fee.modeled", ticket);
+#else
+    return ticket;
+#endif
 }
 
 order_action::CommissionBasis BacktestEngine::quote_execution_commissions(
@@ -1687,21 +1606,10 @@ order_action::CommissionBasis BacktestEngine::quote_execution_commissions(
     units = fixture_execution_value(units_site, units);
 #endif
     if (units == 0.0) return {};
-    if (!std::isfinite(units)) {
-        engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
-                                              EngineValueReason::numeric_overflow);
-        return {std::numeric_limits<double>::quiet_NaN()};
-    }
     double ticket = execution_ticket(fill, units, fx);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
     ticket = fixture_execution_value(ticket_site, ticket);
 #endif
-    if (!std::isfinite(ticket)) {
-        engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
-            fill.commission_account ? EngineValueReason::nonfinite
-                                    : EngineValueReason::numeric_overflow);
-        return {std::numeric_limits<double>::quiet_NaN()};
-    }
     return order_action::commission_basis(ticket, units);
 }
 
@@ -1717,7 +1625,7 @@ double BacktestEngine::marked_equity_at(double price, double fx) const {
         return std::numeric_limits<double>::quiet_NaN();
     double fees = 0.0;
     for (const auto& lot : pyramid_entries_) {
-        if (!std::isfinite(lot.qty) || lot.qty <= 0.0 || !std::isfinite(lot.price))
+        if (!std::isfinite(lot.qty) || lot.qty <= 0.0)
             return std::numeric_limits<double>::quiet_NaN();
         fees += open_entry_commission(lot);
     }

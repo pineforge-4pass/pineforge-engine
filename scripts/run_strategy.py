@@ -174,13 +174,16 @@ _SECOND_AUX_FEED_META_KEYS = frozenset({
     "aux_security_finer_ohlcv_csv",
     "aux_security_finer_input_tf",
 })
+# The feed's inclusive end time in milliseconds since the epoch.
+_FEED_END_META_KEYS = frozenset({"ohlcv_end_ms"})
 
 
 def _is_corpus_metadata_key(key) -> bool:
     key = str(key)
     return (key.startswith("tv_") or key in _VALIDATION_META_KEYS
             or key in _CORPUS_ARTIFACT_META_KEYS
-            or key in _SECOND_AUX_FEED_META_KEYS)
+            or key in _SECOND_AUX_FEED_META_KEYS
+            or key in _FEED_END_META_KEYS)
 
 
 def corpus_input_values(params, *, declared_input_names=None) -> dict[str, str]:
@@ -3289,17 +3292,9 @@ class Strategy:
                 raise RuntimeError(
                     "strategy library lacks auxiliary request.security feed support; rebuild it")
             (aux_bars, aux_n, aux_source_feed_sha256,
-             aux_source_file_sha256, _) = _load_aux_bars_snapshot(
-                 Path(aux_security_ohlcv_csv),
-                 before_ms=request_feed_before_ms)
-            if (aux_security_source_file_sha256 is not None
-                    and aux_security_source_file_sha256
-                    != aux_source_file_sha256):
-                raise RuntimeError(
-                    "auxiliary request.security OHLCV export changed after metadata resolution")
-            if aux_n <= 0:
-                raise ValueError(
-                    "auxiliary request.security OHLCV export contains no bars")
+             aux_source_file_sha256) = _checked_aux_bars(
+                 Path(aux_security_ohlcv_csv), request_feed_before_ms,
+                 aux_security_source_file_sha256)
         # The second, finer auxiliary feed: the same checks on its own pair,
         # and it is read only beside the first feed.
         finer_requested = (aux_security_finer_ohlcv_csv is not None
@@ -3887,7 +3882,8 @@ def _load_bars(csv_path: Path, *, ohlcv_start_ms: int | None = None,
 
 def _load_aux_bars_snapshot(
         csv_path: Path, *,
-        before_ms: int | None = None) -> tuple[ctypes.Array, int, str, str, bool]:
+        before_ms: int | None = None,
+        snapshot: bytes | None = None) -> tuple[ctypes.Array, int, str, str, bool]:
     """Load auxiliary bars and both identities from one immutable byte read.
 
     The raw SHA and parsed ``BarC`` values must attest the same bytes. Reading
@@ -3899,8 +3895,8 @@ def _load_aux_bars_snapshot(
     applied. Both identities still cover every row of the file. The last
     result says whether the file held any rows before this cut was applied.
     """
-    with csv_path.open("rb") as handle:
-        snapshot = handle.read()
+    if snapshot is None:
+        snapshot = csv_path.read_bytes()
     source_file_sha256 = hashlib.sha256(snapshot).hexdigest()
     if not snapshot:
         raise ValueError(
@@ -3951,6 +3947,17 @@ def _load_aux_bars_snapshot(
         bars[index].volume = volume
         bars[index].timestamp = timestamp
     return bars, count, canonical.hexdigest(), source_file_sha256, has_source_rows
+
+
+def _checked_aux_bars(path: Path, before_ms, expected_sha256, *, snapshot=None):
+    bars, count, feed_sha256, file_sha256, _ = _load_aux_bars_snapshot(
+        path, before_ms=before_ms, snapshot=snapshot)
+    if expected_sha256 is not None and expected_sha256 != file_sha256:
+        raise RuntimeError(
+            "auxiliary request.security OHLCV export changed after metadata resolution")
+    if count <= 0:
+        raise ValueError("auxiliary request.security OHLCV export contains no bars")
+    return bars, count, feed_sha256, file_sha256
 
 
 def _report_to_dict(r: ReportC) -> dict:
@@ -4607,7 +4614,7 @@ def write_engine_trades_csv(trades: list[dict] | _SinkRows, path: Path) -> None:
     NEGATIVE total-USD drawdown (synthetic example: -250.00). The engine ABI's
     `max_drawdown` stays positive — that mirrors Pine's
     `strategy.*trades.max_drawdown` accessors — so the sign flip happens only
-    here, in the TV-compatible export representation.
+    here, in the CSV export.
 
     A trade flagged ``open_at_end`` (the engine's range-end close of a
     position still open after the final bar) is written like any other
@@ -5327,6 +5334,21 @@ def _declared_magnifier_plan(params: dict, chart_ohlcv: Path, run_kwargs: dict,
 
 # --- docker runner (pineforge-release image) ---------------------------
 
+def _aux_csv_for_image(path: Path, before_ms, expected_sha256) -> bytes:
+    """Send the exact source bytes, or the bars selected by the ctypes reader."""
+    snapshot = path.read_bytes()
+    bars, _, _, _ = _checked_aux_bars(path, before_ms, expected_sha256, snapshot=snapshot)
+    if before_ms is None:
+        return snapshot
+    # The request feed has no lower bound. Use round-tripping float text
+    # and integer timestamps, including the part of the last chart bar kept.
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream, lineterminator="\n")
+    writer.writerow(("timestamp", "open", "high", "low", "close", "volume"))
+    writer.writerows((b.timestamp, b.open, b.high, b.low, b.close, b.volume) for b in bars)
+    return stream.getvalue().encode("utf-8")
+
+
 def _run_via_docker(strategy_dir: Path, ohlcv_path: Path, params: dict,
                     run_kwargs: dict, trade_start_ms, image, *,
                     strict_metadata: bool = False,
@@ -5438,6 +5460,16 @@ def _run_via_docker(strategy_dir: Path, ohlcv_path: Path, params: dict,
     if metadata_warning_state is not None:
         kw["metadata_warning_state"] = metadata_warning_state
     try:
+        aux_path = run_kwargs.get("aux_security_ohlcv_csv")
+        aux_tf = run_kwargs.get("aux_security_input_tf")
+        if aux_path is not None or aux_tf is not None:
+            if aux_path is None or not aux_tf:
+                raise ValueError(
+                    "aux_security_ohlcv_csv and aux_security_input_tf must be set together")
+            kw["aux_security_ohlcv_csv"] = _aux_csv_for_image(
+                Path(aux_path), run_kwargs.get("request_feed_before_ms"),
+                run_kwargs.get("aux_security_source_file_sha256"))
+            kw["aux_security_input_tf"] = aux_tf
         raw = _rel.run_release(generated_cpp, ohlcv_for_image, **kw)
     finally:
         if tmp_ohlcv is not None:
@@ -5857,9 +5889,9 @@ def _main_run(args, resources) -> int:
                 "error: --runner docker does not support timestamped "
                 "account-currency FX; use --runner ctypes with a freshly "
                 "built strategy library.")
-        if run_kwargs.get("aux_security_ohlcv_csv") is not None:
+        if run_kwargs.get("aux_security_finer_ohlcv_csv") is not None:
             sys.exit(
-                "error: --runner docker does not support an auxiliary "
+                "error: --runner docker does not support a second auxiliary "
                 "request.security feed; use --runner ctypes with a freshly "
                 "built strategy library.")
         if run_kwargs.get("native_security_feeds"):
@@ -5902,8 +5934,8 @@ def _main_run(args, resources) -> int:
                   "use --runner ctypes", file=sys.stderr)
 
         def run_engine(start_ms):
-            return _run_via_docker(strategy_dir, ohlcv_path, params, run_kwargs,
-                                   start_ms, args.image,
+            return _run_via_docker(strategy_dir, ohlcv_path, params,
+                                   {**run_kwargs, **request_bound}, start_ms, args.image,
                                    strict_metadata=getattr(args, "strict_metadata", False),
                                    metadata_warning_state=metadata_warning_state)
     else:

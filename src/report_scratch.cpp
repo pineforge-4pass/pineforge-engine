@@ -292,7 +292,8 @@ struct ScratchCurveWindow::State {
     State(const metrics::ScratchCurveRegion& value, CacheCapacity capacity,
           ScratchReadStats* reads)
         : region(value), inner_reads(reads),
-          cache(sizeof(pf_equity_point_t), capacity, this, read_backing) {
+          cache(sizeof(pf_equity_point_t), capacity, this, read_backing,
+                detail::ReadThroughCacheAllocator::shared<detail::Store::equity>()) {
         check_region(region);
         if (!region.scratch) {
             snapshot.external = true;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pineforge/detail/cache_capacity.hpp>
+#include <pineforge/detail/store_memory.hpp>
 #include <pineforge/trade_ledger.hpp>
 #include <pineforge/run_failure.hpp>
 
@@ -55,9 +56,27 @@ struct ScriptCachePolicy {
 
 namespace detail {
 struct ScriptCacheBudget {
-    explicit ScriptCacheBudget(ScriptCachePolicy value) : policy(value) {}
+    explicit ScriptCacheBudget(ScriptCachePolicy value,
+                               std::shared_ptr<StoreMemory> owner = {}, std::size_t minimum = 0)
+        : policy(value), memory(std::move(owner)), pending_store(minimum) {}
     const ScriptCachePolicy policy;
+    const std::shared_ptr<StoreMemory> memory;
+    std::atomic<std::size_t> pending_store;
     std::atomic<std::size_t> used{0}, peak{0}, charged_peak{0};
+    std::atomic_flag updating = ATOMIC_FLAG_INIT;
+    std::size_t resident = 0;
+
+    void account() noexcept {
+        if (!memory) return;
+        while (updating.test_and_set(std::memory_order_acquire)) {}
+        // Mandatory pins can consume all remaining space, but their
+        // additional live value bytes belong only to charged_peak.
+        const auto now = std::min(used.load(std::memory_order_relaxed), policy.resident_bytes);
+        if (now > resident) memory->take(Store::script, now - resident, false);
+        else memory->give(Store::script, resident - now);
+        resident = now;
+        updating.clear(std::memory_order_release);
+    }
 
     static void record(std::atomic<std::size_t>& peak, std::size_t value) noexcept {
         auto previous = peak.load(std::memory_order_relaxed);
@@ -93,12 +112,14 @@ public:
     bool acquire(const std::shared_ptr<ScriptCacheBudget>& budget, std::size_t bytes) {
         auto used = budget->used.load(std::memory_order_relaxed);
         do {
-            if (used > budget->policy.resident_bytes ||
-                bytes > budget->policy.resident_bytes - used) return false;
+            const auto capacity = budget->policy.resident_bytes
+                - budget->pending_store.load(std::memory_order_relaxed);
+            if (used > capacity || bytes > capacity - used) return false;
         } while (!budget->used.compare_exchange_weak(used, used + bytes,
                                                      std::memory_order_relaxed));
         ScriptCacheBudget::record(budget->peak, used + bytes);
         ScriptCacheBudget::record(budget->charged_peak, used + bytes);
+        budget->account();
         budget_ = budget;
         bytes_ += bytes;
         return true;
@@ -111,6 +132,7 @@ public:
         budget_ = budget;
         if (bytes <= bytes_) {
             budget->used.fetch_sub(bytes_ - bytes, std::memory_order_relaxed);
+            budget->account();
             bytes_ = bytes;
             return;
         }
@@ -121,10 +143,14 @@ public:
         } while (!budget->used.compare_exchange_weak(used, used + extra,
                                                      std::memory_order_relaxed));
         bytes_ += extra;
+        budget->account();
         ScriptCacheBudget::record(budget->charged_peak, used + extra);
     }
     void reset() noexcept {
-        if (budget_) budget_->used.fetch_sub(bytes_, std::memory_order_relaxed);
+        if (budget_) {
+            budget_->used.fetch_sub(bytes_, std::memory_order_relaxed);
+            budget_->account();
+        }
         budget_.reset();
         bytes_ = 0;
     }
@@ -139,6 +165,9 @@ private:
 // Nested callbacks restore the previous budget on every exit path.
 class ScriptCacheScope {
 public:
+    explicit ScriptCacheScope(std::shared_ptr<detail::ScriptCacheBudget> budget, std::in_place_t)
+        : budget_(std::move(budget)),
+          previous_(std::exchange(detail::script_cache_slot(), budget_)) {}
     explicit ScriptCacheScope(ScriptCachePolicy policy)
         : budget_(std::make_shared<detail::ScriptCacheBudget>(policy)),
           previous_(std::exchange(detail::script_cache_slot(), budget_)) {}

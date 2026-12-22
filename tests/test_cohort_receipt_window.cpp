@@ -115,7 +115,7 @@ private:
     void observe(no::CohortReceiptOperation operation, no::CohortHandle cohort,
                  const no::RequestHandle& origin, no::CohortReceiptStatus status) {
         ++commands;
-        const auto& rows = core().cohort_receipts();
+        const auto rows = core().cohort_receipt_view();
         CHECK(core().cohort_receipt_count() == commands);
         max_retained = std::max(max_retained, rows.size());
         max_capacity = std::max(max_capacity, rows.capacity());

@@ -7,6 +7,7 @@
 #include <pineforge/order_money.hpp>
 
 #include <utility>
+#include <variant>
 
 namespace pineforge {
 
@@ -121,12 +122,16 @@ public:
     Quote quote(const Request&, double signed_units, double mark, Ticket previous = 0);
     Quote quote(const Request&, double signed_units, double mark, Ticket previous, Steps& before_funds);
     void measure_opening(native_order::Side, double mark, native_order::CommandContext&) const;
+    // Only a command that can report withdrawals may end other group members.
+    // Without a receiver, removing an order just retires its own prices and claims.
     using Withdrawn = std::function<void(Ticket)>;
     void place(const Live&, Ticket previous = 0, std::optional<Quote> quote = {},
                const Withdrawn& withdrawn = {});
     void cancel(Ticket incarnation, const order_machine::Group& continuing = {},
                 const Withdrawn& withdrawn = {});
-    void cancel_requests(std::size_t count, const std::function<Ticket(std::size_t)>& at);
+    // Report each peer with the index of its first standing target in book order.
+    void cancel_requests(std::size_t count, const std::function<Ticket(std::size_t)>& at,
+                         const std::function<void(std::size_t, Ticket)>& withdrawn = {});
     bool activate(Ticket incarnation, double price) {
         return machine_.activate(place_of(incarnation), price);
     }
@@ -208,6 +213,23 @@ public:
     Delivery execute(const Live&, const Fill& quote, double price, const std::vector<Ticket>& selected);
 
 private:
+    friend class ::pineforge::NativeExecutionConsumer;
+    // Borrow the run's ledger while the driver is delivering prices. A
+    // booking can note a breach, but only a look can publish it.
+    struct RiskRound {
+        NativeExecutionConsumer& owner;
+        // The current price and a breach noted on the way share one slot.
+        std::variant<native_order::MatchCursor, native_order::NativeRiskEvent> note;
+        explicit RiskRound(NativeExecutionConsumer&) noexcept;
+        ~RiskRound();
+        void point(const NativeCoordinate&);
+        void settled(const native_order::ExecutionAppliedEvent&);
+        RiskRound(const RiskRound&) = delete;
+        RiskRound& operator=(const RiskRound&) = delete;
+    };
+    RiskRound* risk_ = nullptr;
+    void start_day(std::int64_t day, const NativeCoordinate&);
+    void look_at(double price, const NativeCoordinate&);
     Steps steps(double magnitude) const;
     std::optional<double> ceiling(const Live&, Steps opening, Steps closing) const;
     Ticket place_of(Ticket incarnation) const;
@@ -219,12 +241,13 @@ private:
     void protect(const Live&, order_machine::Instruction, Ticket previous, const Withdrawn&);
     void cancellation_targets(Ticket incarnation, order_machine::storage::Index<>&);
     void reserve(order_machine::Cover);
-    Steps waiting_cut() const;
-    bool held_back(const order_machine::Order&) const;
+    bool shared_book_price(const Live&) const;
+    bool sleeping_price(const Live&) const;
     Price working_price(const Request&, order_machine::Side) const;
     std::optional<order_machine::Order> without_side(const order_machine::Order&, Steps before) const;
     void sleep_prices(const order_machine::storage::Index<>&);
     auto receiver(Activations&, const Receive&, std::optional<double> at, const GroupRecipient&);
+    order_machine::Machine::TieRank market_rank(const std::optional<MarketTickets>&) const;
     void finish_visit(Activations&, const Receive&);
     auto preference(const Live&, const std::vector<Ticket>&) const;
     void map_cuts(Delivery&) const;
@@ -256,11 +279,11 @@ private:
         using Machine::retire_price;
         using Machine::return_price;
         using Machine::turn_price;
-        using Machine::book_revision;
         using Machine::take_current;
         using Machine::quote;
         using Machine::submit;
         using Machine::cancel_index;
+        using Machine::remove_selected;
         using Machine::order_pool;
         using Machine::match_pool;
     };
@@ -269,9 +292,6 @@ private:
     order_machine::Terms terms_;
     order_machine::Account account_;
     Desk machine_;
-    // Derived only: a new matching point or book edit invalidates the count.
-    mutable std::uint64_t cut_revision_ = 0, cut_tick_ = 0;
-    mutable Steps cut_steps_ = 0;
     std::optional<std::size_t> max_lots_;
     std::optional<double> max_abs_units_;
     // The cap in the book's present counts. A cap beyond every count never binds.

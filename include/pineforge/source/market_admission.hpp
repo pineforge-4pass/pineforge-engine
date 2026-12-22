@@ -251,7 +251,8 @@ public:
     Allocation reserve();
     void abandon(uint64_t sequence) noexcept;
     void append(Event event);
-    const std::vector<Event>& events() const;
+    // The caller owns this diagnostic snapshot. Walks use visit_events.
+    std::vector<Event> events() const;
     // Each retained record starts with event.kind. No snapshot is installed.
     void visit_events(std::size_t window_bytes, const PartVisitor&) const;
     std::size_t resident_events() const noexcept { return events_.size(); }
@@ -294,7 +295,7 @@ private:
     uint64_t active_allocations_ = 0;
     uint64_t outstanding_count_ = 0;
     std::vector<uint64_t> outstanding_sequences_;
-    mutable std::vector<Event> events_; // explicit diagnostic projection when bound
+    std::vector<Event> events_; // resident only until spill
     Prefix retired_prefix_;
     mutable Prefix folded_window_;
     mutable bool fold_valid_ = false;

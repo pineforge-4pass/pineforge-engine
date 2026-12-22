@@ -1,0 +1,5 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_run_store_growth)
+    pineforge_add_unit_test(test_run_store_growth)
+    set_tests_properties(test_run_store_growth PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
+endif()

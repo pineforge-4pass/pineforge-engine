@@ -66,53 +66,32 @@ inline int64_t month_key_local(int64_t ts_ms) {   // call ONLY under ScopedTimez
 // called twice: once for the plain left-fold mean/count, then again for the
 // variance/downside fold. This preserves the old vector walk's operation order
 // without retaining either the month-end values or the returns.
-template <class Generate, class Check>
-void sharpe_sortino_generated_checked(Generate generate, double rf_period, double ann,
-                                      double* sharpe, double* sortino,
-                                      const char* sharpe_field, const char* sortino_field,
-                                      Check check) {
+template <class Generate>
+void sharpe_sortino_generated(Generate generate, double rf_period, double ann,
+                              double* sharpe, double* sortino) {
     *sharpe = kNaN;
     *sortino = kNaN;
     std::size_t n = 0;
     double sum = 0.0;
-    const char* sum_failure = nullptr;
     generate([&](double value) {
-        // Main leaves a series shorter than two undefined. Remember each
-        // return/sum check until that count is known, without retaining rows.
-        fold_detail::defer_nonfinite(value, sharpe_field, sum_failure);
-        sum = fold_detail::defer_nonfinite(sum + value, sharpe_field, sum_failure);
+        sum += value;
         ++n;
     });
     if (n < 2) return;
-    check(rf_period, sharpe_field);
-    check(ann, sharpe_field);
-    if (sum_failure) check(kNaN, sum_failure);
-    check(sum, sharpe_field);
-    const double mean = check(sum / (double)n, sharpe_field);
+    const double mean = sum / (double)n;
     double var = 0.0, down = 0.0;
     generate([&](double value) {
-        check(value, sharpe_field);
-        const double delta = check(value - mean, sharpe_field);
-        var = check(var + delta * delta, sharpe_field);
-        const double d = std::min(0.0, check(value - rf_period, sortino_field));
-        down = check(down + d * d, sortino_field);
+        const double delta = value - mean;
+        var += delta * delta;
+        const double d = std::min(0.0, value - rf_period);
+        down += d * d;
     });
-    const double sd = check(std::sqrt(var / (double)(n - 1)), sharpe_field);
-    const double dd = check(std::sqrt(down / (double)n), sortino_field);
+    const double sd = std::sqrt(var / (double)(n - 1));
+    const double dd = std::sqrt(down / (double)n);
     if (sd > 0.0)
-        *sharpe = check((mean - rf_period) / sd * ann, sharpe_field);
+        *sharpe = (mean - rf_period) / sd * ann;
     if (dd > 0.0)
-        *sortino = check((mean - rf_period) / dd * ann, sortino_field);
-}
-
-template <class Generate>
-void sharpe_sortino_generated(Generate generate, double rf_period, double ann,
-                              double* sharpe, double* sortino,
-                              const char* sharpe_field, const char* sortino_field) {
-    sharpe_sortino_generated_checked(generate, rf_period, ann, sharpe, sortino,
-        sharpe_field, sortino_field, [](double value, const char* field) {
-            return report::finite_value(value, field);
-        });
+        *sortino = (mean - rf_period) / dd * ann;
 }
 
 // Emit the exact return sequence produced by the former month_end vector:
@@ -186,57 +165,34 @@ bool operands(const MetricsExtentV1& extent, double& rf, double& ann) {
     return true;
 }
 void trace(MetricsRatioTraceSinkV1 sink, std::int64_t i, const char* operation,
-           const char* field, bool failed = false, const char* stage = "bar") {
+           const char* field, const char* stage = "bar") {
     if (sink.emit)
-        sink.emit(sink.context, {stage, i, operation,
-            failed ? "report_result_invalid" : nullptr, field,
-            failed ? "nonfinite" : nullptr});
+        sink.emit(sink.context, {stage, i, operation, nullptr, field, nullptr});
 }
 
-// Exact fallback, including the old interleaving and promotion order.
-// Only our local arithmetic sentinel is caught; provider/I/O exceptions keep
-// their existing type, code and args.
-struct Nonfinite {};
+// Replay the same operations in the same order as the resident curve.
 template<class Generate>
 void legacy(Generate generate, const MetricsExtentV1& extent,
             MetricsStreamingResultV1& out, MetricsRatioTraceSinkV1 sink) {
     std::uint64_t m = 0;
     double sum = 0.0, rf = kNaN, ann = kNaN;
-    std::int64_t deferred = -1;
-    const char* deferred_operation = nullptr;
     generate([&](double r) {
-        if (!std::isfinite(r) && deferred < 0) {
-            deferred = static_cast<std::int64_t>(m);
-            deferred_operation = "promote.return.first_pass";
-        }
         trace(sink, static_cast<std::int64_t>(m), "return.first_pass", sf,
-              false, "bar.first_pass");
+              "bar.first_pass");
         sum += r;
-        if (!std::isfinite(sum) && deferred < 0) {
-            deferred = static_cast<std::int64_t>(m);
-            deferred_operation = "promote.sum";
-        }
-        trace(sink, static_cast<std::int64_t>(m), "sum", sf, false, "bar.first_pass");
+        trace(sink, static_cast<std::int64_t>(m), "sum", sf, "bar.first_pass");
         ++m;
     });
     out.receipt.eligible_returns = m;
     if (!operands(extent, rf, ann) || m < 2) return;
     const auto check = [&](double value, std::int64_t i,
                            const char* operation, const char* field) {
-        const bool bad = !std::isfinite(value);
-        trace(sink, i, operation, field, bad);
-        if (bad) {
-            out.failure_code = "report_result_invalid";
-            out.failure_field = field;
-            out.failure_reason = "nonfinite";
-            throw Nonfinite{};
-        }
+        trace(sink, i, operation, field);
         return value;
     };
-    try {
+    {
         check(rf, -1, "rf", sf);
         check(ann, -1, "annualizer", sf);
-        if (deferred >= 0) check(kNaN, deferred, deferred_operation, sf);
         check(sum, -1, "sum.final", sf);
         const double mean = check(sum / static_cast<double>(m), -1, "mean", sf);
         std::int64_t i = 0;
@@ -258,7 +214,6 @@ void legacy(Generate generate, const MetricsExtentV1& extent,
             out.sharpe_bar = check((mean - rf) / sd * ann, -1, "sharpe", sf);
         if (dd > 0.0)
             out.sortino_bar = check((mean - rf) / dd * ann, -1, "sortino", df);
-    } catch (const Nonfinite&) {
     }
 }
 
@@ -557,28 +512,11 @@ public:
             const auto month_returns = [this](auto emit) {
                 prefix_.months->generate(have_held_, held_, held_month_, emit);
             };
-            try {
-                // Same arithmetic body as the actual-curve route. Defer only
-                // numeric failure until the report's monthly stage, after
-                // the scalar/input checks and before bar-ratio failure.
-                sharpe_sortino_generated_checked(month_returns, 0.02 / 12.0, std::sqrt(12.0),
-                    &monthly.sharpe_monthly, &monthly.sortino_monthly,
-                    "metrics.equity.sharpe_monthly", "metrics.equity.sortino_monthly",
-                    [&](double value, const char* field) {
-                        if (!std::isfinite(value)) {
-                            out.failure_code = "report_result_invalid";
-                            out.failure_field = field;
-                            out.failure_reason = "nonfinite";
-                            throw Nonfinite{};
-                        }
-                        return value;
-                    });
-            } catch (const Nonfinite&) {
-            }
+            sharpe_sortino_generated(month_returns, 0.02 / 12.0, std::sqrt(12.0),
+                                     &monthly.sharpe_monthly, &monthly.sortino_monthly);
             monthly.complete = 1;
         }
-        if (reason == MetricsRouteReasonV1::None && !out.failure_code
-            && enabled && (sharpe || sortino)) {
+        if (reason == MetricsRouteReasonV1::None && enabled && (sharpe || sortino)) {
             // The packed stream is the authoritative source. `legacy` makes
             // the same two sequential passes and the same left-fold
             // operations as the former vector generator.
@@ -746,25 +684,21 @@ pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
 }
 
 static void set_trade_totals(pf_trade_stats_t& s, double net, double loss, double fees,
-                             double capital, const char* prefix) {
-    const auto check = [prefix](double value, const char* field) {
-        return report::finite_value(value, field, prefix);
-    };
-    s.net_profit = check(net, "net_profit");
-    s.gross_loss = check(loss, "gross_loss");
-    s.commission_paid = check(s.commission_paid + fees, "commission_paid");
+                             double capital) {
+    s.net_profit = net;
+    s.gross_loss = loss;
+    s.commission_paid += fees;
     const bool cap_ok = capital > 0.0;
-    s.net_profit_pct = cap_ok ? check(s.net_profit / capital * 100.0, "net_profit_pct") : kNaN;
-    s.gross_profit_pct = cap_ok ? check(s.gross_profit / capital * 100.0, "gross_profit_pct") : kNaN;
-    s.gross_loss_pct = cap_ok ? check(s.gross_loss / capital * 100.0, "gross_loss_pct") : kNaN;
-    s.profit_factor = s.gross_loss > 0.0 ? check(s.gross_profit / s.gross_loss, "profit_factor") : kNaN;
-    s.avg_trade = s.num_trades > 0 ? check(s.net_profit / s.num_trades, "avg_trade") : kNaN;
+    s.net_profit_pct = cap_ok ? s.net_profit / capital * 100.0 : kNaN;
+    s.gross_profit_pct = cap_ok ? s.gross_profit / capital * 100.0 : kNaN;
+    s.gross_loss_pct = cap_ok ? s.gross_loss / capital * 100.0 : kNaN;
+    s.profit_factor = s.gross_loss > 0.0 ? s.gross_profit / s.gross_loss : kNaN;
+    s.avg_trade = s.num_trades > 0 ? s.net_profit / s.num_trades : kNaN;
 }
 
-static void finish_trade_totals(pf_trade_stats_t& s, double fees, double capital,
-                                const char* prefix) {
+static void finish_trade_totals(pf_trade_stats_t& s, double fees, double capital) {
     set_trade_totals(s, (s.gross_profit - s.gross_loss) - fees, s.gross_loss + fees,
-                     fees, capital, prefix);
+                     fees, capital);
 }
 
 // Report-only state. Each filter keeps its own two totals in row order.
@@ -778,63 +712,21 @@ struct TradeStatsAccumulator::State {
     std::int32_t streak_w = 0, streak_l = 0;
     double largest_win = 0.0, largest_loss = 0.0;
     double best_return = 0.0, worst_return = 0.0;
-    const char* nonfinite_field = nullptr;
-    const char* nonfinite_prefix = nullptr;
 
     State(TradeFilter selected_filter, double capital)
-        : filter(selected_filter), initial_capital(capital) {
-        fold_check(initial_capital, "net_profit_pct");
-    }
-
-    const char* prefix() const {
-        return filter == TradeFilter::ALL ? "metrics.all" :
-               filter == TradeFilter::LONG ? "metrics.longs" : "metrics.shorts";
-    }
-
-    double check(double value, const char* field) const {
-        return report::finite_value(value, field, prefix());
-    }
-
-    double defer(double value, const char* field, const char* field_prefix) {
-        if (!std::isfinite(value) && nonfinite_field == nullptr) {
-            nonfinite_field = field;
-            nonfinite_prefix = field_prefix;
-        }
-        return value;
-    }
-
-    double fold_check(double value, const char* field) {
-        return defer(value, field, prefix());
-    }
+        : filter(selected_filter), initial_capital(capital) {}
 
     void fold(const TradeC& t) {
         if (!match(t, filter)) return;
         pf_trade_stats_t& s = stats;
-        // Independent filters can be fed together, but the report finishes
-        // ALL before LONG before SHORT. Retain each walk's first failure so
-        // an eager LONG failure cannot overtake a later ALL failure.
-#define PF_DEFER_TRADE(field) (void)defer(t.field, "trades." #field, nullptr)
-        PF_DEFER_TRADE(entry_price);
-        PF_DEFER_TRADE(exit_price);
-        PF_DEFER_TRADE(qty);
-        PF_DEFER_TRADE(pnl);
-        PF_DEFER_TRADE(pnl_pct);
-        PF_DEFER_TRADE(max_runup);
-        PF_DEFER_TRADE(max_drawdown);
-        PF_DEFER_TRADE(commission);
-        PF_DEFER_TRADE(entry_commission);
-#undef PF_DEFER_TRADE
         if (t.open_at_end) {
             // Count the paid entry once. The mark's profit includes an estimated exit.
-            open_fees = fold_check(open_fees + t.entry_commission, "commission_paid");
+            open_fees += t.entry_commission;
             return;
         }
         ++s.num_trades;
-        // Preserve the first nonfinite diagnostic, including the distinction
-        // between overflow of the net and overflow of just one gross total.
-        fold_check((s.gross_profit - s.gross_loss) + t.pnl, "net_profit");
-        s.commission_paid = fold_check(s.commission_paid + t.commission, "commission_paid");
-        pct_sum = fold_check(pct_sum + t.pnl_pct, "avg_trade_pct");
+        s.commission_paid += t.commission;
+        pct_sum += t.pnl_pct;
         // A negative cost reverses the sign of the return relative to P&L.
         // Zero marks a missing sign; only closed trades reach this point.
         best_return = std::max(best_return, t.pnl_pct);
@@ -843,24 +735,27 @@ struct TradeStatsAccumulator::State {
         // exclusive diff 8, all blocks; validated 2026-06-12 vs TV export).
         const double bars = (double)(static_cast<int64_t>(t.exit_bar_index)
                                      - static_cast<int64_t>(t.entry_bar_index)) + 1.0;
-        bars_sum = fold_check(bars_sum + bars, "avg_bars_in_trade");
+        bars_sum += bars;
         if (t.pnl > 0.0) {
             ++s.num_wins;
-            s.gross_profit = fold_check(s.gross_profit + t.pnl, "gross_profit");
-            win_pct_sum = fold_check(win_pct_sum + t.pnl_pct, "avg_win_pct");
-            win_bars_sum = fold_check(win_bars_sum + bars, "avg_bars_in_wins");
+            s.gross_profit += t.pnl;
+            win_pct_sum += t.pnl_pct;
+            win_bars_sum += bars;
             streak_l = 0;
             if (++streak_w > s.max_consecutive_wins) s.max_consecutive_wins = streak_w;
             if (t.pnl > largest_win) largest_win = t.pnl;
         } else if (t.pnl < 0.0) {
             ++s.num_losses;
-            s.gross_loss = fold_check(s.gross_loss + -t.pnl, "gross_loss");  // positive magnitude
-            loss_pct_sum = fold_check(loss_pct_sum + -t.pnl_pct, "avg_loss_pct");
-            loss_bars_sum = fold_check(loss_bars_sum + bars, "avg_bars_in_losses");
+            s.gross_loss += -t.pnl;
+            loss_pct_sum += -t.pnl_pct;
+            loss_bars_sum += bars;
             streak_w = 0;
             if (++streak_l > s.max_consecutive_losses) s.max_consecutive_losses = streak_l;
             if (-t.pnl > largest_loss) largest_loss = -t.pnl;
         } else {
+            // Like the account, include every non-winning result in the
+            // second sum, even when neither sign comparison was true.
+            s.gross_loss += -t.pnl;
             ++s.num_even;                      // even trades break both streaks
             streak_w = 0;
             streak_l = 0;
@@ -870,34 +765,32 @@ struct TradeStatsAccumulator::State {
     pf_trade_stats_t finish() const {
         // Finalize a value copy: a subsequent fold, copy or report read must
         // still see the unfinalized prefix and its original left-fold sums.
-        if (nonfinite_field)
-            report::finite_value(kNaN, nonfinite_field, nonfinite_prefix);
         pf_trade_stats_t s = stats;
         const double closed_loss = s.gross_loss;
-        finish_trade_totals(s, open_fees, initial_capital, prefix());
+        finish_trade_totals(s, open_fees, initial_capital);
         s.percent_profitable = s.num_trades > 0
-            ? check((double)s.num_wins / (double)s.num_trades * 100.0, "percent_profitable") : kNaN;
-        s.avg_trade_pct = s.num_trades > 0 ? check(pct_sum / s.num_trades, "avg_trade_pct") : kNaN;
-        s.avg_win       = s.num_wins   > 0 ? check(s.gross_profit / s.num_wins, "avg_win") : kNaN;
-        s.avg_win_pct   = s.num_wins   > 0 ? check(win_pct_sum / s.num_wins, "avg_win_pct") : kNaN;
-        s.avg_loss      = s.num_losses > 0 ? check(closed_loss / s.num_losses, "avg_loss") : kNaN;
-        s.avg_loss_pct  = s.num_losses > 0 ? check(loss_pct_sum / s.num_losses, "avg_loss_pct") : kNaN;
+            ? (double)s.num_wins / (double)s.num_trades * 100.0 : kNaN;
+        s.avg_trade_pct = s.num_trades > 0 ? pct_sum / s.num_trades : kNaN;
+        s.avg_win       = s.num_wins   > 0 ? s.gross_profit / s.num_wins : kNaN;
+        s.avg_win_pct   = s.num_wins   > 0 ? win_pct_sum / s.num_wins : kNaN;
+        s.avg_loss      = s.num_losses > 0 ? closed_loss / s.num_losses : kNaN;
+        s.avg_loss_pct  = s.num_losses > 0 ? loss_pct_sum / s.num_losses : kNaN;
         // Empty groups contribute zero bars and zero winnings to the ratio,
         // but the ratio needs a positive average loss.
         const double win = s.num_wins > 0 ? s.avg_win : 0.0;
         s.ratio_avg_win_avg_loss = s.avg_loss > 0.0
-            ? check(win / s.avg_loss, "ratio_avg_win_avg_loss") : kNaN;
+            ? win / s.avg_loss : kNaN;
         s.largest_win      = s.num_wins   > 0 ? largest_win      : kNaN;
         s.largest_win_pct  = best_return  > 0.0 ? best_return : kNaN;
         s.largest_loss     = s.num_losses > 0 ? largest_loss     : kNaN;
         s.largest_loss_pct = worst_return < 0.0 ? -worst_return : kNaN;
         s.expectancy = s.num_trades > 0
-            ? check(((double)s.num_wins / s.num_trades) * win
-              - ((double)s.num_losses / s.num_trades) * (s.num_losses > 0 ? s.avg_loss : 0.0), "expectancy")
+            ? ((double)s.num_wins / s.num_trades) * win
+              - ((double)s.num_losses / s.num_trades) * (s.num_losses > 0 ? s.avg_loss : 0.0)
             : kNaN;
-        s.avg_bars_in_trade  = s.num_trades > 0 ? check(bars_sum / s.num_trades, "avg_bars_in_trade") : 0.0;
-        s.avg_bars_in_wins   = s.num_wins   > 0 ? check(win_bars_sum / s.num_wins, "avg_bars_in_wins") : 0.0;
-        s.avg_bars_in_losses = s.num_losses > 0 ? check(loss_bars_sum / s.num_losses, "avg_bars_in_losses") : 0.0;
+        s.avg_bars_in_trade  = s.num_trades > 0 ? bars_sum / s.num_trades : 0.0;
+        s.avg_bars_in_wins   = s.num_wins   > 0 ? win_bars_sum / s.num_wins : 0.0;
+        s.avg_bars_in_losses = s.num_losses > 0 ? loss_bars_sum / s.num_losses : 0.0;
         return s;
     }
 };
@@ -925,37 +818,28 @@ pf_trade_stats_t TradeStatsAccumulator::finish() const {
 
 static void buy_and_hold(pf_equity_stats_t& equity, double capital, double first_open,
                          double last_close, const FirstFill* fill) {
-    const auto check = [](double value, const char* field) {
-        return report::finite_value(value, field, "metrics.equity");
-    };
     equity.buy_hold_return = equity.buy_hold_return_pct = kNaN;
     const double start = fill ? fill->price : first_open;
-    if (std::isinf(start)) check(start, "buy_hold_return_pct");
-    if (std::isinf(last_close)) check(last_close, "buy_hold_return_pct");
     if (!(start > 0.0) || std::isnan(last_close)) return;
     if (!fill) {
         // Without a fill the benchmark still follows the full opening-price move.
         const double move = last_close / start - 1.0;
         if (capital > 0.0)
-            equity.buy_hold_return_pct = check(move * 100.0, "buy_hold_return_pct");
-        equity.buy_hold_return = check(capital * move, "buy_hold_return");
+            equity.buy_hold_return_pct = move * 100.0;
+        equity.buy_hold_return = capital * move;
         return;
     }
 
     // Buy whole size steps at the first fill and leave the unspent cash idle.
-    NativeRunSpec spec;
-    if (fill->step > 0.0) spec.quantity_grid = fill->step;
-    native_order::Sized purchase;
-    purchase.basis = native_order::CashValue{capital};
-    const double cost = check(order_action::sizing_unit_value(start, fill->point_value, fill->fx),
-                              "buy_hold_return");
-    const double step = spec.quantity_grid.value_or(order_action::quantity_unit);
-    const double units = std::max(step, NativeOrderLink::size(purchase, cost, capital, spec).value_or(0.0));
-    equity.buy_hold_return = check(order_machine::position_profit(
-        start, last_close, units, fill->point_value, fill->fx), "buy_hold_return");
+    // This benchmark quotes a purchase; it never submits a sized order.
+    const double cost = order_action::sizing_unit_value(start, fill->point_value, fill->fx);
+    const double step = fill->step > 0.0 ? fill->step : order_action::quantity_unit;
+    const double quantity = order_action::UnitCost{cost, cost}.units(order_action::budget_after_fee(capital, 0));
+    const double units = std::max(step, order_machine::whole_step_size(quantity, step).units);
+    equity.buy_hold_return = order_machine::position_profit(
+        start, last_close, units, fill->point_value, fill->fx);
     if (capital > 0.0)
-        equity.buy_hold_return_pct = check(equity.buy_hold_return / capital * 100.0,
-                                           "buy_hold_return_pct");
+        equity.buy_hold_return_pct = equity.buy_hold_return / capital * 100.0;
 }
 
 pf_equity_stats_t finalize_equity_metrics(
@@ -967,60 +851,47 @@ pf_equity_stats_t finalize_equity_metrics(
 pf_equity_stats_t finalize_equity_metrics(
         const EquityFoldSnapshot& first, const EquityMetricInputs& inputs,
         const EquityRatioResult* ratios, const double* closing_equity, const FirstFill* fill) {
-    const auto check = [](double value, const char* field) {
-        return report::finite_value(value, field, "metrics.equity");
-    };
-    check(inputs.initial_capital, "buy_hold_return");
-    report::finite_value(inputs.net_profit, "summary.net_pnl");
     pf_equity_stats_t e{};
     e.sharpe_monthly = kNaN; e.sortino_monthly = kNaN; e.sharpe_bar = kNaN; e.sortino_bar = kNaN;
     e.cagr = kNaN; e.calmar = kNaN; e.recovery_factor = kNaN;
     e.time_in_market_pct = kNaN; e.open_pl = 0.0;
 
     buy_and_hold(e, inputs.initial_capital, inputs.first_open, inputs.last_close, fill);
-    // Check the completed curve before any extremes derived from its points.
     if (first.point_count > 0) {
-        // Always validate the presented tail first. A run whose last lot
-        // displaced the close gets terminal P&L from account_unmarked_entries.
-        const double gross = report::finite_value(first.last.open_profit, "equity_curve.open_profit");
-        if (!closing_equity) e.open_pl = gross;
+        if (!closing_equity) e.open_pl = first.last.open_profit;
         e.time_in_market_pct = first.observation_count > 0
-            ? check(static_cast<double>(first.bars_in_market)
-                    / static_cast<double>(first.observation_count) * 100.0, "time_in_market_pct") : kNaN;
-        if (first.nonfinite_field)
-            report::finite_value(kNaN, first.nonfinite_field);
+            ? static_cast<double>(first.bars_in_market)
+                    / static_cast<double>(first.observation_count) * 100.0 : kNaN;
     }
-    e.max_equity_drawdown = check(first.max_drawdown, "max_equity_drawdown");
-    e.max_equity_runup = check(first.max_runup, "max_equity_runup");
-    e.max_equity_drawdown_pct = check(first.max_drawdown_pct, "max_equity_drawdown_pct");
-    e.max_equity_runup_pct = check(first.max_runup_pct, "max_equity_runup_pct");
+    e.max_equity_drawdown = first.max_drawdown;
+    e.max_equity_runup = first.max_runup;
+    e.max_equity_drawdown_pct = first.max_drawdown_pct;
+    e.max_equity_runup_pct = first.max_runup_pct;
     if (first.point_count <= 0) {
         if (e.max_equity_drawdown > 0.0)
-            e.recovery_factor = check(inputs.net_profit / e.max_equity_drawdown, "recovery_factor");
+            e.recovery_factor = inputs.net_profit / e.max_equity_drawdown;
         return e;
     }
 
     const double span_ms = first.span_ms();
-    const double span_years = check(first.span_years(), "cagr");
+    const double span_years = first.span_years();
     const double ending = closing_equity ? *closing_equity : first.last.equity;
     if (span_years > 0.0 && inputs.initial_capital > 0.0 && ending > 0.0) {
-        const double ratio = check(ending / inputs.initial_capital, "cagr");
+        const double ratio = ending / inputs.initial_capital;
         if (span_ms < static_cast<double>(detail::kMinAnnualizationSpanMs)) {
-            e.cagr = check((ratio - 1.0) * (1.0 / span_years) * 100.0, "cagr");
+            e.cagr = (ratio - 1.0) * (1.0 / span_years) * 100.0;
         } else {
             const double compounded = (std::pow(ratio, 1.0 / span_years) - 1.0) * 100.0;
-            e.cagr = check(std::isfinite(compounded) ? compounded
-                           : (ratio - 1.0) * (1.0 / span_years) * 100.0, "cagr");
+            e.cagr = std::isfinite(compounded) ? compounded
+                           : (ratio - 1.0) * (1.0 / span_years) * 100.0;
         }
     }
     if (e.max_equity_drawdown > 0.0) {
-        e.recovery_factor = check(inputs.net_profit / e.max_equity_drawdown, "recovery_factor");
+        e.recovery_factor = inputs.net_profit / e.max_equity_drawdown;
         if (!std::isnan(e.cagr) && e.max_equity_drawdown_pct > 0.0)
-            e.calmar = check(e.cagr / e.max_equity_drawdown_pct, "calmar");
+            e.calmar = e.cagr / e.max_equity_drawdown_pct;
     }
     if (ratios && ratios->matches(first)) {
-        if (ratios->nonfinite_field)
-            report::finite_value(kNaN, ratios->nonfinite_field);
         e.sharpe_monthly = ratios->sharpe_monthly;
         e.sortino_monthly = ratios->sortino_monthly;
         e.sharpe_bar = ratios->sharpe_bar;
@@ -1070,11 +941,6 @@ pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
                                        int64_t bars_in_market, double net_profit,
                                        int64_t observation_count, const EquityExtremes* path,
                                        const double* closing_equity, const FirstFill* fill) {
-    const auto check = [](double value, const char* field) {
-        return report::finite_value(value, field, "metrics.equity");
-    };
-    check(initial_capital, "buy_hold_return");
-    report::finite_value(net_profit, "summary.net_pnl");
     pf_equity_stats_t e{};
     e.sharpe_monthly = kNaN; e.sortino_monthly = kNaN; e.sharpe_bar = kNaN; e.sortino_bar = kNaN;
     e.cagr = kNaN; e.calmar = kNaN; e.recovery_factor = kNaN;
@@ -1082,42 +948,39 @@ pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
 
     buy_and_hold(e, initial_capital, first_open, last_close, fill);
     const auto apply_path = [&](const EquityExtremes& extremes) {
-        e.max_equity_drawdown = check(extremes.drawdown, "max_equity_drawdown");
-        e.max_equity_runup = check(extremes.runup, "max_equity_runup");
-        e.max_equity_drawdown_pct = check(extremes.drawdown_percent(), "max_equity_drawdown_pct");
-        e.max_equity_runup_pct = check(extremes.runup_percent(), "max_equity_runup_pct");
+        e.max_equity_drawdown = extremes.drawdown;
+        e.max_equity_runup = extremes.runup;
+        e.max_equity_drawdown_pct = extremes.drawdown_percent();
+        e.max_equity_runup_pct = extremes.runup_percent();
     };
     if (n <= 0) {
         if (path) apply_path(*path);
         if (e.max_equity_drawdown > 0.0)
-            e.recovery_factor = check(net_profit / e.max_equity_drawdown, "recovery_factor");
+            e.recovery_factor = net_profit / e.max_equity_drawdown;
         return e;
     }
 
-    const double gross = report::finite_value(curve[n - 1].open_profit, "equity_curve.open_profit");
-    if (!closing_equity) e.open_pl = gross;
+    if (!closing_equity) e.open_pl = curve[n - 1].open_profit;
     // Exposure is over observations, not curve points: a selected-window curve
     // carries its window anchor as point 0 (metrics.hpp), and the anchor is no
     // bar.
     e.time_in_market_pct = observation_count > 0
-        ? check((double)bars_in_market / (double)observation_count * 100.0, "time_in_market_pct") : kNaN;
+        ? (double)bars_in_market / (double)observation_count * 100.0 : kNaN;
 
-    // Validate in the streaming fold's order. The execution path, when
+    // Use the streaming fold's order. The execution path, when
     // available, also includes the looks between curve points.
     double peak = curve[0].equity, trough = curve[0].equity;
     for (int64_t i = 0; i < n; ++i) {
-        const double eq = report::finite_value(curve[i].equity, "equity_curve.equity");
-        report::finite_value(curve[i].open_profit, "equity_curve.open_profit");
+        const double eq = curve[i].equity;
         if (eq > peak) { peak = eq; }
         if (eq < trough) trough = eq;
-        const double dd = check(peak - eq, "max_equity_drawdown");
+        const double dd = peak - eq;
         e.max_equity_drawdown = std::max(e.max_equity_drawdown, dd);
         e.max_equity_drawdown_pct = std::max(e.max_equity_drawdown_pct,
-            check(EquityExtremes::percent(dd, peak), "max_equity_drawdown_pct"));
-        const double ru = check(eq - trough, "max_equity_runup");
+            EquityExtremes::percent(dd, peak));
+        const double ru = eq - trough;
         e.max_equity_runup = std::max(e.max_equity_runup, ru);
-        e.max_equity_runup_pct = check(
-            EquityExtremes::best_runup_percent(e.max_equity_runup_pct, ru, eq), "max_equity_runup_pct");
+        e.max_equity_runup_pct = EquityExtremes::best_runup_percent(e.max_equity_runup_pct, ru, eq);
     }
     if (path) apply_path(*path);
 
@@ -1129,26 +992,26 @@ pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
     const double span_ms = last_time >= first_time
         ? (double)(static_cast<uint64_t>(last_time) - static_cast<uint64_t>(first_time))
         : -(double)(static_cast<uint64_t>(first_time) - static_cast<uint64_t>(last_time));
-    const double span_years = check(span_ms / (365.25 * 86400.0 * 1000.0), "cagr");
+    const double span_years = span_ms / (365.25 * 86400.0 * 1000.0);
 
     const double ending = closing_equity ? *closing_equity : curve[n - 1].equity;
     if (span_years > 0.0 && initial_capital > 0.0 && ending > 0.0) {
-        const double ratio = check(ending / initial_capital, "cagr");
+        const double ratio = ending / initial_capital;
         if (span_ms < static_cast<double>(detail::kMinAnnualizationSpanMs)) {
-            e.cagr = check((ratio - 1.0) * (1.0 / span_years) * 100.0, "cagr");
+            e.cagr = (ratio - 1.0) * (1.0 / span_years) * 100.0;
         } else {
             const double compounded = (std::pow(ratio, 1.0 / span_years) - 1.0) * 100.0;
             // A nonfinite compounded value alone permits the proportional
             // fallback. The simple/compounded switch can cause a rare ranking
             // inversion across the one-day boundary (compounded > simple).
-            e.cagr = check(std::isfinite(compounded) ? compounded
-                           : (ratio - 1.0) * (1.0 / span_years) * 100.0, "cagr");
+            e.cagr = std::isfinite(compounded) ? compounded
+                           : (ratio - 1.0) * (1.0 / span_years) * 100.0;
         }
     }
     if (e.max_equity_drawdown > 0.0) {
-        e.recovery_factor = check(net_profit / e.max_equity_drawdown, "recovery_factor");
+        e.recovery_factor = net_profit / e.max_equity_drawdown;
         if (!std::isnan(e.cagr) && e.max_equity_drawdown_pct > 0.0)
-            e.calmar = check(e.cagr / e.max_equity_drawdown_pct, "calmar");
+            e.calmar = e.cagr / e.max_equity_drawdown_pct;
     }
 
     // --- Monthly-resampled Sharpe/Sortino (sharpe_monthly / sortino_monthly,
@@ -1168,16 +1031,14 @@ pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
                     emit);
             };
             sharpe_sortino_generated(month_returns, 0.02 / 12.0, std::sqrt(12.0),
-                                     &e.sharpe_monthly, &e.sortino_monthly,
-                                     "metrics.equity.sharpe_monthly", "metrics.equity.sortino_monthly");
+                                     &e.sharpe_monthly, &e.sortino_monthly);
         } else {
             tz_util::ScopedTimezone guard(chart_tz);   // ONE guard for both generated passes
             const auto month_returns = [&](auto emit) {
                 for_each_month_return(curve, n, month_key_local, emit);
             };
             sharpe_sortino_generated(month_returns, 0.02 / 12.0, std::sqrt(12.0),
-                                     &e.sharpe_monthly, &e.sortino_monthly,
-                                     "metrics.equity.sharpe_monthly", "metrics.equity.sortino_monthly");
+                                     &e.sharpe_monthly, &e.sortino_monthly);
         }
     }
 
@@ -1185,13 +1046,12 @@ pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
     // calendar tf formula — that inflates Sharpe ~sqrt(5) on non-24/7
     // sessions; see spec).
     if (n >= 3 && span_years > 0.0) {
-        const double bars_per_year = check((double)(n - 1) / span_years, "sharpe_bar");
+        const double bars_per_year = (double)(n - 1) / span_years;
         const auto bar_returns = [&](auto emit) {
             for_each_bar_return(curve, n, emit);
         };
         sharpe_sortino_generated(bar_returns, 0.02 / bars_per_year, std::sqrt(bars_per_year),
-                                 &e.sharpe_bar, &e.sortino_bar,
-                                 "metrics.equity.sharpe_bar", "metrics.equity.sortino_bar");
+                                 &e.sharpe_bar, &e.sortino_bar);
     }
     return e;
 }
@@ -1272,24 +1132,24 @@ double BacktestEngine::terminal_open_profit() const {
 }
 
 void BacktestEngine::account_unmarked_entries(pf_metrics_t& blocks) const {
-    blocks.equity.open_pl = report::finite_value(terminal_open_profit(), "metrics.equity.open_pl");
+    blocks.equity.open_pl = terminal_open_profit();
     // Terminal rows are optional. If none were generated, the folds saw
     // only closes. Charge the held side without manufacturing a trade.
     const double paid = range_end_trades_.empty()
         ? open_entry_fees(pyramid_entries_) : range_end_trades_.entry_fees_;
     if (range_end_trades_.empty() && paid != 0.0) {
-        metrics::finish_trade_totals(blocks.all, paid, initial_capital_, "metrics.all");
+        metrics::finish_trade_totals(blocks.all, paid, initial_capital_);
         if (position_side_ == PositionSide::LONG)
-            metrics::finish_trade_totals(blocks.longs, paid, initial_capital_, "metrics.longs");
+            metrics::finish_trade_totals(blocks.longs, paid, initial_capital_);
         else
-            metrics::finish_trade_totals(blocks.shorts, paid, initial_capital_, "metrics.shorts");
+            metrics::finish_trade_totals(blocks.shorts, paid, initial_capital_);
     }
     // Settlement releases each fee share once. A difference between the row
     // and account nets reconciles commission only, even when every cut won.
     const double net = report_closed_net_profit();
     const double fee_adjustment = blocks.all.net_profit - net;
     const double loss = paid - closed_profit_sums().losses;
-    metrics::set_trade_totals(blocks.all, net, loss, fee_adjustment, initial_capital_, "metrics.all");
+    metrics::set_trade_totals(blocks.all, net, loss, fee_adjustment, initial_capital_);
 }
 
 void BacktestEngine::fold_trade_percent_prefix(const Trade& trade) {

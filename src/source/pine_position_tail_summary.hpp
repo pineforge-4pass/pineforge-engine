@@ -165,7 +165,8 @@ public:
 
     PositionTailSummary() : PositionTailSummary(CacheDefaults::LinkWindows{}) {}
     explicit PositionTailSummary(const CacheDefaults::LinkWindows& policy)
-        : origins_(policy.lot_window_bytes / 2), live_cohorts_(policy.lot_window_bytes / 2) {}
+        : origins_(policy.lot_window_bytes / 2, ::pineforge::detail::Store::tickets),
+          live_cohorts_(policy.lot_window_bytes / 2, ::pineforge::detail::Store::tickets) {}
     void set_directory(const std::string& directory) {
         margins_.set_directory(directory);
         origins_.configure(directory, {});

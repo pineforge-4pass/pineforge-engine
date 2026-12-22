@@ -849,7 +849,7 @@ public:
     /// default forwarding keeps on_native_bar the complete contract for a host
     /// that never opts into another cadence.
     ///
-    /// OrderFill follows the print or the next halt on a continuous leg,
+    /// OrderFill follows the applied hooks at the halt,
     /// subject to NativeRunSpec::max_recalculations_per_point. Its `cause`
     /// is the last applied execution and is valid only for this call.
     /// Tick has a null cause and a fill adds no calculation in this mode.
@@ -879,10 +879,10 @@ public:
         (void)ctx;
     }
 
-    /// The calculate-on-fill hook: offered once per applied execution, FIFO, after the
-    /// account record and the group/owner/dependency drains. Commands are legal here,
-    /// and a request born here is eligible on the remaining path suffix of a
-    /// continuous segment. Event values stay valid for the call. Throwing latches
+    /// Each fill is offered once, in order, after the round and the account's
+    /// look, before any calculation. A fill between halts keeps its own price
+    /// but the hook runs at the next halt, where an eligible reply can trade
+    /// in the second round. Event values stay valid for the call. Throwing latches
     /// CallbackException. C spelling: pf_native_callbacks_v1::on_applied.
     virtual void on_native_applied(const native_order::ExecutionAppliedEvent&,
                                    const NativeDecisionContext&) {}
@@ -908,7 +908,7 @@ public:
         return NativePrecommitVerdict::Admit;
     }
 
-    /// After on_native_applied, the machine reports its liquidation fill.
+    /// The machine reports its liquidation fill at settlement.
     /// Equity and required margin are the values at the decision. This
     /// notice cannot change the order, its size or its id.
     virtual void on_margin_call(const native_order::MarginCallEvent&) {}
@@ -968,9 +968,9 @@ public:
     /// sub-bar, a distribution sample, an observed print — is folded before
     /// its callbacks run, so there the bar closes at the cursor. A fill inside
     /// a segment (a trigger crossed between two path points) comes before the
-    /// walk reaches the segment's destination. Its on_native_applied reads a
-    /// bar ending at the origin. The OrderFill calculation sees the bar
-    /// through the destination. Volume is the activity actually consumed so far — the completed
+    /// walk reaches the segment's destination. Both on_native_applied and
+    /// the OrderFill calculation see the bar through that destination.
+    /// Volume is the activity actually consumed so far — the completed
     /// lower-timeframe sub-bars of an intrabar path, or the prints of an
     /// observed stream — and stays 0 for a modeled path with no intrabar
     /// volume of its own. Valid in the bar-open, applied, tick, sub-bar and
@@ -1195,10 +1195,11 @@ public:
     /// answer how many left the book. One CancelledEvent per request. C spelling:
     /// strategy_native_cancel_all_v1.
     std::size_t cancel_all();
-    /// Withdraw exactly the live requests carrying this comment, and answer how many
-    /// of those left the book. An unknown comment is not a command. The comment is
-    /// free host text the kernel only copies and compares, and it is not indexed: this
-    /// walks the live book once, exactly as cancel_all does.
+    /// Withdraw the live requests carrying this comment and count those cancelled.
+    /// Unselected members of a selected order's cancel group end too, each with
+    /// its own event, and are not counted.
+    /// An unknown comment is not a command. The comment is free host text the
+    /// kernel only copies and compares; this walks the live book once, as cancel_all does.
     std::size_t cancel_where(std::string_view comment);
     /// The same predicate over either identity text. NativeRequestField::Label
     /// addresses requests by Request::label — the one call that withdraws every live
@@ -1353,9 +1354,9 @@ protected:
     // cadence, it folds the live continuation.
     std::uint64_t broker_state_hash_projection() const override;
 
-    /// Once after the fills at a print, before the next price. Each of
-    /// the fills has had its own margin check by then. The last fill's
-    /// decision point is current. Commands and execute_current are legal:
+    /// Once after the fills at a print, before the next price. At a tick
+    /// this follows the applied hooks; at an intermediate crossing those
+    /// hooks wait for the next halt. Commands and execute_current are legal:
     /// their fills still report through on_native_applied but do not end
     /// this print a second time.
     virtual void on_native_print_end(const NativeDecisionContext&) {}

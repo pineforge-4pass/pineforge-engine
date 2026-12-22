@@ -20,6 +20,7 @@
 #include <optional>
 #include <functional>
 #include <type_traits>
+#include <tuple>
 #include <pineforge/execution_consumer.hpp>
 #include "na.hpp"
 #include "bar.hpp"
@@ -56,6 +57,8 @@
 #include <pineforge/metrics_fold.hpp>
 #include <pineforge/report_sink_writer.hpp>
 #include <pineforge/detail/diagnostic_input.hpp>
+#include <pineforge/detail/disk_id_table.hpp>
+#include <pineforge/detail/scratch_sequence.hpp>
 #include <pineforge/detail/output_column.hpp>
 #include <pineforge/detail/pinned_bytes.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
@@ -127,8 +130,9 @@ public:
     std::size_t resident_bytes() const noexcept;
     void clear() noexcept { count_ = 0; state_.reset(); }
     pf_stream_order_action_t view(std::size_t) const;
-    const StreamOrderAction& at(std::size_t) const;
-    const StreamOrderAction& front() const { return at(0); }
+    // The caller owns the action and both strings.
+    StreamOrderAction at(std::size_t) const;
+    StreamOrderAction front() const { return at(0); }
     bool empty() const noexcept { return !count_; }
     StreamOrderAction operator[](std::size_t) const;
     struct Iterator {
@@ -804,7 +808,203 @@ public:
 
 // The host can publish accepted writes on exit and use them at the next
 // start. Fold the arguments that will be installed, never a callback address.
-using SettingEdits = std::vector<std::function<void(BrokerStateHashSink*)>>;
+struct SettingTarget {
+    const char* name;
+    // A write can cover several independent fields. Zero denotes an append.
+    std::uint64_t fields;
+    SettingTarget(const char* name, std::uint64_t fields = 1) : name(name), fields(fields) {}
+};
+
+class SettingEdits {
+    using Sink = BrokerStateHashSink;
+    struct Edit {
+        std::string_view name;
+        std::string key;
+        std::uint64_t fields, position;
+        std::function<void(Sink*)> apply;
+    };
+    std::vector<Edit> edits_;
+    std::uint64_t position_ = 0;
+    bool full_ = false;
+
+    // Append-only inputs and keys outside the small working set share one
+    // ordered stream. Each setting has one decoder, never one per row.
+    struct Row {
+        std::uint64_t position;
+        std::size_t decoder, offset;
+    };
+    struct Stream {
+        detail::ScratchSequence<Row> rows;
+        detail::ScratchSequence<char> bytes;
+        detail::DiskIdTable<std::size_t> latest;
+        struct Decoder {
+            std::string_view name;
+            std::function<void(Sink*, const Stream&, std::size_t)> read;
+        };
+        std::vector<Decoder> decoders;
+        std::size_t active = 0, inputs = 0, cleared = 0;
+
+        Stream(const std::string& directory, ScratchIoPolicy io) : rows(io), bytes(io) {
+            rows.set_directory(directory);
+            bytes.set_directory(directory);
+            latest.set_directory(directory);
+        }
+
+        template<class T>
+        void store(const T& value) {
+            if constexpr (std::is_same_v<T, std::string>) {
+                store(value.size());
+                for (char ch : value) bytes.push_back(ch);
+            } else {
+                static_assert(std::is_trivially_copyable_v<T>);
+                const auto* p = reinterpret_cast<const char*>(&value);
+                for (std::size_t i = 0; i < sizeof(T); ++i) bytes.push_back(p[i]);
+            }
+        }
+        template<class T>
+        T load(std::size_t& offset) const {
+            T value{};
+            if constexpr (std::is_same_v<T, std::string>) {
+                value.resize(load<std::size_t>(offset));
+                for (auto& ch : value) ch = bytes[offset++];
+            } else {
+                auto* p = reinterpret_cast<char*>(&value);
+                for (std::size_t i = 0; i < sizeof(T); ++i) p[i] = bytes[offset++];
+            }
+            return value;
+        }
+    };
+    std::unique_ptr<Stream> stream_;
+
+public:
+    std::size_t size() const noexcept {
+        return edits_.size() + (stream_ ? stream_->active : 0);
+    }
+    bool empty() const noexcept { return !size(); }
+
+    // The digest and the installer must see exactly the same surviving writes.
+    class Cursor {
+        const SettingEdits& owner_;
+        std::size_t fixed_ = 0, index_ = 0;
+        Row row_{};
+        void advance() {
+            const auto* stream = owner_.stream_.get();
+            while (stream && index_ < stream->rows.size()) {
+                row_ = stream->rows[index_++];
+                if (!row_.position) continue;
+                if (index_ <= stream->cleared && stream->decoders[row_.decoder].name == "set_input")
+                    continue;
+                return;
+            }
+            row_.position = 0;
+        }
+        bool resident() const {
+            return fixed_ < owner_.edits_.size()
+                && (!row_.position || owner_.edits_[fixed_].position < row_.position);
+        }
+    public:
+        explicit Cursor(const SettingEdits& owner) : owner_(owner) { advance(); }
+        bool operator!=(std::nullptr_t) const {
+            return row_.position || fixed_ < owner_.edits_.size();
+        }
+        const Cursor& operator*() const { return *this; }
+        Cursor& operator++() {
+            if (resident()) ++fixed_;
+            else advance();
+            return *this;
+        }
+        void operator()(Sink* sink) const {
+            if (resident()) return owner_.edits_[fixed_].apply(sink);
+            const auto& stream = *owner_.stream_;
+            stream.decoders[row_.decoder].read(sink, stream, row_.offset);
+        }
+    };
+    Cursor begin() const { return Cursor(*this); }
+    std::nullptr_t end() const { return nullptr; }
+
+    template<class Apply, class... Values>
+    void add(SettingTarget target, Apply apply, const std::string& directory,
+             const ScratchIoPolicy& io, const Values&... values) {
+        const std::string_view name(target.name);
+        using Arguments = std::tuple<Values...>;
+        constexpr bool keyed = std::is_same_v<Arguments, std::tuple<std::string, double>>
+            || std::is_same_v<Arguments, std::tuple<std::string, std::string>>;
+        std::string_view key;
+        if constexpr (keyed) key = std::get<0>(std::tie(values...));
+        const auto matches = [&](const Edit& edit) {
+            return edit.name == name && edit.key == key;
+        };
+        // Invalid minimums update the supplied number, but the quantity
+        // fallback still needs the last valid minimum. Keep both in order.
+        if constexpr (std::is_same_v<Arguments, std::tuple<std::string, double>>) {
+            if (key == "mincontract") {
+                const auto number = std::get<1>(std::tie(values...));
+                target.fields = std::isfinite(number) && number > 0 ? 1 : 2;
+            }
+        }
+        if constexpr (((std::is_trivially_copyable_v<Values> ||
+                        std::is_same_v<Values, std::string>) && ...)) {
+            // Once full, new keys stay on scratch even after an input clear.
+            // A resident key never needs an index lookup on overwrite.
+            constexpr auto slots = CacheDefaults::default_order_bytes / sizeof(Edit);
+            if (edits_.size() >= slots) full_ = true;
+            if (!target.fields || (keyed && key != "mincontract" && full_
+                                    && std::none_of(edits_.begin(), edits_.end(), matches))) {
+                if (!stream_) stream_ = std::make_unique<Stream>(directory, io);
+                auto& log = *stream_;
+                std::size_t kind = 0;
+                while (kind < log.decoders.size() && log.decoders[kind].name != name) ++kind;
+                if (kind == log.decoders.size()) {
+                    log.decoders.push_back({name, [apply](Sink* sink, const Stream& source,
+                                                         std::size_t offset) {
+                        const Arguments args{source.load<Values>(offset)...};
+                        std::apply([&](const auto&... decoded) { apply(sink, decoded...); }, args);
+                    }});
+                }
+                const auto at = log.rows.size();
+                const auto start = log.bytes.size();
+                (log.store(values), ...);
+                const Row row{++position_, kind, start};
+                if (target.fields) {
+                    // Names are literals. Separate the complete key, including
+                    // any embedded zeroes, from the setting it belongs to.
+                    std::string id(name);
+                    id.push_back('\0');
+                    id.append(key);
+                    const auto entry = log.latest.insert(id, 0);
+                    const auto old = entry.second ? 0 : log.latest.get(entry.first);
+                    log.rows.push_back({});
+                    log.latest.set(entry.first, at + 1);
+                    log.rows.set(at, row);
+                    if (old && (name != "set_input" || old > log.cleared)) {
+                        log.rows.set(old - 1, {});
+                        return;
+                    }
+                    if (name == "set_input") ++log.inputs;
+                } else log.rows.push_back(row);
+                ++log.active;
+                return;
+            }
+        }
+        // Construct the replacement before retiring anything. Move it to
+        // its last call position, including across other writers of a field.
+        edits_.push_back({name, std::string(key), target.fields, ++position_,
+                          [apply, values...](Sink* sink) { apply(sink, values...); }});
+        const bool clear = name == "clear_inputs";
+        if (clear && stream_) {
+            stream_->active -= stream_->inputs;
+            stream_->inputs = 0;
+            stream_->cleared = stream_->rows.size();
+        }
+        for (auto& edit : edits_) {
+            if (edit.position == position_) break;
+            if (clear && edit.name == "set_input") edit.fields = 0;
+            else if (matches(edit)) edit.fields &= ~target.fields;
+        }
+        edits_.erase(std::remove_if(edits_.begin(), edits_.end(),
+            [](const Edit& edit) { return !edit.fields; }), edits_.end());
+    }
+};
 inline void fold_setting(BrokerStateHashSink& f, const std::string& value) { f.s(value); }
 inline void fold_setting(BrokerStateHashSink& f, double value) { f.d(value); }
 template<class T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
@@ -1057,6 +1257,7 @@ protected:
     // set_broker_state_hash_recording() and broker_state_hash(). ---
     bool broker_state_hash_recording_ = false;
     std::vector<uint64_t> broker_state_hashes_;
+    void prepare_recorded_hash();
 
     // --- Position-size extremes (strategy.max_contracts_held_*) ---
     double max_contracts_held_all_ = 0.0;
@@ -1156,12 +1357,9 @@ public:
     ReportMode equity_report_mode() const {
         return active_equity_report_mode_;
     }
-    std::int64_t equity_logical_point_count() const {
-        return active_equity_report_mode_ == ReportMode::SUMMARY_ONLY
-                || metrics_streaming_.no_curve
-            ? summary_equity_fold_.first_pass().point_count
-            : static_cast<std::int64_t>(equity_curve_.size());
-    }
+    std::int64_t equity_logical_point_count() const;
+    pf_equity_point_t recorded_equity_point(std::size_t index) const;
+    void replace_equity_point(std::size_t index, const pf_equity_point_t& point);
     // Frozen presented first pass from the latest equity-metric assembly.
     // The envelope copies its count with captured=0/external=0. No curve
     // pointer is exposed. A pending second pass cannot certify completion.
@@ -1749,7 +1947,7 @@ protected:
     NativeDayPartition chart_day_partition_;
     // Scheduled trading days {open, exclusive close}, sorted and disjoint.
     // They date requests and distinguish a closed day from a missing print.
-    std::vector<std::pair<int64_t, int64_t>> daily_stamp_calendar_;
+    SessionDates daily_stamp_calendar_;
 
     // --- Runtime trace state ---
     // Gated by ``trace_enabled_`` (default false) so production strategies
@@ -2344,19 +2542,21 @@ protected:
     }
 
     template<class Install, class... Values>
-    auto write_setting(const char* name, Install install, Values&&... values) {
+    auto write_setting(SettingTarget target, Install install, Values&&... values) {
         auto* edits = pending_settings();
         if (!edits) return install(std::forward<Values>(values)...);
-        edits->emplace_back([name, install, values...](BrokerStateHashSink* sink) {
+        const auto apply = [name = target.name, install](BrokerStateHashSink* sink,
+                                                         const auto&... args) {
             if (sink) {
                 sink->s(name);
-                (fold_setting(*sink, values), ...);
-            } else if constexpr (std::is_same_v<decltype(install(values...)), bool>) {
-                if (!install(values...)) throw std::runtime_error("could not install setting");
+                (fold_setting(*sink, args), ...);
+            } else if constexpr (std::is_same_v<decltype(install(args...)), bool>) {
+                if (!install(args...)) throw std::runtime_error("could not install setting");
             } else {
-                install(values...);
+                install(args...);
             }
-        });
+        };
+        edits->add(target, apply, report_scratch_directory(), scratch_io_policy_config(), values...);
         if constexpr (std::is_same_v<decltype(install(values...)), bool>) return true;
     }
 
@@ -2509,7 +2709,8 @@ public:
     pf_stream_order_action_t stream_order_action_view(std::size_t i) const {
         return stream_order_actions_.view(i);
     }
-    const StreamOrderAction& stream_order_action_at(int i) const {
+    // Return the caller's own copy of the action, including its id and comment.
+    StreamOrderAction stream_order_action_at(int i) const {
         return stream_order_actions_.at(static_cast<size_t>(i));
     }
     void stream_order_actions_clear() { stream_order_actions_.clear(); }
@@ -2766,7 +2967,7 @@ public:
     bool add_session_correction(std::int32_t date, const char* session) {
         guard_native_mutation("add_session_correction");
         if (!session || !valid_session_date(date)) return false;
-        write_setting("session_correction", [this](std::int32_t day, const std::string& hours) {
+        write_setting({"session_correction", 0}, [this](std::int32_t day, const std::string& hours) {
             syminfo_.session_corrections.emplace_back(day, hours);
         }, date, std::string(session));
         return true;
@@ -2774,7 +2975,7 @@ public:
     bool add_session_holiday(std::int32_t date) {
         guard_native_mutation("add_session_holiday");
         if (!valid_session_date(date)) return false;
-        write_setting("session_holiday", [this](std::int32_t day) {
+        write_setting({"session_holiday", 0}, [this](std::int32_t day) {
             syminfo_.session_holidays.push_back(day);
         }, date);
         return true;
@@ -3094,13 +3295,14 @@ public:
     // The readers behind the C exports. While recording is off the record is
     // empty and the counts are 0.
     int output_series_count() const { return outputs_enabled_ ? outputs_slots_ : 0; }
-    int64_t output_bars_len() const { return static_cast<int64_t>(output_open_ms_.size()); }
+    int64_t output_bars_len() const;
     bool output_bar_times_copy(int64_t from_bar, int64_t* open_ms, int64_t* close_ms,
                                int64_t capacity, int64_t* written) const;
     bool output_series_copy(int slot, int64_t from_bar, double* out, int64_t capacity,
                             int64_t* written) const;
     int output_events_len() const { return static_cast<int>(output_events_.size()); }
-    const OutputEvent* output_event_at(int index) const;
+    // Return the caller's own copy of the event and its message, or no event for an invalid index.
+    std::optional<OutputEvent> output_event_at(int index) const;
     // Borrowed until mutation; the text view includes any embedded zeroes.
     bool output_event_view(int index, OutputEvent& fields, std::string_view& text) const;
     std::size_t output_event_resident_bytes() const noexcept;
@@ -3286,6 +3488,7 @@ private:
     void retire_report_sink_output_row();
     void write_report_sink_hashes() const;
     void retire_report_sink_hashes();
+    void fill_recorded_hashes(ReportC* out) const;
     void begin_report_replay();
     void finish_report_replay(const ReportC* out) const;
     void record_report_replay_close(std::size_t global);
@@ -3421,7 +3624,8 @@ protected:
     }
 
     // The last point stays editable until its successor is recorded. Sinks
-    // using the kernel recorder keep only this tail; sink OFF keeps the array.
+    // using the kernel recorder keep only this tail. Other recorders retain
+    // a write batch and address older points through recorded_equity_point.
     pf_equity_point_t* last_equity_point() noexcept;
     const pf_equity_point_t* last_equity_point() const noexcept;
     // Sink execution prefix, excluding the editable held point. A selected
