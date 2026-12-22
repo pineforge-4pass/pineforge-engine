@@ -93,6 +93,25 @@ def test_another_symbols_unreadable_file(tmp_path, frozen, name):
     assert outcome[2] == {"reason": "feed_unreadable"}
 
 
+@pytest.mark.parametrize("rows", (256, 257, 3000))
+def test_another_symbols_rows_go_in_by_the_batch(tmp_path, frozen, monkeypatch, rows):
+    """One step into the arrays for each row slowed down a run with many symbols."""
+    path = tmp_path / "feed.csv"
+    path.write_bytes(HEADER + b"".join(
+        b"%d,%d.25,%d.5,0.%d,%d,%d\n" % (START + i * MINUTE, i, i + 1, i % 7, i % 11, i % 13)
+        for i in range(rows)))
+    expected, steps, add = _feed(frozen, path), [], run_json._Records.add
+
+    def counted(self, data):
+        steps.append(len(data))
+        add(self, data)
+
+    monkeypatch.setattr(run_json._Records, "add", counted)
+    assert _feed(run_json, path) == expected and expected[2] == rows
+    batches = rows // run_json._BAR_BULK_SLAB_ROWS + 1
+    assert len(steps) <= 2 * batches, f"{len(steps)} steps for {rows} rows"
+
+
 def _chart(runner, path):
     try:
         bars, count, digest = runner.load_bars(path)

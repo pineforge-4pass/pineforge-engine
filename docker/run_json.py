@@ -4018,7 +4018,6 @@ class _AuxSecurityFeed:
 
 SYMBOL_FEED_CANONICALIZATION = "pf-symbol-feed-barc-close-le-v1"
 _SYMBOL_FEED_HASH_PREFIX = b"pineforge:symbol-feed:barc-close-le:v1\0"
-_SYMBOL_FEED_RECORD = struct.Struct("<5dqq")
 # The requests manifest's timeframe spelling and caps (scripts/run_strategy.py).
 _SYMBOL_TF_RE = re.compile(r"(?:[1-9][0-9]{0,4}|[1-9][0-9]{0,3}[DWMS])")
 _SYMBOL_KEY_MAX = 256
@@ -4108,6 +4107,15 @@ def _bar_close_ms(open_ms: int, tf: str) -> int:
         return None  # out of the calendar's range: refused by the caller
 
 
+def _add_symbol_rows(rows, bars, closes, hasher):
+    """Put a batch of (open, high, low, close, volume, timestamp, close time)
+    into both arrays and the hash, and empty it for the next rows."""
+    hasher.update(struct.pack("<" + "5dqq" * len(rows), *chain.from_iterable(rows)))
+    bars.add(struct.pack("5dq" * len(rows), *chain.from_iterable(row[:6] for row in rows)))
+    closes.add(struct.pack(f"{len(rows)}q", *(row[6] for row in rows)))
+    rows.clear()
+
+
 def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
     """One feed CSV -> ctypes bars and closes plus its record. Columns:
     timestamp (open, unix ms), open, high, low, close, optional volume (empty or
@@ -4128,6 +4136,7 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
         return None
 
     refusal = last = None
+    batch = []
     hasher = hashlib.sha256(_SYMBOL_FEED_HASH_PREFIX)
     try:
         with path.open("rb", buffering=0) as file:
@@ -4164,12 +4173,14 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
                     raise SymbolFeedsError(
                         f"{where} line {line}: a time must be unix milliseconds "
                         f"within +-{_SYMBOL_STAMP_MAX}", "feed_time_out_of_range")
-                if last and not refusal:
+                # In order, the bar before closes after its open and by this open.
+                if last and not last[1] < last[2] <= ts and not refusal:
                     refusal = misplaced(*last, line, ts)
                 last = line, ts, close
-                bars.add(_BAR_ROW.pack(o, h, l, c, v, ts))
-                closes.add(struct.pack("q", close))
-                hasher.update(_SYMBOL_FEED_RECORD.pack(o, h, l, c, v, ts, close))
+                batch.append((o, h, l, c, v, ts, close))
+                if len(batch) == _BAR_BULK_SLAB_ROWS:
+                    _add_symbol_rows(batch, bars, closes, hasher)
+            _add_symbol_rows(batch, bars, closes, hasher)
     except OSError as e:
         raise SymbolFeedsError(f"{where}: {e.strerror or e}", "feed_unreadable") from None
     except (UnicodeDecodeError, csv.Error) as e:
