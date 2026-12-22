@@ -732,6 +732,14 @@ public:
     bool first_bar_dates_periods() const noexcept { return first_bar_dates_periods_; }
     void set_fills_raise_position_peaks(bool raise) noexcept { fills_raise_position_peaks_ = raise; }
     bool fills_raise_position_peaks() const noexcept { return fills_raise_position_peaks_; }
+    // Where the bars of the input and of the chart are counted from if they take
+    // several weeks or months. Say it before anything asks for one of them.
+    void set_week_count(internal::WeekCount count) {
+        if (count == week_count()) return;
+        calendar_memo_.count_weeks(calendar_, count);
+        clock_.clear();
+    }
+    internal::WeekCount week_count() const noexcept { return calendar_memo_.week_count(); }
     // Which hooks the host implements. A capability of the host, kept
     // across runs and folded into nothing: the kernel skips only work whose
     // one reader is the missing hook, and the run is the one the host would
@@ -3350,10 +3358,11 @@ public:
         const void* holder;
     };
 
+    // `weeks` says where a chart of several weeks or months is counted from.
     explicit ScriptBucketCursor(const NativeRunSpec&,
         std::shared_ptr<TimeframeAggregator::PeriodSource> source = {},
         std::int64_t first_ms = 0, std::optional<std::int64_t> last_ms = std::nullopt,
-        After after = {});
+        After after = {}, internal::WeekCount weeks = internal::WeekCount::from_1969);
     Flags next(const Bar&);
     void reset();
     std::size_t position() const noexcept { return position_; }
@@ -3373,6 +3382,7 @@ private:
     After after_{};
     std::size_t position_ = 0;
     Flags last_{};
+    bool several_ = false;  // a chart of several weeks or months
 };
 
 }  // inline namespace engine_script_run_v23

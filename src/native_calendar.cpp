@@ -2686,6 +2686,7 @@ struct SessionDayMemo::State {
 
     bool valid = false;
     bool utc = false;
+    internal::WeekCount weeks = internal::WeekCount::from_1969;
     std::array<DaySlot, kDaySlots> days{};
     SessionDay scratch_day;
     std::array<LocalSlot, kLocalSlots> locals{};
@@ -2900,7 +2901,7 @@ std::optional<PeriodCore> memo_calendar_core(const SessionCalendar& cal,
     if (until) *until = same_day_until(*day, ms, m);
     return calendar_period(cal, unit, count, day->trading_date, [&](int64_t date) {
         return memo_session_day_from_open(cal, date, m);
-    });
+    }, m.weeks);
 }
 
 std::optional<PeriodCore> memo_fixed_core(const SessionCalendar& cal,
@@ -3311,6 +3312,20 @@ SessionDayMemo& SessionDayMemo::operator=(SessionDayMemo&& other) noexcept {
 void SessionDayMemo::reset() noexcept {
     state_.reset();
     calendar_ = nullptr;
+}
+
+void SessionDayMemo::count_weeks(const SessionCalendar& calendar, internal::WeekCount count) {
+    if (!state_ && count == internal::WeekCount::from_1969) return;
+    State& m = state(calendar);
+    if (m.weeks == count) return;
+    // Days don't depend on the count.
+    m.weeks = count;
+    m.intervals = {};
+    m.any_day.reset();
+}
+
+internal::WeekCount SessionDayMemo::week_count() const noexcept {
+    return state_ ? state_->weeks : internal::WeekCount::from_1969;
 }
 
 std::uint64_t SessionDayMemo::interval_resolutions() const noexcept {
@@ -3754,7 +3769,10 @@ static std::optional<NativeInterval> due_on_any_day(const SessionCalendar& calen
         || !calendar.every_schedule([](const auto& hours) { return !hours.declared_days(); }))
         return std::nullopt;
     auto& open = memo.state(calendar).any_day;
-    if (!open) open = MemoState::AnyDay{calendar.without_day_mask(), {}};
+    if (!open) {
+        open = MemoState::AnyDay{calendar.without_day_mask(), {}};
+        open->memo.count_weeks(open->calendar, memo.week_count());
+    }
     const auto usual = interval_containing(calendar, tf, previous, memo);
     const auto slot = interval_containing(open->calendar, tf, previous, open->memo);
     const auto day = session_day_at(open->calendar, next, open->memo);

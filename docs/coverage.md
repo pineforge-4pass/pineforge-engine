@@ -347,10 +347,9 @@ from the session calendar (`pine_time_close` on the chart's trading hours and
 `syminfo.timezone`), and inside a request payload the requested bar's: from
 the same hours for the chart's own symbol, the feed's own for another symbol.
 A chart bar of several days, weeks or months closes with the last session that
-takes place in it (`tests/test_bar_close_on_listed_days.cpp`). Where a run joins
-bars of several weeks (`"2W"`), or of months that don't divide a year (`"5M"`),
-from shorter ones, it counts them on over the new year, and such a bar closes
-with the last session of its own.
+takes place in it (`tests/test_bar_close_on_listed_days.cpp`). A run that joins
+bars of several weeks or months from shorter ones begins its count anew in each
+year, as requests and `time()` do (`tests/test_joined_chart_periods.cpp`).
 
 `barstate` flags the runtime tracks (`barstate_islast_` on the engine, the
 tick flags on the Pine host's language state):

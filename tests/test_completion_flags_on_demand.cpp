@@ -284,6 +284,34 @@ void cursor_completes_several_days_on_their_last() {
     }
 }
 
+void cursor_completes_several_weeks_and_months_on_their_last() {
+    // Weeks count from Monday, 29 December 1969, and months from January. So 9 March
+    // 2025, the bar with index 6, ends the first two weeks, and 31 March and 30 June,
+    // 28 and 119, end three months.
+    const auto check = [](const char* period, std::vector<Bar> bars, const std::vector<int>& last) {
+        ScriptBucketCursor cursor(spec_for("D", period));
+        for (const Bar& bar : bars) {
+            const auto index = static_cast<int>((bar.timestamp - kStart) / (1440 * kMinute));
+            const auto flags = cursor.next(bar);
+            CHECK((flags.complete != 0U) == (std::count(last.begin(), last.end(), index) != 0));
+            // The bar that has just ended is this input's own.
+            CHECK(!flags.boundary);
+        }
+    };
+    check("2W", chart(35, 1440), {6, 20, 34});
+    check("3M", chart(120, 1440), {28, 119});
+
+    // Without a bar on its last day a period ends with the first input of the next one.
+    for (const auto& [period, last] : {std::pair<const char*, int>{"2W", 6}, {"3M", 28}}) {
+        auto bars = chart(30, 1440);
+        bars.erase(bars.begin() + last);
+        ScriptBucketCursor cursor(spec_for("D", period));
+        for (int i = 0; i < last; ++i) CHECK(!cursor.next(bars[static_cast<std::size_t>(i)]).complete);
+        const auto next = cursor.next(bars[static_cast<std::size_t>(last)]);
+        CHECK(next.complete && next.boundary);
+    }
+}
+
 void subscriptions_borrow_the_forward_look() {
     // Friday's half-day ends before the declared session. Its known Monday
     // successor completes D on Friday; the last row has no successor.
@@ -384,6 +412,7 @@ int main() {
     fixed_cursor_replays_a_short_day_at_the_next_boundary();
     generated_cursor_uses_the_next_trading_date();
     cursor_completes_several_days_on_their_last();
+    cursor_completes_several_weeks_and_months_on_their_last();
     subscriptions_borrow_the_forward_look();
     std::printf("Completion checks: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

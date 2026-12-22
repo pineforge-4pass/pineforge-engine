@@ -4191,7 +4191,7 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
             || (!straddles_chart_bars(state.tf) && reads_request_periods(state.tf, false))) return false;
         if (multi_day_count(state.tf) != 0) return false;
         // The kernel's own requests do not begin their count of weeks or months anew in each year.
-        if (!internal::counts_agree(calendar_period_for(state.tf), tf_multiplier(state.tf))) return false;
+        if (!internal::counts_agree(state.tf)) return false;
         if (!inputs.empty()) {
             // The aggregator still belongs to the previous run. The kernel
             // substitutes prices but cannot deliver earlier requested periods.
@@ -4951,13 +4951,12 @@ int64_t source::PineStrategyHost::chart_bar_close_ms(int64_t stamp) const {
     const auto period = clock.period ? *clock.period : calendar_period_for(script_tf_);
     if (timeframe && timeframe->is_calendar() && timeframe->count() > 1) {
         // Several days, weeks or months close with their last session that takes place, as
-        // time_close() tells for the chart's own timeframe. A run can also join them from shorter
-        // bars by another count, or have no bar yet to count days from: then the interval of the
+        // time_close() tells for the chart's own timeframe. A live run can join days from shorter
+        // bars by another count, or have no bar yet to count them from: then the interval of the
         // chart bar itself tells.
         const auto& consumer = detail::run_consumer(*this);
         const bool days = period == CalendarPeriod::DAY;
-        if (!consumer.aggregates_input() || consumer.script_period_interval(stamp)
-            || (!days && internal::counts_agree(period, timeframe->count()))) {
+        if (!days || !consumer.aggregates_input() || consumer.script_period_interval(stamp)) {
             const auto close = days ? counted_time(stamp, script_tf_, "", "", script_tf_, 0, true)
                 : std::optional<int64_t>(pine_time_close(stamp, script_tf_, "", "", script_tf_,
                                                          syminfo_.timezone, syminfo_.session));

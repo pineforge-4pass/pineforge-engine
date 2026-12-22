@@ -246,6 +246,12 @@ public:
     // serves is rebuilt.
     void reset() noexcept;
 
+    // Where its intervals of several weeks or months are counted from. A memo
+    // that has just been made or reset counts as its memo-free namesakes do.
+    // Another count holds up to the next reset() and drops the intervals kept.
+    void count_weeks(const SessionCalendar& calendar, internal::WeekCount count);
+    internal::WeekCount week_count() const noexcept;
+
     // The memo's state for `calendar`, created on first use; a calendar at
     // another address than the last one's resets it first.
     State& state(const SessionCalendar& calendar) {
@@ -302,14 +308,14 @@ std::optional<NativeInterval> interval_containing(const SessionCalendar& calenda
                                                   internal::WeekCount weeks);
 
 // Value for value what interval_containing(calendar, script_tf, input_tf, ms)
-// answers.
+// answers with the memo's count of weeks.
 std::optional<NativeInterval> interval_containing(const SessionCalendar& calendar,
                                                   const Timeframe& script_tf,
                                                   const Timeframe& input_tf,
                                                   int64_t ms,
                                                   SessionDayMemo& memo);
 
-// Value for value what interval_containing(calendar, tf, ms) answers.
+// The same with the bar's own timeframe as the input.
 std::optional<NativeInterval> interval_containing(const SessionCalendar& calendar,
                                                   const Timeframe& tf,
                                                   int64_t ms,

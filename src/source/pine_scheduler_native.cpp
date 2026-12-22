@@ -276,6 +276,12 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     const int ratio = undetected || !state.spec ? 1
         : tf_ratio(state.spec->input_tf, state.spec->script_tf);
     const bool needs_aggregation = ratio > 1 || ratio == -1;
+    // Each year counts its weeks from its first Monday and its months from January, in the bars of
+    // the chart as in requests and time().
+    if (state.spec && !(internal::counts_agree(state.spec->input_tf)
+                        && internal::counts_agree(state.spec->script_tf)))
+        detail::run_consumer(host).set_week_count(internal::WeekCount::each_year);
+    const auto weeks = detail::run_consumer(host).week_count();
     std::shared_ptr<TimeframeAggregator::PeriodSource> chart_periods;
     const auto chart_tf = state.spec
         ? native_calendar::parse_timeframe(state.spec->script_tf) : std::nullopt;
@@ -345,7 +351,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     // its final natural close need not appear in the request preview.
     if (needs_aggregation && state.spec && state.spec->input_tf != state.spec->script_tf) {
         const ScriptBucketCursor::After after{&PineScheduler::retained_open_after, this};
-        ScriptBucketCursor counting(*state.spec, chart_periods, first_ms, last_ms, after);
+        ScriptBucketCursor counting(*state.spec, chart_periods, first_ms, last_ms, after, weeks);
         expected_source_bars_ = 0;
         std::int64_t previous_open = std::numeric_limits<std::int64_t>::min();
         for (std::size_t i = 0; i < input_script_size_; ++i) {
@@ -363,9 +369,9 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
             }
         }
         input_script_cursor = std::make_unique<ScriptBucketCursor>(
-            *state.spec, chart_periods, first_ms, last_ms, after);
+            *state.spec, chart_periods, first_ms, last_ms, after, weeks);
         consumed_script_cursor_ = std::make_unique<ScriptBucketCursor>(
-            *state.spec, chart_periods, first_ms, last_ms, after);
+            *state.spec, chart_periods, first_ms, last_ms, after, weeks);
     }
     if (calendar_chart) {
         const auto count = detail::run_consumer(host).batch_script_population(

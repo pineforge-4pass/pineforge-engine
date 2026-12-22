@@ -371,6 +371,9 @@ inline DatePeriod joined_period(int64_t date, CalendarPeriod unit, int count,
 inline bool counts_agree(CalendarPeriod unit, int count) noexcept {
     return unit < CalendarPeriod::WEEK || count == 1 || (unit == CalendarPeriod::MONTH && 12 % count == 0);
 }
+inline bool counts_agree(const std::string& timeframe) {
+    return counts_agree(calendar_period_for(timeframe), tf_multiplier(timeframe));
+}
 
 // Whether time() with this session and timezone argument reads hours that the call
 // wrote itself. Such a text counts its own days: neither the symbol's hours nor its

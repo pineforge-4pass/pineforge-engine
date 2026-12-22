@@ -7,6 +7,7 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/run_failure.hpp>
 
+#include "../engine_internal.hpp"
 #include "../native_calendar_memo.hpp"
 #include "../canonical_json.hpp"
 
@@ -215,6 +216,11 @@ void visit_history_tick_window(
         return current.emplace(next);
     };
     cal::SessionDayMemo usual_memo, any_day_memo;
+    // Each year counts its weeks and months anew, as in the bars of the run.
+    if (!internal::counts_agree(script_tf) || !internal::counts_agree(input_tf)) {
+        usual_memo.count_weeks(*usual, internal::WeekCount::each_year);
+        if (any_day) any_day_memo.count_weeks(*any_day, internal::WeekCount::each_year);
+    }
     const auto outside = [&](const cal::SessionCalendar& hours, std::int64_t t, cal::SessionDayMemo& days) {
         const auto b = cal::chart_for_input(hours, *chart, *source, t, days);
         return !b || b->last_traded_close_ms <= t || b->next_period_open_ms <= t;

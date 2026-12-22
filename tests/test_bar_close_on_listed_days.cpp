@@ -259,7 +259,8 @@ const std::vector<Row> counted{
      at(on(1, 7), 930), at(on(1, 8), 1600), at(on(1, 8), 1300)},
 };
 // Bars of the chart itself. 3 January is a Friday and the third trading date, so its period
-// ends on Monday. A day off behind a period doesn't make it longer.
+// ends on Monday. A day off behind a period doesn't make it longer. 7 July begins the
+// fourteenth two weeks. The first five months end with May, whose last day is a Saturday.
 const std::vector<Row> charts{
     {"two days around a weekend", "2D", by_day, {}, on(1, 1), on(1, 14), at(on(1, 3), 930),
      at(on(1, 6), 1600), at(on(1, 6), 1600)},
@@ -267,11 +268,13 @@ const std::vector<Row> charts{
      at(on(1, 8), 1600), at(on(1, 8), 1600)},
     {"three months whose last day is off", "3M", by_day, {Special::Off, on(6, 30)}, on(1, 1), on(7, 3),
      at(on(4, 1), 930), at(on(6, 30), 1600), at(on(6, 27), 1600)},
-};
-// Supplied as they are. 7 July begins the fourteenth two weeks, 1 June is a Sunday.
-const std::vector<Row> supplied{
     {"two weeks whose Friday is off", "2W", by_day, {Special::Off, on(7, 18)}, on(6, 23), on(7, 23),
      at(on(7, 7), 930), at(on(7, 18), 1600), at(on(7, 17), 1600)},
+    {"the first five months", "5M", by_day, {}, on(1, 1), on(7, 3), at(on(1, 1), 930),
+     at(on(5, 30), 1600), at(on(5, 30), 1600)},
+};
+// Supplied as it is. 1 June is a Sunday, and a joined bar is named by its first day.
+const std::vector<Row> supplied{
     {"five months", "5M", by_day, {}, on(1, 1), on(11, 4), at(on(6, 2), 930),
      at(on(10, 31), 1600), at(on(10, 31), 1600)},
 };

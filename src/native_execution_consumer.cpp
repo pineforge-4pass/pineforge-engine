@@ -4390,6 +4390,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     // The host can say otherwise in on_native_run_begin.
     type_ends_short_periods_ = true;
     first_bar_dates_periods_ = true;
+    set_week_count(internal::WeekCount::from_1969);
     fills_raise_position_peaks_ =
         spec_ptr()->report_policy != NativeReportPolicy::KernelRecordedAtHostMarks;
     // The host's opaque state is dropped here: after the final pre-host check has
@@ -11162,7 +11163,8 @@ bool NativeExecutionConsumer::script_bucket_completions(
     if (!spec) return false;
     completes.assign(n, 0U);
     boundary_completes.assign(n, 0U);
-    ScriptBucketCursor cursor(*spec, script_period_.source, script_period_.first_ms);
+    ScriptBucketCursor cursor(*spec, script_period_.source, script_period_.first_ms, std::nullopt, {},
+                              week_count());
     for (std::size_t i = 0; i < n; ++i) {
         const auto flags = cursor.next(bars[i]);
         completes[i] = flags.complete;
@@ -16693,11 +16695,14 @@ void NativeExecutionConsumer::set_script_period_source(
 
 ScriptBucketCursor::ScriptBucketCursor(const NativeRunSpec& spec,
         std::shared_ptr<TimeframeAggregator::PeriodSource> source,
-        std::int64_t first_ms, std::optional<std::int64_t> last_ms, After after)
+        std::int64_t first_ms, std::optional<std::int64_t> last_ms, After after,
+        internal::WeekCount weeks)
     : script_tf_(spec.script_tf), input_tf_(spec.input_tf), timezone_(spec.timezone),
       session_(spec.session), aggregator_(script_tf_, input_tf_, timezone_, session_),
-      source_(std::move(source)), first_ms_(first_ms), last_ms_(last_ms), after_(after) {
+      source_(std::move(source)), first_ms_(first_ms), last_ms_(last_ms), after_(after),
+      several_(calendar_period_for(script_tf_) >= CalendarPeriod::WEEK && tf_multiplier(script_tf_) > 1) {
     if (source_) aggregator_.set_native_period_source(source_);
+    aggregator_.set_week_count(weeks);
 }
 
 ScriptBucketCursor::Flags ScriptBucketCursor::next(const Bar& bar) {
@@ -16707,23 +16712,30 @@ ScriptBucketCursor::Flags ScriptBucketCursor::next(const Bar& bar) {
     if (told) aggregator_.set_early_close_completes(false);
     const auto next_ms = told || (source_ && after_.open && (!last_ms_ || bar.timestamp < *last_ms_))
         ? after_.open(after_.holder, position_) : std::nullopt;
-    const AggregatedBar aggregate = aggregator_.feed(bar, next_ms);
+    // Only with the texts does the aggregator count several months. A bar of
+    // several weeks or months that this input has ended is still the current one.
+    const AggregatedBar aggregate = several_
+        ? aggregator_.feed(bar, next_ms, std::nullopt, input_tf_, script_tf_)
+        : aggregator_.feed(bar, next_ms);
     const bool complete = aggregate.is_complete
         && includes_open(source_, first_ms_, aggregate.bar.timestamp);
     last_.complete = complete ? 1U : 0U;
     const native_calendar::CalendarUse use(calendar_, session_, timezone_);
     last_.boundary = complete
-        && (source_ ? aggregator_.period_changes(aggregate.bar.timestamp, bar.timestamp)
-                    : tf_change(aggregate.bar.timestamp, bar.timestamp,
-                                script_tf_, timezone_, session_))
+        && (several_ ? aggregate.bar.timestamp != aggregator_.current().timestamp
+            : source_ ? aggregator_.period_changes(aggregate.bar.timestamp, bar.timestamp)
+                      : tf_change(aggregate.bar.timestamp, bar.timestamp,
+                                  script_tf_, timezone_, session_))
             ? 1U : 0U;
     ++position_;
     return last_;
 }
 
 void ScriptBucketCursor::reset() {
+    const auto weeks = aggregator_.week_count();
     aggregator_ = TimeframeAggregator(script_tf_, input_tf_, timezone_, session_);
     if (source_) aggregator_.set_native_period_source(source_);
+    aggregator_.set_week_count(weeks);
     position_ = 0;
     last_ = Flags{};
 }
