@@ -19685,7 +19685,7 @@
    "scope": [
     "namespace pineforge #1",
     "template < class AfterLot > execution :: Result BacktestEngine :: commit_prepared_native_settlement_stage ( NativeSettlementStage & stage , const execution :: Fill & fill , const execution :: LifecycleEffects & lifecycle , const execution :: PhysicalExecutionContext & context , NativeSettlementRows & rows , AfterLot after_lot ) #1",
-    "if ( stage . closed > 0 . 0 ) #1",
+    "if ( ! stage . closing_indices . empty ( ) ) #1",
     "else #1"
    ],
    "cls": "grow",
@@ -33622,7 +33622,7 @@
    "scope": [
     "namespace pineforge :: order_machine #1",
     "Fill Machine :: allocation ( Steps change , const Preferred & first ) const #1",
-    "fill . opened = std :: abs ( spend ( lots ( ) , holdings_ , change , first , [ & ] ( const Lot & lot , Steps used , std :: size_t i , Steps left ) #1"
+    "fill . opened = spend ( lots ( ) , holdings_ , fill . side , fill . steps , first , [ & ] ( const Lot & lot , Steps used , std :: size_t i , Steps left ) #1"
    ],
    "cls": "grow",
    "spelling": "taken . push_back ( . . . )",
@@ -33633,7 +33633,7 @@
    "symbol": "touched",
    "scope": [
     "namespace pineforge :: order_machine #1",
-    "void Machine :: play ( const Order & order , Steps change , Ticket owner , const Round * round , storage :: Index < > * touched ) #1",
+    "void Machine :: play ( const Order & order , Side side , Steps steps , Ticket owner , const Round * round , storage :: Index < > * touched ) #1",
     ", [ & ] ( auto & spent , Steps , std :: size_t i , Steps left ) #1"
    ],
    "cls": "grow",
@@ -33645,7 +33645,7 @@
    "symbol": "book",
    "scope": [
     "namespace pineforge :: order_machine #1",
-    "void Machine :: play ( const Order & order , Steps change , Ticket owner , const Round * round , storage :: Index < > * touched ) #1"
+    "void Machine :: play ( const Order & order , Side side , Steps steps , Ticket owner , const Round * round , storage :: Index < > * touched ) #1"
    ],
    "cls": "grow",
    "spelling": "book . push_back ( . . . )",
@@ -34048,7 +34048,7 @@
    "scope": [
     "namespace pineforge :: order_machine #1",
     "Fill Machine :: fill ( const Turn & due , Round & round , double raw , double price , const Preferred & first , const Affected & affected ) #1",
-    "const auto [ rest , clean ] = spend ( state_ . lots , holdings_ , change , first , [ & ] ( Lot & lot , Steps steps , std :: size_t i , Steps left ) #1"
+    "const auto [ rest , clean ] = spend ( state_ . lots , holdings_ , order . side , order . steps , first , [ & ] ( Lot & lot , Steps steps , std :: size_t i , Steps left ) #1"
    ],
    "cls": "grow",
    "spelling": "taken . push_back ( . . . )",
@@ -34060,7 +34060,7 @@
    "scope": [
     "namespace pineforge :: order_machine #1",
     "Fill Machine :: fill ( const Turn & due , Round & round , double raw , double price , const Preferred & first , const Affected & affected ) #1",
-    "const auto [ rest , clean ] = spend ( state_ . lots , holdings_ , change , first , [ & ] ( Lot & lot , Steps steps , std :: size_t i , Steps left ) #1",
+    "const auto [ rest , clean ] = spend ( state_ . lots , holdings_ , order . side , order . steps , first , [ & ] ( Lot & lot , Steps steps , std :: size_t i , Steps left ) #1",
     "if ( ! matches . empty ( ) ) #1"
    ],
    "cls": "grow",
@@ -34219,7 +34219,7 @@
    "scope": [
     "namespace pineforge :: order_machine #1",
     "template < class Spend > Due Account :: book_lots ( const Booked & lot , Steps waiting , const SizeStep & grid , const ObserveEquity & observe , const ObserveLot & after_lot , const ObserveCut & settle , Spend spend ) #1",
-    "if ( lot . opened ) #1"
+    "const auto open = [ & ] ( Steps units ) #1"
    ],
    "cls": "grow",
    "spelling": "lots . push_back ( . . . )",
@@ -38281,6 +38281,30 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "tz",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #5",
+    "void note_quiet ( internal :: KeptAnswers & answers , int64_t day , const SymInfo & symbol ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "tz = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "session",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #5",
+    "void note_quiet ( internal :: KeptAnswers & answers , int64_t day , const SymInfo & symbol ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "session = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "holidays",
    "scope": [
     "namespace pineforge #1",
@@ -41180,6 +41204,19 @@
   },
   {
    "file": "src/source/order_link_book.cpp",
+   "symbol": "<temp:Row>",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "native_order :: ExecutionAppliedEvent OrderLink :: Run :: settle ( const order_machine :: Fill & fill , pine :: orders :: Sender sender , bool whole_child ) #1",
+    "const auto take = [ & ] ( std :: size_t i , Steps count ) #1",
+    "if ( priced ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "Row",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_book.cpp",
    "symbol": "closing_indices",
    "scope": [
     "namespace pineforge :: source #1",
@@ -41253,7 +41290,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "native_order :: ExecutionAppliedEvent OrderLink :: Run :: settle ( const order_machine :: Fill & fill , pine :: orders :: Sender sender , bool whole_child ) #1",
-    "if ( closing_steps ) #1"
+    "if ( stage . closes ) #1"
    ],
    "cls": "grow",
    "spelling": "entry_lots . resize ( . . . )",
@@ -41265,7 +41302,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "native_order :: ExecutionAppliedEvent OrderLink :: Run :: settle ( const order_machine :: Fill & fill , pine :: orders :: Sender sender , bool whole_child ) #1",
-    "if ( fill . opened ) #1"
+    "if ( opened ) #1"
    ],
    "cls": "grow",
    "spelling": "held . insert ( . . . )",
@@ -41277,7 +41314,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "native_order :: ExecutionAppliedEvent OrderLink :: Run :: settle ( const order_machine :: Fill & fill , pine :: orders :: Sender sender , bool whole_child ) #1",
-    "if ( fill . opened ) #1"
+    "if ( opened ) #1"
    ],
    "cls": "temp",
    "spelling": "Held",
@@ -41289,7 +41326,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "native_order :: ExecutionAppliedEvent OrderLink :: Run :: settle ( const order_machine :: Fill & fill , pine :: orders :: Sender sender , bool whole_child ) #1",
-    "if ( fill . opened ) #1"
+    "if ( opened ) #1"
    ],
    "cls": "grow",
    "spelling": "entry_lots . push_back ( . . . )",
@@ -46516,7 +46553,7 @@
    "symbol": "kept",
    "scope": [
     "namespace pineforge #3",
-    "internal :: EarlyOpenings * source :: PineStrategyHost :: early_openings ( ) const #1",
+    "internal :: EarlyOpenings * source :: PineStrategyHost :: early_openings ( bool keep ) const #1",
     "if ( ! * kept ) #1"
    ],
    "cls": "grow",

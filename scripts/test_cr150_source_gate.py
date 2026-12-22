@@ -2247,7 +2247,9 @@ class RealTree(unittest.TestCase):
         # kept as texts in three records: U2939 to U2944.
         # expectation corrected: 1860 -> 1868, because of the lent finer feed, the ends of lists
         # as settings and the alert texts of an exit: U2945 to U2953 come, U2557 goes.
-        expected_open = 1868
+        # expectation corrected: 1868 -> 1869, because the settlement of a fill checks its cuts
+        # against the account's rows: U2954.
+        expected_open = 1869
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
