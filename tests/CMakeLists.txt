@@ -9458,6 +9458,16 @@ endif()
 # release header's inline namespace.
 target_compile_definitions(test_memstop2 PRIVATE engine_script_run_v22=engine_script_run_v23)
 # --- lane memstop2 end ---
+# --- lane weekday-hours-day-change begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The time_ rows count the minutes a search reads: every call of
+    # session_trades_at from the library goes through the test (Itanium C++ ABI,
+    # libstdc++).
+    target_link_options(test_weekday_hours_day_change PRIVATE
+        "-Wl,--wrap=_ZN9pineforge17session_trades_atERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_l")
+    target_compile_definitions(test_weekday_hours_day_change PRIVATE PF_COUNT_SESSION_READS)
+endif()
+# --- lane weekday-hours-day-change end ---
 # --- lane run-json-own-feeds begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
     add_library(own_feeds_strategy MODULE ../docker/own_feeds_strategy.cpp)
