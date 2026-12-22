@@ -2997,8 +2997,8 @@ void limit_after_cut(int d, Reason limit, bool all, CutAt when) {
     check("only the cancelled number spent", cancel ? 1u : 0u, source::OrderLinkTest::margin_calls(s.link));
     // The look after the cut makes the limit's close for the rest. It trades in the closing round
     // that follows, if there is one, else at the next open. No shortage may survive until then.
-    // expectation corrected: next open -> this close, for the daily loss and the drawdown as for the
-    // count of filled orders, where TradingView's list shows it at the close.
+    // expectation corrected: next open -> this close, for the daily loss and the drawdown, as
+    // TradingView's lists show it. The count of filled orders follows the same rule.
     const bool at_close = all || when == CutAt::BeforeSecond;
     check("carried position", at_close ? 0 : d * 9, s.signed_position_size());
     check("waiting order", !at_close, machine.has_waiting_call());

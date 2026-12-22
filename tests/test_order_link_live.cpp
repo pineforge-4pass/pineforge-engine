@@ -2698,7 +2698,10 @@ void limit_at_seal(int d, Limit limit, bool all) {
     expect_count("cuts at seal", all ? 2 : 1, static_cast<int>(s.closed_trade_count()));
     expect(s.closed_trade(0).exit_price == 100 - 20 * d && s.closed_trade(0).qty == 1,
            "wrong cut at seal");
-    expect(s.waiting() == (limit == Limit::Fills && !all ? 1 : 0), "wrong queue at seal");
+    // expectation corrected: a waiting close for the count of filled orders only -> for each of the
+    // three limits, because the look after the cut makes the limit's close. It trades at the next open,
+    // as before.
+    expect(s.waiting() == (all ? 0 : 1), "wrong queue at seal");
     s.trade(4, 102);
     // The drawdown order left by the closing fills trades at the first print
     // of the next open. The second print finds nothing left to do.

@@ -193,7 +193,7 @@ const Case cases[] = {
 
     // One unit's gain of 12 is lost at the look after it, and three are still held. The limit's close
     // is made there and trades with the other orders of this close. Recorded on TradingView for the
-    // limit on filled orders, derived for this one.
+    // drawdown and the daily loss; the limit on filled orders follows the same rule.
     {"one closed at once, the limit takes the rest at that close, long", 11, Mode::OnClose, 0,
      {flat(day1, 0, 100), flat(day2, 0, 112), flat(day2, 1, 115)}, close_at_once<true, 1, false>,
      {{"A", by_close, 1, 1, 100, 112}, {"A", by_limit, 3, 1, 100, 112}}, 3, 0},
