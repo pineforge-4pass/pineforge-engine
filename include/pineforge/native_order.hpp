@@ -33,7 +33,7 @@
 namespace pineforge::detail {
 class ScratchSlab;
 class ScratchFile;
-class NativeHistoryOwner;
+class NativeHistoryOwner; class BookLinks;
 struct NativeExecutionWindows;
 struct NativeWindowPeak {
     std::size_t rows = 0;
@@ -2220,7 +2220,7 @@ public:
     };
     BookLookupReads book_lookup_reads() const noexcept;
     const CommandEvent* event_at(const EventId& id) const;
-
+    detail::BookLinks& book_links() const; // what each order hangs on, beside the rows
     /// Command-boundary roster maintenance.  A rejected add/remove records a
     /// durable generic receipt but never emits a market event.
     CohortHandle cohort_open();
@@ -2424,9 +2424,9 @@ public:
     void group_recipients(const EventId& applied, std::vector<RequestHandle>& out) const;
     void waiting_children(const RequestHandle& parent, std::vector<RequestHandle>& out) const;
     void bound_close_handles(std::vector<RequestHandle>& out) const;
-    /// Synchronous queue-order reads. Callbacks may read the core or write a
-    /// separate scratch store; they must not mutate this core.
-    void visit_group_recipients(const EventId&, void*, HandleVisitor) const;
+    /// Synchronous queue-order reads. Callbacks may read the core or write a separate scratch
+    /// store; they must not mutate this core. `resting`: only priced closes without a position.
+    void visit_group_recipients(const EventId&, void*, HandleVisitor, bool resting = false) const;
     void visit_waiting_children(const RequestHandle&, void*, HandleVisitor) const;
     void visit_bound_close_handles(void*, HandleVisitor) const;
 
@@ -2847,7 +2847,7 @@ private:
         CacheDefaults::NativeWindows configured, policy;
         std::shared_ptr<NativeRunSpec> shared_spec;
         detail::NativeWindowStats peaks;
-        std::size_t order_transfer_bytes = 4096;
+        std::size_t order_transfer_bytes = 4096; std::shared_ptr<detail::BookLinks> links;
     };
     struct MutationPlan {
         std::weak_ptr<InstanceBinding> instance;

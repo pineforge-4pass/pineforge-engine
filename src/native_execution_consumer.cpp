@@ -44,6 +44,7 @@
 #include <variant>
 #include "native_cohort_target_work.hpp"
 #include "native_opening_membership.hpp"
+#include "native_order_links.hpp"
 #include "native_rows.hpp"
 #include "native_run_spec_views.hpp"
 
@@ -5965,7 +5966,7 @@ bool NativeExecutionConsumer::install_execution(
 
 namespace {
 using DependencyScratchKey = std::array<std::uint64_t, 4>;
-enum : std::uint64_t { dependency_edge, dependency_pending };
+enum : std::uint64_t { dependency_pending = 1 };
 
 detail::ScratchBytes dependency_bytes(const void* data, std::size_t size) noexcept {
     return {static_cast<const std::byte*>(data), size};
@@ -6046,13 +6047,11 @@ void NativeExecutionConsumer::drain_dependency_queue(
                 dependency_buffer(key.data(), sizeof key)), scratch);
             return key;
         };
-        const auto seek = [&](const DependencyScratchKey& key,
-                              detail::ScratchHandle current = detail::scratch_no_handle) {
+        const auto seek = [&](const DependencyScratchKey& key) {
             detail::ScratchSpanSource probe(dependency_bytes(key.data(), sizeof key));
             detail::ScratchHandle result = detail::scratch_no_handle;
             const auto before = scratch.stats().page_reads;
-            const auto status = current == detail::scratch_no_handle
-                ? scratch.lower_bound(probe, result) : scratch.next(current, result);
+            const auto status = scratch.lower_bound(probe, result);
             ++census.lookups;
             census.max_lookup_reads = std::max(census.max_lookup_reads,
                                                scratch.stats().page_reads - before);
@@ -6060,40 +6059,25 @@ void NativeExecutionConsumer::drain_dependency_queue(
             return result;
         };
         // Parent-terminal settlement only erases live rows, without callbacks.
-        // Index their frozen book priorities once, then visit only one parent's
-        // edges per enqueue. Every accepted Wait parent belongs to this run.
-        for (const auto& live : requests_.live()) {
-            ++census.book_rows;
-            const auto* wait = std::get_if<native_order::Wait>(&live.authority);
-            if (!wait) continue;
-            ++census.waiting_rows;
-            put({dependency_edge, wait->parent.incarnation, live.priority(),
-                 live.handle().incarnation}, {});
-        }
+        // The book lists each parent's children in queue order, so an enqueue
+        // reads no row. Every accepted Wait parent belongs to this run.
         std::uint64_t sequence = 0;
         const auto enqueue = [&](const native_order::EventId& cause,
                                  const native_order::RequestHandle& parent,
                                  std::size_t seed) {
             if (parent.run != requests_.identity()) return;
-            auto handle = seek({dependency_edge, parent.incarnation, 0, 0});
-            while (handle != detail::scratch_no_handle) {
-                const auto key = key_at(handle);
+            requests_.book_links().each(detail::BookLinks::Kind::Child, parent.incarnation,
+                                        [&](const detail::BookLinks::Link& child) {
                 ++census.edge_rows;
-                if (key[0] != dependency_edge || key[1] != parent.incarnation) break;
-                const native_order::RequestHandle child{requests_.identity(), key[3]};
-                const auto* live = requests_.find_live(child);
-                const auto* wait = live ? std::get_if<native_order::Wait>(&live->authority) : nullptr;
-                if (wait && wait->parent == parent) {
-                    // The cause's run identity is borrowed from the original
-                    // seed, including for descendants. No identity bytes or
-                    // request payload are copied into queue scratch.
-                    const std::array<std::uint64_t, 2> item{seed, key[3]};
-                    put({dependency_pending, cause.ordinal, key[2], sequence++},
-                        dependency_bytes(item.data(), sizeof item));
-                    ++census.queued_rows;
-                }
-                handle = seek({}, handle);
-            }
+                // The cause's run identity is borrowed from the original
+                // seed, including for descendants. No identity bytes or
+                // request payload are copied into queue scratch.
+                const std::array<std::uint64_t, 2> item{seed, child.order};
+                put({dependency_pending, cause.ordinal, child.priority, sequence++},
+                    dependency_bytes(item.data(), sizeof item));
+                ++census.queued_rows;
+                return true;
+            });
         };
         // Only settlement can prepend a window of other terminal parents.
         // A standalone core supplies the complete sequence in seeds.
@@ -6130,6 +6114,8 @@ void NativeExecutionConsumer::drain_dependency_queue(
                 return;
             }
             if (std::holds_alternative<native_order::NoChange>(step)) continue;
+            ++census.book_rows;
+            ++census.waiting_rows;
             if (!settle_step(engine, std::move(step), operation, cause.ordinal)) return;
             if (!requests_.find_live(child) && requests_.last_ordinal() != 0) {
                 if (orders_) orders_->cancel(child.incarnation);
@@ -6228,6 +6214,15 @@ static bool resting_close(const native_order::LiveRequest& live) {
         && !std::holds_alternative<native_order::Market>(live.request().trigger);
 }
 
+// The orders of one kind, in the order of the queue. No row is read.
+static void list_kind(const native_order::WorkingRequestCore& requests,
+                      detail::BookLinks::Kind kind, detail::NativeHandles& out) {
+    out.clear();
+    requests.book_links().all(kind, kind, [&](std::uint64_t order) {
+        out.push_back({requests.identity(), order});
+    });
+}
+
 // Every waiting close takes the new position's side at once. Only those
 // born by this print bind to it, even when the fill is immediate.
 void NativeExecutionConsumer::cover_position(
@@ -6236,9 +6231,7 @@ void NativeExecutionConsumer::cover_position(
     const auto* book = std::get_if<native_order::PositionNonflat>(&position);
     if (!book) return;
     auto& closes = requests_.instance_->windows->starts;
-    closes.clear();
-    for (const auto& live : requests_.live())
-        if (resting_close(live)) closes.push_back(live.handle());
+    list_kind(requests_, detail::BookLinks::Kind::Resting, closes);
     const bool walking = eval.driver_class == native_order::DriverEligibilityClass::ConfirmedExcursion;
     for (std::size_t i = 0; i < closes.size() && !failed(); ++i) {
         const auto handle = closes[i];
@@ -6257,7 +6250,7 @@ void NativeExecutionConsumer::cover_position(
 
 void NativeExecutionConsumer::drain_after_applied(
         NativeStrategyHost& engine, const native_order::EventId& applied,
-        const native_order::ExecutionAppliedEvent& fill,
+        const native_order::ExecutionAppliedEvent& fill, const NativeOrderLink::Delivery& delivery,
         const native_order::PositionIdentity& before,
         const native_order::EvaluationContext& evaluation) {
     const auto& filler = fill.handle();
@@ -6267,10 +6260,10 @@ void NativeExecutionConsumer::drain_after_applied(
         // authority, then let the group see the side of the new position.
         auto& members = requests_.instance_->windows->starts;
         members.clear();
-        requests_.visit_group_recipients(applied, &members, detail::NativeHandles::collect);
+        requests_.visit_group_recipients(applied, &members, detail::NativeHandles::collect, true);
         for (std::size_t i = 0; i < members.size(); ++i) {
             const auto* live = requests_.find_live(members[i]);
-            if (live && resting_close(*live) && NativeOrderLink::can_quote(live->request().trigger)
+            if (live && NativeOrderLink::can_quote(live->request().trigger)
                 && orders_->bookable(*live))
                 queue_group_member(live->handle().incarnation);
         }
@@ -6287,9 +6280,7 @@ void NativeExecutionConsumer::drain_after_applied(
         // A price on the whole book covers the departing lots even if
         // it could not yet trade. It cannot follow them into a new cycle.
         if (fill.cycle_before != 0 && fill.cycle_after != fill.cycle_before) {
-            members.clear();
-            for (const auto& live : requests_.live())
-                if (resting_close(live)) members.push_back(live.handle());
+            list_kind(requests_, detail::BookLinks::Kind::Resting, members);
             for (std::size_t i = 0; i < members.size(); ++i) {
                 const auto handle = members[i];
                 std::size_t index = 0;
@@ -6417,7 +6408,12 @@ void NativeExecutionConsumer::drain_after_applied(
 
         auto& bound = requests_.instance_->windows->drain;
         bound.clear();
-        requests_.visit_bound_close_handles(&bound, detail::NativeHandles::collect);
+        const auto& totals = requests_.instance_->windows->totals;
+        // The hook for a child's level can have taken lots out.
+        if (totals.count != engine.pyramid_entries_.size()) lot_totals(engine);
+        requests_.book_links().ended(fill, delivery, totals.lots, [&](std::uint64_t close) {
+            bound.push_back({requests_.identity(), close});
+        });
         for (std::size_t i = 0; i < bound.size(); ++i) {
             const auto handle = bound[i];
             if (failed()) return;
@@ -7106,6 +7102,7 @@ void NativeExecutionConsumer::update_lot_totals(
     for (auto i = totals.count; i < engine.pyramid_entries_.size(); ++i) {
         const auto& lot = engine.pyramid_entries_[i];
         totals.add(lot, engine.accounting_price(lot.price), orders_->book_unit());
+        totals.lots += detail::BookLinks::mark(lot.entry_incarnation);
     }
     requests_.instance_->windows->totals = totals;
 }
@@ -8370,17 +8367,14 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             notification.margin_call_index = record_margin_call(engine, booked, *delivery->call);
             if (failed()) return std::nullopt;
         }
-        drain_after_applied(engine, applied_id, booked, proposal.pre_fill, evaluation);
+        drain_after_applied(engine, applied_id, booked, *delivery, proposal.pre_fill, evaluation);
         if (!failed() && !requests_.cohorts().empty()
             && (booked.cycle_after != booked.cycle_before || booked.opened_units != 0.0)) {
             // At a cycle boundary the departing lots are the entire old book.
             // A roster that covered any of them ends here, even if it also
             // names the new opening. Only a waiting close can take its side.
             auto& closes = windows.starts;
-            closes.clear();
-            for (const auto& row : requests_.live())
-                if (std::holds_alternative<native_order::CohortClose>(row.authority))
-                    closes.push_back(row.handle());
+            list_kind(requests_, detail::BookLinks::Kind::Roster, closes);
             for (std::size_t i = 0; i < closes.size() && !failed(); ++i) {
                 const auto close = closes[i];
                 const auto row = requests_.hold_live(close);

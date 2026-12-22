@@ -9,7 +9,7 @@
 #include "native_journal_codec.hpp"
 #include "native_opening_membership.hpp"
 #include "run_results_errors.hpp"
-
+#include "native_order_links.hpp"
 #include "native_issued_range_state.hpp"
 #include "optional_window.hpp"
 #include "read_through_window.hpp"
@@ -3188,19 +3188,19 @@ template <class Visit>
 void WorkingRequestCore::visit_book(Visit&& visit) const {
     if (spilled_count() == 0) {
         for (const LiveRequest& row : live_) {
+            ++instance_->links->looked_at;
             if (!visit(row)) return;
         }
         return;
     }
-    BookCursor cursor = book_begin();
-    while (!book_done(cursor)) {
+    for (BookCursor cursor = book_begin(); !book_done(cursor); book_step(cursor)) {
+        ++instance_->links->looked_at;
         if (book_next_spilled(cursor)) {
             const LiveRequest row = book_spill_->read(*this, cursor.at);
             if (!visit(row)) return;
         } else if (!visit(live_[cursor.r])) {
             return;
         }
-        book_step(cursor);
     }
 }
 
@@ -3244,13 +3244,13 @@ WorkingRequestCore::LiveView WorkingRequestCore::live() const noexcept {
 void WorkingRequestCore::LiveView::const_iterator::settle() {
     held_.reset();
     if (core_->book_done(cursor_)) return;
+    ++core_->instance_->links->looked_at;
     if (core_->book_next_spilled(cursor_)) {
         // Through the ring, so a reference the view handed out stays valid
         // for the next few spilled rows it reads, as the header promises.
         held_ = core_->book_spill_->keep(core_->book_spill_->read(*core_, cursor_.at));
     }
 }
-
 const LiveRequest& WorkingRequestCore::LiveView::const_iterator::operator*() const {
     return held_ ? *held_ : core_->live_[cursor_.r];
 }
@@ -3738,9 +3738,9 @@ void WorkingRequestCore::note_chain_birth(const CommandEvent& event) noexcept {
 void WorkingRequestCore::note_chain_loss(const LiveRequest& row) noexcept {
     if (std::holds_alternative<PendingDeferred>(row.pending)) chain_floor_exact_ = false;
 }
-
 void WorkingRequestCore::erase_live(std::size_t index) noexcept {
     note_chain_loss(live_[index]); if (book_spill_) book_spill_->erasing(index);
+    instance_->links->change(&live_[index], nullptr);
     live_.erase(live_.begin() + static_cast<std::ptrdiff_t>(index));
 }
 
@@ -4713,15 +4713,18 @@ InstallResult WorkingRequestCore::commit(MutationPlan& plan) noexcept {
         last_ordinal_ = ordinal;
     }
     if (plan.live_change == kLivePush) {
+        instance_->links->change(nullptr, &plan.live_row);
         live_.push_back(std::move(plan.live_row));
         if (book_spill_) book_spill_->pushed(*this);
     } else if (plan.live_change == kLiveErase) {
         erase_live(plan.live_index);
     } else if (plan.live_change == kLiveUpdate) {
         if (!std::holds_alternative<PendingDeferred>(plan.live_row.pending)) note_chain_loss(live_[plan.live_index]);
+        instance_->links->change(&live_[plan.live_index], &plan.live_row);
         live_[plan.live_index] = std::move(plan.live_row);
     } else if (plan.live_change == kLiveErasePush) {
         note_chain_loss(live_[plan.live_index]);
+        instance_->links->change(&live_[plan.live_index], &plan.live_row);
         const uint64_t pushed_incarnation = plan.live_row.handle().incarnation;
         const uint64_t pushed_priority = plan.live_row.priority();
         if (book_spill_) book_spill_->replacing(plan.live_index, pushed_priority);
@@ -4760,6 +4763,7 @@ WorkingRequestCore::WorkingRequestCore(RunIdentity identity, TailWindowConfig wi
     require_identity(identity);
     identity_ = std::move(identity);
     instance_ = std::make_shared<InstanceBinding>();
+    instance_->links = std::make_shared<detail::BookLinks>();
     journal_ = std::make_shared<JournalStore>(identity_);
     // Invoked by direct cores, the consumer's initial core, and each actual
     // run-begin replacement. Snapshot before codec bind or first issuance.
@@ -4863,6 +4867,7 @@ void WorkingRequestCore::reset(RunIdentity identity) {
     require_identity(identity);
     if (journal_ && journal_->codec) {
         auto instance = std::make_shared<InstanceBinding>();
+        instance->links = std::make_shared<detail::BookLinks>();
         auto history = detail::acquire_native_history(identity);
         journal_->check(detail::journal_codec::clear(*journal_->codec));
         auto journal = std::move(journal_);
@@ -5426,32 +5431,30 @@ void WorkingRequestCore::waiting_children(const RequestHandle& parent,
         static_cast<std::vector<RequestHandle>*>(context)->push_back(handle);
     });
 }
+// A work file that has failed says so here, as in a walk over the rows.
+detail::BookLinks& WorkingRequestCore::book_links() const {
+    if (spilled_count() != 0) book_spill_->check();
+    return *instance_->links;
+}
 
 void WorkingRequestCore::visit_waiting_children(
         const RequestHandle& parent, void* context, HandleVisitor visitor) const {
     if (!visitor) throw std::invalid_argument("null native handle visitor");
-    // The book is in queue order (live()), so the children come out oldest
-    // first by priority -- incarnation order, until a re-price keeps a handle.
-    // A spilled row is read back for its visit (visit_book).
-    visit_book([&](const LiveRequest& live) {
-        if (const auto* wait = std::get_if<Wait>(&live.authority)) {
-            if (wait->parent == parent) visitor(context, live.handle());
-        }
+    if (!names_run(parent, identity_)) return;
+    // The children come out in queue order (live()), oldest first by priority
+    // -- incarnation order, until a re-price keeps a handle. No row is read.
+    book_links().each(detail::BookLinks::Kind::Child, parent.incarnation,
+                      [&](const detail::BookLinks::Link& child) {
+        visitor(context, RequestHandle{identity_, child.order});
         return true;
     });
 }
 
 bool WorkingRequestCore::has_waiting_children(const RequestHandle& parent) const {
     bool found = false;
-    visit_book([&](const LiveRequest& live) {
-        if (const auto* wait = std::get_if<Wait>(&live.authority)) {
-            if (wait->parent == parent) {
-                found = true;
-                return false;
-            }
-        }
-        return true;
-    });
+    if (names_run(parent, identity_))
+        book_links().each(detail::BookLinks::Kind::Child, parent.incarnation,
+                          [&](const auto&) { return !(found = true); });
     return found;
 }
 
@@ -5470,15 +5473,9 @@ void WorkingRequestCore::bound_close_handles(std::vector<RequestHandle>& handles
 
 void WorkingRequestCore::visit_bound_close_handles(void* context, HandleVisitor visitor) const {
     if (!visitor) throw std::invalid_argument("null native handle visitor");
-    // In queue order, as the book holds them (waiting_children).
-    visit_book([&](const LiveRequest& live) {
-        if (std::holds_alternative<BookClose>(live.authority)
-            || std::holds_alternative<OpeningClose>(live.authority)
-            || std::holds_alternative<OpeningsClose>(live.authority)) {
-            visitor(context, live.handle());
-        }
-        return true;
-    });
+    using Kind = detail::BookLinks::Kind;
+    const auto visit = [&](uint64_t close) { visitor(context, {identity_, close}); };
+    if (live_size() != 0) book_links().all(Kind::Opening, Kind::Several, visit);
 }
 
 std::vector<RequestHandle> WorkingRequestCore::group_recipients(const EventId& applied) const {
@@ -5496,7 +5493,7 @@ void WorkingRequestCore::group_recipients(const EventId& applied,
 }
 
 void WorkingRequestCore::visit_group_recipients(
-        const EventId& applied, void* context, HandleVisitor visitor) const {
+        const EventId& applied, void* context, HandleVisitor visitor, bool resting) const {
     if (!visitor) throw std::invalid_argument("null native handle visitor");
     // What the walk compares is copied first: a paged or codec event lives in
     // a small cache that a visitor reading the journal lets go.
@@ -5515,16 +5512,16 @@ void WorkingRequestCore::visit_group_recipients(
         source = payload->handle();
         source_ordinal = payload->ordinal;
     }
-    visit_book([&](const LiveRequest& live) {
-        if (!group_recipient(member, live)) return true;
-        if (live.handle() == source) return true;
-        if (live.birth().acceptance_ordinal >= source_ordinal) return true;
-        // In queue order, as the book holds them (waiting_children).
-        visitor(context, live.handle());
+    // In queue order, as the book holds them (waiting_children).
+    const auto ask = [&](const LiveRequest& live) {
+        if (group_recipient(member, live) && !(live.handle() == source)
+            && live.birth().acceptance_ordinal < source_ordinal) visitor(context, live.handle());
         return true;
-    });
+    };
+    if (!resting) return visit_book(ask);
+    book_links().each(detail::BookLinks::Kind::Resting, member.group,
+                      [&](const auto& close) { return ask(*hold_live({identity_, close.order})); });
 }
-
 static void require_command_surface(CommandSurface surface) {
     if (surface != CommandSurface::General && surface != CommandSurface::MarketOnly) {
         throw std::invalid_argument("invalid native command surface");
@@ -5893,6 +5890,7 @@ CommandInstalled<SubmitResult> WorkingRequestCore::apply_submit_at(
     if (history_candidate) history_candidate->accept();
     const std::size_t first = history_end();
     append_direct(std::move(accepted), true);
+    instance_->links->change(nullptr, &live);
     live_.push_back(std::move(live));
     if (book_spill_) book_spill_->pushed(*this);
     last_incarnation_ = incarnation;
@@ -6005,6 +6003,7 @@ CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace_as(
         append_direct(std::move(replaced), !options.keep_handle);
         // commit's erase-push: a fresh priority moves the successor to the back.
         note_chain_loss(live_[live_index]);
+        instance_->links->change(&live_[live_index], &live);
         if (book_spill_) book_spill_->replacing(live_index, live.priority());
         for (std::size_t index = live_index; index + 1 < live_.size(); ++index) {
             live_[index] = std::move(live_[index + 1]);
@@ -6054,6 +6053,7 @@ CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace_as(
         // back with a fresh priority, keeping the book sorted. Metadata makes
         // the same move as commit's rotation, without changing row values.
         note_chain_loss(live_[live_index]);
+        instance_->links->change(&live_[live_index], &live);
         if (book_spill_) book_spill_->replacing(live_index, live.priority());
         for (std::size_t index = live_index; index + 1 < live_.size(); ++index) {
             live_[index] = std::move(live_[index + 1]);
@@ -6316,15 +6316,15 @@ bool WorkingRequestCore::refresh_kept_binding(LiveRequest& live, const Evaluatio
                                               uint64_t& next_timeline_ordinal) {
     const auto* book = std::get_if<PositionNonflat>(&observation.current_position);
     if (!book || book->cycle <= 0 || !binds_kept(live, *book)) return false;
-    if (same_point_allowance(live.allowance, context.cursor.point.ordinal)) {
-        return false;
-    }
+    if (same_point_allowance(live.allowance, context.cursor.point.ordinal)) return false;
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     if (epoch_ > std::numeric_limits<uint64_t>::max() - 2U) {
         throw std::overflow_error("native working-request epoch exhausted");
     }
+    auto bound = kept_book_close(*book, context, identity_, ordinal);
+    instance_->links->reserve();
     live.allowance = evaluated_allowance(live, context.cursor.point.ordinal);
-    live.authority = kept_book_close(*book, context, identity_, ordinal);
+    instance_->links->change(live, [&] { live.authority = std::move(bound); });
     last_ordinal_ = ordinal;
     if (!bump_epoch() || !bump_epoch()) {
         throw std::overflow_error("native working-request epoch exhausted");
@@ -6553,7 +6553,7 @@ Preparation<Installed> WorkingRequestCore::apply_evaluation(
         const std::size_t first = history_end();
         if (!kept) append_direct(std::move(bound_event), false);
         else last_ordinal_ = ordinal;
-        live.authority = std::move(bound);
+        instance_->links->change(live, [&] { live.authority = std::move(bound); });
         live.allowance = allowance;
         return Installed{finish_direct(first)};
     }
@@ -6857,7 +6857,7 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
         seal_direct(1, false, false);
         const std::size_t first = history_end();
         append_direct(std::move(activated), false);
-        live.definition = std::move(definition);
+        instance_->links->change(live, [&] { live.definition = std::move(definition); });
         live.trigger_state = after;
         if (kind == ActivationKind::StopLimit) {
             last_incarnation_ = live.priority();
@@ -7913,7 +7913,7 @@ InstallResult WorkingRequestCore::apply_execution(
     // check_execution sealed the reservation; this is commit's half.
     const std::size_t first = history_end();
     append_direct(std::move(event), false);
-    if (next) live = std::move(*next);
+    if (next) instance_->links->change(live, [&] { live = std::move(*next); });
     else erase_live(values->live_index);
     return Installed{finish_direct(first)};
 }
@@ -8446,7 +8446,6 @@ Preparation<Installed> WorkingRequestCore::apply_owner_applied(
         }
         remaining = RemainingUnits{balance->left};
     }
-
     const uint64_t arm_ord = owner_opened ? ordinal + 1 : ordinal;
     if (owner_opened) {
         if (arm_ord <= last_ordinal_ || arm_ord == 0) {
@@ -8486,6 +8485,7 @@ Preparation<Installed> WorkingRequestCore::apply_owner_applied(
         if (chain.external) note_chain_segment(ordinal, chain.offset, chain.count);
     }
     append_direct(std::move(armed_event), false);
+    const auto waited = detail::BookLinks::of(live);
     if (anchored) live.definition = std::move(armed_definition);
     if (owner_opened) {
         note_chain_loss(live);
@@ -8493,9 +8493,9 @@ Preparation<Installed> WorkingRequestCore::apply_owner_applied(
         live.remaining = std::move(remaining);
     }
     live.authority = std::move(armed_authority);
+    instance_->links->change(waited, detail::BookLinks::of(live));
     return Installed{finish_direct(first)};
 }
-
 Preparation<PreparedMutation> WorkingRequestCore::prepare_bound_expiry(
         const EventId& physical_cause,
         const RequestHandle& child,
@@ -8915,6 +8915,7 @@ void WorkingRequestCore::reserve_plan(const MutationPlan& plan) {
         make_book_room();
         reserve_n(live_, 1);
     }
+    instance_->links->reserve();
     if (history_candidate) history_candidate->accept();
 }
 
@@ -8943,6 +8944,7 @@ void WorkingRequestCore::seal_direct(std::size_t events, bool push_live, bool ad
         make_book_room();
         reserve_n(live_, 1);
     }
+    instance_->links->reserve();
     if (!bump_epoch()) {
         throw std::overflow_error("native working-request epoch exhausted");
     }

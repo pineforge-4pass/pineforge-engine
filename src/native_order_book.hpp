@@ -810,6 +810,7 @@ struct WorkingRequestCore::BookSpill {
     LiveRequest read(const WorkingRequestCore& core, uint64_t at, BookSlot& slot) {
         auto& peak = core.instance_->peaks.book_transfer;
         peak = std::max(peak, static_cast<std::size_t>(std::min<uint64_t>(slot.length, transfer_bytes)));
+        ++core.instance_->links->read_back;
         BlobInput source{*this, 0, 0, {}};
         auto in = source.reader(slot);
         LoadAr ar{in};

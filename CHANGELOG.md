@@ -16,6 +16,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: a price that reaches no waiting order no longer reads the order index. A run with orders that wait for a long time takes less time. Results are unchanged.
 - Changed: a run asks its calendar once for a stretch of bars that follow each other without a break, not for every bar. Runs take less time. Results are unchanged.
 - Changed for native hosts: the decision context of a callback is read where the run keeps it. The reference is valid during the call only; take a copy to keep it.
+- Changed: in a native C++ run a fill or a cancel no longer reads every waiting order. A program that keeps thousands of orders waiting takes less time. Results are unchanged.
 - Changed: on a symbol with a list of trading days, `request.security` on finer bars asks the calendar only where its answer can change. Such a run takes less time. Values are unchanged.
 - Changed: before the run begins, a daily or weekly chart with finer bars asks the calendar once for each session day, not for every finer bar. Results are unchanged.
 - Changed: a request for a longer time frame asks the calendar once for each period, also on a symbol without a list of trading days. It asked about every finer bar. Values are unchanged.

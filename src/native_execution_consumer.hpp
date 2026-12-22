@@ -1971,10 +1971,10 @@ private:
     void drain_group(NativeStrategyHost& engine, const native_order::EventId& cause,
                      NativeFailureOperation operation,
                      std::optional<native_order::Side> closed = std::nullopt);
-    void drain_after_applied(NativeStrategyHost& engine, const native_order::EventId& applied,
-                             const native_order::ExecutionAppliedEvent& fill,
-                             const native_order::PositionIdentity& before,
-                             const native_order::EvaluationContext& evaluation);
+    void drain_after_applied(
+            NativeStrategyHost& engine, const native_order::EventId& applied,
+            const native_order::ExecutionAppliedEvent& fill, const NativeOrderLink::Delivery& delivery,
+            const native_order::PositionIdentity& before, const native_order::EvaluationContext& evaluation);
     void cover_position(NativeStrategyHost& engine, native_order::EvaluationContext eval);
     void drain_parent_terminal(NativeStrategyHost& engine, const native_order::EventId& cause,
                                const native_order::RequestHandle& parent,

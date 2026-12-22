@@ -5,6 +5,7 @@
 #include "engine_value_invalid.hpp"
 #include "native_execution_consumer.hpp"
 #include "native_opening_membership.hpp"
+#include "native_order_links.hpp"
 #include "order_account_turn.hpp"
 #include "native_matching.hpp"
 
@@ -990,9 +991,24 @@ void NativeOrderLink::sleep_prices(const om::storage::Index<>& spent) {
     // Use the live authority to find its lots without freezing its quantity.
     const auto* requests = access_().journal;
     if (!requests) return;
+    // The book lists the closes that can stand on these lots. Nobody else is asked.
+    using Links = detail::BookLinks;
+    auto& links = requests->book_links();
+    om::storage::Index<> closes(machine_.match_pool());
+    links.all(Links::Kind::Position, Links::Kind::Roster, [&](Ticket close) { closes.insert(close); });
+    auto left = spent.size();
+    for (auto lot = machine_.lots().begin(); left && lot != machine_.lots().end(); ++lot) {
+        if (!spent.count(lot->number)) continue;
+        --left;
+        links.each(Links::Kind::Opening, openings_.at(lot->number), [&](const Links::Link& close) {
+            closes.insert(close.order);
+            return true;
+        });
+    }
+    if (closes.empty()) return;
     machine_.sleep_prices(spent, [&](const std::string& key, const om::Lot& lot) {
         const auto incarnation = key_incarnation(key);
-        if (!incarnation) return false;
+        if (!incarnation || !closes.count(*incarnation)) return false;
         const auto row = requests->hold_live({requests->identity(), *incarnation});
         return row && !opening(row->request()) && covers_lot(*row, openings_.at(lot.number), requests);
     });

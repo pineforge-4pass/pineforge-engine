@@ -32,7 +32,7 @@ namespace pineforge {
 namespace detail {
 // An addition extends the same totals as a walk over the physical lots.
 struct LotTotals {
-    std::size_t count = 0;
+    std::size_t count = 0; std::uint64_t lots = 0;  // how many lots, and which: BookLinks::mark
     double fees = 0;
     order_machine::EntryValue prices, accounting;
     order_action::BookSteps steps;
