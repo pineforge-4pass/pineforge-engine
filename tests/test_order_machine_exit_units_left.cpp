@@ -1,8 +1,7 @@
-// "A look leaves an exit with a price as its group has lowered it when the units it
-// was last made with are what it claims now, or what it would get now, and none of
-// its orders stands beside the old record. Otherwise the exit is made anew with all
-// its units." This sentence of docs/order-machine.md explains the programs recorded
-// on TradingView. The rows are derived from it, with prices and sizes of our own.
+// When does an exit that its group has lowered get its units back? The rules stand in
+// docs/order-machine.md, "Units of an exit, and the look at a lot's exits". The first
+// row and "beside the old record" have the shape of programs recorded on TradingView,
+// with prices and sizes of our own.
 #include <pineforge/order_money.hpp>
 
 #include "order_words.hpp"
@@ -27,11 +26,12 @@ const Group pair{Group::Reduce, "pair"};
 // is 108 for the long and 92 for the short.
 struct Position {
     const int d;
+    const bool fifo;
     Account account;
     pine::orders::Desk m;
 
     Position(int d, bool fifo)
-        : d(d), account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo}),
+        : d(d), fifo(fifo), account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo}),
           m({1, 1}, order_words::lot_rank, &account) {
         m.jump(100);
         m.start();
@@ -64,6 +64,36 @@ void expect(Position& p, const char* id, Steps units, Steps left) {
     CHECK(p.m.held() == p.d * left);
 }
 
+// X asks for the whole lot and gets what the script's own orders leave it. The next
+// price fills J, the stop S and X, in this order. S lowers X by its two units, but both
+// sales have changed what X asks for, so X gets again all that is left to it.
+void a_smaller_claim(Position& p) {
+    const struct { double first, later; const char* stop; bool grouped; Steps from_long, from_short; } rows[] = {
+        // Called again with three, J plays the difference into the book, and 3 - 5 = -2 is
+        // a sale for either side. The long is left 10 - 5 - 2 = 3, the short 10 - 5 + 2 = 7.
+        // X was made with seven there and asks for the last five.
+        {5, 3, "S", true, 3, 5},
+        {5, 3, "S", false, 3, 5},
+        // The stop takes J's id. What J played at first stays taken: 10 - 7 = 3.
+        {7, 0, "J", true, 3, 3},
+        // Only J's three are taken, so X was made with seven.
+        {0, 3, "S", true, 5, 5},
+    };
+    for (const auto& row : rows) {
+        Position q(p.d, p.fifo);
+        if (row.first) q.m.order({"J", "J"}, q.against(), row.first);
+        if (row.later) q.m.order({"J", "J"}, q.against(), row.later);
+        q.m.order({row.stop, row.stop, 0, 0, From::NextPoint, row.grouped ? pair : Group{}},
+                  q.against(), 2, {Price::Stop, q.at(8)});
+        q.exit("X", QuantityIntent::all(), {{Price::Limit, q.at(-8)}});
+        const auto fills = q.m.jump(q.at(1));
+        CHECK(fills.size() == (row.later ? 3 : 2) && fills[fills.size() - 2].steps == 2);
+        const Steps sold = q.d > 0 ? row.from_long : row.from_short;
+        CHECK(fills.back().terms.key == "X" && fills.back().steps == sold);
+        CHECK(q.m.held() == q.d * (10 - row.later - 2 - sold));
+    }
+}
+
 // J leaves four of the ten units. B asks for five and gets four. Then A sells at
 // its stop and lowers B by as much. C's trail starts at three points, and its
 // first price brings a look at the lot.
@@ -74,20 +104,6 @@ void lower_b(Position& p, Steps units) {
     p.exit("C", QuantityIntent::all(), {{Price::Trail, p.at(3), false, 20}}, {});
     const auto fills = p.m.point(p.at(-4));
     CHECK(fills.size() == 1 && fills[0].terms.key == "A" && fills[0].steps == units);
-}
-
-// At the look B would get its four again.
-void nothing_changed(Position& p) {
-    lower_b(p, 2);
-    CHECK(p.m.point(p.at(3)).empty());
-    expect(p, "B", 4 - 2, 10 - 2 - 2);
-}
-
-// The same after a sale of four, which leaves B nothing: 4 - 4.
-void nothing_changed_at_zero(Position& p) {
-    lower_b(p, 4);
-    CHECK(p.m.point(p.at(3)).empty() && p.m.point(p.at(8)).empty());
-    CHECK(p.m.held() == p.d * (10 - 4));
 }
 
 // The next calculation starts from the eight units that are held. B can have all
@@ -126,13 +142,6 @@ void share_that_got_all(Position& p) {
     expect(p, "B", 4, 0);
 }
 
-// J leaves only four at first. B was made with the four that it asks for now.
-void share_that_got_less(Position& p) {
-    p.take(6, 4, 2);
-    share_of_a_smaller_lot(p);
-    expect(p, "B", 4 - 2, 4 - 2);
-}
-
 // X is made with four, and B's purchase in the group leaves it nothing. Called for
 // seven, its order stands beside the record of four. S then sells two units of the
 // same lot and lowers X. The look after that sale gives X all its seven again.
@@ -150,45 +159,15 @@ void beside_the_old_record(Position& p) {
     expect(p, "X", 7, 10 + 3 - 2 - 7);
 }
 
-// X asks for five and gets four. A's sale leaves both its orders nothing. X's trail
-// sees a better price and its stop comes back, beside the old record. At the same
-// pause C's look compares each order with its record. The limit is what X would get
-// now, so it stays empty.
-void only_the_stop_comes_back(Position& p) {
-    p.take(6, 1, 50);
-    p.exit("A", QuantityIntent::units(4), {{Price::Limit, p.at(1)}});
-    p.exit("X", QuantityIntent::units(5),
-           {{Price::Limit, p.at(8)}, {Price::Trail, p.at(0), false, 10}});
-    p.exit("C", QuantityIntent::all(), {{Price::Trail, p.at(1), false, 20}}, {});
-    CHECK(p.m.point(p.at(1)).size() == 1);
-    CHECK(p.m.point(p.at(8)).empty() && p.m.held() == p.d * (10 - 4));
-}
-
-// The script calculates a quarter of a point past the tick. X asks for five, gets four,
-// and its trail starts from the tick. X would get its four again, so C's call leaves
-// it alone, and its trail does not look at the quarter.
-void trail_is_left_alone(Position& p) {
-    CHECK(p.m.point(p.at(0.25)).empty());
-    p.m.start();
-    p.take(6, 1, 50);
-    p.exit("X", QuantityIntent::units(5), {{Price::Trail, p.at(0), false, 10}}, {});
-    p.exit("C", QuantityIntent::units(1), {{Price::Stop, p.at(-30)}}, {});
-    const auto& x = p.m.lots().front().exits.front();
-    CHECK(x.terms.key == "X" && x.made == 4 && x.trail.best == p.at(0));
-}
 } // namespace
 
 int main() {
     const struct { const char* name; void (*run)(Position&); } rows[] = {
-        {"nothing changed", nothing_changed},
-        {"nothing changed, nothing left", nothing_changed_at_zero},
+        {"a smaller claim", a_smaller_claim},
         {"more units left", more_units_left},
         {"same call, nothing left", same_call_at_zero},
         {"share of a smaller lot, got all", share_that_got_all},
-        {"share of a smaller lot, got less", share_that_got_less},
         {"beside the old record", beside_the_old_record},
-        {"only the stop comes back", only_the_stop_comes_back},
-        {"trail is left alone", trail_is_left_alone},
     };
     bool good = true;
     for (const auto& row : rows)

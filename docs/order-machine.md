@@ -412,10 +412,10 @@ In list order, remake the called exit and any exit that:
 
 - is asleep;
 - has an order standing beside the old record (rule 11);
-- was last made with units that are neither what it claims now nor, with a price, what it would get now; or
+- was made with units different from its claim; or
 - has a trail that just lost or regained its claim.
 
-So a look leaves an exit with a price as its group has lowered it when the units it was last made with are what it claims now, or what it would get now, and none of its orders stands beside the old record. Otherwise the exit is made anew with all its units (rule 11).
+Decide that before applying the book's limit. An exit whose claim differs from what it was made with gets all its units again, also when its group had lowered it and it would get the same number: an exit asks for ten units and gets the two that the script's own orders leave it, its group lowers it to one while two sales cut the lot to five, and it closes two (recorded).
 Grant the claim up to P on the lot's side. Grant nothing if P is flat or on the other side.
 An exit that falls asleep loses its orders and leaves its group. On waking it gets a new place if it gets units.
 
@@ -434,7 +434,7 @@ Each has its own units, queue place and record. Its first price with units gives
 - e. A group cut to zero is not reversed by the lot's own cut while processing that very fill.
 
 For example, after a group cut, repeating the call keeps the cut order ahead of a rival.
-If the order stands beside the old record, a neighbour's call restores the larger size behind the rival.
+A neighbour's call restores the larger size behind the rival.
 Changing the comment alone restores units, and the fill carries the new text. Changing the alert text alone restores them too, but no fill shows it.
 The same request with a smaller grant can replace the order.
 A larger request with the same grant can take more later.

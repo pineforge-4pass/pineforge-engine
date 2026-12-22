@@ -2195,10 +2195,10 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
             else if (!scope.id.empty()) p.entry = state_.seen_at.at({0, scope.id});
         }
         if (!terms && same) p.last_call = prev->last_call;
-        // A group cut to zero leaves the order in place for a repeat. Any cut
-        // stands while the order's record is what it would get now.
-        if (same && p.reservation
-            && (repeat || prev->reservation == p.reservation)) {
+        // A group cut to zero leaves the order in place for a repeat.
+        if (same && p.reservation && (repeat
+            || (prev->reservation == p.reservation
+                && (target == x.number || x.made == wanted || x.made != units)))) {
             const auto grant = *p.reservation;
             p.reservation = prev->reservation;
             p.place = prev->place;
@@ -2284,10 +2284,8 @@ What Machine::review(Lot& lot, Round& round, double at, Ticket target, const Cov
         const bool market = at_market(next ? next->legs : x.legs);
         const Steps old = x.work.empty() ? 0 : x.work.front().steps;
         const bool fresh = x.asleep || (market && (selected || !old));
-        const Steps units = std::min(wanted, std::max<Steps>(0,
-            -sign(side) * reducible(next ? next->terms : x.terms)));
-        // An exit made with the units it asks for now or, with a price, would get now stays as it is.
-        const bool changed = (x.made != wanted && (market || x.made != units))
+        // Compare with the claim before the book limits the grant.
+        const bool changed = x.made != wanted
             || ((x.trail.price || x.trail.distance) && (x.trail.place != 0) != (wanted != 0));
         const auto revalued = [&](const Working& price) {
             // The latest look granted x.made, even when a group then cut it.
@@ -2297,6 +2295,8 @@ What Machine::review(Lot& lot, Round& round, double at, Ticket target, const Cov
         if (!fresh && !selected && !changed
             && std::none_of(x.work.begin(), x.work.end(), revalued)) continue;
         if (fresh && round.collected.count(x.number)) round.collected.set(x.number, false);
+        const Steps units = std::min(wanted, std::max<Steps>(0,
+            -sign(side) * reducible(next ? next->terms : x.terms)));
         const Ticket tracking = x.trail.best ? x.trail.place : 0;
         const auto made = make(lot, x, round, at, wanted, units, target, next);
         // The lot sees the first best even when this print improves it.
