@@ -107,10 +107,14 @@ struct Script final : source::PineStrategyHost {
     const Calls calls;                          // at each bar's close
     std::vector<std::string> seen, held, money; // just before them
 
-    Script(bool by_id, bool buy, Calls calls) : buy(buy), calls(std::move(calls)) {
+    Script(bool by_id, bool buy, Calls calls, CommissionType fee = CommissionType::PERCENT,
+           double fee_value = 0)
+        : buy(buy), calls(std::move(calls)) {
         source::PineStrategyConfig config;
         config.pyramiding = 5;
         config.close_entries_rule_any = by_id;
+        config.commission_type = static_cast<int>(fee);
+        config.commission_value = fee_value;
         configure_pine_strategy(config);
     }
 
@@ -160,6 +164,12 @@ struct Script final : source::PineStrategyHost {
         for (int i = 0; i < trade_count(); ++i)
             sizes.push_back(buy ? closed_trade_size(i) : -closed_trade_size(i));
         return sizes;
+    }
+
+    std::vector<double> closed_fees() const {
+        std::vector<double> fees;
+        for (int i = 0; i < trade_count(); ++i) fees.push_back(closed_trade_commission(i));
+        return fees;
     }
 };
 
@@ -341,6 +351,32 @@ void cycle(bool by_id, bool buy, Kind kind, Also also) {
     if (a_ends) expect(where + ": most held", "13", number_text(script.most_held()));
 }
 
+struct Fee {
+    const char* name;
+    CommissionType kind;
+    double first, both, all; // paid for B, then with A, then with their closes
+    std::vector<double> trades; // A, then B
+};
+
+// 12 of B and -2 of A at a price of 100. An order of units below zero gets a fee by units back.
+// Recorded for a fee per contract. In percent it follows from the same sum. A fee per order has no
+// units, so A pays it (derived).
+void fees(const Fee& row, bool buy) {
+    Script script(true, buy, [](Script& s, int bar) {
+        if (bar == 0) s.strategy_order("B", s.buy, 12);
+        if (bar == 1) s.strategy_entry("A", s.buy, none, none, 5);
+        if (bar == 2) s.strategy_close_all();
+    }, row.kind, 0.5);
+    const std::string where = std::string("fees") + side_text(buy) + row.name;
+    play(script, std::vector<Move>(4, {100, 100, 100}),
+         {{0, 0, {}, 0, 0},
+          {12, 0, {12}, -row.first, -row.first},
+          {10, 0, {12, -2}, -row.both, -row.both},
+          {0, 2, {}, -row.all, -row.all}},
+         where);
+    expect(where + ": of each trade", list_text(row.trades), list_text(script.closed_fees()));
+}
+
 // The 12 are gone when the price comes to A, so its lot of -2 is alone.
 // Recorded under FIFO: a close buys 2, and both lots stay open at 0. From docs/order-machine.md:
 // under ANY no close trades there, and under either rule no exit does, with both of its prices
@@ -415,9 +451,15 @@ int main() {
         {"an exit on one unit of A", false, {Act::one_a}, 12, {14, -2}},
         {"an exit on half of A and one on the rest", false, {Act::half_and_rest}, 12, {14, -2}},
     };
+    const Fee fee_rows[] = {
+        {", per contract", CommissionType::CASH_PER_CONTRACT, 6, 5, 10, {-2, 12}},
+        {", in percent", CommissionType::PERCENT, 6, 5, 10, {-2, 12}},
+        {", per order", CommissionType::CASH_PER_ORDER, 0.5, 1, 2, {1, 1}},
+    };
     for (const bool buy : {true, false}) {
         for (const Loop& row : loops) loop(row, buy);
         for (const Ending& row : endings) ending(row, buy);
+        for (const Fee& row : fee_rows) fees(row, buy);
         open_result(buy);
         reduce_group(buy);
         for (const bool by_id : {false, true}) {

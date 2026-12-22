@@ -589,7 +589,7 @@ Rules 4, 13, 15 and 16 cover the reversal.
 **17. Equity.** Equity is the initial capital plus closed results and the open result at the price here, less commissions paid.
 Under FIFO the account closes lots in the order shown by the list of trades.
 Pine uses `count × tick` for gross profit and loss.
-A percentage fee uses the export price, `count / pricescale`. A fee per contract uses the units.
+A percentage fee uses the export price, `count / pricescale`. A fee per contract uses the units. Both keep the sign of the units: an order of units below zero (rule 16) gets its fee back.
 For an order of W units with fee F, each lot it closes or opens takes `r((units / W) × F)` independently.
 When part of the new lot closes, it pays `r((part / opened units) × share)` using the lot's rounded opening share.
 

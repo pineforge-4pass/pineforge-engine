@@ -138,9 +138,9 @@ Side order_side(const Booked& lot) { return lot.opened ? lot.side() : other_side
 
 } // namespace
 
-// Units below zero pay for as many units (derived).
+// A fee by units keeps their sign: an order of units below zero gets it back.
 order_action::CommissionBasis order_ticket(const Terms& terms, double rate, double price, double units) {
-    return order_action::commission_basis(commission(terms, rate, price, std::abs(units)), units);
+    return order_action::commission_basis(commission(terms, rate, price, units), units);
 }
 
 // A fill can arrive with a ticket already quoted (including a supplied
