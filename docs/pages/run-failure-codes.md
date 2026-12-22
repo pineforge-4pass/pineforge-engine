@@ -277,7 +277,7 @@ other `strategy_create_failed` lines omit it.
 | `pine_map_capacity_exceeded` | `strategy_limit` | no | `bar_index` (integer), `code` (identifier), `currSize` (integer), `maxSize` (integer) | A distinct map insertion exceeds that map's configured pair limit. Zero or omitted selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070. |
 | `pine_matrix_error` | `strategy` | no | `function` (vocab, 18 values), `reason` (vocab, 12 values) | A matrix built-in refused its arguments (an index, a dimension, a size, a missing element, an empty or a singular matrix). |
 | `pine_na_reference` | `strategy` | no | `object` (vocab, 10 values) | The script called a method on an na reference (an array, matrix, map, drawing or object id). |
-| `pine_runtime_limit` | `strategy_limit` | no | `limit` (vocab, 6 values), `max` (integer, optional) | The script reached a TradingView or PineForge resource limit. |
+| `pine_runtime_limit` | `strategy_limit` | no | `limit` (vocab, 7 values), `max` (integer, optional) | The script reached a TradingView or PineForge resource limit. |
 | `pine_string_error` | `strategy` | no | `reason` (vocab, 4 values) | A string built-in refused its arguments. |
 | `pine_timezone_error` | `strategy` | no | `bar_index` (integer), `function` (vocab, 12 values), `zone` (string) | A timezone argument is not accepted by the calendar. TradingView runtime error RE10133. bar_index is the bar being executed, and -1 when the stop is raised before the first bar (the message then begins "Error before the first bar: " instead of "Error on bar N: "). |
 | `recalc_cap` | `strategy_limit` | no | none | The script's calc_on_order_fills recalculation loop reached its cap. |
@@ -726,12 +726,23 @@ literal. It raises `pine_timezone_error` with the arguments `bar_index`,
 or `Error before the first bar: ` when no bar is being executed) before the
 English it is given, so pass the English without a prefix.
 
-`pine_limit_stop` accepts six closed `limit` values: `map_pairs`,
-`max_bars_back`, `matrix_elements`, `udt_objects`, `drawing_ids` and
-`live_drawings`. `max_bars_back` identifies the historical buffer limit;
-`drawing_ids` identifies exhaustion of the logical drawing-ID domain.
-`live_drawings` identifies an explicit operator capacity for live drawings
-of one type.
+`pine_limit_stop` accepts seven closed `limit` values: `map_pairs`,
+`max_bars_back`, `matrix_elements`, `udt_objects`, `drawing_ids`,
+`live_drawings` and `array_elements`. `max_bars_back` identifies the
+historical buffer limit; `drawing_ids` identifies exhaustion of the logical
+drawing-ID domain. `live_drawings` identifies an explicit operator capacity
+for live drawings of one type. `array_elements` identifies an array with
+more elements than `max` allows. Its catalog English template has
+TradingView's own words (its error RE10043):
+
+> Array is too large. Maximum size is {max}.
+
+A matrix of any type holds at most 100,000 cells. The call that would make
+it larger raises `pine_runtime_limit` with
+`{"limit":"matrix_elements","max":100000}` and TradingView's own words
+(its error RE10089):
+
+> Matrix is too large. Maximum size of the matrix is 100000 elements.
 
 For series-length TA, a positive `--limit-ta-lookback N` sets the maximum for
 `max_bars_back`. The adapter raises `pine_runtime_limit` with `max: N` when a

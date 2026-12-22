@@ -3,22 +3,33 @@
 #include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/detail/script_store.hpp>
+#include <pineforge/run_failure.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace pineforge::detail {
 
+// The most cells a matrix can have, whatever their type.
+inline constexpr std::size_t kMatrixCells = 100000;
+
+[[noreturn, gnu::noinline, gnu::cold]] inline void matrix_too_large() {
+    throw coded<std::overflow_error>(
+        RunFailureCode::pine_runtime_limit, {{"limit", "matrix_elements"}, {"max", kMatrixCells}},
+        "Matrix is too large. Maximum size of the matrix is " + std::to_string(kMatrixCells)
+            + " elements.");
+}
+
+// The cells of a shape, checked before any memory is taken for them.
 inline std::size_t matrix_extent(std::size_t rows, std::size_t cols) {
-    if (rows && cols > std::numeric_limits<std::size_t>::max() / rows)
-        throw std::length_error("matrix storage extent overflow");
+    if (rows && cols > kMatrixCells / rows) matrix_too_large();
     return rows * cols;
 }
 
@@ -40,7 +51,7 @@ public:
     MatrixBuffer(std::size_t count, std::size_t limit,
                  const std::shared_ptr<ScriptCacheBudget>& budget, const MatrixBuffer* = nullptr) {
         if (!count) return;
-        const auto bytes = matrix_extent(count, sizeof(T));
+        const auto bytes = count * sizeof(T);
         if constexpr (spillable) {
             if (count > limit || !charge_.acquire(budget, bytes)) {
                 ScratchFile::check_extent(bytes, 0);

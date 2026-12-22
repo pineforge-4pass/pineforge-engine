@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "9831ea8fe09b8c8569bed99606681f7d7f6f646631d1606bddec129ce55dfe95"
+    "catalogSha256": "0dc1a70c667c52a483a51f677977d134112b3ce2fa0c036a54f83ff9eada8b9d"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -187,6 +187,67 @@
             "matrix.swap_columns: column index out of range",
             "matrix.swap_rows: row index out of range",
             "reshape: total element count must match"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "pine_runtime_limit",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "args.limit.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "map_pairs",
+            "max_bars_back",
+            "matrix_elements",
+            "udt_objects",
+            "drawing_ids",
+            "live_drawings"
+          ],
+          "after": [
+            "map_pairs",
+            "max_bars_back",
+            "matrix_elements",
+            "udt_objects",
+            "drawing_ids",
+            "live_drawings",
+            "array_elements"
+          ]
+        },
+        {
+          "path": "english",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "UDT object-ID capacity exceeded",
+            "map cannot contain more than 50000 key-value pairs",
+            "matrix.elements_count: total exceeds int range",
+            "matrix.reshape: dimension overflow",
+            "{bar_prefix}The script attempts to reference historical data that is too far from the current bar ({bars_back} bars back). The historical buffer's limit is {limit} bars.",
+            "line drawing ID domain exhausted",
+            "box drawing ID domain exhausted",
+            "label drawing ID domain exhausted",
+            "linefill drawing ID domain exhausted",
+            "generic drawing ID domain exhausted",
+            "The script keeps more than {max} live drawings of one type; the configured drawing capacity is exceeded."
+          ],
+          "after": [
+            "UDT object-ID capacity exceeded",
+            "map cannot contain more than 50000 key-value pairs",
+            "matrix.elements_count: total exceeds int range",
+            "matrix.reshape: dimension overflow",
+            "{bar_prefix}The script attempts to reference historical data that is too far from the current bar ({bars_back} bars back). The historical buffer's limit is {limit} bars.",
+            "line drawing ID domain exhausted",
+            "box drawing ID domain exhausted",
+            "label drawing ID domain exhausted",
+            "linefill drawing ID domain exhausted",
+            "generic drawing ID domain exhausted",
+            "The script keeps more than {max} live drawings of one type; the configured drawing capacity is exceeded.",
+            "Matrix is too large. Maximum size of the matrix is {max} elements.",
+            "Array is too large. Maximum size is {max}."
           ]
         }
       ]
