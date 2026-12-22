@@ -138,7 +138,7 @@ memlink_a::Accepted::Record OrderLink::Run::child_order(
 
 native_order::RequestDefinition OrderLink::Run::placement(const order_machine::Order& order,
                                                           std::size_t ref) const {
-    const bool buy = order.side == order_machine::Side::Buy;
+    const bool buy = order.trades() == order_machine::Side::Buy;
     Notes::Local text;
     const auto note = notes.read(ref, &text);
     native_order::RequestDefinition definition;
@@ -147,7 +147,7 @@ native_order::RequestDefinition OrderLink::Run::placement(const order_machine::O
     request.label = note.id;
     request.comment = note.comment;
     request.call_ordinal = order.place;
-    const double units = order_machine::book_units(order.steps, market.step);
+    const double units = order_machine::book_units(order.units(), market.step);
     request.intent = native_order::Transact{buy ? units : -units};
     request.trigger = order_trigger({order.price}, request.anchor);
     return definition;
@@ -204,7 +204,7 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
         for (auto it = fresh ? orders.begin() : first; it != orders.end(); ++it) {
             const auto& order = *it;
             if (order.margin || order.close || !cover.scope.includes(order.terms.lot_id)) continue;
-            const bool buy = order.side == order_machine::Side::Buy;
+            const bool buy = order.trades() == order_machine::Side::Buy;
             const native_order::RequestHandle parent{identity, machine.incarnation(order.place)};
             for (std::size_t i = 0; i < cover.legs.size(); ++i) {
                 const auto& leg = cover.legs[i];

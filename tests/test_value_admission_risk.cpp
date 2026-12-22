@@ -199,11 +199,11 @@ void check_failed(const Fixture& host, const char* field) {
     CHECK(host.trade_count() == 0);
 }
 
-void check_completed(const Fixture& host) {
+void check_completed(const Fixture& host, int trades = 0) {
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     CHECK(host.last_error().empty());
     CHECK(std::strcmp(run_failure_code_of(host), "") == 0);
-    CHECK(host.trade_count() == 0);
+    CHECK(host.trade_count() == trades);
 }
 
 void host_row(const LimitCase& limit, const ValueCase& value,
@@ -767,20 +767,25 @@ void lower_position_cap() {
     Fixture host([](Fixture& self, const Bar&) {
         const int i = self.pine_bar_index();
         self.set_pine_risk_max_position_size(i < 2 ? 3 : 1);
-        // Buy min(5, 3) = 3. With three still held, max(1 - 3, 0)
-        // leaves no room to add, and lowering the cap sells nothing.
+        // Buy min(5, 3) = 3. With three still held, min(5, 1 - 3) = -2
+        // sells two. Lowering the cap alone sells nothing.
         if (i == 0 || i == 2) self.strategy_entry("buy", true, market_price, market_price, 5);
-        if (i > 0) CHECK(self.live_position_size() == 3);
+        // expectation corrected: 3 -> 1, because above the limit an entry sells the excess.
+        // Recorded on TradingView for a position held above the limit; that a second call
+        // lowered the limit is derived.
+        if (i > 0) CHECK(self.live_position_size() == (i < 3 ? 3 : 1));
     });
     source::PineStrategyConfig config;
     config.pyramiding = 2;
     host.configure_pine_strategy(config);
     const auto bars = tape();
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
-    check_completed(host);
+    // expectation corrected: 0 -> 1 closed trades, because the entry sells two of the three.
+    check_completed(host, 1);
+    if (host.trade_count() == 1) CHECK(host.get_trade(0).qty == 2);
     CHECK(host.callbacks.size() == bars.size());
     CHECK(host.risk().max_position_size == 1);
-    CHECK(host.live_position_size() == 3);
+    CHECK(host.live_position_size() == 1);
 }
 
 void position_cap_across_runs() {

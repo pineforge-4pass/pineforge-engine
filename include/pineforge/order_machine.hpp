@@ -1251,7 +1251,7 @@ struct Order {
 
     Instruction terms;
     Side side = Side::Buy;
-    Steps steps = 0; // units still working
+    Steps steps = 0; // units still working; below zero they trade the other way
     Price price;
     // A close spends matching lots first, then the oldest remaining lots.
     Target close;
@@ -1268,6 +1268,14 @@ struct Order {
     Price working_price() const {
         return armed ? Price{Price::Limit, price.limit} : price;
     }
+    // Which way does this order trade? Its price is met from the call's side
+    // either way: a buy stop with a count below zero is touched from below.
+    Side trades() const {
+        return steps >= 0 ? side : side == Side::Buy ? Side::Sell : Side::Buy;
+    }
+    Steps units() const { return steps < 0 ? -steps : steps; }
+    // What the whole order does to the position.
+    Steps change() const { return trades() == Side::Buy ? units() : -units(); }
 };
 
 // Restore with the same market and rank. A waiting margin call belongs
@@ -1912,10 +1920,11 @@ protected:
     // the grid. It makes no projected trade before the terms arrive.
     void place_price(Instruction terms, Side side, Price price, Steps units, Order::Target target = {});
     bool activate(Ticket place, double price);
+    // The limit on the position keeps its units: a fine grid may not count it.
     Quote quote(Instruction terms, Side side, OrderSize size, Price price,
-                std::optional<std::size_t> cap, Address target, std::optional<Steps> room);
+                std::optional<std::size_t> cap, Address target, std::optional<OrderSize> limit);
     Quote quote(Instruction terms, Side side, OrderSize size, Price price,
-                std::optional<std::size_t> cap, Address target, std::optional<Steps> room,
+                std::optional<std::size_t> cap, Address target, std::optional<OrderSize> limit,
                 Steps& before_funds);
     // The address identifies the slot and its owner. A continuing place
     // leaves the other members of its group standing.

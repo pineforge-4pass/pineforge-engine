@@ -306,8 +306,8 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
             // Market calls already played into the book. Only a priced
             // order can use that balance without counting its own play.
             const auto before = price.kind == Price::Market ? held : projected;
-            const auto opposite = std::max<Steps>(0, row.buy ? -before : before);
-            row.opening = book_units(std::max<Steps>(0, order.steps - opposite), step);
+            const auto opposite = std::max<Steps>(0, order.trades() == Side::Buy ? -before : before);
+            row.opening = book_units(std::max<Steps>(0, order.units() - opposite), step);
             row.partition = run.notes[run.machine.sender(order).ref].partition;
         }
         return emit(row);

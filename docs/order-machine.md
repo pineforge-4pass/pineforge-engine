@@ -254,16 +254,16 @@ Otherwise the orders wait for the next open, including a margin call sent only n
 
 **4. Units of an entry or a plain order.** An order's own size is fixed at its call and cut down to whole quantity steps. See rule 18 for default and explicit sizes.
 `strategy.entry` trades its own size q plus |P| when P is on the other side.
-Sizing reads the free units as they stood when the calculation began, after the plays of the orders already made in that calculation. Units an already-issued call holds while it waits are not subtracted.
+Sizing reads the free units as they stood when the calculation began, after the plays of the orders already made in that calculation. Units an already-issued call holds while it waits are not subtracted here; only the position cap below counts the order that a call corrects.
 On its own side it gets nothing once N reaches the `pyramiding` limit.
 Check the funds before this limit. Neither the lot limit nor the size is worked out again at the fill.
 Several priced entries may therefore trade in one bar.
 At a limit of one lot, the engine refuses a priced addition called before a close. Calling the close first can free the place.
 A same-side retry while still at the limit fails with either id.
 
-The projected entry position is capped at the smaller of `1e12` units and the translated position cap.
-On a turn this limits the resulting position. The whole fill can be larger.
-The direction limit can leave just the part that closes.
+Ask three questions for an entry, in this order. Does the direction limit bar its side? An entry on a barred side only ends the other side; the cap isn't asked. Has its side reached the `pyramiding` limit? Then it places nothing. Otherwise it gets the smaller of its own size and `cap - |P - older|`, with P counted on the entry's side, also when its own size is 0.
+The cap is the smaller of `1e12` units and the translated position cap. `older` is the signed size of the order this call corrects, closing part included: the same id, function, kind of price and cancel group. Without such an order it is 0. When P is on the other side, the entry opens at most the whole cap and the closing part comes on top, so the whole fill can be larger.
+At 0 nothing is placed and the older order goes. Below 0 the entry trades that many units the other way, at market or once its price is reached from the call's side.
 A plain order trades its own size without these entry limits.
 Below a step either call has no units of its own. An entry against P still closes it.
 
@@ -803,7 +803,7 @@ Keep close and exit instructions, but make no order, even for a lot opened by a 
 A repeated waiting exit sets the terms for a new lot on the next day. A trail still starts and improves.
 When trading resumes, do not recreate missed orders. Wait for a new call, a new covered lot or a trail starting or moving its stop.
 
-The position cap limits new entries (rule 4). Lowering it never sells units already held.
+The position cap limits new entries (rule 4). Lowering it alone sells nothing. The next entry call on that side sells what stands above it, unless the side is barred or the `pyramiding` limit is reached.
 The four account limits close the position in these ways:
 
 - **Drawdown.** Test at a pause if units have closed since the last look. Include open profit and all fees. Take the place of a waiting or simultaneous margin call. Set the close size once, using the units held at the look that detects the breach (rule 22). The order trades in the second round here, at the next extreme after a fill on the way, or at the next open after a closing fill.
@@ -925,7 +925,6 @@ If results differ, use the rule in the last column. Each row gives the expected 
 | Orders from calculations | At the exact trigger, book the limit price. At an open before its calculation or a close after its calculation, use that point's price. | 13 |
 | Orders from calculations | With only the minimum move and tick, use `minmove / tick` for the scale. | 1, 12a |
 | Risk limits | During a trading stop keep the terms of closes and exits without making new orders. | 22 |
-| Risk limits | With `strategy.risk.max_position_size`, TradingView counts a waiting limit or stop entry against the limit when the script calls it again under its id. The new order can be smaller there, or be missing after every second call. PineForge keeps it waiting, with at most the whole limit. | 22 |
 
 An opening print is booked on the tick grid before slippage. Apply the same booking rule at an interpolated opening print.
 

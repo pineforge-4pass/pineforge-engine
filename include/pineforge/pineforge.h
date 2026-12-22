@@ -1408,6 +1408,9 @@ PF_API int strategy_pending_orders_len(pf_strategy_t s);
  *  `sizing_fx` and `tv_carry_qty` are the rate and carried units at that
  *  call, including during the sending calculation. Without a call the
  *  rate is NaN. `qty` gives working units, even on a close-only reversal.
+ *  Below zero for an entry above `strategy.risk.max_position_size`: it
+ *  sells that many units (a short entry buys them); its price is still
+ *  met from the call's side.
  *  Exit prices with different working units occupy separate rows. Before
  *  a lot opens, an exit shows its absolute request or NaN for a share.
  *  `market_admission_observation_requested_quantity` holds the call's

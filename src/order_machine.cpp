@@ -72,6 +72,13 @@ std::optional<Steps> counted(long double count) {
 
 Steps sign(Side side) { return side == Side::Buy ? 1 : -1; }
 
+// One count less another, held inside what the book can count.
+Steps difference(Steps count, Steps other) {
+    constexpr Steps most = std::numeric_limits<Steps>::max();
+    if (other < 0) return count > most + other ? most : count - other;
+    return count < other - most ? -most : count - other;
+}
+
 template<class Items, class Predicate>
 bool erase_if(Items& items, Predicate remove) {
     const auto end = std::remove_if(items.begin(), items.end(), remove);
@@ -1620,15 +1627,14 @@ Machine::Quote Machine::quote(Instruction terms, Side side, Steps steps, Price p
 }
 
 Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Price price,
-                              std::optional<std::size_t> cap, Address target, std::optional<Steps> room) {
+                              std::optional<std::size_t> cap, Address target, std::optional<OrderSize> limit) {
     Steps before_funds{};
-    // Entry room applies only to an entry. An explicit transaction
-    // budget, when supplied by a native caller, is already in book steps.
-    return quote(std::move(terms), side, size, price, cap, target, cap ? room : std::nullopt, before_funds);
+    // The limit on the position applies only to an entry.
+    return quote(std::move(terms), side, size, price, cap, target, cap ? limit : std::nullopt, before_funds);
 }
 
 Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Price price,
-                              std::optional<std::size_t> cap, Address target, std::optional<Steps> room,
+                              std::optional<std::size_t> cap, Address target, std::optional<OrderSize> limit,
                               Steps& before_funds) {
     check_order(terms, size.steps.value_or(0), price);
     if (price.kind == Price::Market) terms.group.kind = Group::None;
@@ -1639,20 +1645,26 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
     const bool same_member = old != state_.orders.end() && member(target, *old, next);
     const Steps on_side = cap ? projected() * sign(next.side) : 0;
     const Steps to_close = std::max<Steps>(0, -on_side);
-    // Only an increase needs room. The working order includes what it would close.
-    if (room && same_member && old->side == side) {
-        const Steps opening = std::max<Steps>(0, old->steps - to_close);
-        const Steps max_increase = std::numeric_limits<Steps>::max() - to_close - opening;
-        // A priced order opens at most the whole limit, whatever already waits.
-        constexpr Steps most = std::numeric_limits<Steps>::max();
-        const Steps held = std::max<Steps>(0, on_side);
-        const Steps limit = next.price.kind == Price::Market || *room > most - held ? most : *room + held;
-        *room = std::min(limit, opening + std::clamp<Steps>(*room, 0, max_increase));
-    }
     // Refuse an order the book cannot count. It takes no place and
     // leaves any standing order under the same name alone.
     if (!size.steps) return {std::move(next), Why::UnrepresentableQuantity};
-    const Steps own = size.clipped(room);
+    Steps own = *size.steps;
+    if (limit) {
+        // The limit, less how far the position and the older order are apart.
+        // The older order is the one this call corrects. It counts in full:
+        // with what it closes, and with its sign. A call that corrects none
+        // counts 0 for it. Below zero, the new order trades the other way.
+        const Steps older = same_member ? old->steps : 0;
+        const Steps apart = on_side < 0 ? 0 : std::abs(difference(on_side, older));
+        if (limit->steps) {
+            own = std::min(own, *limit->steps - apart);
+        } else {
+            // A fine grid can count the order but not the whole limit. That
+            // limit is more than the book can hold, so left is never below 0.
+            const double left = limit->units - book_units(apart, market_.step);
+            if (size.units > left) own = whole_step_size(left, market_.step).steps.value_or(own);
+        }
+    }
     const auto total = trade_steps(own, to_close);
     if (!total) return {std::move(next), Why::UnrepresentableQuantity};
     next.steps = *total;
@@ -1661,13 +1673,16 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
         return {std::move(next), Why::DirectionChange};
     Why why = Why::NoUnits;
     if (money_) {
-        const auto answer = money_->asked({cap.has_value(), next.side, own, next.steps,
+        // Ask for the trade it makes: which way, and what that opens in the book.
+        const Steps closes = cap ? std::max<Steps>(0, -projected() * sign(next.trades())) : 0;
+        const Steps opens = std::max<Steps>(0, next.units() - closes);
+        const auto answer = money_->asked({cap.has_value(), next.trades(), opens, next.units(),
                                            next.price, held(), mark(state_.here)});
         check(answer.units >= 0, "Allowed::units", "at least 0", answer.units);
         check(!std::isnan(answer.highest), "Allowed::highest", "a number other than NaN",
               answer.highest);
         if (answer.refused) why = Why::Money;
-        next.steps = answer.refused ? 0 : answer.units;
+        next.steps = answer.refused ? 0 : next.steps < 0 ? -answer.units : answer.units;
         next.terms.highest = answer.highest;
     }
     const bool correction = same_member && next.price.kind == Price::Market;
@@ -1732,7 +1747,7 @@ Outcomes Machine::submit(Quote quote, Address target, Ticket continuing, storage
     if (next.steps && next.price.kind == Price::Market) {
         // A correction changes the magnitude already played, irrespective
         // of side. Replacing an order never undoes its earlier play.
-        play(next, correction ? next.steps - old->steps : sign(next.side) * next.steps, 0, nullptr, spent);
+        play(next, correction ? difference(next.steps, old->steps) : next.change(), 0, nullptr, spent);
         if (correction) next.close = old->close; // the fill still starts in the first scope
     }
     Outcomes result(output_);
@@ -1873,8 +1888,9 @@ bool Machine::act(const Group& group, const Turn* filled, Round* round, Withdraw
         std::size_t index, exit = std::string::npos, leg = 0;
     };
     storage::Rows<Survivor> queue(match_);
+    // A count below zero is cut toward zero as well.
     const auto lower = [&](Steps& steps, Side side) {
-        steps -= withdraw(side) ? steps : std::min(steps, filled->order.steps);
+        steps -= withdraw(side) ? steps : std::clamp(steps, -filled->order.units(), filled->order.units());
     };
     for (std::size_t i = 0; i < state_.orders.size(); ++i) {
         auto& order = state_.orders[i];
@@ -2528,7 +2544,7 @@ bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
     const double raw = round.booking(order, trigger(working, order.side, order.terms));
     double price = raw;
     if (kind != Price::Limit) {
-        price = mark(price + sign(order.side) * market_.slippage);
+        price = mark(price + sign(order.trades()) * market_.slippage);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
         price = internal::fixture_execution_value("slippage.fill", price);
 #endif
@@ -2608,7 +2624,7 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
     const auto working = order.working_price();
     const auto kind = working.kind;
     // Each turn takes the whole working order, even when it spends several lots.
-    Fill result{order.terms, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg,
+    Fill result{order.terms, order.trades(), order.units(), price, {}, 0, 0, due.owner, due.leg,
                 order.margin, false, order.place, 0, working, 0, order.team};
     result.trigger = due.trigger;
     result.taken = storage::Slice<Taken>(match_);
@@ -2641,16 +2657,16 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
     // The one admission (Money::admits) is asked here, before the trade, on
     // this book: what the order would close of the other side, and open.
     const Steps position = held();
-    const Steps against = position != 0 && ((position > 0) == (order.side == Side::Sell))
+    const Steps against = position != 0 && ((position > 0) == (order.trades() == Side::Sell))
         ? std::abs(position) : 0;
     const bool admitted = order.margin || !money_
-        || money_->admits(order, price, std::max<Steps>(0, order.steps - against),
-                          std::min(order.steps, against));
+        || money_->admits(order, price, std::max<Steps>(0, order.units() - against),
+                          std::min(order.units(), against));
     // The order is gone. A refusal leaves its play in the book and
     // spends nothing, even when part of the order could have closed a lot.
     if (!admitted || ((order.margin || round.at_print() || kind == Price::Stop)
         && order.terms.exceeds_limit(price))) {
-        result.left = order.steps;
+        result.left = order.units();
         result.steps = 0;
         result.refused = true;
         // A refusal cancels peers but trades no units to reduce.
@@ -2662,7 +2678,7 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
     }
     act(order.terms.group, &due, &round, nullptr, affected);
     Ticket partial = 0; // Only the last cut can leave a lot to review.
-    const Steps change = sign(order.side) * order.steps;
+    const Steps change = order.change();
     ++book_revision_;
     const auto [rest, clean] = spend(state_.lots, holdings_, change, first,
                                     [&](Lot& lot, Steps steps, std::size_t i, Steps left) {
@@ -2699,7 +2715,7 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
         // took the working units to zero after collection.
         if (lot.number != due.owner || !stands) partial = lot.number;
     });
-    const auto whole = due.ticket_steps ? due.ticket_steps : order.steps;
+    const auto whole = due.ticket_steps ? due.ticket_steps : order.units();
     if (money_ && !result.taken.empty())
         booked({result.taken.front().lot, rest - change, price, false,
                 order.place, whole, result.taken});
@@ -3203,7 +3219,7 @@ std::pair<bool, std::size_t> Machine::rounds(Round& round, Fills& fills, const A
             const auto old = o.place;
             if (!ready(o) || !arm_limit(o, round.price)) continue;
             round.moved(old, o.place);
-            if (money_) money_->activated(o.terms, o.place, {o.price}, round.price, o.side, o.steps, 0);
+            if (money_) money_->activated(o.terms, o.place, {o.price}, round.price, o.trades(), o.units(), 0);
         }
         return true;
     };

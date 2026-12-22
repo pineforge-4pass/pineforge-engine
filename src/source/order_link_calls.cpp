@@ -64,12 +64,15 @@ order_machine::Outcome::Why submit_entry(pine::orders::Desk& machine,
                                         const pine::orders::Settings& settings,
                                         const pine::orders::Moment& moment,
                                         const pine::orders::OrderCall& call, double margin, Label label) {
-    auto size = pine::orders::entry_size(machine, settings, moment, call, margin);
-    // Keep the sizing price. A barred entry has no units of its own but
-    // can still close the opposite position or withdraw an older order.
+    const auto size = pine::orders::entry_size(machine, settings, moment, call, margin);
+    // Keep the sizing price. A barred entry has no units of its own and asks
+    // no limit, but can still close the opposite position or withdraw an
+    // older order.
     const bool allowed = call.side == order_machine::Side::Buy ? settings.longs : settings.shorts;
-    if (!allowed) size = {{0, 0}, size.price};
-    return pine::orders::place_entry(machine, settings, call, size, label);
+    if (!allowed)
+        return pine::orders::place_entry(machine, settings, call, {{0, 0}, size.price}, std::nullopt, label);
+    return pine::orders::place_entry(machine, settings, call, size,
+                                     pine::orders::position_limit(settings), label);
 }
 
 template<class Run, class Label>

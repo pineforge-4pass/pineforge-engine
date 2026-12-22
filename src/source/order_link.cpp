@@ -87,7 +87,7 @@ std::pair<std::int32_t, std::int64_t> book_position(const order_machine::Machine
     for (const auto& order : machine.orders()) {
         if (order.margin || order.price.kind != order_machine::Price::Market) continue;
         const order_machine::Steps before = position;
-        position += order.side == order_machine::Side::Buy ? order.steps : -order.steps;
+        position += order.change();
         if (position && (!before || (before > 0) != (position > 0))) ++openings;
     }
     return {side, next_cycle + std::max<std::int64_t>(openings, 1) - 1};

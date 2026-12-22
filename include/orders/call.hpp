@@ -374,12 +374,12 @@ public:
     Ticket waiting_place(const std::string& key) { return address(key).place; }
     void start() override;
     Results entry(const Call& call, om::Side side, double units, std::size_t cap, Price price = {},
-                  std::optional<om::Steps> room = {}) {
-        return entry(call, side, cut(units), cap, price, room);
+                  std::optional<om::OrderSize> limit = {}) {
+        return entry(call, side, cut(units), cap, price, limit);
     }
     Results entry(const Call& call, om::Side side, SizedOrder size, std::size_t cap, Price price = {},
-                  std::optional<om::Steps> room = {}) {
-        return send(call, side, size, price, cap, room);
+                  std::optional<om::OrderSize> limit = {}) {
+        return send(call, side, size, price, cap, limit);
     }
     Results order(const Call& call, om::Side side, double units, Price price = {}) {
         return order(call, side, cut(units), price);
@@ -389,7 +389,7 @@ public:
     }
     template<class Label = KeepLabel>
     Results send(const Call&, om::Side, SizedOrder, Price, std::optional<std::size_t>,
-                 std::optional<om::Steps> room = {}, Label label = {});
+                 std::optional<om::OrderSize> limit = {}, Label label = {});
     Results offset_holding(const Call& call) {
         const auto position = held();
         const auto side = position > 0 ? om::Side::Sell : om::Side::Buy;
@@ -523,9 +523,9 @@ inline om::Machine::Address Desk::address(const std::string& key) {
 
 template<class Label>
 inline Desk::Results Desk::send(const Call& call, om::Side side, SizedOrder size, Price price,
-                               std::optional<std::size_t> cap, std::optional<om::Steps> room, Label label) {
+                               std::optional<std::size_t> cap, std::optional<om::OrderSize> limit, Label label) {
     const auto target = address(call.key);
-    auto quoted = quote(call.terms(), side, size, price, cap, target, room);
+    auto quoted = quote(call.terms(), side, size, price, cap, target, limit);
     auto sender = call.sender();
     label(sender, quoted.why, size.units);
     if (quoted.why == Why::UnrepresentableQuantity)
@@ -533,7 +533,8 @@ inline Desk::Results Desk::send(const Call& call, om::Side side, SizedOrder size
     // The entry quote includes the opposite book. Only the funds check
     // can drop a positive opening and still admit that closing amount.
     const auto opposite = cap ? (side == om::Side::Buy ? -projected() : projected()) : 0;
-    const bool close_only = opposite > 0 && size.clipped(room) > 0 && quoted.order.steps == opposite;
+    const bool close_only = opposite > 0 && size.clipped(limit ? limit->steps : std::nullopt) > 0
+        && quoted.order.steps == opposite;
     return issue(sender, target, std::move(quoted), size.units, close_only, size.price);
 }
 

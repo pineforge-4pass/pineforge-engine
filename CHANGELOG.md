@@ -298,8 +298,8 @@ version number follows semantic versioning over the surfaces the
 - Changed: the old switches for order priority and daily fill counting are still accepted, but no longer select the 1.x behaviour.
 - Changed: when a drawdown, daily loss or daily filled order limit closes the position, the script's waiting orders stay. They can still trade and open a position; 1.16.0 cancelled them.
 - Fixed: when a strategy's own sale at a bar's close reaches `strategy.risk.max_drawdown`, the account now sells the units held then at the next open, also when that open is in the same session and an older market order trades first. 1.16.0 sold them one bar earlier, at the close, and left out the account's order.
-- Known difference: with `strategy.risk.max_position_size`, a limit or stop entry that is called again keeps waiting with at most the whole limit. It does not shrink or go away when its own waiting units use the limit up. While more units are held than the limit allows, an entry call on that side places nothing; 1.16.0 never held more than the limit through entries.
 - Changed: `strategy.risk.max_position_size` is checked when the script calls an entry. Entries that wait under other IDs don't count, so several of them together can open more than the limit: two entries of 6 units under a limit of 10 can open 12. 1.16.0 cut an entry to the limit when it traded.
+- Changed: with `strategy.risk.max_position_size`, an entry on a side that already holds more than the limit now sells the excess, also when it asks for 0 units (a short entry buys the excess back). It does nothing when `pyramiding` is full or `strategy.risk.allow_entry_in` bars its side. A limit or stop entry called again under its ID now counts its own waiting units: with a limit of 10, a second call for 10 removes the waiting order, and a third places it again. (#1703)
 
 ### Calls that now stop a run
 

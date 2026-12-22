@@ -28,33 +28,29 @@ inline std::optional<om::Steps> entry_room(
     return om::whole_step_size(limit, step).steps;
 }
 
+// The limit on the position, in units and, if the book can hold it, in steps.
+inline om::OrderSize position_limit(const Settings& settings) {
+    const double units = std::min(maximum_units, std::abs(settings.most_units));
+    return {units, entry_room(units, settings.step)};
+}
+
 template<class Label = KeepLabel>
 inline om::Outcome::Why place_entry(Desk& machine, const Settings& settings,
-                                    const OrderCall& call, SizedOrder size, Label label = {}) {
-    // Only the opening side consumes room. The desk credits a replaced
-    // opening and adds the opposite balance after clipping the new size.
-    const bool buy = call.side == om::Side::Buy;
-    const auto position = machine.projected();
-    const auto held = std::max<om::Steps>(0, buy ? position : -position);
-    const double limit = std::min(maximum_units, std::abs(settings.most_units));
-    auto room = entry_room(limit, settings.step);
-    if (room) {
-        *room -= held;
-    } else {
-        // A fine grid can fit the remaining order but not the full limit.
-        const double left = limit - om::book_units(held, settings.step);
-        if (size.units > left) room = entry_room(left, settings.step);
-    }
+                                    const OrderCall& call, SizedOrder size,
+                                    std::optional<om::OrderSize> limit, Label label = {}) {
+    // The desk knows the position and the order this call corrects. It cuts the
+    // size to the limit, if any, then adds what the entry closes of the other side.
     const auto result = machine.send({call.id, call.id, Function::Entry, call.ref,
                                       om::From::NextPoint, call.group, call.text, {}},
                                      call.side, size, terms(call.limit, call.stop),
-                                     settings.entries, room, label);
+                                     settings.entries, limit, label);
     return result.front().why;
 }
 
 inline om::Outcome::Why entry(Desk& machine, const Settings& settings, const Moment& moment,
                               const OrderCall& call, double margin = 0) {
-    return place_entry(machine, settings, call, entry_size(machine, settings, moment, call, margin));
+    return place_entry(machine, settings, call, entry_size(machine, settings, moment, call, margin),
+                       position_limit(settings));
 }
 
 } // namespace pine::orders
