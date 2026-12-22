@@ -1212,17 +1212,17 @@ void Machine::take_call(Round& round, const TieRank& rank) {
     round.enqueue({std::move(call), 0, 0}, rank);
 }
 
-// A working order leaves the book when it trades, is cancelled or is
-// replaced, so the book's size is the count of orders that have not filled.
-void Machine::admit_working_order() const {
-    const std::uint64_t count = static_cast<std::uint64_t>(state_.orders.size()) + 1;
+void Machine::admit_working_order(bool exit) const {
+    if (state_.orders.size() + state_.cover.size() < max_unfilled_orders_) return;
+    const std::uint64_t exits = standing_exits() + exit;
+    const std::uint64_t count = state_.orders.size() + exits + !exit;
     if (count <= max_unfilled_orders_) return;
     std::ostringstream text;
     text << "max_unfilled_orders: placing this order would make " << count
          << " unfilled orders open in the book, more than the limit of " << max_unfilled_orders_;
+    if (exits) text << "; exit instructions among them: " << exits;
     throw coded<std::runtime_error>(RunFailureCode::max_unfilled_orders_exceeded,
-                                    {{"count", count}, {"limit", max_unfilled_orders_}},
-                                    text.str());
+                                    {{"count", count}, {"limit", max_unfilled_orders_}}, text.str());
 }
 
 void Machine::index_orders() {
@@ -2412,16 +2412,16 @@ Outcome Machine::reserve_cover(Cover next, Ticket replace, const Targets& target
                 return {What::Refused, next.terms.key, replace, replace, Why::UnrepresentableQuantity, state_.here};
         }
     }
+    const auto old = std::find_if(state_.cover.begin(), state_.cover.end(),
+                                  [replace](const Cover& c) { return c.number == replace; });
+    if (old != state_.cover.end()) next.sender = old->sender;
+    else admit_working_order(true);
     if (at_market(next.legs)) {
         next.terms.group = {};
         for (auto row : mine) sleep_exits(state_.lots[row.index]);
     }
     // An accepted exit that names an id puts it in the table at the call.
     if (!next.scope.id.empty()) remember(next.scope.id);
-    const auto old = std::find_if(state_.cover.begin(), state_.cover.end(), [replace](const Cover& c) {
-        return c.number == replace;
-    });
-    if (old != state_.cover.end()) next.sender = old->sender;
     next.waiting = mine.empty();
     next.number = ++state_.tail;
     reserved(replace, next.number);

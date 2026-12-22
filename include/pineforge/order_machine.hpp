@@ -803,9 +803,9 @@ enum class Side { Buy, Sell };
 enum class Passage : std::uint8_t { Jump, Continuous };
 
 // The default of the run parameter max_unfilled_orders: the most working
-// orders the book may hold at once. A working order leaves the book when it
-// trades, is cancelled or is replaced, so none of them has filled any part.
-// A change of the default moves only this constant.
+// orders and standing exit instructions at once. A working order leaves the
+// book when it trades, is cancelled or is replaced, so none of them has filled
+// any part. A change of the default moves only this constant.
 inline constexpr std::uint64_t kDefaultMaxUnfilledOrders = 100000;
 
 inline bool whole_price_count(double x) {
@@ -1719,7 +1719,7 @@ public:
 
     void set_slippage(double price) noexcept { market_.slippage = price; }
     // The run parameter max_unfilled_orders, kDefaultMaxUnfilledOrders unless
-    // set. An order that would make the working orders more than this stops
+    // set. One working order or standing exit instruction more than this stops
     // the run with max_unfilled_orders_exceeded; at the parameter exactly the
     // run goes on.
     void set_max_unfilled_orders(std::uint64_t most) noexcept { max_unfilled_orders_ = most; }
@@ -2007,8 +2007,15 @@ private:
     storage::Shared match_ = storage::make_pool(CacheDefaults::default_match_pool_bytes);
     storage::Shared output_ = storage::make_pool();
     std::uint64_t max_unfilled_orders_ = kDefaultMaxUnfilledOrders;
-    // Every order enters the book through here, before its push.
-    void admit_working_order() const;
+    // Every order enters the book through here, before its push, and every new
+    // exit instruction before any of it is stored. An instruction counts once
+    // while it stands, with or without units.
+    void admit_working_order(bool exit = false) const;
+    // The account's own call is not among them: its order counts already.
+    std::uint64_t standing_exits() const {
+        return static_cast<std::uint64_t>(std::count_if(cover().begin(), cover().end(),
+            [](const Cover& c) { return !is_account_call(c.terms); }));
+    }
     Ticket enqueue(Order order);
 
     // Derived from the working queue. These bounds only prove that no

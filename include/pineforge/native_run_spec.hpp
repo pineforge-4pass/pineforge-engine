@@ -661,7 +661,7 @@ struct NativeRunSpec {
     bool exact_waypoint_execution = false;
     /// The most unfilled orders the book may hold at once. An order counts
     /// as soon as it enters the book, even if its size is set at the fill.
-    /// Children waiting for a parent to fill and reserved exits do not count.
+    /// A child that waits for its parent does not count; a standing exit does.
     /// One more order stops the run with max_unfilled_orders_exceeded.
     /// Only a value other than the default of 100000 affects run identity.
     std::uint64_t max_unfilled_orders = order_machine::kDefaultMaxUnfilledOrders;

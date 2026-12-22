@@ -2,6 +2,7 @@
 // The run parameter max_unfilled_orders caps the working orders the order
 // machine's book holds at once. A working order leaves the book when it
 // trades, is cancelled or is replaced, so none of them has filled any part.
+// An exit instruction counts beside them while it stands.
 #include <pineforge/native_run_spec.hpp>
 #include <pineforge/native_order_link.hpp>
 #include <pineforge/order_machine.hpp>
@@ -135,6 +136,42 @@ bool replaced_and_cancelled_orders_leave_the_count() {
     return true;
 }
 
+// Two exits and a resting order fill the parameter of three. One more of either
+// kind is refused before any of it is stored.
+bool exits_and_orders_share_the_count() {
+    Book book;
+    auto& machine = book.machine;
+    machine.set_max_unfilled_orders(3);
+    machine.place(machine.quote({"lot", "lot"}, Side::Buy, 1, {}));
+    if (machine.jump(100).size() != 1) return fail("the lot did not open");
+    machine.start();
+    const auto exit = [&](const std::string& key) {
+        machine.protect({{key, key}, {"lot"}, pineforge::QuantityIntent::all(), {{Price::Limit, 200}}},
+                        {{machine.lots().front().number, 0}});
+    };
+    // The first exit has the lot's one unit and the second has none.
+    exit("first");
+    exit("second");
+    book.rest("rest");
+    const auto refused = [&](auto send, const std::string& exits) {
+        try {
+            send();
+        } catch (const std::runtime_error& error) {
+            return error.what() == "max_unfilled_orders: placing this order would make 4 unfilled "
+                                   "orders open in the book, more than the limit of 3; exit "
+                                   "instructions among them: " + exits
+                && machine.orders().size() == 1 && machine.cover().size() == 2
+                && machine.lots().front().exits.size() == 2;
+        }
+        return false;
+    };
+    if (!refused([&] { exit("third"); }, "3"))
+        return fail("a third exit beside one order was not refused whole");
+    if (!refused([&] { book.rest("one more"); }, "2"))
+        return fail("a second order beside two exits was not refused whole");
+    return true;
+}
+
 // Unset, the parameter reads its default, and a few resting orders run as
 // they always did.
 bool default_parameter() {
@@ -232,6 +269,7 @@ int main() {
     ok &= run("a_filled_order_leaves_the_count", a_filled_order_leaves_the_count);
     ok &= run("replaced_and_cancelled_orders_leave_the_count",
               replaced_and_cancelled_orders_leave_the_count);
+    ok &= run("exits_and_orders_share_the_count", exits_and_orders_share_the_count);
     ok &= run("default_parameter", default_parameter);
     ok &= run("spec_default_is_the_constant", spec_default_is_the_constant);
     ok &= run("native_run_raises_the_cap", native_run_raises_the_cap);
