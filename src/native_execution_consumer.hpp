@@ -336,6 +336,11 @@ public:
         return v;
     }
     void probe_lifecycle(NativeStateView& v) const;
+    // The running run's chart timeframe as it was read at the configuration;
+    // null outside a run and where none was detected.
+    const native_calendar::Timeframe* running_chart_timeframe() const noexcept {
+        return running_spec_ && script_tf_.valid() ? &script_tf_ : nullptr;
+    }
     // view()'s kind, spec and phase, read in place (the per-pump state cache): the
     // running run's own fields, or the lifecycle probe's answer. A host that
     // needs one field reads it here instead of building the whole view

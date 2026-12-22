@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <string>
 #include <cstdint>
 #include <limits>
@@ -25,6 +26,14 @@ inline constexpr int kNominalSecondsPerMonth = 2628003;
 
 // ─── AggregatedBar ─────────────────────────────────────────────────────────────
 
+// Which of the bars to come only merge into the bucket in progress: each one
+// whose successor opens before `until`, while the bucket holds fewer than
+// `below` bars with it. No bar when nobody has said so.
+struct MergeRange {
+    int64_t until = std::numeric_limits<int64_t>::min();
+    int below = std::numeric_limits<int>::max();
+};
+
 struct AggregatedBar {
     Bar bar;
     bool is_complete;
@@ -38,6 +47,8 @@ struct AggregatedBar {
     bool current_reached_end = false;
     // When present, deliver this completion before the main bar.
     std::optional<Completion> earlier_completion = std::nullopt;
+    // Good until the calendar's answers can change (internal::CalendarMark).
+    MergeRange merges = {};
 };
 
 // Bounded completion state for an authoritative fixed-period series.
@@ -548,10 +559,76 @@ int64_t calendar_trade_instant(const SessionDates& days,
 struct SessionPeriod {
     int64_t open, close;
 };
+namespace internal {
+// The cells of one time frame between two instants at which the calendar can
+// answer otherwise. A period of days, weeks or months is a single cell.
+struct BarGrid {
+    int64_t from = 0, until = 0;    // the instants it answers for; none at first
+    int64_t origin = 0, width = 0;  // cells count from here; no width: one cell
+    int64_t first = 0;              // no cell opens before the session
+    int64_t cut = 0, end = 0;       // a cell that reaches `cut` closes at `end`
+
+    bool holds(int64_t ms) const { return from <= ms && ms < until; }
+    SessionPeriod at(int64_t ms) const {
+        if (!width) return {first, end};
+        const auto open = origin + (std::min(ms, cut - 1) - origin) / width * width;
+        return {std::max(open, first), open + width < cut ? open + width : end};
+    }
+};
+}
 int64_t session_close_date(int64_t close, const std::string& tz);
 const SessionDates::value_type* dated_session(const SessionDates& dates, int64_t ms);
 std::optional<SessionPeriod> dated_period(const SessionDates& dates, int64_t ms,
     const native_calendar::Timeframe& tf, const std::string& tz, const std::string& session);
+// The same for a caller that has found the listed `day` of `ms` already. `grid`
+// takes the answers for later instants, as far as they are known without
+// another question; it stays empty where they are not.
+std::optional<SessionPeriod> dated_period(const SessionDates& dates, const SessionDates::value_type& day,
+    int64_t ms, const native_calendar::Timeframe& tf, const std::string& tz, const std::string& session,
+    internal::BarGrid* grid = nullptr);
+
+namespace internal {
+// What an answer of the calendar rests on beside the instant: the engine call,
+// the lists of days and of single dates, the openings that the bars have shown,
+// the days of a daily feed and the declared day roll. Within an engine call a
+// list only grows, so its owner and its length tell it.
+struct CalendarMark {
+    std::uint64_t generation = 0;  // 0 outside an engine call, where nothing is kept
+    const void* owners[5]{};
+    std::size_t lengths[8]{};
+    int day_roll = 0;
+
+    bool operator==(const CalendarMark& other) const {
+        return generation == other.generation && day_roll == other.day_roll
+            && std::equal(std::begin(owners), std::end(owners), other.owners)
+            && std::equal(std::begin(lengths), std::end(lengths), other.lengths);
+    }
+};
+
+// What the calendar has answered for the last bars of one request.
+struct KeptPeriods {
+    CalendarMark mark;
+    const SessionDates::value_type* day = nullptr;  // the listed day found last
+    BarGrid target, input;
+    MergeRange merges;
+
+    // An answer given under another mark is no longer good.
+    void under(const CalendarMark& now) {
+        if (now.generation && mark == now) return;
+        *this = KeptPeriods{};
+        mark = now;
+    }
+    // The listed day of `ms`: the last one, the one after it, or a search.
+    const SessionDates::value_type* day_of(const SessionDates& dates, int64_t ms) {
+        const auto holds = [ms](const auto& row) { return row.first <= ms && ms < row.second; };
+        if (day && holds(*day)) return day;
+        if (day && day + 1 != dates.end() && holds(day[1])) return ++day;
+        const auto* found = dated_session(dates, ms);
+        if (found) day = found;
+        return found;
+    }
+};
+}
 
 /// Index of the native period holding `ms` under `p`: -1 before the first
 /// stamp and at / after the last stamp's nominal session-day close.
@@ -660,6 +737,25 @@ public:
 
     // A dated interval supplies both the bucket label and its last scheduled close.
     AggregatedBar feed(const Bar& bar, const SessionPeriod& period, int64_t horizon);
+
+    // The time frames of a request and of its input. A text is read once and
+    // again only after a change of its spelling.
+    const internal::FeedPeriods& request_frames(const std::string& target, const std::string& input);
+    // The widths this aggregator was made with, in seconds.
+    int64_t target_seconds() const { return target_seconds_; }
+    int64_t input_seconds() const { return input_seconds_; }
+
+    // Whether the next bar only merges, when the one after it opens at `next`.
+    bool merges(const MergeRange& range, int64_t next) const {
+        return next < range.until && sub_bar_count_ + 1 < range.below;
+    }
+    // The merge alone, for a bar in such a range. Hands out the bucket so far.
+    const Bar& merge(const Bar& bar) {
+        merge_into_current(bar);
+        return current_bar_;
+    }
+    // The bars in the bucket in progress.
+    int merged_bars() const { return sub_bar_count_; }
 
     bool supports_fixed_completion() const;
     void observe_fixed(FixedPeriodClock&, const Bar&) const;
@@ -979,7 +1075,7 @@ private:
     bool has_completed_ = false;
     bool current_emitted_complete_ = false;
 
-    void reset_current(const Bar& bar);
+    void reset_current(const Bar& bar, int64_t label);
     void merge_into_current(const Bar& bar);
     // Index of the native period holding `ms` (-1 before the first stamp).
     int native_index(int64_t ms) const;
@@ -1138,6 +1234,14 @@ public:
     // that is not known without a search.
     static KeptAnswers::Stretch quiet_around(int64_t ms, const std::string& tz,
                                              const std::string& session);
+    // Up to when an instant keeps the bounds that corrected_day gives for `ms`
+    // and the opening that early_open gives. corrected_day has been asked for
+    // `ms` before. `ms` itself where nothing is known.
+    static int64_t unchanged_until(int64_t ms, const std::string& tz, const std::string& session);
+    // Whether a period on this clock is counted by exactly these days.
+    static bool counts_by(const TradingSessions& dates, const std::string& tz, const std::string& session);
+    // What the answers for a request over `dates` rest on just now.
+    static CalendarMark mark(const TradingSessions& dates);
     // The opening of the trading day that holds `ms` when it began with
     // trading on a listed holiday; `filed` is corrected_day's answer. Without
     // bars to ask, the window that holds `ms` is the first one known. Hours of

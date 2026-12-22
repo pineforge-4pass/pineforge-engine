@@ -1981,6 +1981,9 @@ bool SessionCalendar::valid() const noexcept {
 }
 
 std::optional<Timeframe> parse_timeframe(std::string_view text) {
+#ifndef NDEBUG
+    ++tz_util::ZoneRestoreScope::timeframes_read_for_test;
+#endif
     if (text.empty()) return std::nullopt;
     for (char c : text) {
         if (std::isspace(static_cast<unsigned char>(c))) return std::nullopt;

@@ -144,14 +144,22 @@ void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_i
         return;
     }
     const auto close = aux_security_calling_close_ms();
+    for (auto& state : security_eval_states_) {
+        const auto site = pine_security_states_.find(state.sec_id);
+        auto& request = request_inputs(state);
+        request.served = site != pine_security_states_.end() && site->second.finer_feed_served;
+        request.stepped = false;
+    }
     for (std::size_t i = begin; i < end; ++i) {
         const auto& bar = bars[i];
         std::optional<std::int64_t> next;
         if (i + 1 < bars.size()) next = bars.timestamp(i + 1);
         for (auto& state : security_eval_states_) {
-            const auto site = pine_security_states_.find(state.sec_id);
-            if (site == pine_security_states_.end() || !site->second.finer_feed_served) continue;
+            auto& request = request_inputs(state);
+            if (!request.served) continue;
+            if (request.stepped && merge_request_input(state, request, bar, i + 1 == end, next)) continue;
             pine_feed_security_eval_state(state, bar, i + 1 == end, next, close);
+            request.stepped = request.periods.mark.generation != 0;
         }
     }
 }

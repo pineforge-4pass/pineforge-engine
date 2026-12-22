@@ -6,6 +6,7 @@
 #include <pineforge/timeframe.hpp>
 #include "memory_plan.hpp"
 #include "native_calendar_memo.hpp"
+#include "runtime_ambient.hpp"
 #include "session_grid_policy.hpp"
 #include "timezone.hpp"
 #include <algorithm>
@@ -2736,6 +2737,75 @@ internal::KeptAnswers::Stretch internal::TradingCalendarScope::quiet_around(
     const auto* answers = trading_calendar->kept_answers();
     const auto* quiet = answers ? quiet_at(*answers, ms) : nullptr;
     return quiet ? quiet->time : KeptAnswers::Stretch{};
+}
+
+int64_t internal::TradingCalendarScope::unchanged_until(
+        int64_t ms, const std::string& tz, const std::string& session) {
+    auto until = std::numeric_limits<int64_t>::max();
+    const auto* clock = trading_calendar;
+    if (!clock || !clock->matches(tz, session)) return until;
+    bool beside = false;  // a listed date or a traded holiday lies near
+    if (lists_days(tz, session)) {
+        const auto* answers = clock->kept_answers();
+        const auto* quiet = answers ? quiet_at(*answers, ms) : nullptr;
+        if (quiet) until = quiet->time.until;
+        else beside = true;
+    }
+    if (clock->openings_) {
+        // An opening counts from its own instant on.
+        const auto& holidays = clock->openings_->holidays;
+        const auto next = first_early_opening(holidays, floor_div(ms, kMsPerDay) - 1);
+        if (next != holidays.end()) {
+            if (next->second > ms) until = std::min(until, next->second);
+            else beside = true;
+        }
+    }
+    if (!beside) return until;
+
+    // Beside such a date an answer holds within one window of the usual hours,
+    // one date of the exchange and one of UTC, and between the edges of the
+    // windows that later dates name.
+    const auto* hours = native_calendar::kept_calendar(session, tz);
+    if (!hours || hours->dated()) return ms;
+    auto& memo = native_calendar::window_calendar_memo(*hours);
+    std::pair<int64_t, int64_t> window{};
+    if (!native_calendar::in_session(*hours, ms, memo, &window) || window.second <= ms) return ms;
+    if (!native_calendar::utc_calendar(*hours, memo))
+        until = std::min(until, native_calendar::offset_until(*hours, ms));
+    std::tm local{};
+    decompose_ms_local(ms, tz, local);
+    const int64_t second = local.tm_hour * 3600 + local.tm_min * 60 + local.tm_sec;
+    const int64_t midnight = (floor_div(ms, 1000) - second + kSecPerDay) * 1000;
+    until = std::min({until, window.second, midnight, (floor_div(ms, kMsPerDay) + 1) * kMsPerDay});
+    each_named_window(recurring_date(ms, tz, session), tz, session, clock->symbol_->session_corrections,
+        [&](int64_t, const WallWindow& named) {
+            for (const auto edge : {named.first, named.second})
+                if (edge > ms) until = std::min(until, edge);
+            return false;
+        });
+    return until;
+}
+
+bool internal::TradingCalendarScope::counts_by(
+        const TradingSessions& dates, const std::string& tz, const std::string& session) {
+    const auto* clock = trading_calendar;
+    return !clock || !clock->matches(tz, session) || clock->days_ == &dates;
+}
+
+internal::CalendarMark internal::TradingCalendarScope::mark(const TradingSessions& dates) {
+    const auto* clock = trading_calendar;
+    const auto* symbol = clock ? clock->symbol_ : nullptr;
+    const auto* openings = clock ? clock->openings_ : nullptr;
+    const auto* served = clock ? clock->daily_ : nullptr;
+    const auto* chart = active_native_day_partition();
+    return {tz_util::ZoneRestoreScope::calendar_generation(),
+            {dates.begin(), symbol, openings, served, chart},
+            {dates.size(), symbol ? symbol->session_corrections.size() : 0,
+             symbol ? symbol->session_holidays.size() : 0, openings ? openings->holidays.size() : 0,
+             openings ? openings->weekends.size() : 0, served ? served->stamps.size() : 0,
+             chart ? chart->stamps.size() : 0,
+             chart ? chart->late_opens.size() : 0},
+            tl_day_roll};
 }
 
 std::optional<internal::TradingCalendarScope::CorrectedDay>

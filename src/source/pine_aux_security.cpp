@@ -221,6 +221,8 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
 }
 
 std::optional<int64_t> source::PineStrategyHost::aux_security_calling_close_ms() const {
+    if (script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay && input_tf_ == script_tf_)
+        return current_bar_.timestamp + script_tf_seconds_ * int64_t{1000};
     const CalendarPeriod chart_period = calendar_period_for(input_tf_);
     if (chart_period != CalendarPeriod::NONE) {
         return session_period_last_traded_close_ms(
@@ -278,8 +280,10 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             RunFailureCode::engine_invariant, {},
             "auxiliary request.security routing requires a calling chart bar");
     }
-    const auto chart_timeframe = native_calendar::parse_timeframe(script_tf_);
-    const auto input_timeframe = native_calendar::parse_timeframe(input_tf_);
+    // Only a chart of days, weeks or months can be a request's own series.
+    const auto chart_timeframe = script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay
+        ? std::nullopt : native_calendar::parse_timeframe(script_tf_);
+    const auto input_timeframe = chart_timeframe ? native_calendar::parse_timeframe(input_tf_) : std::nullopt;
     const bool native_calendar_input = chart_timeframe && input_timeframe
         && same_calendar_timeframe(*input_timeframe, *chart_timeframe);
     const auto uses_native_chart = [&](const auto& state) {
@@ -365,6 +369,11 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         pine.first_bucket_published = false;
         pine.deferred_aux.clear();
         pine.slice_open_label = state.aggregator.bucket_open_ms(aux_security_bars_[begin].timestamp);
+        auto& request = request_inputs(state);
+        request.site = &pine;
+        // A site that the second feed serves takes that feed's bars only.
+        request.served = !pine.finer_feed_served && !uses_native_chart(state);
+        request.stepped = false;
     }
 
     // Keep the native chart slice intact across session and date boundaries.
@@ -377,8 +386,13 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         for (std::size_t state_index = 0; state_index < security_eval_states_.size();
              ++state_index) {
             auto& state = security_eval_states_[state_index];
-            if (uses_native_chart(state)) continue;
-            PineSecurityEvalState& pine = pine_security_state(state.sec_id);
+            auto& request = request_inputs_[state_index];
+            if (!request.served) continue;
+            // The calendar stands for the whole chart bar. After the first step
+            // a bar that only merges asks it nothing.
+            if (request.stepped && merge_request_input(state, request, aux_bar, calling_bar_complete, next))
+                continue;
+            PineSecurityEvalState& pine = *request.site;
             if (!pine.lower_tf_array_requested) {
                 // TradingView merges the requested bar opening at or before
                 // the calling bar's time. When none does -- OANDA stamps its
@@ -436,6 +450,7 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
                 const int64_t published_before = state.eval_complete_count;
                 pine_feed_security_eval_state(
                     state, aux_bar, calling_bar_complete, next, close);
+                request.stepped = request.periods.mark.generation != 0;
                 // The slice's first bucket is published: a completion
                 // labelled at or after the slice's first bucket open. An
                 // older label is the previous slice's pending tail emitted

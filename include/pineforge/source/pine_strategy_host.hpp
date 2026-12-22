@@ -1751,6 +1751,31 @@ private:
     void pine_feed_security_eval_state(SecurityEvalState& state, const Bar& input_bar,
                                        bool calling_bar_complete, std::optional<int64_t> next_ms,
                                        std::optional<int64_t> close_ms = std::nullopt);
+    // What the calendar answered for the last inputs of a request, and what
+    // holds for all the finer bars of one chart bar.
+    struct RequestInputs {
+        internal::KeptPeriods periods;
+        PineSecurityEvalState* site = nullptr;
+        bool served = false;   // the bars that come now are this request's
+        bool stepped = false;  // it took a whole step for this chart bar
+    };
+    RequestInputs& request_inputs(const SecurityEvalState& state) {
+        const auto at = static_cast<std::size_t>(&state - security_eval_states_.data());
+        if (at >= request_inputs_.size()) request_inputs_.resize(security_eval_states_.size());
+        return request_inputs_[at];
+    }
+    // The step of an input that only merges into the bucket in progress. False,
+    // and nothing done, when the input takes the whole step.
+    bool merge_request_input(SecurityEvalState& state, const RequestInputs& request, const Bar& bar,
+                             bool calling_bar_complete, std::optional<int64_t> next) {
+        if (!next || *next <= bar.timestamp || !state.aggregator.merges(request.periods.merges, *next)
+            || (calling_bar_complete && request.site->calling_close_completes_partial)) return false;
+        ++state.feed_count;
+        state.current_bar = state.aggregator.merge(bar);
+        state.current_sub_bar_count = state.aggregator.merged_bars();
+        if (request.site->gaps_on) clear_security(state.sec_id);
+        return true;
+    }
     void dispatch_partial_request(SecurityEvalState&, Bar, bool publish, const Bar* chart_bar);
     // A fixed request longer than the chart's timeframe and no multiple of it:
     // one of its periods can end inside a chart bar.
@@ -2044,6 +2069,9 @@ protected:
     // configure_security_evaluators() opens with security_eval_states_.clear(),
     // so the first registration into an empty registry starts this table over.
     RequestSites<PineSecurityEvalState> pine_security_states_;
+    // One for each of security_eval_states_, empty when a run begins. Losing
+    // them asks the calendar again.
+    std::vector<RequestInputs> request_inputs_;
     // Lane XSYM-D: other symbols' data, installed before a run
     // (strategy_set_symbol_feed / _column / _facts, strategy_set_recorded_series)
     // and read by the foreign request sites. The feeds become the projected

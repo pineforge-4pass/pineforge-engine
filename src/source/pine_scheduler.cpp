@@ -300,6 +300,7 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
 
 void PineStrategyHost::init_security_eval_states_for_run(
         const std::string& effective_input_tf) {
+    request_inputs_.clear();
     for (auto& state : security_eval_states_) {
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
         state.evaluator_input_tf = security_site_input_tf(state.sec_id, effective_input_tf);

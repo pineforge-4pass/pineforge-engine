@@ -1152,6 +1152,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // A bound scalar takes its rows at the chart callback, independently
     // of the first or last available input bar.
     if (pine.no_loaded_bars || pine.uses_native_intrabar_feed()) return;
+    auto& request = request_inputs(state);
+    request.site = &pine;
     // The previous contributor must see the next held chart opening,
     // including when an intervening row has no day.
     if (state.aggregator.calendar_period() == CalendarPeriod::DAY
@@ -1159,9 +1161,10 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         const auto held = [&](int64_t at) {
             return internal::TradingCalendarScope::holds_chart_open(at, syminfo_.timezone, syminfo_.session);
         };
-        if (close_ms) {
-            if (!held(*close_ms - static_cast<int64_t>(script_tf_seconds_) * 1000)) return;
-        } else if (security_input_tf_ == script_tf_ && !held(input_bar.timestamp)) {
+        const bool counts = close_ms ? held(*close_ms - static_cast<int64_t>(script_tf_seconds_) * 1000)
+                                     : security_input_tf_ != script_tf_ || held(input_bar.timestamp);
+        if (!counts) {
+            request.periods.merges = {};
             return;
         }
         if (security_input_tf_ == script_tf_ && !close_ms && next_ms && !held(*next_ms)) {
@@ -1191,6 +1194,11 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         }
         return;
     }
+    // Most inputs only merge. The last whole step said how far that goes, and
+    // it stands as long as the calendar can't answer otherwise.
+    request.periods.under(internal::TradingCalendarScope::mark(symbol_calendar_));
+    if (merge_request_input(state, request, input_bar, calling_bar_complete, next_ms)) return;
+    request.periods.merges = {};
     // Load earlier native rows only before the first input or delivery.
     // Empty slices can already have published rows before the feed starts.
     const auto native = static_cast<std::size_t>(state.native_feed_index);
@@ -1419,7 +1427,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         return;
     }
 
-    if (reads_request_periods(state.tf, pine.lookahead_on)) {
+    const bool reads_periods = reads_request_periods(state.tf, pine.lookahead_on);
+    if (reads_periods) {
         auto stamp = input_bar.timestamp;
         bool has_rows = true;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
@@ -1503,14 +1512,21 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     const bool open_is_held = close_ms || security_input_tf_ == script_tf_;
     AggregatedBar ab = aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
         next_ms, close_ms, !pine.lookahead_on, symbol_calendar_, syminfo_.timezone, syminfo_.session,
-        open_is_held);
+        open_is_held, &request.periods);
+    // A request that shows its bucket in progress, or takes another way for some
+    // inputs, needs the whole step for each of them. So does a day whose chart
+    // bar is looked up by the input, or whose close is looked up below.
+    if (!pine.lookahead_on && !reads_periods && pine.historical_projections.empty()
+        && (open_is_held || state.aggregator.calendar_period() != CalendarPeriod::DAY)
+        && (state.aggregator.target_seconds() != kSecPerDay || request.periods.target.holds(input_bar.timestamp)))
+        request.periods.merges = ab.merges;
     if (!ab.sub_bar_count && state.aggregator.calendar_period() == CalendarPeriod::DAY) return;
     if (ab.current_reached_end && feed_tf == script_tf_ && state.evaluator_input_tf == feed_tf) {
         ab = state.aggregator.complete_boundary_input(ab);
     }
-    const auto* listed = symbol_calendar_day(input_bar.timestamp);
-    if (!listed && !ab.is_complete && !pine.lookahead_on && request_needs_session_close(state.tf)
-        && state.aggregator.has_pending_partial()) {
+    // Only a request of 1,440 minutes needs its session's close here (request_needs_session_close).
+    if (!ab.is_complete && !pine.lookahead_on && state.aggregator.has_pending_partial()
+        && state.aggregator.target_seconds() == kSecPerDay && !symbol_calendar_day(input_bar.timestamp)) {
         const int input_seconds = internal::tf_to_clock_seconds(security_input_tf_);
         const auto session_open = session_period_open_ms(
             input_bar.timestamp, syminfo_.timezone, syminfo_.session,
