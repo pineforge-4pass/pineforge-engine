@@ -668,10 +668,10 @@ struct NativeRunSpec {
     std::string country;
     SessionCorrections session_corrections;
     SessionHolidays session_holidays;
-    /// Which bars a series of days that the run declares holds. Empty and
-    /// "extended": every bar handed over. "regular": only a bar that opens in
-    /// the hours. A series of several days, weeks or months holds every bar
-    /// under each word. Only "extended" affects run identity.
+    /// Which bars a series of days, weeks or months that the run declares holds.
+    /// Empty and "extended": every bar handed over. "regular": only a bar that
+    /// opens in the hours. A series within the day holds every bar under each
+    /// word. Only "extended" affects run identity.
     std::string session_kind;
     std::string regular_hours;   // The hours of the "regular" kind; empty when not given.
     std::string extended_hours;  // The hours of the "extended" kind; empty when not given.

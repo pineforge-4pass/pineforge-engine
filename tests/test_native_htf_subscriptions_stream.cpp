@@ -1036,7 +1036,7 @@ void test_lazy_seal_precedes_the_pump() {
 // and those before an opening end the day before. In a stream the day ends at
 // its close, and "a later bar of an already closed period merges into it
 // without completing it again". Version 1.16.0 gives the same days. The word
-// "regular" keeps the bars alone that open in the hours.
+// "regular" keeps the bars alone that open in the hours, in a week as in a day.
 void test_bars_outside_the_hours_in_a_day() {
     scenario = "bars outside the hours in a series of days";
     std::vector<Bar> bars;
@@ -1052,11 +1052,13 @@ void test_bars_outside_the_hours_in_a_day() {
     const Days batch{{0, 10}, {11, 42}, {43, 63}, {64, 74}, {75, 106}, {107, 127}};
     const Days stream{{0, 10}, {11, 42}, {43, 63}, {64, 74}, {75, 87}, {107, 119}};
     const Days in_hours{{11, 23}, {43, 55}, {75, 87}, {107, 119}};
+    const Days weeks{{11, 55}};  // the second one goes on after the feed
     const struct {
         const char* hours;
         const char* word;
         bool live;
         const Days& want;
+        const char* tf = "D";
     } rows[] = {
         {"0930-1600", "", false, batch},
         {"0930-1600:23456", "", false, batch},
@@ -1066,15 +1068,17 @@ void test_bars_outside_the_hours_in_a_day() {
         {"0930-1600:23456", "extended", true, stream},
         {"0930-1600", "regular", false, in_hours},
         {"0930-1600:23456", "regular", true, in_hours},
+        {"0930-1600", "regular", false, weeks, "W"},
+        {"0930-1600:23456", "regular", true, weeks, "W"},
     };
     for (const auto& row : rows) {
         NativeRunSpec spec = base_spec("30", "30", "native-htf-stream-outside");
         spec.session = row.hours;
         spec.session_kind = row.word;
         if (row.live) spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
-        NativeTimeframeSubscription daily;
-        daily.tf = "D";
-        spec.subscriptions.push_back(daily);
+        NativeTimeframeSubscription series;
+        series.tf = row.tf;
+        spec.subscriptions.push_back(series);
 
         SeriesHost host;
         const int before = failures;
@@ -1090,14 +1094,17 @@ void test_bars_outside_the_hours_in_a_day() {
         CHECK(host.deliveries.size() == row.want.size());
         for (std::size_t k = 0; k < std::min(host.deliveries.size(), row.want.size()); ++k) {
             const auto [first, last] = row.want[k];
+            double volume = 0.0;
+            for (int bar = first; bar <= last; ++bar)
+                if (*row.word != 'r' || (bar % 32 >= 11 && bar % 32 <= 23)) volume += 1.0;
             const Delivery& got = host.deliveries[k];
             CHECK(same(got.bar.open, 100.0 + first));
             CHECK(same(got.bar.close, 100.25 + last));
-            CHECK(same(got.bar.volume, last - first + 1.0));
+            CHECK(same(got.bar.volume, volume));
             CHECK(got.context.delivered_at_ms == bars[static_cast<std::size_t>(last)].timestamp);
         }
         if (failures != before)
-            std::printf("  hours %s, word \"%s\", %s: %s\n", row.hours, row.word,
+            std::printf("  hours %s, word \"%s\", series %s, %s: %s\n", row.hours, row.word, row.tf,
                         row.live ? "stream" : "batch", host.last_error().c_str());
     }
 }

@@ -11982,12 +11982,12 @@ bool NativeExecutionConsumer::feed_aggregated_subscription(
         NativeStrategyHost& engine, TimeframeSubscription& subscription, int index,
         const Bar& input, std::optional<std::int64_t> next, Completed&& completed) {
     auto& state = engine.security_eval_states_[static_cast<std::size_t>(subscription.sec_id)];
-    // Under the word "regular" a bar that opens outside the hours is in no day
-    // and says nothing about the end of one. With a chart width of its own the
-    // engine asks for the chart's bar instead (aggregate_request_input).
+    // Under the word "regular" a bar that opens outside the hours is in no day,
+    // week or month and says nothing about the end of one. With a chart width of
+    // its own the engine asks for the chart's bar instead (aggregate_request_input).
     const auto& symbol = engine.syminfo_;
     if (symbol.session_kind == "regular" && engine.script_tf_seconds_ <= 0
-        && state.aggregator.calendar_period() == CalendarPeriod::DAY && tf_multiplier(state.tf) == 1) {
+        && state.aggregator.calendar_period() != CalendarPeriod::NONE) {
         const internal::TradingCalendarScope hours(nullptr, nullptr, &symbol);
         const auto counts = [&](std::int64_t open) {
             return internal::TradingCalendarScope::holds_chart_open(open, symbol.timezone, symbol.session);

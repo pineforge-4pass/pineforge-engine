@@ -181,8 +181,9 @@ Always set, with documented defaults in the header:
   (may be empty UTF-8 except `tickerid`)
 - `session`: empty and `"24x7"` are **distinct** all-day literals
 - `session_kind`: empty (default), `"extended"` or `"regular"`. The last one
-  leaves bars outside the hours out of a declared series of days; see *Bars
-  outside the hours* under *Higher-timeframe series for native hosts*
+  leaves bars outside the hours out of every declared series of days, weeks and
+  months; see *Bars outside the hours* under *Higher-timeframe series for native
+  hosts*
 - `chart_timezone`: optional observation metadata; empty stays empty and is
   not the scheduling calendar
 - `slippage_ticks`: `0` .. `INT_MAX`. For markets, stops and `fill_through`
@@ -2392,8 +2393,8 @@ day ends at its close: it is delivered on the bar of 15:30 (13 bars), and the
 bars behind it, up to the next opening, are in no day. On a Monday the bars from
 04:00 to 09:00 belong to the Sunday; they are a day of their own (11 bars).
 `spec.session_kind = "regular"` leaves a bar that opens outside the hours out of
-a `"D"` series; `"extended"` and the empty word, the default, keep it. A series
-of several days, weeks or months holds every bar under each word.
+every series of days, weeks and months; `"extended"` and the empty word, the
+default, keep it. A series within the day holds every bar under each word.
 
 **Declaring at begin.** A host whose series are known only to its own
 begin-time registration calls
