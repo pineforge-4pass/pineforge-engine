@@ -42,18 +42,27 @@ struct Market {
     Stamp first;                // the date of its first bar,
     int days;                   // and periods of so many days by their first dates:
     std::vector<Stamp> starts;  // the first one holds that bar, the chart ends before the last one.
+    std::vector<Stamp> played = {};  // Days off that have a bar all the same.
 };
 
 // The hours behind the word "extended" on a market that opens at 09:30.
 constexpr char extended_hours[] = "0400-2000";
 constexpr Stamp before_open = 11 * hour / 2, after_close = 4 * hour;
 
+bool holds(const std::vector<Stamp>& dates, Stamp date) {
+    return std::find(dates.begin(), dates.end(), date) != dates.end();
+}
 bool trades(const Market& market, Stamp date) {
-    return market.weekends
-        || ((date % 7 + 10) % 7 < 5
-            && std::find(market.off.begin(), market.off.end(), date) == market.off.end());
+    return market.weekends || ((date % 7 + 10) % 7 < 5 && !holds(market.off, date));
 }
 Stamp opening(const Market& market, Stamp date) { return date * day + market.opens; }
+// A bar on a day off belongs to the next trading date, which then begins with it.
+Stamp beginning(const Market& market, Stamp date) {
+    Stamp first = date;
+    for (Stamp before = date - 1; !trades(market, before); --before)
+        if (holds(market.played, before)) first = before;
+    return opening(market, first);
+}
 Stamp ending(const Market& market, Stamp date) {
     return date * day + market.closes - (market.half && date == market.half ? 3 * hour : 0);
 }
@@ -80,7 +89,7 @@ Periods count_periods(const Market& market, int days) {
 // The last period that has opened by `at`.
 Periods::const_iterator holding(const Market& market, const Periods& periods, Stamp at) {
     return std::upper_bound(periods.begin(), periods.end(), at, [&](Stamp ms, const Period& period) {
-        return ms < opening(market, period.first);
+        return ms < beginning(market, period.first);
     }) - 1;
 }
 
@@ -91,8 +100,8 @@ std::vector<Bar> chart_bars(const Market& market) {
     for (Stamp date = market.first; date < market.starts.back(); ++date) {
         const bool begins = chart == "1W" ? monday(date)
             : chart == "1D" || holding(market, pairs, opening(market, date))->first == date;
-        if (!begins || !trades(market, date)
-            || std::find(market.silent.begin(), market.silent.end(), date) != market.silent.end()) continue;
+        if (!begins || holds(market.silent, date)
+            || (!trades(market, date) && !holds(market.played, date))) continue;
         const double price = 50 + static_cast<double>(bars.size());
         bars.push_back({price, price, price, price, 1, opening(market, date)});
     }
@@ -207,7 +216,7 @@ bool check(const Market& market) {
             Stamp open = na<Stamp>(), close = na<Stamp>();
             if (i >= bars_back) {
                 const auto& period = *(holding(market, periods, bars[i - bars_back].timestamp) - asked.periods_back);
-                open = opening(market, period.first) - (extended ? before_open : 0);
+                open = beginning(market, period.first) - (extended ? before_open : 0);
                 close = ending(market, period.last) + (extended ? after_close : 0);
             }
             const bool change = i > 0 && !asked.timeframe.empty()
@@ -258,6 +267,11 @@ int main() {
          {on(2024, 11, 29), on(2024, 12, 3), on(2024, 12, 5), on(2024, 12, 9), on(2024, 12, 11), on(2024, 12, 13),
           on(2024, 12, 17), on(2024, 12, 19), on(2024, 12, 23), on(2024, 12, 26), on(2024, 12, 30), on(2025, 1, 2),
           on(2025, 1, 6), on(2025, 1, 8), on(2025, 1, 13), on(2025, 1, 15), on(2025, 1, 17), on(2025, 1, 22)}},
+        // The bar of New Year's Day comes right after a period of one date.
+        {"a share with a bar on a day off", "stock", "0900-1700", "Europe/London", 9 * hour, 17 * hour, false,
+         {on(2024, 12, 25), on(2025, 1, 1)}, 0, false, {}, "1D", on(2024, 12, 17), 2,
+         {on(2024, 12, 16), on(2024, 12, 18), on(2024, 12, 20), on(2024, 12, 24), on(2024, 12, 27), on(2024, 12, 31),
+          on(2025, 1, 2), on(2025, 1, 6), on(2025, 1, 8), on(2025, 1, 10)}, {on(2025, 1, 1)}},
         {"round the clock, two days a bar", "crypto", "24x7", "UTC", 0, 24 * hour, true, {}, 0, false, {}, "2D",
          on(2024, 10, 1), 3,
          {on(2024, 9, 30), on(2024, 10, 3), on(2024, 10, 6), on(2024, 10, 9), on(2024, 10, 12), on(2024, 10, 15)}},

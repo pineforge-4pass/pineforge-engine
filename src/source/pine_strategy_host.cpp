@@ -5591,12 +5591,14 @@ struct source::PineStrategyHost::CountedPeriods {
         return std::nullopt;
     }
     // The last one that opens before `next`. Trading on a holiday belongs to a
-    // later date, so an instant before `next` can still answer with `next`.
+    // later date, so an instant before `next` can still answer with `next`. Days
+    // further back it can lie before that day's opening: go on from the answer.
     std::optional<SessionPeriod> before(std::int64_t next) {
-        for (auto ms = next - 1;; ms -= 86'400'000) {
-            const auto period = at(ms);
-            if (!period || period->open < next) return period;
-        }
+        auto ms = next - 1;
+        auto period = at(ms);
+        while (period && period->open >= next) period = at(ms -= 86'400'000);
+        while (period && period->close < next) period = at(period->close);
+        return period;
     }
 };
 
