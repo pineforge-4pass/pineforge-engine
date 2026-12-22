@@ -446,7 +446,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         break;
     case Note::Limit:
         stage.exit_id = note.comment; // Every risk close shows its reason as the exit id; daily loss and drawdown use the same reason text as the Pine route.
-        part.id.clear();
+        part.id = fill.opened ? std::string(note.comment) : std::string{}; // A new lot takes the reason.
         part.close_cause = note.reason == RiskReason::FillsPerDay
             ? execution::CloseCause::FillCap : execution::CloseCause::RiskLimit;
         break;

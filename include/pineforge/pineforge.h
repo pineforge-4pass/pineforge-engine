@@ -1568,8 +1568,8 @@ PF_API int64_t strategy_position_cycle_seq(pf_strategy_t s);
  *  run() or destruction of the handle.
  *  Returns NULL on a NULL @p s, out-of-range @p trade_index,
  *  or a policy-erased or released row. A released row records `engine_invariant`
- *  unless a run failure is already latched. If a close opens a lot on the other
- *  side, its entry id is the close's displayed name (see #strategy_closed_trade_exit_id). */
+ *  unless a run failure is already latched. A lot opened on the other side by a script's close,
+ *  a risk limit or filled order cap has that close's name (see #strategy_closed_trade_exit_id). */
 PF_API const char* strategy_closed_trade_entry_id(pf_strategy_t s, int trade_index);
 /** See #strategy_closed_trade_entry_id for the row-space/lifetime/NULL
  *  contract. Returns the closed trade's entry comment (`Trade::entry_comment`). */

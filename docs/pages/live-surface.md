@@ -295,8 +295,8 @@ handle or an out-of-range trade index.
 - a close by a risk limit or the daily filled order limit — its reason, for
   example `"Close Position (Max Drawdown)"`.
 
-If a close opens a lot on the other side, `strategy_closed_trade_entry_id`
-returns that close's displayed name for the new lot.
+If a script's close, a risk limit or the daily filled order limit opens a lot on the
+other side, `strategy_closed_trade_entry_id` returns that close's displayed name for it.
 
 A caller matching exit ids back to its own `strategy.close` calls should
 compare with `"Close entry(s) order " + id`. Versions before 2.0.0 returned

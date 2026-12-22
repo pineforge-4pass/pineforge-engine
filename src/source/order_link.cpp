@@ -567,11 +567,11 @@ void OrderLink::Run::calculate(double price, bool at_close) {
 }
 
 std::optional<pine::orders::Call> OrderLink::Run::close_for(pine::orders::Risk::Reason reason) {
-    using Risk = pine::orders::Risk;
-    if (reason == Risk::Reason::None) return {};
-    const auto ref = note(Note::Limit, {}, limit_comment(reason),
-                          PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT, reason);
-    return Risk::close(reason, ref);
+    if (reason == RiskReason::None) return {};
+    auto call = pine::orders::Risk::close(reason, 0);
+    call.lot_id = limit_comment(reason); // A lot this close opens answers to the name it shows.
+    call.ref = note(Note::Limit, {}, call.lot_id, PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT, reason);
+    return call;
 }
 
 order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
