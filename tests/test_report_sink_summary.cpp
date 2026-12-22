@@ -183,7 +183,10 @@ pf_report_sink_summary_v1 reference(const ReportC& report) {
         result.losses += !trade.open_at_end && trade.pnl < 0;
     }
     result.count_t = static_cast<std::int64_t>(pnls.size());
-    if (!closed.empty()) {
+    if (closed.empty()) {
+        // expectation corrected: +0.0 -> NaN, because no closed trade has a P&L.
+        result.best_trade = result.worst_trade = missing;
+    } else {
         result.best_trade = *std::max_element(closed.begin(), closed.end());
         result.worst_trade = *std::min_element(closed.begin(), closed.end());
     }
@@ -213,7 +216,7 @@ void equal(const pf_report_sink_summary_v1& actual, const pf_report_sink_summary
             where + ": receipt metadata or representation differs");
 }
 
-enum class Case { sealed, wins, losses, empty };
+enum class Case { sealed, wins, losses, empty, single };
 struct Options {
     Case kind = Case::sealed;
     bool selected = false;
@@ -269,7 +272,8 @@ public:
             || (options_.kind == Case::sealed && (index / 6) % 2 == 0);
         if (index % 6 == 0) {
             strategy_entry("entry-a", long_side, missing, missing, 1.25, "a");
-            strategy_entry("entry-b", long_side, missing, missing, 2.5, "b");
+            if (options_.kind != Case::single)
+                strategy_entry("entry-b", long_side, missing, missing, 2.5, "b");
         }
         if (index % 6 == 3) strategy_close_all();
     }
@@ -519,9 +523,34 @@ void presented_case(Directory& directory, const std::vector<double>& pnls, int i
         repeated_read(*host, ref, "presented route");
     }
     const auto streamed = summary(fd);
-    require(same(streamed.best_trade, 0.0) && same(streamed.worst_trade, 0.0),
-            "open marks changed the empty trade extrema on the descriptor");
+    // expectation corrected: +0.0 -> NaN, because open marks are not closed trades.
+    require(std::isnan(streamed.best_trade) && std::isnan(streamed.worst_trade),
+            "open marks supplied a best or worst closed trade");
     pipe.finish();
+}
+
+void single_trade_extrema(Directory& directory) {
+    // The order fills on the second bar and closes on the fifth. At the
+    // same price with no fees, the closed trade earns exactly zero.
+    auto bars = tape(5);
+    for (auto& bar : bars) bar.open = bar.close = 100.0;
+    for (const bool close : {false, true}) {
+        PineFixture host(Options{Case::single});
+        install_path(host, directory.file());
+        run(host, close ? bars : std::vector<Bar>(bars.begin(), bars.begin() + 2));
+        unpublished(host);
+        Report report;
+        host.fill_report(&report.value);
+        const auto result = summary(host);
+        require(result.complete && result.count_t == 1 && result.open_count == (close ? 0 : 1),
+                "expected exactly one trade with the requested close status");
+        if (close)
+            require(result.best_trade == 0 && result.worst_trade == 0,
+                    "a break-even close must give two zero extrema");
+        else
+            require(std::isnan(result.best_trade) && std::isnan(result.worst_trade),
+                    "an open trade has no closed extrema");
+    }
 }
 
 void lifecycle(Directory& directory) {
@@ -623,7 +652,10 @@ int main() {
     try {
         Directory directory;
         pine_case(directory, Options{}); // L8c 146: sealed + resident + open
-        pine_case(directory, Options{}, 14); // ordinary short run
+        const auto mixed = pine_case(directory, Options{}, 14);
+        require(mixed.wins && mixed.losses && mixed.best_trade > 0 && mixed.worst_trade < 0,
+                "the mixed run needs both a win and a loss");
+        single_trade_extrema(directory);
         for (const Case kind : {Case::wins, Case::losses, Case::empty}) {
             Options options;
             options.kind = kind;

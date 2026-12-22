@@ -1904,6 +1904,8 @@ pf_report_sink_summary_v1 NativeExecutionConsumer::finish_report_sink_summary(
          index < engine.trades_.size(); ++index)
         summary.fold(report_trade_row(engine.trades_.numeric_at(index)));
     engine.range_end_trades_.visit_marks([&](const Trade& row) { summary.fold(report_trade_row(row)); });
+    if (!summary.has_trade)
+        summary.value.best_trade = summary.value.worst_trade = std::numeric_limits<double>::quiet_NaN();
     return summary.value;
 }
 

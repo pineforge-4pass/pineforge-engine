@@ -527,6 +527,12 @@ Every member of `summary` is present:
 | `max_drawdown` | number | Nonpositive ordered trade-PnL-prefix drawdown, not equity drawdown. |
 | `bars_processed` | integer | Evaluated input bars consumed, including selected-run preroll. |
 
+In `pf_report_sink_summary_v1`, the two `null` extrema correspond to NaN
+when `complete == 1` and `count_t == open_count`. This includes a run with
+no orders and one with only open trades. A single trade closed at break-even
+gives zero for both fields. Before a successful trailer, `complete` and the
+summary values are zero.
+
 Every `metrics` block is present as an object: `all`, `longs`, `shorts` and
 `equity`. Each field in the following table is present in **each** of `all`,
 `longs` and `shorts`; the type applies to every named field. Non-finite metric

@@ -479,9 +479,11 @@ I/O, never capture a report and never advance state.
 After capture, require `complete == 1` in both receipts and require
 `count_t` to equal the trailer's T count and the report's `total_trades`.
 The summary folds the original T P&Ls in report order. Wins and losses
-use strict positive/negative comparisons. Best and worst start at the first
-P&L and keep the earlier value on ties, preserving the first zero's sign.
-Empty best/worst are +0.0. Cumulative P&L, its running peak and drawdown
+use strict positive/negative comparisons on closed trades. Best and worst
+start at the first closed P&L and keep the earlier value on ties, preserving
+the first zero's sign. With `complete == 1` and `count_t == open_count`,
+both extrema are NaN. A single break-even close gives zero for both.
+Cumulative P&L, its running peak and drawdown
 start at +0.0; each row adds its P&L, updates the peak, then takes the
 minimum of prior drawdown and cumulative minus peak. This nonpositive
 trade-sequence drawdown is independent of the equity metrics.

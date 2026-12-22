@@ -16587,6 +16587,8 @@ pf_report_sink_summary_v1 NativeExecutionConsumer::finish_report_sink_summary(
         summary.fold(internal::report_trade_row(engine.trades_.numeric_at(i)));
     internal::ReportTradeRows::visit(open_rows, count, trade_window,
         [&](const TradeC& row) { summary.fold(row); });
+    if (!summary.has_trade)
+        summary.value.best_trade = summary.value.worst_trade = std::numeric_limits<double>::quiet_NaN();
     return summary.value;
 }
 

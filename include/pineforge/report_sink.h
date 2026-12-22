@@ -98,8 +98,9 @@ PF_STATIC_ASSERT(offsetof(pf_report_sink_receipt_v1, trades_retained) == 140);
  *
  *  Rows enter in global T order, using the original report doubles. Wins
  *  and losses count strictly positive/negative closed P&L; either zero counts as
- *  neither. Best/worst start with the first P&L and retain the previous
- *  operand on ties (including signed zero). Empty extrema are +0.0.
+ *  neither. Best/worst start with the first closed P&L and retain the
+ *  previous operand on ties (including signed zero). In a complete summary
+ *  both are NaN if count_t == open_count. A break-even close counts as 0.
  *  Drawdown is the nonpositive minimum of cumulative trade P&L minus its
  *  running peak, both starting at +0.0; it is not equity-curve drawdown.
  *
