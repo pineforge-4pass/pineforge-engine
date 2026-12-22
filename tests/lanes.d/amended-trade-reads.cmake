@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_amended_trade_reads)
+pineforge_add_unit_test(test_amended_trade_reads)

@@ -15338,11 +15338,11 @@ void NativeStrategyHost::native_closed_rows_amended(std::size_t first_row) {
     auto& consumer = as_native_consumer(execution_consumer());
     consumer.closed_rows_amended(first_row);
     trades_.rebuild_close_totals(first_row);
-    // Recover the exact sums before the changed rows. Subtracting the old
-    // suffix would not undo rounding. A retired prefix has its own seed.
-    const auto& prefix = consumer.closed_trade_prefix();
-    internal::ProfitSums sums{prefix.source_gains, prefix.source_losses};
-    for (std::size_t i = prefix.base; i < trades_.size(); ++i) sums.add(trades_.pnl_at(i));
+    // The ledger has the sums of the rows as they stand now. It adds each trade
+    // as it closes. After a changed profit it has gone back to its sum before
+    // that row and added the later rows again, because subtracting the old
+    // profit would not undo the rounding.
+    const auto sums = report_closed_profit_sums();
     set_closed_profit_sums(sums);
 }
 
