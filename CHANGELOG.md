@@ -536,7 +536,8 @@ version number follows semantic versioning over the surfaces the
 - Changed: `matrix.inv`: a matrix whose determinant is below about `1e-11` in size, such as `[[1e-12]]` or `[[9.9e-12]]`, now stops the run with `pine_matrix_error`, `singular_matrix`; `[[1.01e-11]]` still inverts. 1.16.0 inverted `[[1e-12]]` to `[[1e12]]`.
 - Changed: `matrix.reshape`: reshaping the integer row `[7,8]` to 1×3 or 1×1 now stops the run with `pine_matrix_error`, `element_count_mismatch`; 1.16.0 gave `[7,8,0]` for 1×3 and `[7]` for 1×1.
 - Changed: `matrix.add_row`: inserting `[7,8]` at row 0 of `matrix.new<int>(0,3)` now stops the run with `pine_matrix_error`, `values_size_mismatch`; 1.16.0 made a 1×2 matrix with the row `[7,8]`.
-- Changed: `matrix.add_col` can add the first column to an empty matrix other than a float one; 1.16.0 stopped the run. On an empty float matrix the call still stops the run with `pine_matrix_error`, `values_size_mismatch`.
+- Changed: `matrix.add_col` can add the first column to an empty matrix, and `matrix.add_row` the first row to an empty float matrix, of any length; 1.16.0 stopped the run.
+- Fixed: a row or column index outside a float matrix stops the run with `pine_matrix_error`, `row_index_out_of_range` or `column_index_out_of_range`, in `matrix.get`, `matrix.set`, `matrix.row`, `matrix.col`, `matrix.add_row`, `matrix.add_col`, `matrix.remove_row`, `matrix.remove_col`, `matrix.swap_rows`, `matrix.swap_columns`, `matrix.submatrix` and `matrix.sort`. 1.16.0 read or wrote memory outside the matrix, and a removal past the end took the last row or column.
 
 ### Text formatting
 

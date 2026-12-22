@@ -930,7 +930,10 @@ singular when a pivot of the elimination is below 1e-11, whatever the size
 of its entries: `det` then returns 0, and `inv` stops the run with
 `pine_matrix_error` (`matrix.inv`, `singular_matrix`). `eigenvalues` of a
 matrix with a missing element and `rank` of a matrix with more rows than
-columns stop the run with the same code.
+columns stop the run with the same code. So does a row or column index
+outside the matrix in any of these calls; only the place of a new row or
+column and the ends of `submatrix` may also lie right behind the last one.
+An empty matrix takes a first row or column of any length.
 
 The element type is fixed to `double`. UDT-typed matrices are not
 runtime-supported (see "Not implemented anywhere" below).

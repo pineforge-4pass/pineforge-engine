@@ -5,6 +5,7 @@
 #include <limits>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -26,6 +27,17 @@ bool matrix_equal(double a, double b) {
 [[noreturn, gnu::noinline, gnu::cold]] void na_matrix_error(const char* what) {
     throw coded<std::runtime_error>(RunFailureCode::pine_na_reference,
                                     {{"object", "matrix"}}, what);
+}
+
+// A row or column outside the matrix: the exception type, the code and the
+// words that a matrix of another type gives. Out of line and cold as well.
+template <class Base>
+[[noreturn, gnu::noinline, gnu::cold]] void matrix_call_error(const char* function,
+                                                              const char* reason,
+                                                              const char* words) {
+    throw coded<Base>(RunFailureCode::pine_matrix_error,
+                      {{"function", function}, {"reason", reason}},
+                      std::string(function) + ": " + words);
 }
 
 int dimension(std::int64_t n) {
@@ -70,6 +82,18 @@ struct NumericMatrix::Storage {
 
     int rows() const { return file ? height : static_cast<int>(dense.rows()); }
     int cols() const { return file ? width : static_cast<int>(dense.cols()); }
+    // One comparison each: as an unsigned number, an index below zero lies past
+    // every end too.
+    void require_row(const char* function, int index) const {
+        if (static_cast<unsigned>(index) >= static_cast<unsigned>(rows()))
+            matrix_call_error<std::out_of_range>(function, "row_index_out_of_range",
+                                                 "row index out of range");
+    }
+    void require_column(const char* function, int index) const {
+        if (static_cast<unsigned>(index) >= static_cast<unsigned>(cols()))
+            matrix_call_error<std::out_of_range>(function, "column_index_out_of_range",
+                                                 "column index out of range");
+    }
     std::uint64_t offset(int r, int c) const {
         return (static_cast<std::uint64_t>(c) * height + r) * sizeof(double);
     }
@@ -259,11 +283,17 @@ const Eigen::MatrixXd& NumericMatrix::data() const {
 Eigen::MatrixXd& NumericMatrix::data() { return require_storage().borrow(); }
 
 double NumericMatrix::get(int row, int col) const {
-    return require_storage().get(row, col);
+    const auto& s = require_storage();
+    s.require_row("matrix.get", row);
+    s.require_column("matrix.get", col);
+    return s.get(row, col);
 }
 
 void NumericMatrix::set(int row, int col, double val) {
-    require_storage().set(row, col, val);
+    auto& s = require_storage();
+    s.require_row("matrix.set", row);
+    s.require_column("matrix.set", col);
+    s.set(row, col, val);
 }
 
 void NumericMatrix::fill(double val) {
@@ -271,6 +301,7 @@ void NumericMatrix::fill(double val) {
 }
 
 std::vector<double> NumericMatrix::row(int idx) const {
+    require_storage().require_row("matrix.row", idx);
     std::vector<double> out;
     out.reserve(columns());
     visit_row(idx, [&](int, double value) { out.push_back(value); });
@@ -278,6 +309,7 @@ std::vector<double> NumericMatrix::row(int idx) const {
 }
 
 std::vector<double> NumericMatrix::col(int idx) const {
+    require_storage().require_column("matrix.col", idx);
     std::vector<double> out;
     out.reserve(rows());
     visit_col(idx, [&](int, double value) { out.push_back(value); });
@@ -296,26 +328,32 @@ int NumericMatrix::columns() const {
 
 void NumericMatrix::add_row(int idx, const std::vector<double>& values) {
     int r = rows(), c = columns();
-    if (static_cast<int>(values.size()) != c)
+    if (idx != r) require_storage().require_row("matrix.add_row", idx);
+    // The first row of an empty matrix sets the number of its columns.
+    if ((r || c) && static_cast<int>(values.size()) != c)
         throw coded<std::invalid_argument>(
             RunFailureCode::pine_matrix_error,
             {{"function", "matrix.add_row"}, {"reason", "values_size_mismatch"}},
             "add_row: values size mismatch");
     auto& s = require_storage();
-    s.replace(s.generate(dimension(std::int64_t{r} + 1), c, [&](int i, int j) {
+    const int nc = dimension(values.size());
+    s.replace(s.generate(dimension(std::int64_t{r} + 1), nc, [&](int i, int j) {
         return i == idx ? values[j] : s.get(i - (i > idx), j);
     }));
 }
 
 void NumericMatrix::add_col(int idx, const std::vector<double>& values) {
     int r = rows(), c = columns();
-    if (static_cast<int>(values.size()) != r)
+    if (idx != c) require_storage().require_column("matrix.add_col", idx);
+    // The first column of an empty matrix sets the number of its rows.
+    if ((r || c) && static_cast<int>(values.size()) != r)
         throw coded<std::invalid_argument>(
             RunFailureCode::pine_matrix_error,
             {{"function", "matrix.add_col"}, {"reason", "values_size_mismatch"}},
             "add_col: values size mismatch");
     auto& s = require_storage();
-    s.replace(s.generate(r, dimension(std::int64_t{c} + 1), [&](int i, int j) {
+    const int nr = dimension(values.size());
+    s.replace(s.generate(nr, dimension(std::int64_t{c} + 1), [&](int i, int j) {
         return j == idx ? values[i] : s.get(i, j - (j > idx));
     }));
 }
@@ -323,12 +361,14 @@ void NumericMatrix::add_col(int idx, const std::vector<double>& values) {
 void NumericMatrix::remove_row(int idx) {
     int r = rows(), c = columns();
     auto& s = require_storage();
+    s.require_row("matrix.remove_row", idx);
     s.replace(s.generate(r - 1, c, [&](int i, int j) { return s.get(i + (i >= idx), j); }));
 }
 
 void NumericMatrix::remove_col(int idx) {
     int r = rows(), c = columns();
     auto& s = require_storage();
+    s.require_column("matrix.remove_col", idx);
     s.replace(s.generate(r, c - 1, [&](int i, int j) { return s.get(i, j + (j >= idx)); }));
 }
 
@@ -336,6 +376,8 @@ void NumericMatrix::remove_col(int idx) {
 
 void NumericMatrix::swap_rows(int i, int j) {
     auto& s = require_storage();
+    s.require_row("matrix.swap_rows", i);
+    s.require_row("matrix.swap_rows", j);
     for (int c = 0; c < s.cols(); ++c) {
         const auto saved = s.get(i, c);
         s.set(i, c, s.get(j, c));
@@ -345,6 +387,8 @@ void NumericMatrix::swap_rows(int i, int j) {
 
 void NumericMatrix::swap_columns(int i, int j) {
     auto& s = require_storage();
+    s.require_column("matrix.swap_columns", i);
+    s.require_column("matrix.swap_columns", j);
     for (int r = 0; r < s.rows(); ++r) {
         const auto saved = s.get(r, i);
         s.set(r, i, s.get(r, j));
@@ -360,6 +404,18 @@ NumericMatrix NumericMatrix::copy() const {
 
 NumericMatrix NumericMatrix::submatrix(int from_row, int to_row, int from_col, int to_col) const {
     const auto& s = require_storage();
+    if (from_row < 0 || to_row > s.rows())
+        matrix_call_error<std::out_of_range>("matrix.submatrix", "row_index_out_of_range",
+                                             "row index out of range");
+    if (from_col < 0 || to_col > s.cols())
+        matrix_call_error<std::out_of_range>("matrix.submatrix", "column_index_out_of_range",
+                                             "column index out of range");
+    if (from_row > to_row)
+        matrix_call_error<std::invalid_argument>("matrix.submatrix", "from_row_after_to_row",
+                                                 "from_row must be <= to_row");
+    if (from_col > to_col)
+        matrix_call_error<std::invalid_argument>("matrix.submatrix", "from_col_after_to_col",
+                                                 "from_col must be <= to_col");
     return NumericMatrix(s.generate(dimension(std::int64_t{to_row} - from_row),
                                     dimension(std::int64_t{to_col} - from_col),
         [&](int r, int c) { return s.get(from_row + r, from_col + c); }));
@@ -399,6 +455,7 @@ NumericMatrix NumericMatrix::transpose() const {
 
 void NumericMatrix::sort(int column, bool ascending) {
     auto& s = require_storage();
+    s.require_column("matrix.sort", column);
     detail::MatrixBuffer<int> indices(s.rows(), s.budget->policy.matrix_rows, s.budget);
     for (int i = 0; i < s.rows(); ++i) indices.append(i);
     detail::matrix_sort(indices, [&](int a, int b) {

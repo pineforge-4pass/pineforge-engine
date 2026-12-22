@@ -1,3 +1,5 @@
+#include <pineforge/cache_policy.hpp>
+#include <pineforge/generic_matrix.hpp>
 #include <pineforge/matrix.hpp>
 #include <pineforge/run_failure.hpp>
 #include <cassert>
@@ -8,6 +10,8 @@
 #include <iterator>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <typeinfo>
 #include <vector>
 
 // Verification is via assert(). The CLAUDE.md-prescribed gate builds Release
@@ -668,6 +672,129 @@ static void test_eigenvectors_symmetric_diag_shape() {
     std::printf("  PASS test_eigenvectors_symmetric_diag_shape\n");
 }
 
+// ── an index outside the matrix, the first row and column of an empty one ─────
+
+// What a call does to the matrix [0 1 2; 10 11 12]: its stop, if there is one,
+// and the matrix after it.
+template <class Matrix, class Call>
+static std::string outcome(Call call, int index) {
+    auto m = Matrix::new_(2, 3, 0);
+    for (int r = 0; r < 2; ++r)
+        for (int c = 0; c < 3; ++c) m.set(r, c, 10 * r + c);
+    std::string found = "goes on";
+    try {
+        call(m, index);
+    } catch (const std::exception& error) {
+        const auto failure = classify_run_failure(error);
+        found = std::string(typeid(error).name()) + ' ' + run_failure_code_name(failure.code) + ' '
+            + (failure.args ? *failure.args : "{}") + ' ' + error.what();
+    }
+    found += " | " + std::to_string(m.rows()) + " x " + std::to_string(m.columns()) + ':';
+    for (int r = 0; r < m.rows(); ++r)
+        for (int c = 0; c < m.columns(); ++c)
+            found += ' ' + std::to_string(static_cast<int>(m.get(r, c)));
+    return found;
+}
+
+// Below zero, at the end and past it, a float matrix does what a matrix of whole
+// numbers does. Only a call that adds a row or takes an end may go on at the end.
+template <class Call>
+static int index_differences(const char* name, int end, bool end_allowed, Call call) {
+    int differences = 0;
+    for (const int index : {-1, end, end + 1}) {
+        const auto expected = outcome<PineGenericMatrix<int>>(call, index);
+        const auto found = outcome<PineMatrix>(call, index);
+        const bool goes_on = expected.compare(0, 7, "goes on") == 0;
+        if (found == expected && goes_on == (end_allowed && index == end)) continue;
+        std::fprintf(stderr, "FAIL: %s at %d: got %s, want %s\n", name, index, found.c_str(),
+                     expected.c_str());
+        ++differences;
+    }
+    return differences;
+}
+
+static void test_index_outside_stops() {
+    constexpr bool inside_only = false, end_allowed = true;
+    int differences = 0;
+    // Room for the cells in memory, then none: every matrix is in a scratch file.
+    for (const int room : {100, 0}) {
+        ScriptCachePolicy policy;
+        policy.matrix_cells = room;
+        const ScriptCacheScope scope(policy);
+        assert(PineMatrix::new_(2, 3).resident_cells() == (room ? 6u : 0u));
+        const auto same = [&](const char* name, int end, bool allowed, auto call) {
+            differences += index_differences(name, end, allowed, call);
+        };
+        same("get, row", 2, inside_only, [](auto& m, int i) { (void)m.get(i, 0); });
+        same("get, column", 3, inside_only, [](auto& m, int i) { (void)m.get(0, i); });
+        same("set, row", 2, inside_only, [](auto& m, int i) { m.set(i, 0, 7); });
+        same("set, column", 3, inside_only, [](auto& m, int i) { m.set(0, i, 7); });
+        same("row", 2, inside_only, [](auto& m, int i) { (void)m.row(i); });
+        same("col", 3, inside_only, [](auto& m, int i) { (void)m.col(i); });
+        same("add_row", 2, end_allowed, [](auto& m, int i) { m.add_row(i, {7, 8, 9}); });
+        same("add_col", 3, end_allowed, [](auto& m, int i) { m.add_col(i, {7, 8}); });
+        same("remove_row", 2, inside_only, [](auto& m, int i) { m.remove_row(i); });
+        same("remove_col", 3, inside_only, [](auto& m, int i) { m.remove_col(i); });
+        same("swap_rows, first", 2, inside_only, [](auto& m, int i) { m.swap_rows(i, 0); });
+        same("swap_rows, second", 2, inside_only, [](auto& m, int i) { m.swap_rows(0, i); });
+        same("swap_columns, first", 3, inside_only, [](auto& m, int i) { m.swap_columns(i, 0); });
+        same("swap_columns, second", 3, inside_only, [](auto& m, int i) { m.swap_columns(0, i); });
+        same("submatrix, from_row", 2, end_allowed,
+             [](auto& m, int i) { m = m.submatrix(i, 2, 0, 3); });
+        same("submatrix, to_row", 2, end_allowed,
+             [](auto& m, int i) { m = m.submatrix(0, i, 0, 3); });
+        same("submatrix, from_col", 3, end_allowed,
+             [](auto& m, int i) { m = m.submatrix(0, 2, i, 3); });
+        same("submatrix, to_col", 3, end_allowed,
+             [](auto& m, int i) { m = m.submatrix(0, 2, 0, i); });
+
+        // The other matrices don't check the column of a sort: no words to compare with.
+        const std::string stop = std::string(typeid(coded<std::out_of_range>).name())
+            + R"( pine_matrix_error {"function":"matrix.sort","reason":"column_index_out_of_range"} )"
+              "matrix.sort: column index out of range | 2 x 3: 0 1 2 10 11 12";
+        for (const int column : {-1, 3, 4}) {
+            const auto found =
+                outcome<PineMatrix>([](auto& m, int i) { m.sort(i, false); }, column);
+            if (found == stop) continue;
+            std::fprintf(stderr, "FAIL: sort at %d: got %s, want %s\n", column, found.c_str(),
+                         stop.c_str());
+            ++differences;
+        }
+    }
+    finish_matrix_table(__func__, differences);
+}
+
+// Recorded on TradingView: an empty matrix takes the length of the array. Once it
+// has cells, an array of another length stops the script.
+static void test_empty_matrix_takes_first_row_and_column() {
+    const char* const short_row = R"({"function":"matrix.add_row","reason":"values_size_mismatch"})";
+    const char* const short_col = R"({"function":"matrix.add_col","reason":"values_size_mismatch"})";
+    for (const int room : {100, 0}) {
+        ScriptCachePolicy policy;
+        policy.matrix_cells = room;
+        const ScriptCacheScope scope(policy);
+
+        auto by_row = PineMatrix::new_(0, 0);
+        by_row.add_row(0, {1.5, 2.5});
+        assert(by_row.rows() == 1 && by_row.columns() == 2);
+        assert(by_row.row(0) == std::vector<double>({1.5, 2.5}));
+        assert(matrix_stop([&] { by_row.add_row(1, {3.5}); }, short_row));
+        assert(by_row.rows() == 1 && by_row.columns() == 2);
+
+        auto by_col = PineMatrix::new_(0, 0);
+        by_col.add_col(0, {1.5, 2.5});
+        assert(by_col.rows() == 2 && by_col.columns() == 1);
+        assert(by_col.col(0) == std::vector<double>({1.5, 2.5}));
+        assert(matrix_stop([&] { by_col.add_col(1, {3.5}); }, short_col));
+        assert(by_col.rows() == 2 && by_col.columns() == 1);
+
+        // Three columns without a row are a width too.
+        auto wide = PineMatrix::new_(0, 3);
+        assert(matrix_stop([&] { wide.add_row(0, {1.5, 2.5}); }, short_row));
+    }
+    std::printf("  PASS test_empty_matrix_takes_first_row_and_column\n");
+}
+
 int main() {
     std::printf("test_matrix_ops_extra:\n");
     test_add_row_size_mismatch_throws();
@@ -695,6 +822,8 @@ int main() {
     test_eigenvalues_complex_pair();
     test_eigenvectors_nonsymmetric_real();
     test_eigenvectors_symmetric_diag_shape();
+    test_index_outside_stops();
+    test_empty_matrix_takes_first_row_and_column();
     std::printf("All matrix ops extra tests passed.\n");
     return 0;
 }

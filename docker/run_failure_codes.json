@@ -781,7 +781,8 @@
       "matrix.restore",
       "matrix.inv",
       "matrix.eigenvalues",
-      "matrix.rank"
+      "matrix.rank",
+      "matrix.sort"
      ]
     },
     "reason": {
@@ -828,6 +829,7 @@
     "matrix.row_ref: row index out of range",
     "matrix.set: column index out of range",
     "matrix.set: row index out of range",
+    "matrix.sort: column index out of range",
     "matrix.submatrix: column index out of range",
     "matrix.submatrix: from_col must be <= to_col",
     "matrix.submatrix: from_row must be <= to_row",
