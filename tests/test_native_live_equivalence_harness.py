@@ -1,4 +1,5 @@
 import ast
+from array import array
 import inspect
 from itertools import permutations
 import unittest
@@ -12,6 +13,7 @@ import tempfile
 import textwrap
 import time
 
+from live_request_equivalence import Market, differences, places, unlisted_days
 from native_live_equivalence_e2e import (
     Strategy, first_difference, live_action, ordered_delivery_effects,
     require_replay_after_restart, synthetic_prints,
@@ -290,6 +292,76 @@ class HarnessContract(unittest.TestCase):
         self.assertIsNotNone(first_difference([0.0], [-0.0]))
         self.assertIsNotNone(first_difference([1.0], [1.0000000000000002]))
         self.assertIsNone(first_difference([1.0], [1.0]))
+
+    def test_live_runs_begin_after_half_of_each_requested_bar(self):
+        # Twelve days of 15-minute bars from Thursday, 1 January 2026, 00:00 UTC. The middle, bar
+        # 576, opens on Wednesday the 7th at 00:00. Monday the 5th at 00:00 is bar 4 * 96 = 384.
+        times = [1767225600000 + index * 900000 for index in range(12 * 96)]
+        self.assertEqual(places(times, {"15", "60", "240", "D", "W", "M"}, Market()), {
+            "a third": 384,                 # 1152 / 3
+            "half of 15": 576,              # a bar of its own has no half
+            "half of 60": 576 + 2,          # 4 bars from 00:00 on
+            "half of 240": 576 + 8,         # 16 bars from 00:00 on
+            "half of D": 576 + 48,          # 96 bars from 00:00 on
+            "half of W": 384 + 336,         # 672 bars from Monday on
+            "half of M": 576,               # all 1152 bars lie in January
+            "a bar before the end": 1151})
+
+    def market_by_day_and_evening(self):
+        # Tokyo trades sixteen bars of 15 minutes by day, from 09:45 on, and 24 from 20:00 on, which
+        # belong to the next weekday. The comma gives the day a grid of its own.
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "market.json"
+            file.write_text(json.dumps({"timezone": "Asia/Tokyo", "session": "2000-0200,0945-1345",
+                                        "session_holidays": [20260116],
+                                        "session_corrections": [[20260114, "0945-1145"]]}))
+            return Market(file)
+
+    def bars_after_an_opening(self, day, first, count):
+        # Day 0 is Tuesday, 6 January 2026, and bar 0 of a day opens at 09:45, bar 41 at 20:00.
+        return [1767660300000 + day * 86400000 + (first + index) * 900000 for index in range(count)]
+
+    def test_the_half_of_a_requested_bar_follows_the_trading_hours(self):
+        # Three days with the two evenings between them. The middle, bar 48, opens on Wednesday
+        # at 11:45: bar 16 + 24 + 8.
+        times = [time for day in range(3) for time in self.bars_after_an_opening(day, 0, 16)
+                 + self.bars_after_an_opening(day, 41, 24)][:-24]
+        self.assertEqual(places(times, {"60", "240", "D"}, self.market_by_day_and_evening()), {
+            "a third": 32,                  # 96 / 3
+            "half of 60": 48 + 2,           # 4 bars from 11:45 on
+            "half of 240": 40 + 8,          # 16 bars from 09:45 on
+            "half of D": 16 + 20,           # 40 bars from Tuesday evening on
+            "a bar before the end": 95})
+
+    def test_a_day_with_other_bars_than_usual_is_named_unless_the_market_file_lists_it(self):
+        # Three weeks by day alone. Wednesday the 14th is short and Friday the 16th a holiday, and
+        # the file lists both. Thursday the 15th lacks its bar of 10:00, and nothing says so.
+        times = [time for day in range(21) if (day + 1) % 7 not in (5, 6) and day != 10
+                 for time in self.bars_after_an_opening(day, 0, 8 if day == 8 else 16)]
+        times.remove(*self.bars_after_an_opening(9, 1, 1))
+        self.assertEqual(list(map(str, unlisted_days(times, self.market_by_day_and_evening()))),
+                         ["2026-01-15"])
+
+    def test_report_differences_come_in_the_order_of_their_bars(self):
+        def report(plotted, exit_price):
+            return {"totals": {"net_profit": exit_price - 100.0},
+                    "closed_trades": [{"entry_time": 60000, "exit_time": 180000, "entry_price": 100.0,
+                                       "exit_price": exit_price}],
+                    "bar_times": [{"open_ms": index * 60000} for index in range(4)],
+                    "plotted 0": array("d", [float("nan"), 1.0, plotted, 3.0]).tobytes()}
+
+        whole = report(2.0, 101.0)
+        self.assertEqual(differences(whole, report(2.0, 101.0)), [])
+        # The plotted value parts on bar 2, the trade at its exit on bar 3, and a total has no bar.
+        self.assertEqual(differences(whole, report(2.0000000000000004, 102.0)), [
+            {"time": "1970-01-01T00:02:00+00:00", "path": "plotted 0[2]",
+             "expected": 2.0, "actual": 2.0000000000000004},
+            {"time": "1970-01-01T00:03:00+00:00", "path": "closed_trades[0].exit_price",
+             "expected": 101.0, "actual": 102.0},
+            {"time": None, "path": "totals.net_profit", "expected": 1.0, "actual": 2.0}])
+        # A trade that is missing altogether parts at its entry, on bar 1.
+        self.assertEqual(differences(whole, {**whole, "closed_trades": []})[0]["time"],
+                         "1970-01-01T00:01:00+00:00")
 
     def test_genuine_tape_checks_digest_ids_and_exact_decimal_volume(self):
         with tempfile.TemporaryDirectory() as directory:
