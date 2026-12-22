@@ -135,12 +135,12 @@ double size(const Settings& settings, double price, double equity) {
                                    pine::orders::none);
 }
 
-// Derived, not measured: take the percentage of equity before dividing by 100.
+// Derived, not measured: the percentage is divided by 100 before it meets the equity.
 bool percent_budget() {
     Settings settings{1, 1, 1};
     settings.declare_size(SizeKind::PercentOfEquity, 29);
-    // Multiplying first puts the budget exactly on the half.
-    bool ok = check("percent budget", size(settings, 1, 7'000'000'050), 2'030'000'015);
+    // Multiplying first would put the budget exactly on the half and buy one unit more.
+    bool ok = check("percent budget", size(settings, 1, 7'000'000'050), 2'030'000'014);
 
     // A percentage of nonpositive equity buys zero units before any fee.
     const auto quote = [&] {
