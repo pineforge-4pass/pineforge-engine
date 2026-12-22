@@ -627,9 +627,9 @@ halts keeps its own price in the event, but the hook runs at the next halt,
 where an eligible reply can trade in the second round.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:9951`). **Lookahead warning:** the
+pass (`native_execution_consumer.cpp:9956`). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:9860-9864`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:9865-9869`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
@@ -1531,7 +1531,7 @@ Native requests use `src/native_matching.hpp` through
 `NativeExecutionConsumer`. The old Pine path resolver was removed, along with
 the walk in `resolve_exit_path_fill`. The implementation of `entry_stop_first_touch`
 is gone; its declaration remains (`entry_stop_first_touch` `src/engine_internal.hpp:135`). The order machine
-now finds the next crossing in `next` (`src/order_machine.cpp:2752-2757`).
+now finds the next crossing in `next` (`src/order_machine.cpp:2775-2780`).
 
 Those rows are now a matcher-side projection. `tests/trail_exit_product_probe.hpp`
 builds each resolver scenario — a position at an entry price with a carried
@@ -1683,7 +1683,7 @@ whole days, so all four are true. Every callback of one script bar carries
 the same four, fills and fill recalculations included, and a C host reads
 the first three from `pf_native_decision_v1`'s session bytes
 (`native_c_api.h:1436`). The kernel resolves each session day once through
-`native_calendar::session_day_at` (`native_calendar.hpp:549`), which a host
+`native_calendar::session_day_at` (`native_calendar.hpp:563`), which a host
 may call too. the private test `test_native_session_day_facts` replays the
 TradingView session tapes through a bare host. It is a presentation snapshot
 copied onto the callback stack: writing to it cannot move the floor, the
@@ -1852,7 +1852,7 @@ default, set while no run is active — because each row is a full
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point and includes the position peaks reached so far
-(`record_script_report_point`, `native_execution_consumer.cpp:10849-10896`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:10860-10907`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -2847,7 +2847,7 @@ Only completed buckets are published, so this recipe has no lookahead by
 construction. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one the kernel's `script_bucket_completions` query
 feeds when the Pine scheduler asks how its input span buckets
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:16519-16536`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:16536-16553`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
