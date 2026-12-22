@@ -5905,8 +5905,8 @@ class PrivateFixtureFloors(unittest.TestCase):
         # expectation corrected: 134 -> 164, because Release owns 30 more script rows.
         # expectation corrected: 164 -> 168, because four more report slices run.
         # expectation corrected: 168 -> 169, because the resident map prefix is slow.
-        # expectation corrected: 169 -> 168, because the retained sequence sweep is gone.
-        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 168)
+        # expectation corrected: 169 -> 168, the retained sequence sweep is gone; 168 -> 170, two long-run memory rows are pinned.
+        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 170)
         self.assertEqual(LIVE_SANITIZERS_MIN_TESTS, 21)
         for name, (full, pinned) in ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS.items():
             with self.subTest(profile=name):
