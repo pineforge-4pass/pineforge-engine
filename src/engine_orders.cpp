@@ -71,6 +71,12 @@ std::vector<uint64_t> source_opening_membership(
 }
 } // namespace
 
+void BacktestEngine::count_filled_position() {
+    const auto* consumer = execution_consumer_slot_.ptr.get();
+    if (!consumer || as_native_consumer(*consumer).fills_raise_position_peaks())
+        update_equity_extremes();
+}
+
 void BacktestEngine::append_quoted_lot(PyramidEntry lot, double total_qty,
                                       double average_price) {
     if (position_entry_count_ == std::numeric_limits<int>::max())
@@ -80,7 +86,7 @@ void BacktestEngine::append_quoted_lot(PyramidEntry lot, double total_qty,
     ++position_entry_count_;
     lot.closes_before_entry = trades_.size();
     pyramid_entries_.push_back(std::move(lot));
-    update_equity_extremes();
+    count_filled_position();
     open_entry_fee_total_ += open_entry_commission(pyramid_entries_.back());
     if (stream_observe_actions_) stream_observe_entry(pyramid_entries_.back());
 }
@@ -286,7 +292,7 @@ void BacktestEngine::open_quoted_position(
     pyramid_entries_.clear();
     lot.closes_before_entry = trades_.size();
     pyramid_entries_.push_back(std::move(lot));
-    update_equity_extremes();
+    count_filled_position();
     open_entry_fee_total_ = open_entry_commission(pyramid_entries_.back());
     if (position_cycle_seq_ == 1) record_first_fill(pyramid_entries_.back().price, fx);
     if (stream_observe_actions_) stream_observe_entry(pyramid_entries_.back());

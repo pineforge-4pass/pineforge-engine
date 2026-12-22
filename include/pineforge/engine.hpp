@@ -2449,6 +2449,9 @@ protected:
         const execution::ReverseTo& reversal,
         const execution::Fill& fill,
         const execution::LifecycleEffects* lifecycle, double fx) const;
+    // Lets the size a fill leaves count for the largest position, unless the
+    // run takes that at its host's report marks alone.
+    void count_filled_position();
     void append_quoted_lot(PyramidEntry lot, double total_qty, double average_price);
     // Opens a new position cycle with `lot` as its only lot: a fresh cycle
     // id, the per-position state reset, and the stream observation recorded.

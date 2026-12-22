@@ -725,6 +725,8 @@ public:
     bool type_ends_short_periods() const noexcept { return type_ends_short_periods_; }
     void set_first_bar_dates_periods(bool dates) noexcept { first_bar_dates_periods_ = dates; }
     bool first_bar_dates_periods() const noexcept { return first_bar_dates_periods_; }
+    void set_fills_raise_position_peaks(bool raise) noexcept { fills_raise_position_peaks_ = raise; }
+    bool fills_raise_position_peaks() const noexcept { return fills_raise_position_peaks_; }
     // Which hooks the host implements. A capability of the host, kept
     // across runs and folded into nothing: the kernel skips only work whose
     // one reader is the missing hook, and the run is the one the host would
@@ -2355,6 +2357,10 @@ private:
     // which it opens, that is the first one of a run round the clock, and every
     // one in hours of several windows or of several weeks. Not hashed either.
     bool first_bar_dates_periods_ = true;
+    // What counts for the largest position. True: the size held after every
+    // fill. False: the size held at the host's own marks of the report, and
+    // nothing between them. The report policy sets the default. Not hashed either.
+    bool fills_raise_position_peaks_ = true;
     std::vector<NativeDriverPoint> driver_log_;
     std::vector<NativeAccountObservation> account_log_;
     // V19-B: the newest driver point and account observation the run

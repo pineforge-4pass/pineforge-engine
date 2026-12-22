@@ -1020,7 +1020,9 @@ public:
     std::optional<NativeCurrentRefusal> activate_current_stop_limit(
         const native_order::RequestHandle& target);
 
-    /// Append one kernel-owned equity point at this host's report mark.
+    /// Append one kernel-owned equity point at this host's report mark, and
+    /// let the position held now count for the largest position: in such a run
+    /// the marks alone do, and a size held only between two of them does not.
     /// Returns true only in a running KernelRecordedAtHostMarks run; false
     /// changes nothing. Call at the desired mark inside a native callback.
     /// This is reporting only: it does not book cash or place an order. A

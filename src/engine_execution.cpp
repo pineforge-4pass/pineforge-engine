@@ -1328,7 +1328,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
             position_qty_ = stage.after_qty;
             position_entry_price_ = stage.after_price;
             position_entry_count_ = static_cast<int>(pyramid_entries_.size());
-            if (stage.closed < 0.0 || position_qty_ < 0.0) update_equity_extremes();
+            if (stage.closed < 0.0 || position_qty_ < 0.0) count_filled_position();
         }
         // A new opening can notify a reader as soon as it enters the book.
         range_end_trades_.retain_survivors(stage.survivors.data(), stage.survivors.size());

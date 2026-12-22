@@ -4376,6 +4376,8 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     // The host can say otherwise in on_native_run_begin.
     type_ends_short_periods_ = true;
     first_bar_dates_periods_ = true;
+    fills_raise_position_peaks_ =
+        spec_ptr()->report_policy != NativeReportPolicy::KernelRecordedAtHostMarks;
     // The host's opaque state is dropped here: after the final pre-host check has
     // passed and before the run-begin callback, so state the host adopts from
     // on_native_run_begin or later survives this run. A begin that returns before
@@ -10999,7 +11001,8 @@ int64_t NativeExecutionConsumer::calculation_time(const NativeCoordinate& base) 
 // interval's open, not current_bar_.timestamp, which the intrabar walk
 // overwrites — that keeps the curve identical with and without a path.
 //
-// Opening lots supply position peaks. The path supplies both account extremes.
+// Opening lots supply position peaks, or the marks of a host that names them.
+// The path supplies both account extremes.
 // Neither halt marks nor fills add points to the curve. A HostRecorded
 // host still owns its series.
 //
@@ -15019,7 +15022,11 @@ std::optional<NativeCurrentRefusal> NativeStrategyHost::activate_current_stop_li
 }
 
 bool NativeStrategyHost::mark_native_report_point(int64_t report_ts) {
-    return NativeExecutionConsumer::bound(*this).mark_script_report_point(*this, report_ts);
+    if (!NativeExecutionConsumer::bound(*this).mark_script_report_point(*this, report_ts))
+        return false;
+    // No fill counts for the largest position in such a run: its marks do.
+    update_equity_extremes();
+    return true;
 }
 
 NativePhysicalPosition NativeStrategyHost::physical_position() const {

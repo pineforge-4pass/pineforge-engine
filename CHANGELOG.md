@@ -301,6 +301,7 @@ version number follows semantic versioning over the surfaces the
 - Fixed: calling a trailing exit again with a new offset keeps the trail's start and best price and applies the new offset from that call. 1.x could close the position at a price the bar never traded.
 - Fixed: a bar's equity curve point now includes orders that fill when the bar closes, after the script returns.
 - Fixed: `strategy.max_contracts_held_all`, `strategy.max_contracts_held_long` and `strategy.max_contracts_held_short` are measured after every fill that opens or adds, so they include a position that grows and shrinks within one bar. (#1631)
+- Changed for native hosts: the largest position (`max_contracts_held_all()` and its long and short siblings) counts every fill under `HostRecorded` and `KernelRecorded`; 1.16.0 looked once in each calculation. Under `KernelRecordedAtHostMarks` it is the largest one at the host's own marks, as in 1.16.0.
 
 ### Orders and sizes
 

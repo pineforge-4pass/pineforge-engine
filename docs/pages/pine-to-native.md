@@ -488,7 +488,9 @@ migration decision:
 The default `HostRecorded` leaves the equity **series** to the host.
 `KernelRecorded` and `KernelRecordedAtHostMarks` let the kernel supply it.
 Position-size peaks count the position held after each fill, including
-positions opened and reduced between two calculations.
+positions opened and reduced between two calculations. Under
+`KernelRecordedAtHostMarks` they count the position held at the host's marks
+and nothing between them.
 Drawdown and run-up use each lot's booked price and the position at every
 account look, including trail starts and the look after the closing
 calculation. Both are available without a curve.

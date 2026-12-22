@@ -1827,8 +1827,9 @@ host that marks its own equity keeps this default and owns the whole series.
 through `max_drawdown_percent()`, `max_runup_percent()` and the contracts
 held accessors — describe the run under every report policy. Position peaks
 count the size held after each fill, even if another fill reduces it before
-the next calculation. The execution path supplies account run-up and drawdown
-even when the host keeps no curve.
+the next calculation; only under `KernelRecordedAtHostMarks` do they count the
+size held at the host's marks alone. The execution path supplies account
+run-up and drawdown even when the host keeps no curve.
 
 Each lot opening, closing or being cut counts at its booked price, with
 its charges paid. The run-up comparison includes only open gains; the
@@ -1922,11 +1923,14 @@ at the points the host marks, for a host whose report cadence is not one point
 per calculation. The consumer never records on its own initiative under it:
 the host calls `mark_native_report_point(report_ts)` from inside its own
 callback, naming the label the point carries. The kernel appends the curve
-point. The call returns `true` when it appends; it returns
+point and counts the position held at that moment for the largest position.
+A size held only between two marks does not count, and a run without a mark
+answers 0. The call returns `true` when it appends; it returns
 `false` and changes nothing outside a running `KernelRecordedAtHostMarks` run.
 A C host has no call that marks one (the 1.0 C boundary table).
 The Pine adapter is one marking host — its report has one point per
-published *source* slot. A `calc_on_order_fills` re-entry does not add
+published *source* slot, and its largest position still counts every fill.
+A `calc_on_order_fills` re-entry does not add
 another point. The adapter marks the bar after its closing orders settle,
 before it takes the broker-state hash. A suppressed probe tail advances
 source history and marks without running generated code.
