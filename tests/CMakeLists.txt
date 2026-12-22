@@ -814,6 +814,8 @@ list(APPEND TEST_SOURCES
 # R4-D L4b public native-route policy witness.  Kept as an appended target so
 # the retired owner inventory above remains mechanically intact for merge.
 list(APPEND TEST_SOURCES test_l4b_policy_regressions)
+# A limit or stop entry called again under a position limit.
+list(APPEND TEST_SOURCES test_repeated_entry_position_limit)
 list(APPEND TEST_SOURCES test_stream_report_equivalence)
 # An empty target and a direct close_all keep distinct request labels.
 list(APPEND TEST_SOURCES test_close_all_generated_id)

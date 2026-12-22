@@ -1643,7 +1643,11 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
     if (room && same_member && old->side == side) {
         const Steps opening = std::max<Steps>(0, old->steps - to_close);
         const Steps max_increase = std::numeric_limits<Steps>::max() - to_close - opening;
-        *room = opening + std::clamp<Steps>(*room, 0, max_increase);
+        // A priced order opens at most the whole limit, whatever already waits.
+        constexpr Steps most = std::numeric_limits<Steps>::max();
+        const Steps held = std::max<Steps>(0, on_side);
+        const Steps limit = next.price.kind == Price::Market || *room > most - held ? most : *room + held;
+        *room = std::min(limit, opening + std::clamp<Steps>(*room, 0, max_increase));
     }
     // Refuse an order the book cannot count. It takes no place and
     // leaves any standing order under the same name alone.
