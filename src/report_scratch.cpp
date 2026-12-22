@@ -382,7 +382,15 @@ pf_equity_point_t ScratchCurveWindow::operator[](std::int64_t index) const {
                                         "report scratch point index is invalid");
     }
     pf_equity_point_t point;
-    state.cache.get(static_cast<std::uint64_t>(index), &point, sizeof(point));
+    // A walk stays in the block that its last miss filled. Each of these
+    // points would only push another line out of the cache.
+    const bool walks = index == state.previous_index + 1 || index + 1 == state.previous_index;
+    if (walks && index >= state.first && index - state.first < state.count) {
+        std::memcpy(&point, &state.window[static_cast<std::size_t>(index - state.first)],
+                    sizeof(point));
+    } else {
+        state.cache.get(static_cast<std::uint64_t>(index), &point, sizeof(point));
+    }
     state.previous_index = index;
     return point;
 }

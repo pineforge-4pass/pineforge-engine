@@ -55,6 +55,7 @@ void curve_pass_read_cost(const pineforge::metrics::ScratchCurveRegion& region,
     const auto probes = inner.calls;
     // The two nonadjacent endpoints are distinct cold reads before the pass.
     require(probes == 2, "two boundary probes reach backing before the pass");
+    const auto before = curve.cache_stats().get_calls;
     if (!reverse) {
         for (std::size_t i = 0; i != points.size(); ++i)
             require(equal(curve[static_cast<std::int64_t>(i)], points[i]),
@@ -66,13 +67,18 @@ void curve_pass_read_cost(const pineforge::metrics::ScratchCurveRegion& region,
     }
     const auto blocks = block_count(points.size());
     const auto bound = blocks + kBoundaryBlockAllowance;
+    const auto lookups = curve.cache_stats().get_calls - before;
     std::printf("curve %s points=%zu blocks=%zu allowance=%zu probes=%llu "
-                "backing_reads=%llu backing_bytes=%llu bound=%zu\n",
+                "backing_reads=%llu backing_bytes=%llu cache_lookups=%llu bound=%zu\n",
                 reverse ? "reverse" : "forward", points.size(), blocks,
                 kBoundaryBlockAllowance, static_cast<unsigned long long>(probes),
                 static_cast<unsigned long long>(inner.calls),
-                static_cast<unsigned long long>(inner.bytes), bound);
+                static_cast<unsigned long long>(inner.bytes),
+                static_cast<unsigned long long>(lookups), bound);
     require(inner.calls <= bound, "sequential curve reads stay at block cost");
+    // The figures at the end of a run walk the curve several times, so a
+    // search of the cache for each point adds up.
+    require(lookups <= bound, "a walk asks the cache only where a block ends");
 }
 
 void bypass_pass_read_cost(const pineforge::metrics::ScratchCurveRegion& region,
@@ -208,6 +214,12 @@ void sweep(const pineforge::metrics::ScratchCurveRegion& region,
     for (std::int64_t i = 1; i != curve.size(); ++i)
         require(equal(curve[i], points[static_cast<std::size_t>(i)]),
                 "complete eviction pass reads exact curve bytes");
+    // That walk used its block. Steps of two go through the cache.
+    for (const std::int64_t start : {1, 2}) {
+        for (auto i = start; i < curve.size(); i += 2)
+            require(equal(curve[i], points[static_cast<std::size_t>(i)]),
+                    "eviction in steps of two reads exact curve bytes");
+    }
     require(equal(curve[curve.size() - 1], points.back()), "last point reads exactly");
     const auto before = inner.calls;
     require(equal(curve[0], points[0]), "early evicted point remains readable");
