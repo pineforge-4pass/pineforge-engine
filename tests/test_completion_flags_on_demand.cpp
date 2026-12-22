@@ -271,6 +271,19 @@ void generated_cursor_uses_the_next_trading_date() {
     CHECK(!cursor.next(bars[3]).complete);
 }
 
+void cursor_completes_several_days_on_their_last() {
+    // Without a supplied partition the days count from 1 January, and
+    // 3 March 2025 is the 62nd. The 62nd, 64th, ... end a period of two days,
+    // the 63rd, 66th, ... one of three.
+    const auto bars = chart(7, 1440);
+    for (const int days : {2, 3}) {
+        ScriptBucketCursor cursor(spec_for("D", days == 2 ? "2D" : "3D"));
+        int date = 62;
+        for (const Bar& bar : bars)
+            CHECK((cursor.next(bar).complete != 0U) == (date++ % days == 0));
+    }
+}
+
 void subscriptions_borrow_the_forward_look() {
     // Friday's half-day ends before the declared session. Its known Monday
     // successor completes D on Friday; the last row has no successor.
@@ -370,6 +383,7 @@ int main() {
     missing_exchange_bar_on_double_completion();
     fixed_cursor_replays_a_short_day_at_the_next_boundary();
     generated_cursor_uses_the_next_trading_date();
+    cursor_completes_several_days_on_their_last();
     subscriptions_borrow_the_forward_look();
     std::printf("Completion checks: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

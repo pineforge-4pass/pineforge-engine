@@ -2248,7 +2248,6 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         }
         if (dated && dated->carried) s.period_open = s.agg->bucket_open_ms(input_bar.timestamp);
         feed_reset_current(s, input_bar);
-        if (!interval && weeks == 1 && !s.agg->counts_days() && !s.confirmation.confirm) return pending_result();
     } else {
         feed_merge_into_current(s, input_bar);
     }
@@ -2265,7 +2264,8 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     // duration would cross the calendar boundary (e.g. last 1m of the session
     // completes the daily bar). This matches request.security HTF behavior used
     // in validation; "complete only on the next period's first bar" shifts all HTF
-    // series and breaks TV parity.
+    // series and breaks TV parity. The bar that opens the period is asked like
+    // every later one.
     //
     // Session symbols never reach that crossing inside the session (an RTH day
     // ends at 16:00 local, far from midnight), so on such feeds the rule above
@@ -2502,6 +2502,9 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar,
                                         std::optional<int64_t> next_input_ms,
                                         std::optional<int64_t> calling_close_ms,
                                         const NativeCloseConfirmation& confirmation) {
+    if (several_days() && !has_native_periods() && periods_->input)
+        return feed(input_bar, next_input_ms, calling_close_ms, periods_->input->literal(),
+                    periods_->target->literal(), confirmation);
     if (!calendar_.generation) cell_ = internal::FeedCell{};
     const native_calendar::CalendarUse use(calendar_, anchor_session_, anchor_tz_);
     FeedState s{current_bar_, observed_first_ms_, sub_bar_count_, current_emitted_complete_,
@@ -2520,12 +2523,9 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar,
             return result;
         }
         case Mode::CALENDAR: {
-            const auto period = sub_bar_count_
-                ? feed_period(input_bar.timestamp, s, cal_period_, input_seconds_, ratio_, periods_->clock)
-                : FeedPeriod{};
-            return feed_calendar_mode(input_bar, s, cal_period_, input_seconds_,
-                                      next_input_ms, calling_close_ms, period, nullptr, std::nullopt, ratio_,
-                                      counted_day_close(input_bar.timestamp, next_input_ms));
+            const auto period = feed_period(input_bar.timestamp, s, cal_period_, input_seconds_, ratio_, periods_->clock);
+            return feed_calendar_mode(input_bar, s, cal_period_, input_seconds_, next_input_ms, calling_close_ms, period,
+                                      nullptr, std::nullopt, ratio_, counted_day_close(input_bar.timestamp, next_input_ms));
         }
     }
 

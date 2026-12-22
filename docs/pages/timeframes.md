@@ -104,6 +104,14 @@ These are counted in `pf_report_t::security_complete_total` and
 `pf_report_t::security_partial_total`. Per-site counters live in
 `security_diag[i]`.
 
+A day, week or month is complete on the chart bar that reaches its end by the
+calendar: the usual hours, the dates that are off and the dates with hours of
+their own. The bar that opens the period is asked like every later one, so a
+week with a single trading date is complete on that date. Where trading stops
+earlier than the calendar says, the value comes with the first bar of the next
+period. Without a list of dates only the usual hours and the run's own next bar
+tell where a period ends.
+
 For the lower-TF surface (`request.security_lower_tf`) — including the
 codegen contract, validation rules, and the contrast with TradingView's
 separate-feed model — see @ref mtf.

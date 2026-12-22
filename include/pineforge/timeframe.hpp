@@ -735,7 +735,8 @@ public:
     /// where the feed above cannot state them: an input with no fixed duration
     /// (a month) or a target that is a calendar multiple. One period from
     /// fixed-duration bars, and an installed native partition, keep that feed.
-    /// Either path uses the same confirmation value.
+    /// Several days without a partition come here from it: they are counted
+    /// from 1 January. Either path uses the same confirmation value.
     AggregatedBar feed(const Bar& input_bar, std::optional<int64_t> next_input_ms,
                        std::optional<int64_t> calling_close_ms, const std::string& input_tf,
                        const std::string& target_tf,
@@ -938,11 +939,13 @@ public:
             || !native_late_opens_.empty();
     }
 
-    /// Whether the installed partition counts several trading days to a period.
-    bool counts_days() const {
-        return cal_period_ == CalendarPeriod::DAY && has_native_periods()
-            && periods_->target && periods_->target->count() > 1;
+    /// Whether a period of this aggregator takes several days.
+    bool several_days() const {
+        return cal_period_ == CalendarPeriod::DAY && periods_->target && periods_->target->count() > 1;
     }
+
+    /// Whether the installed partition counts several trading days to a period.
+    bool counts_days() const { return has_native_periods() && several_days(); }
 
     /// For daily, weekly and monthly periods, use the session template
     /// to decide which input completes the period, including when the

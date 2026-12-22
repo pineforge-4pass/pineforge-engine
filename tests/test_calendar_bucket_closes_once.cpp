@@ -276,9 +276,11 @@ void test_daily_input_week() {
     const std::vector<Completion> done = feed_all(week, days, true);
     CHECK(done.size() == 2);
     if (done.size() != 2) return;
-    // The feed's first bar only opens its week, which the next week's first
-    // bar then closes; the Budget week completes on the Sunday daily bar.
-    CHECK(done[0].at == 1);
+    // The feed's first bar is a Friday, the only bar of its week, and ends it;
+    // the Budget week completes on the Sunday daily bar.
+    // expectation corrected: 1 -> 0, because the bar that opens a week is asked
+    // like every later one whether the week ends with it.
+    CHECK(done[0].at == 0);
     CHECK(done[1].at == 5);
     CHECK(done[1].subs == 5);
     CHECK(same_bar(done[1].bar, aggregate(days, 1, 6, ist_ms(2026, 1, 27, 9, 15))));
