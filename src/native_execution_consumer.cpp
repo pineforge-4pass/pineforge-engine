@@ -13559,6 +13559,37 @@ bool NativeExecutionConsumer::finalize_elapsed_input(NativeStrategyHost& engine,
     return finalize_observed_tick_slot(engine, *interval, NativeCompletionKind::Confirmed);
 }
 
+// A run on trades ends. Quiet time makes no bar, so the last input can lie long
+// before the time last said. A script bar that had trading by then and has none
+// left, by the hours and the dates that the run lists, is over.
+bool NativeExecutionConsumer::finalize_last_bar(NativeStrategyHost& engine) {
+    const auto slot = has_forming_ ? input_interval_resolved(last_print_time_ms_) : std::nullopt;
+    const auto bar = script_.has_data ? std::optional(script_.interval)
+        : slot ? script_calendar_interval(slot->open_ms) : std::nullopt;
+    if (!bar) return true;
+    const auto minute = native_calendar::parse_timeframe("1");
+    const auto next_trading = [&](int64_t ms) {
+        // An evening beside a day off can still trade. Up to `never` it is due.
+        constexpr int64_t never = std::numeric_limits<int64_t>::max();
+        return native_calendar::next_open_with_bars(calendar_, engine.syminfo_, *minute, ms, never, never,
+                                                    calendar_memo_);
+    };
+    const int64_t said = decision_floor_ms_;
+    if (next_trading(bar->open_ms) >= said || next_trading(said) < bar->next_period_open_ms) return true;
+    PumpScope pump(*this);
+    processing_input_ = true;
+    bool ok = true;
+    // A print at the very close belongs to the bar. One in closed hours doesn't.
+    if (slot && next_trading(last_print_time_ms_ == slot->open_ms ? slot->open_ms - 1 : slot->open_ms) < said)
+        ok = finalize_observed_tick_slot(engine, *slot, NativeCompletionKind::Confirmed);
+    if (ok && script_.has_data) {
+        seal_script(engine, NativeCompletionKind::Confirmed);
+        script_ = ScriptBucket{};
+    }
+    processing_input_ = false;
+    return ok && !failed();
+}
+
 bool NativeExecutionConsumer::deliver_stream_calculation(
         NativeStrategyHost& engine, const TradeTick& quote) {
     // A calculation identifies a read of an observed price. It cannot
@@ -13880,6 +13911,7 @@ bool NativeExecutionConsumer::stream_end(NativeStrategyHost& engine, bool finali
             return false;
         }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Stream)) return false;
+        if (input_mode_ == InputMode::ObservedTicks && !finalize_last_bar(engine)) return false;
         const bool seal_session_tail =
             finalize_partial_input_bar || input_mode_ != InputMode::Unselected;
         if ((finalize_partial_input_bar && has_forming_)

@@ -2935,11 +2935,11 @@ if its volume is zero.
 
 `stream_advance_time(ms)` raises the accepted time floor without adding a
 print. At or after the end of a forming bar, it closes that bar. It can also
-complete a script bucket that already has data. `stream_end(false)` completes without
-inventing a final callback or fill. `stream_end(true)` may partial-finalize
-an existing forming observed input and calculates a pending script bucket
-when its final contributor reached the calendar's last-traded close. It does
-not synthesize a missing input or complete a bucket whose session is still open.
+complete a script bucket that already has data. `stream_end(false)` invents no callback or fill. On a
+tick stream it calculates a pending script bucket whose trading is over by the time floor, by the hours and
+the listed dates, whether or not its last inputs had a print. On bars the bucket's final contributor has to
+reach the calendar's last-traded close. `stream_end(true)` may partial-finalize an existing forming observed
+input as well. Neither synthesizes a missing input or completes a bucket whose session is still open.
 
 The decision floor is monotonic (delivered event time, accepted input
 completion, tick time, time-advance). A refused preflight does not raise it.

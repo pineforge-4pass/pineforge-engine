@@ -2079,6 +2079,7 @@ private:
                          RunFailureCode code = RunFailureCode::engine_invariant,
                          const RunFailureArgs& args = {});
     bool finalize_elapsed_input(NativeStrategyHost& engine, int64_t through_ms);
+    bool finalize_last_bar(NativeStrategyHost& engine);
     bool finalize_observed_tick_slot(NativeStrategyHost& engine,
                                      const native_calendar::NativeInterval& interval,
                                      NativeCompletionKind kind);

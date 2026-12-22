@@ -1023,8 +1023,8 @@ at its observed price/time. Strategies calculate on script-bar close in this
 version. An explicit `time` event declares input completeness before that
 timestamp; it must not precede delayed trades. A bare wall-clock heartbeat
 does not prove that completeness. Crossing a boundary also closes prior
-input bars. Existing native semantics create zero-volume carry-forward bars
-for quiet in-session intervals and skip configured out-of-session intervals.
+input bars. Quiet time makes no bar, inside the configured session or outside
+it: only a trade opens one.
 
 ### Feed field validation
 

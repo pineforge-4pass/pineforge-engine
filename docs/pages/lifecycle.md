@@ -117,8 +117,9 @@ reduces FFI overhead without changing tick semantics.
 
 The warmup's last bar must be confirmed. Begin normalized trades at or after
 the next input-bar open. Call `strategy_stream_advance_time()` at confirmed boundaries;
-it closes elapsed bars. Quiet time makes no bar, inside the configured session
-or outside it: only a trade opens one. Normally
+it closes elapsed bars. A bar of a day, a week or a month stays open after the
+day's close until the next one opens or the run ends. Quiet time makes no bar,
+inside the configured session or outside it: only a trade opens one. Normally
 end with `finalize_partial_input_bar = 0` to avoid treating an open bar as confirmed.
 
 See [Historical to realtime streaming](@ref streaming) for the complete tick

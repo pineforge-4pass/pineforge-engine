@@ -916,13 +916,13 @@ PF_API int strategy_stream_push_ticks(pf_strategy_t s,
                                       const pf_trade_tick_t* ticks,
                                       int n);
 
-/** Advance the stream clock and close the forming input bar if its end is
- *  at or before the supplied time. Intervals without ticks produce no bars. */
+/** Advance the stream clock and close the forming input bar if its end is at or before the supplied time. A bar of a day,
+ *  a week or a month stays open after the day's close until the next one opens or the run ends. Intervals without ticks produce no bars. */
 PF_API int strategy_stream_advance_time(pf_strategy_t s, int64_t timestamp_ms);
 
-/** End a realtime stream. When @p finalize_partial_input_bar is non-zero, the
- *  currently forming input bar is dispatched before ending; normally callers
- *  should first advance to a confirmed boundary and pass zero here. */
+/** End a realtime stream. A run on trades calculates its last bar if the trading of that bar is
+ *  over by the time last said. When @p finalize_partial_input_bar is non-zero, the forming input bar is
+ *  dispatched too; normally callers should first advance to a confirmed boundary and pass zero here. */
 PF_API int strategy_stream_end(pf_strategy_t s, int finalize_partial_input_bar);
 
 /** Snapshot the cumulative warmup + realtime report. The embedded arrays are

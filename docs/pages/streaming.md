@@ -202,9 +202,10 @@ follows the same rule as every other chart: bars of the closed market are refuse
   can trade at each state of the running chart.
 - A market order created at the preceding close fills at the first subsequent
   trade. Stops and limits follow the path between chart states described below.
-- #strategy_stream_advance_time closes a bar whose time is over. Quiet time makes no bar, inside the
-  session or outside it: only a trade opens one. A confirmed bar is missing only where the session and
-  the run's lists of days off and short days have one, and the refusal names the first missing bar.
+- #strategy_stream_advance_time closes a bar whose time is over. A bar of a day, a week or a month stays
+  open after the day's close until the next one opens or the run ends. Quiet time makes no bar, inside
+  the session or outside it: only a trade opens one. A confirmed bar is missing only where the session
+  and the run's lists of days off and short days have one, and the refusal names the first missing bar.
 
 ## One tick versus a contiguous replay
 
@@ -216,10 +217,10 @@ boundary between records.
 
 ## Ending and reports
 
-Normally advance to a confirmed boundary and call
-`strategy_stream_end(strategy, 0)`. Passing a non-zero
-`finalize_partial_input_bar` explicitly treats the currently forming input bar
-as complete, which is rarely appropriate for a stopped live service.
+Normally advance to a confirmed boundary and call `strategy_stream_end(strategy, 0)`. A run on
+trades then calculates its last bar if the trading of that bar is over by the time last said, by the
+session and the run's lists, whether or not its last inputs had a trade. Passing a non-zero `finalize_partial_input_bar`
+explicitly treats the currently forming input bar as complete, which is rarely appropriate for a stopped live service.
 
 #strategy_stream_fill_report may be used after ending to return the cumulative
 warmup plus realtime result. The report follows the normal ownership rules in

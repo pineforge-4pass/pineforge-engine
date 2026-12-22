@@ -2716,9 +2716,9 @@ public:
     bool stream_advance_time(int64_t timestamp_ms);
     // End the stream. A trailing script bar whose session has closed by the
     // calendar is completed, as a batch run completes it at its end, when the
-    // stream received realtime input or finalize_partial_input_bar is true.
-    // A partially formed input bar is completed only when
-    // finalize_partial_input_bar is true; with false it is left open.
+    // stream received realtime input or finalize_partial_input_bar is true. On
+    // trades the time last said decides, also without a trade in its last inputs.
+    // Any other input bar still forming is completed only with true, else left open.
     bool stream_end(bool finalize_partial_input_bar = false);
     bool stream_is_realtime() const { return stream_phase_ == StreamPhase::REALTIME; }
     int stream_order_actions_len() const { return static_cast<int>(stream_order_actions_.size()); }
