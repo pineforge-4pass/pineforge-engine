@@ -12,6 +12,12 @@ TAKEN = {"refused_clock_5D": "1", "refused_clock_7": "1", "refused_clock_M": "1"
          "refused_expression": "1", "refused_gaps": "1", "refused_two_requests": "1",
          "varip": "5", "htf60_close": "60"}
 
+# Two scripts stop by themselves on their first bar, as they do on TradingView: an entry needs an id,
+# and an id that has an order in one direction can't take the other. The live run says so in its words.
+STOPPED = {"refused_pooc_empty_entry_id": "The 'strategy.entry' call requires a non-empty 'id'.",
+           "refused_pooc_mixed_bracket": "The 'strategy.entry' call already generated an order with the 'S' ID"
+                                         " in the 'short' direction, which cannot be changed to 'long'."}
+
 
 def main():
     runner, *libraries = sys.argv[1:]
@@ -48,6 +54,10 @@ def main():
                     "--script-tf", timeframe, "--symbol", "BINANCE:ETHUSDT.P",
                     "--control-dir", str(controls), "--status-file", str(health)] + options,
                     capture_output=True, text=True)
+                if (mode, timeframe, options) in taken and name in STOPPED:
+                    assert result.returncode == 1 and STOPPED[name] in result.stderr, (name, result)
+                    print(f"confirmed stop {name} script={timeframe} options={options}: the script's own error PASS", flush=True)
+                    continue
                 if (mode, timeframe, options) in taken:
                     assert result.returncode == 0 and ledger.exists(), (name, result)
                     print(f"confirmed admission {name} script={timeframe} options={options}: ledger PASS", flush=True)
