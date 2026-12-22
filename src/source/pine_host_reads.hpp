@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -138,6 +139,18 @@ struct TimeframeChangeState : NativeHostState {
     };
     std::array<CountedAnswer, 8> answers;
     std::size_t next_answer = 0;
+    // The last period of each call that wrote its hours itself, up to where
+    // the next one opens, and whether the call shows it. The bars before it
+    // decide that, so the next period asks here first.
+    struct TextPeriod {
+        std::size_t series = 0;
+        std::string chart, timeframe, session, zone;
+        SessionPeriod period{};
+        bool shown = false;
+    };
+    static constexpr std::size_t kTextPeriods = 32;
+    std::vector<TextPeriod> text_periods;
+    std::size_t next_text_period = 0;  // the row to replace once all are in use
     // What the chart's bars tell about openings that the hours leave open.
     std::optional<internal::EarlyOpenings> openings;
     std::optional<PineReplayRiskConfig> initial_limits;

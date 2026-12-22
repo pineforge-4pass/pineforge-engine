@@ -339,5 +339,10 @@ inline WeekPeriod week_period(int64_t date, int weeks, WeekCount count) noexcept
     return {first, first + width - 1};
 }
 
+// Whether time() with this session and timezone argument reads hours that the call
+// wrote itself. Such a text counts its own days: neither the symbol's hours nor its
+// holidays touch them (session_time.cpp).
+bool writes_own_hours(const std::string& session, const std::string& tz);
+
 }  // namespace internal
 }  // namespace pineforge

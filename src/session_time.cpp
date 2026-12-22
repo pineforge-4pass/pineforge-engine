@@ -835,6 +835,12 @@ struct WallWindow { int64_t first, second; };
 using DayWindows = detail::NativeRows<WallWindow>;
 using Occurrences = detail::NativeRows<WallOccurrence>;
 
+// A period of `count` days: its first date, and the first one after it.
+struct ArgDates {
+    int64_t first = 0, next = 0;
+    int count = 0;
+};
+
 struct ArgCache {
     struct Day {
         int64_t day = 0;
@@ -857,6 +863,7 @@ struct ArgCache {
     bool utc = false;
     ArgSession parsed;
     Day days[kDays];
+    ArgDates dates;  // the last answer of arg_dates
     uint64_t used_at = 0;
 };
 
@@ -963,6 +970,31 @@ int64_t arg_period_first_day(int64_t key, CalendarPeriod period) {
         return days_from_civil(year, key - year * 12 + 1, 1);
     }
     return key;
+}
+
+// The period of `count` days that holds `day`. The text counts the weekdays it names,
+// from 1 January of each year on, so the last period of a year can hold fewer.
+const ArgDates& arg_dates(ArgCache& cache, int64_t day, int count) {
+    ArgDates& held = cache.dates;
+    if (held.count == count && held.first <= day && day < held.next)
+        return held;
+    const auto& named = cache.parsed.days;
+    const int64_t year = native_calendar::native_civil_date(day).year;
+    const int64_t end = days_from_civil(year + 1, 1, 1);
+    held = {day, end, count};
+    int left = 1;  // named dates up to the next period's first
+    for (int64_t date = days_from_civil(year, 1, 1); date < end; ++date) {
+        const int weekday = static_cast<int>(((date + 4) % 7 + 7) % 7) + 1;  // 1970-01-01: Thursday
+        if ((!named.empty() && named.count(weekday) == 0) || --left != 0)
+            continue;
+        if (date > day) {
+            held.next = date;
+            break;
+        }
+        held.first = date;
+        left = count;
+    }
+    return held;
 }
 
 enum class IntradaySession { Argument, Symbol };
@@ -1415,13 +1447,13 @@ ListedDate listed_date(const SymInfo& symbol, int64_t day) {
 
 // The session argument's bar of `period` that holds `bar_ms`: its open and its
 // close (time_close's, which depends on `daily_chart` for W and M). False
-// (na) when no bar holds it. `weeks` joins several weeks into one bar. With
-// `symbol` the text is that symbol's own hours, read on its calendar: Monday
+// (na) when no bar holds it. `count` joins several days or weeks into one bar.
+// With `symbol` the text is that symbol's own hours, read on its calendar: Monday
 // to Friday unless the text names its days, and no session on a listed holiday.
 // `steady` gets the stretch in which the same bar answers.
 bool session_argument_bar(int64_t bar_ms, const std::string& session, const std::string& tz,
                           CalendarPeriod period, bool daily_chart, int64_t& open_ms,
-                          int64_t& close_ms, int weeks = 1, const SymInfo* symbol = nullptr,
+                          int64_t& close_ms, int count = 1, const SymInfo* symbol = nullptr,
                           Steady* steady = nullptr) {
     const auto* calendar = native_calendar::kept_calendar(session, tz);
     const bool dated = calendar && calendar->dated();
@@ -1481,7 +1513,7 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
     }
     if (!found)
         return false;
-    if (period == CalendarPeriod::DAY) {
+    if (period == CalendarPeriod::DAY && count == 1) {
         if (!session_bar(day).traded || bar_ms >= held.close_ms)
             return false;
         open_ms = held.open_ms;
@@ -1493,8 +1525,12 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
     const int64_t key = arg_period_key(day, period);
     int64_t first = arg_period_first_day(key, period);
     int64_t next_first = arg_period_first_day(key + 1, period);
-    if (weeks > 1) {
-        const auto dates = internal::week_period(day, weeks);
+    if (period == CalendarPeriod::DAY) {
+        const auto& dates = arg_dates(dated ? arg_cache(session, tz, bar_ms) : hours, day, count);
+        first = dates.first;
+        next_first = dates.next;
+    } else if (count > 1) {
+        const auto dates = internal::week_period(day, count);
         first = dates.first;
         next_first = dates.last + 1;
     }
@@ -1572,6 +1608,8 @@ struct SessionQuestion {
     IntradaySession use() const {
         return kind & kSymbolReading ? IntradaySession::Symbol : IntradaySession::Argument;
     }
+    // Whether the call wrote these hours itself. They count days of their own.
+    bool written() const { return (kind & kOwnSession) != 0; }
 };
 
 // A question asked before in this engine call, with the stretch of time in
@@ -1957,6 +1995,11 @@ static SessionTzTriple resolve_session_tz(const std::string& session, const std:
     return {ignored ? kNoSession : session, session_tz, tf_tz, nullptr};
 }
 
+bool internal::writes_own_hours(const std::string& session, const std::string& tz) {
+    static const std::string none;
+    return !session.empty() && &resolve_session_tz(session, tz, none, &none).session == &session;
+}
+
 // The timeframe a time()/time_close() call reads: its own, else the chart's,
 // else "1".
 static const std::string& call_timeframe(const std::string& tf_in, const std::string& chart_tf) {
@@ -1986,6 +2029,8 @@ static int joined_weeks(const std::string& tf, CalendarPeriod cp) {
 //  - A W or M bar opens at the first session day of its Monday-start week or
 //    calendar month, by the session day's date, and holds every instant until
 //    the next one opens: it is never na.
+//  - A bar of several days goes like that of a week. It takes that many session
+//    days of the text, counted from 1 January of each year on.
 //  - The hours of "regular" and "extended" are read on the symbol's calendar
 //    instead. A listed holiday has no D or intraday bar. It still begins its
 //    week or month, which opens at the first session that takes place in it
@@ -2028,8 +2073,10 @@ static bool session_argument_time(int64_t bar_ms, const SessionQuestion& asked, 
     steady = Steady::everywhere();
     const CalendarPeriod cp = calendar_period_for(tf);
     if (cp != CalendarPeriod::NONE) {
+        const int count = cp == CalendarPeriod::DAY && asked.written() ? tf_multiplier(tf)
+                                                                       : joined_weeks(tf, cp);
         held = session_argument_bar(bar_ms, asked.session(), asked.zone(), cp, daily_chart,
-                                    open_ms, close_ms, joined_weeks(tf, cp), asked.symbol, &steady);
+                                    open_ms, close_ms, count, asked.symbol, &steady);
         steady.opens = open_ms;
         steady.closes = close_ms;
     } else if (!asked.symbol

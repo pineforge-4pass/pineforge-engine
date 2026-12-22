@@ -28,7 +28,7 @@ using SymbolDates = internal::TradingCalendarScope;
 
 constexpr Stamp minute_ms = 60'000, day_ms = 1440 * minute_ms;
 
-// 12.4 million calls in an optimised build. The others, the one with the
+// 12.6 million calls in an optimised build. The others, the one with the
 // sanitizers among them, are many times slower and take a bar every 15 minutes:
 // 1.2 million calls. Nearly all hours below open and close on such a bar.
 #if defined(__OPTIMIZE__)
@@ -147,6 +147,23 @@ void one_part_apart() {
     questions.back().symbol_session = "0930-1700";
     const auto bars = bars_from(utc(5, 6), utc(6, 5), 5 * minute_ms);
     compare("one part apart", bars, [&](std::size_t, const auto& put) {
+        for (const auto& q : questions) put(q);
+    });
+}
+
+// Several days in one bar: a text counts the days that it names, over the end of a
+// year too, and one of the symbol's words doesn't.
+void several_days() {
+    const std::string zone = "America/New_York";
+    std::vector<Question> questions;
+    for (const char* timeframe : {"D", "2D", "3D"})
+        for (const char* session : {"0930-1600", "1000-1500:23456", "1800-0200", "regular"})
+            questions.push_back(question(timeframe, session, zone));
+    // On a chart of days such a bar ends with its last session.
+    questions.push_back(question("2D", "0930-1600", zone));
+    questions.back().chart = "1D";
+    const auto bars = bars_from(utc(12, 26), utc(12, 31) + 7 * day_ms, 5 * minute_ms);
+    compare("several days", bars, [&](std::size_t, const auto& put) {
         for (const auto& q : questions) put(q);
     });
 }
@@ -291,8 +308,8 @@ void refusals() {
 
 int main() {
     bool ok = true;
-    for (const auto part : {around_the_changes, one_part_apart, many_questions, words_of_a_symbol, hours_by_date,
-                            day_that_opens_late, refusals}) {
+    for (const auto part : {around_the_changes, one_part_apart, several_days, many_questions, words_of_a_symbol,
+                            hours_by_date, day_that_opens_late, refusals}) {
         try {
             part();
         } catch (const std::exception& error) {

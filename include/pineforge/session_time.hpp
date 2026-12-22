@@ -106,9 +106,9 @@ int64_t timeframe_time_close(int64_t bar_ms,
 // first window's open to its last window's close (`time("D", "1700-2400",
 // "America/New_York")` opens at 17:00 New York, `time("D", "0000-2359",
 // "America/New_York")` at New York's midnight), na where no day bar holds the
-// bar; a W / M bar opens at its week's or month's first session day and is
-// never na; time_close of a W / M is the next period's open on an intraday
-// chart and its last session day's close on a daily-or-higher one.
+// bar; a W / M bar, or one of several days counted from 1 January, opens at its
+// first session day and is never na; its time_close is the next one's open on an
+// intraday chart and its last session day's close on a daily-or-higher one.
 // An intraday `tf` without a session argument is the symbol's
 // day-stamp-anchored HTF grid bucket (session_intraday_bucket_open_ms in
 // timeframe.hpp — the grid request.security aggregates on): time("60") on
@@ -120,7 +120,7 @@ int64_t timeframe_time_close(int64_t bar_ms,
 // OANDA:XAUUSD opens at 18:00 ET, time(timeframe.period, "0930-1600") on
 // BINANCE:BTCUSDT 60 at 09:30), na outside every window.
 // For D/W/M with a `tz` and no session the five-argument forms read that zone, these the symbol's clock.
-// "2D" reads a single day here: only a run counts periods of several (PineStrategyHost::pine_time).
+// "2D" without a session argument is a single day here: only a run counts it (PineStrategyHost::pine_time).
 //
 // Feature macro: generated code tests this to decide whether the trailing
 // (sym_tz, sym_session) pair exists (`PF_PINE_TIME_SESSION_DAY_ARGS(tz, s)`

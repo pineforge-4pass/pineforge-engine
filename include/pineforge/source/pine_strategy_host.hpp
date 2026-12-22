@@ -2296,8 +2296,10 @@ protected:
     // time_close is the next period's opening on a chart shorter than a day,
     // and the end of the last date's session on a daily or longer one. The word
     // "extended" moves both ends to its own hours. A session argument with
-    // hours of its own keeps the namespace-level answer, as does every other
-    // timeframe and a call outside a running run.
+    // hours of its own counts the days that it names instead. Over several
+    // days, a week or a month such a call is na in a period that it skips
+    // (shows_text_period). Every other timeframe and a call outside a running
+    // run keep the namespace-level answer.
     std::int64_t pine_time(std::int64_t bar_ms, const std::string& tf, const std::string& session,
                            const std::string& tz, const std::string& chart_tf,
                            const std::string& sym_tz, const std::string& sym_session) const;
@@ -2491,7 +2493,11 @@ private:
         const std::string& tf, int days,
         std::optional<std::int64_t> scheduled_from = std::nullopt) const;
     struct CountedPeriods;
-    // Whether time() with these arguments reads the symbol's own days at `ms`.
+    // Whether time() with these arguments shows the period that holds `ms`. Only a
+    // call that wrote its hours itself skips one.
+    bool shows_text_period(std::int64_t ms, const std::string& tf, const std::string& session,
+                           const std::string& tz) const;
+    // Whether time() without such hours reads the symbol's own days at `ms`.
     bool reads_own_days(std::int64_t ms, const std::string& session, const std::string& tz) const;
     // The opening or the close of the N-day period `steps` periods on from the
     // one that holds `ms`, as pine_time and pine_time_close read them, na where

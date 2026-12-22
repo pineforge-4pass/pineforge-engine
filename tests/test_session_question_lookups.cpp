@@ -61,6 +61,7 @@ int main() {
         for (const char* session : {"0930-1600:23456", "1800-0200", "24x7", "930-1600", "regular"})
             ok = looks_up_at_most(few, timeframe, session, april, days) && ok;
     ok = looks_up_at_most(few, "D", with_a_break, april, days) && ok;
+    ok = looks_up_at_most(few, "2D", "0930-1600:23456", april, days) && ok;
     // Inside these windows bars of minutes also follow the feed's days, so each
     // one is worked out. Outside them nothing is.
     ok = looks_up_at_most(one_a_call, "15", with_a_break, april, days) && ok;

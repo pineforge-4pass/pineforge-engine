@@ -136,6 +136,14 @@ holiday, and then reads na until its first session opens. The same hours
 written in the call, as in `time("W", "0930-1600")`, know no holidays and no
 early closes.
 
+A call with several days and hours of its own, such as
+`time("2D", "1000-1500:23456")`, counts the days that its text names, here
+Monday to Friday with holidays, from 1 January of each year. With such hours a
+call for several days, a week or a month can skip a period: if no bar opens in
+it before the hours of its last day end, the call is na until the next period
+opens. It shows that one on every bar. On the daily chart of a share that opens
+at 09:30, `time("W", "1000-1500:2")` therefore shows every second week.
+
 `"extended"` follows the same rules on a regular chart. On a chart whose own
 hours are the extended hours it reads like a call without a session. Only on a
 weekly or monthly chart, or in such a request, is it still the one that opens a

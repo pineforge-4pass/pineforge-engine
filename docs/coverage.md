@@ -841,7 +841,7 @@ are inline string predicates.
 
 `tf_change(prev_ms, curr_ms, tf)` and `crosses_boundary(prev_ms, curr_ms, period)` detect a timeframe or calendar boundary; they read a calendar count by its unit alone (`"2D"` as `"D"`).
 Pine's `timeframe.change(tf)` is answered by the Pine host (`PineStrategyHost::tf_change`): an N-day timeframe (`"2D"`, `"3D"`, …) is compared by TradingView's N-day periods, N trading dates
-counted from the year's first (`tests/test_n_day_chart_timeframe.cpp`); every other timeframe goes through `tf_change` on the symbol's timezone and session. `time(tf)` and `time_close(tf)` of an N-day timeframe read the same periods (`PineStrategyHost::pine_time`, `tests/test_n_day_time.cpp`, `tests/test_n_day_time_daily_chart.cpp`): `time()` is the opening of the first trading date; `time_close()` is the next period's opening on a chart shorter than a day, and the end of the last date's session on a daily or longer one.
+counted from the year's first (`tests/test_n_day_chart_timeframe.cpp`); every other timeframe goes through `tf_change` on the symbol's timezone and session. `time(tf)` and `time_close(tf)` of an N-day timeframe read the same periods (`PineStrategyHost::pine_time`, `tests/test_n_day_time.cpp`, `tests/test_n_day_time_daily_chart.cpp`): `time()` is the opening of the first trading date; `time_close()` is the next period's opening on a chart shorter than a day, and the end of the last date's session on a daily or longer one. Hours written in the call count days of their own (see Time / Session / Timezone).
 
 `tf_ratio(input_tf, target_tf)` returns:
 
@@ -880,6 +880,14 @@ a daily chart at its last traded close (the private fixture set `time_close_func
 A 24-hour session's day in a zone with daylight saving runs from one
 wall-clock open to the next, 23 or 25 hours across a switch
 (the private fixture set `dst_day_close`).
+
+Over several days, as in `time("2D", "0930-1600")`, a session argument counts
+its own days: every weekday that the text names, holidays too, from 1 January
+of each year. Such a bar opens and closes as a W or M bar does. In a run, a
+call of several days, a week or a month with hours of its own skips a period
+if no bar opens in it before the hours of its last day end: the call is `na`
+until the next period opens, and shows that one on every bar
+(`PineStrategyHost::shows_text_period`, `tests/test_text_hours_periods.cpp`).
 
 `tz_util::ScopedTimezone(tz)` holds a per-image mutex for its entire RAII
 scope, including the caller's `localtime_r` / `mktime` decomposition.
