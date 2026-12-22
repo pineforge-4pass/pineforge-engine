@@ -57,7 +57,7 @@ inline void send_close(Desk& machine, const Settings& settings,
     const om::Scope scope{call.entry_id};
     for (const auto& lot : machine.lots()) { // without a lot the call checks nothing
         if (!scope.includes(lot.id)) continue;
-        check_share(call.percent, "strategy.close");
+        check_share(call.percent, call.qty, settings.step, "strategy.close");
         // FIFO drops the sign of a size, as an exit does. ANY stops at it.
         if (settings.close_by_id && call.qty < 0) check_size(call.qty, "strategy.close");
     }

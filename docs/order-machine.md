@@ -312,7 +312,7 @@ Under ANY, then play the margin call's market exits into the book as for a close
 
 **7. Closes.** A close's scope is the open lots of the entry id it names; for `strategy.close_all`, every lot.
 All exits of the scope's lots fall asleep, also when the close then does nothing.
-Only lots open at the call count. For a lone negative lot, FIFO makes one order sized from P; ANY places nothing. Below one step, use `qty_percent` if given, otherwise everything in scope. A `qty_percent` of 0 or less, or above 100, stops the script with `RE10025`.
+Only lots open at the call count. For a lone negative lot, FIFO makes one order sized from P; ANY places nothing. Below one step, use `qty_percent` if given, otherwise everything in scope. When the call names no size of a step or more, a `qty_percent` of 0 or less, or above 100, stops the script with `RE10025`; beside such a size it isn't looked at.
 At exactly one step, use the given quantity.
 
 - **FIFO:** make one order. Take the least of the request, the scope's holdings and what P still shows on that side. A share uses the combined holdings left, with at least one step. With no units above zero, or fewer lots in the book than in scope, do nothing and keep any older close. The close takes priority over earlier exits.
@@ -401,7 +401,7 @@ At each look remove spent ids before dividing the lot.
 A plan asks for the whole lot, a share or a quantity. A quantity applies separately to each lot.
 Count a share from the lot's original units. Cut it to whole steps, with a minimum of one step.
 For an exit, take the magnitude of `qty` before comparing it with a step.
-Below a step, a given quantity counts as missing. Use the share if given, otherwise the whole lot. A share of 0 or less, or above 100, stops the script with `RE10025`.
+Below a step, a given quantity counts as missing. Use the share if given, otherwise the whole lot. When no quantity counts, a share of 0 or less, or above 100, stops the script with `RE10025`; beside one that counts it isn't looked at.
 Each claim is the smaller of the plan and what earlier plans leave, both with their sign. So a lot of -2 goes whole at its first claim, also when the exit asks for half of it or for one unit, and a second exit finds nothing left.
 
 Every covering call brings a look, even a repeat. A call whose id is spent on a lot does not cover that lot. Keep a changed request even when it gets no more units now.

@@ -149,9 +149,9 @@ inline void check_size(double units, const char* function) {
 }
 
 // A share of 0 percent or less, or above 100, stops the script. A missing one
-// counts as not given.
-inline void check_share(double percent, const char* function) {
-    if (!std::isfinite(percent) || (percent > 0 && percent <= 100)) return;
+// counts as not given. Beside a size of a step or more the share isn't looked at.
+inline void check_share(double percent, double qty, const QuantityStep& step, const char* function) {
+    if (!std::isfinite(percent) || (percent > 0 && percent <= 100) || cut_units(qty, step) != 0) return;
     throw pineforge::coded<std::runtime_error>(
         pineforge::RunFailureCode::pine_invalid_argument,
         {{"function", function}, {"argument", "RE10025"},
