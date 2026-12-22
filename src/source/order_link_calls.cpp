@@ -105,36 +105,6 @@ double finite_amount(double value, double absent = pine::orders::none) {
     return std::isfinite(value) ? value : absent;
 }
 
-// Check the conversion, but keep the original input for the order library.
-// In particular, never send a rounded price back through the grid.
-template<class Scale>
-void admit_scaled(double value, const char* field, Scale scale) {
-    if (std::isfinite(value) && !std::isfinite(scale(value)))
-        throw_strategy_value_invalid(field, StrategyValueReason::numeric_overflow);
-}
-
-struct Prices {
-    order_machine::Side side{};
-    double limit = pine::orders::none, stop = pine::orders::none;
-};
-
-void admit_strategy_order_levels(double tick, const order_machine::PriceSteps& grid,
-                                 Prices entry, Prices order) {
-    using order_machine::Price;
-    const auto level = [&](order_machine::Side side, Price::Kind kind) {
-        return [&, side, kind](double price) {
-            // A nonfinite conversion is rejected before counting a working level.
-            const double ticks = price / tick;
-            if (!std::isfinite(ticks)) return ticks;
-            return order_machine::on_tick({kind, price}, side, tick, grid).level;
-        };
-    };
-    admit_scaled(entry.limit, value_field::entry_limit_price, level(entry.side, Price::Limit));
-    admit_scaled(entry.stop, value_field::entry_stop_price, level(entry.side, Price::Stop));
-    admit_scaled(order.limit, value_field::order_limit_price, level(order.side, Price::Limit));
-    admit_scaled(order.stop, value_field::order_stop_price, level(order.side, Price::Stop));
-}
-
 // Read the original terms: a declared distance can have no usable price.
 // A trailing offset alone does not declare a start.
 bool declares_leg(const OrderLink::Exit& call) {
@@ -288,7 +258,6 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
         qty = std::numeric_limits<double>::quiet_NaN();
     }
     const auto side = order_side(is_long);
-    admit_strategy_order_levels(settings.tick, run.machine.price_steps(), {side, limit, stop}, {});
     const pine::orders::OrderCall call{id, side, qty, limit, stop, pine::orders::oca_group(group, group_kind)};
     const auto moment = run.moment();
     const auto label = label_order(run, call, [&](pine::orders::Sender& event) {
@@ -307,7 +276,6 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
     require_order_id(id, "strategy.order", "RE10129");
     auto& run = *run_;
     const auto side = order_side(is_long);
-    admit_strategy_order_levels(run.settings.tick, run.machine.price_steps(), {}, {side, limit, stop});
     const pine::orders::OrderCall call{id, side, qty, limit, stop, pine::orders::oca_group(group, group_kind)};
     const auto moment = run.moment();
     const auto label = label_order(run, call, [&](pine::orders::Sender& event) {

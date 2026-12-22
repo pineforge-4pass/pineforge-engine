@@ -2,7 +2,7 @@
 
 ceil(level / tick) is 2, and its product with tick overflows.
 
-Pinned before execution: `strategy_value_invalid`, exact field `entry.stop_price`, reason `numeric_overflow`. Source construction uses the finite literal `1.5e308`; it does not generate an infinity in Pine. The symbol fixture supplies positive finite mintick `1e+308` through the real `--syminfo` setter.
+expectation corrected: refused -> runs, because TradingView counts such a price like any huge one. The run completes: the order stands at an infinite stop, no bar reaches it, and the script cancels it on bar 3. Source construction uses the finite literal `1.5e308`; it does not generate an infinity in Pine. The symbol fixture supplies positive finite mintick `1e+308` through the real `--syminfo` setter.
 
 The paired completion control is `arith/entry_stop_grid_product_finite`. The native boundary file is `tests/test_value_admission_arith.cpp`, row `entry_stop_grid_product_overflow`. The C++ near-boundary/bit-control rows are stronger arithmetic identity checks than this completion-only process probe.
 

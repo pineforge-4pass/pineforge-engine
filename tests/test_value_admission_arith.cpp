@@ -115,32 +115,16 @@ double old_threshold(double level, double tick, bool buy, bool limit) {
     return threshold;
 }
 
-void expect_overflow(const RunFailureValue& failure, const char* field) {
-    CHECK(failure.code == RunFailureCode::strategy_value_invalid);
-    CHECK(run_failure_code_class(failure.code) == RunFailureClass::strategy);
-    const std::string expected = std::string("{\"field\":\"") + field
-        + "\",\"reason\":\"numeric_overflow\"}";
-    CHECK(failure.args && *failure.args == expected);
-}
-
 enum class Door { EntryLimit, EntryStop, OrderLimit, OrderStop };
 bool is_limit(Door d) { return d == Door::EntryLimit || d == Door::OrderLimit; }
 bool is_entry(Door d) { return d == Door::EntryLimit || d == Door::EntryStop; }
-const char* field(Door d) {
-    switch (d) {
-        case Door::EntryLimit: return "entry.limit_price";
-        case Door::EntryStop: return "entry.stop_price";
-        case Door::OrderLimit: return "order.limit_price";
-        case Door::OrderStop: return "order.stop_price";
-    }
-    return "";
-}
 
 class PriceHost final : public source::PineStrategyHost {
 public:
     PriceHost(Door door, double level, double tick, bool percent_default = false,
-              bool other_level = false)
-        : door_(door), level_(level), percent_default_(percent_default), other_level_(other_level) {
+              bool other_level = false, bool is_long = true)
+        : door_(door), level_(level), percent_default_(percent_default), other_level_(other_level),
+          is_long_(is_long) {
         source::PineStrategyConfig config;
         config.initial_capital = 1e6;
         config.default_qty_type = static_cast<int>(percent_default
@@ -163,9 +147,9 @@ public:
         const double stop = is_limit(door_) ? absent_or_other : level_;
         try {
             if (is_entry(door_))
-                strategy_entry("raw", true, limit, stop, percent_default_ ? kNaN : 1.0);
+                strategy_entry("raw", is_long_, limit, stop, percent_default_ ? kNaN : 1.0);
             else
-                strategy_order("raw", true, 1.0, limit, stop);
+                strategy_order("raw", is_long_, 1.0, limit, stop);
             pf_pending_order_v1_t pending{};
             if (pending_intent_view().copy_v1(0, &pending) == 0
                 && std::strcmp(pending.id, "raw") == 0) {
@@ -215,7 +199,7 @@ public:
 private:
     Door door_;
     double level_;
-    bool percent_default_, other_level_;
+    bool percent_default_, other_level_, is_long_;
 };
 
 void run_price(PriceHost& host) {
@@ -225,13 +209,28 @@ void run_price(PriceHost& host) {
     CHECK(host.last_error().empty());
 }
 
-void price_failure(const char* name, Door d, double level, double tick, bool percent = false,
-                   bool other_level = false) {
+// Two prices make a stop-limit, and the huge one is held like any other.
+void held_stop_limit(const char* name, Door d, double level, double tick) {
     row = name;
-    PriceHost host(d, level, tick, percent, other_level);
+    PriceHost host(d, level, tick, false, true);
     run_price(host);
-    expect_overflow(host.failure, field(d));
-    CHECK(!host.projected);
+    CHECK(host.failure.code == RunFailureCode::none);
+    CHECK(host.projected);
+    CHECK(same_bits(host.projected_level, (is_limit(d) ? 0x1p63 : -0x1p63) * tick));
+}
+
+// Two ticks of 1e308 are more than any number holds. The order stands at an
+// infinite stop, and the next bar leaves it waiting.
+void unreachable_stop(const char* name, Door d) {
+    row = name;
+    PriceHost host(d, 1.5e308, 1e308);
+    const Bar bars[]{bar(0), bar(1)};
+    host.run(bars, 2, "1", "1", false);
+    CHECK(host.called && host.last_error().empty());
+    CHECK(host.failure.code == RunFailureCode::none);
+    CHECK(host.projected);
+    CHECK(host.projected_level == kInf);
+    CHECK(host.report_trade_count() == 0 && host.pending_order_count() == 1);
 }
 
 void check_price(const char* name, Door d, double level, double tick, double working,
@@ -260,6 +259,47 @@ void price_bits(const char* name, Door d, double level, double tick) {
 void capped_price(const char* name, Door d, double level, double tick) {
     const double working = (is_limit(d) ? 0x1p63 : -0x1p63) * tick;
     check_price(name, d, level, tick, working, working);
+}
+
+// A price of strategy.entry or strategy.order counts in ticks, and the count
+// is held at the end of its range. At a 0.01 tick the largest number counts
+// more ticks than any number holds: it is reached at the next open, and with
+// a minus it never fills. Recorded on TradingView.
+void table_rows() {
+    const Door doors[] = {Door::EntryLimit, Door::EntryStop, Door::OrderLimit, Door::OrderStop};
+    const char* names[] = {"entry_limit", "entry_stop", "order_limit", "order_stop"};
+    const Bar bars[]{bar(0), bar(1, 101.0)};
+    for (int i = 0; i < 4; ++i) {
+        for (const bool is_long : {true, false}) {
+            for (const double price : {kMax, -kMax}) {
+                const bool reached = price > 0.0;
+                const std::string name = std::string(names[i]) + (is_long ? "_long" : "_short")
+                    + (reached ? "_largest" : "_minus_largest");
+                row = name.c_str();
+                PriceHost host(doors[i], price, 0.01, false, false, is_long);
+                host.run(bars, 2, "1", "1", false);
+                CHECK(host.called && host.last_error().empty());
+                CHECK(host.failure.code == RunFailureCode::none);
+                CHECK(host.projected);
+                // A falling level (buy limit, sell stop) is held at 2^63 ticks
+                // with the sign of the price. A rising one (buy stop, sell
+                // limit) takes one tick more and wraps to the other end.
+                const bool rising = is_long != is_limit(doors[i]);
+                const double level = (reached != rising ? 0x1p63 : -0x1p63) * 0.01;
+                CHECK(same_bits(host.projected_level, level));
+                // Filled at the next open, 101, or still waiting.
+                CHECK(host.live_position_size() == (reached ? (is_long ? 1.0 : -1.0) : 0.0));
+                CHECK(host.pending_order_count() == (reached ? 0 : 1));
+                CHECK(host.report_trade_count() == (reached ? 1 : 0));
+                if (reached && host.report_trade_count() == 1) {
+                    const auto trade = host.get_report_trade(0);
+                    CHECK(trade.is_long == is_long && trade.entry_bar_index == 1);
+                    CHECK(trade.entry_price == 101.0);
+                }
+            }
+        }
+    }
+    row = "";
 }
 
 class CountHost final : public source::PineStrategyHost {
@@ -318,15 +358,17 @@ void price_rows() {
     const char* small_tick[] = {"entry_limit_small_tick_bits", "entry_stop_small_tick_bits",
                                "order_limit_small_tick_bits", "order_stop_small_tick_bits"};
     for (int i = 0; i < 4; ++i) {
-        // Both levels select StopLimit, bypassing threshold construction.
-        // A removed decimal check cannot be masked by a later S producer.
-        price_failure(decimal[i], doors[i], 1e308, 0.01, false, true);
-        price_failure(quotient[i], doors[i], 1e308, 1e-11);
+        // expectation corrected: refused -> runs, because TradingView counts
+        // such a price like any huge one
+        held_stop_limit(decimal[i], doors[i], 1e308, 0.01);
+        capped_price(quotient[i], doors[i], 1e308, 1e-11);
         capped_price(finite[i], doors[i], 1e306, 0.01);
         capped_price(small_tick[i], doors[i], 1e296, 1e-11);
     }
-    price_failure("entry_stop_grid_product_overflow", Door::EntryStop, 1.5e308, 1e308);
-    price_failure("order_stop_grid_product_overflow", Door::OrderStop, 1.5e308, 1e308);
+    // expectation corrected: refused -> runs, because TradingView counts such
+    // a price like any huge one
+    unreachable_stop("entry_stop_grid_product_overflow", Door::EntryStop);
+    unreachable_stop("order_stop_grid_product_overflow", Door::OrderStop);
     // expectation corrected: overflow -> 1.2e308, because rule 12a counts a buy limit down to one tick.
     // Even the largest finite print is below the next half-tick boundary, 1.8e308.
     check_price("entry_limit_boundary_add_overflow", Door::EntryLimit, 1.5e308, 1.2e308, 1.2e308, kMax);
@@ -335,7 +377,14 @@ void price_rows() {
     price_bits("order_stop_grid_product_bits", Door::OrderStop, 1.3e308, 7e307);
     price_bits("entry_limit_boundary_add_bits", Door::EntryLimit, 1.3e308, 1e308);
     price_bits("order_limit_boundary_add_bits", Door::OrderLimit, 1.3e308, 1e308);
-    price_failure("entry_stop_directional_overflow", Door::EntryStop, 1e308, 1e-11, true);
+    // expectation corrected: refused -> runs, because TradingView counts such
+    // a price like any huge one
+    row = "entry_stop_directional_overflow";
+    PriceHost held(Door::EntryStop, 1e308, 1e-11, true);
+    run_price(held);
+    CHECK(held.failure.code == RunFailureCode::none);
+    CHECK(held.projected);
+    CHECK(same_bits(held.projected_level, -0x1p63 * 1e-11));
     // At 100, one percent of 1e6 asks for 100 units, which is 1e296 steps.
     row = "entry_stop_directional_bits";
     PriceHost fine(Door::EntryStop, 1e296, 1e-11, true);
@@ -542,6 +591,7 @@ void checked_helper_rows() {
 } // namespace
 
 int main() {
+    table_rows();
     price_rows();
     trail_rows();
     quantity_rows();

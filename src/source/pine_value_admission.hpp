@@ -63,15 +63,11 @@ inline const char* strategy_value_reason_name(StrategyValueReason reason) noexce
 namespace value_field {
 // strategy.entry
 inline constexpr const char* entry_id = "entry.id";
-inline constexpr const char* entry_limit_price = "entry.limit_price";
-inline constexpr const char* entry_stop_price = "entry.stop_price";
 inline constexpr const char* entry_qty = "entry.qty";
 inline constexpr const char* entry_comment = "entry.comment";
 inline constexpr const char* entry_oca_name = "entry.oca_name";
 // strategy.order
 inline constexpr const char* order_id = "order.id";
-inline constexpr const char* order_limit_price = "order.limit_price";
-inline constexpr const char* order_stop_price = "order.stop_price";
 inline constexpr const char* order_qty = "order.qty";
 inline constexpr const char* order_comment = "order.comment";
 inline constexpr const char* order_oca_name = "order.oca_name";
