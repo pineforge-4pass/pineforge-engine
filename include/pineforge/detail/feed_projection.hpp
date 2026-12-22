@@ -413,8 +413,8 @@ FeedProjection<Row>::FeedProjection(std::initializer_list<Row> rows) {
     *this = builder.finish();
 }
 
-// A short column stays contiguous. Long columns reserve typed pages for
-// the forward walk and lookahead, spending the rest on cached rereads.
+// A short column stays contiguous. A long one reserves a page for the
+// forward walk and spends the rest on cached rereads.
 // Only an explicit contiguous borrow pins the whole column.
 template<class Row>
 class FeedColumn {
@@ -444,8 +444,7 @@ class FeedColumn {
         StoreLease lease;
         Projection projection;
         std::vector<Row> resident;
-        Page walk, lookup;
-        std::uint64_t digest = 0;
+        Page walk;
     };
     std::shared_ptr<Storage> storage_;
     std::size_t count_ = 0;
@@ -466,20 +465,16 @@ public:
             if (builder_) builder_->append(row);
             else storage_->resident.push_back(row);
         }
-        FeedColumn finish(std::uint64_t digest = 0) {
+        FeedColumn finish() {
             FeedColumn column;
-            storage_->digest = digest;
             if (builder_) {
-                const auto workspace = Projection::transfer_workspace_bytes()
-                    * (std::is_same_v<Row, Bar> ? 2 : 1);
+                const auto workspace = Projection::transfer_workspace_bytes();
                 const auto full = !StoreMemory::current() ||
                     ((!StoreMemory::current()->limited() || workspace <= bytes_) && storage_->lease.resize(Store::instruments,
                         workspace, false) == workspace);
                 const auto rows = full ? Projection::rows_per_page() : 1;
                 storage_->projection = builder_->finish(full ? bytes_ - std::min(bytes_, workspace) : 0);
                 storage_->walk.rows.resize(rows);
-                if constexpr (std::is_same_v<Row, Bar>)
-                    storage_->lookup.rows.resize(rows);
                 column.count_ = storage_->projection.size();
             } else {
                 column.count_ = storage_->resident.size();
@@ -490,36 +485,16 @@ public:
     };
     std::size_t size() const noexcept { return count_; }
     bool empty() const noexcept { return !count_; }
-    std::uint64_t digest() const noexcept { return storage_->digest; }
     std::size_t capacity() const noexcept {
-        return storage_ ? storage_->resident.capacity() + storage_->walk.rows.capacity()
-                            + storage_->lookup.rows.capacity() : 0;
+        return storage_ ? storage_->resident.capacity() + storage_->walk.rows.capacity() : 0;
     }
     void clear() noexcept { storage_.reset(); count_ = 0; }
 
-    // This reference lasts until the walk changes pages. An independent
-    // timestamp lookup inside a callback must not replace the current row.
+    // This reference lasts until the walk changes pages.
     const Row& operator[](std::size_t index) const {
         auto& s = *storage_;
         if (!s.resident.empty()) return s.resident[index];
-        if (s.lookup.contains(index)) std::swap(s.walk, s.lookup);
         return s.walk.get(s.projection, index);
-    }
-    std::int64_t timestamp(std::size_t index) const {
-        auto& s = *storage_;
-        if (!s.resident.empty()) return s.resident[index].timestamp;
-        auto& page = s.walk.contains(index) ? s.walk : s.lookup;
-        return page.get(s.projection, index).timestamp;
-    }
-    std::size_t lower_bound_time(std::int64_t time) const {
-        std::size_t lo = 0, hi = count_;
-        if (!hi || timestamp(0) >= time) return 0;
-        while (lo < hi) {
-            const auto mid = lo + (hi - lo) / 2;
-            if (timestamp(mid) < time) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo;
     }
     const std::vector<Row>& contiguous() const {
         static const std::vector<Row> empty;
@@ -529,9 +504,8 @@ public:
             std::vector<Row> rows(count_);
             for (std::size_t i = 0; i < count_;) {
                 const auto n = std::min(Projection::rows_per_page(), count_ - i);
-                const auto& page = s.walk.contains(i) ? s.walk : s.lookup;
-                if (page.contains(i) && page.loaded >= n)
-                    std::memcpy(rows.data() + i, page.rows.data(), n * sizeof(Row));
+                if (s.walk.contains(i) && s.walk.loaded >= n)
+                    std::memcpy(rows.data() + i, s.walk.rows.data(), n * sizeof(Row));
                 else
                     s.projection.read(i, rows.data() + i, n);
                 i += n;
@@ -543,16 +517,14 @@ public:
     operator const std::vector<Row>&() const { return contiguous(); }
 };
 
-// A calendar borrows timestamps, never a pointer into a transfer page.
+// The stamps of bars that lie in memory.
 class FeedTimes {
     const Bar* bars_ = nullptr;
-    const FeedColumn<Bar>* column_ = nullptr;
 public:
     FeedTimes(const Bar* bars = nullptr) : bars_(bars) {}
-    FeedTimes(const FeedColumn<Bar>& column) : column_(&column) {}
-    explicit operator bool() const noexcept { return bars_ || column_; }
+    explicit operator bool() const noexcept { return bars_; }
     std::int64_t operator[](std::size_t index) const {
-        return column_ ? column_->timestamp(index) : bars_[index].timestamp;
+        return bars_[index].timestamp;
     }
 };
 

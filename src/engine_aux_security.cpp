@@ -327,17 +327,11 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
     }
 
     if (native_security_feeds_.empty()) return;
-    const detail::FeedColumn<Bar>* auxiliary = nullptr;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    if (source_aux_security_feed_enabled()) {
-        auxiliary = NativeExecutionConsumer::bound(*this).auxiliary_input();
-        if (!auxiliary) source_aux_security_input_view(input_bars, n_input);
-    }
+    if (source_aux_security_feed_enabled()) source_aux_security_input_view(input_bars, n_input);
 #endif
     if (input_bars == nullptr || n_input < 0) n_input = 0;
-    const detail::FeedTimes input = auxiliary ? detail::FeedTimes(*auxiliary)
-                                              : detail::FeedTimes(input_bars);
-    if (auxiliary) n_input = static_cast<int>(auxiliary->size());
+    const detail::FeedTimes input(input_bars);
     // Per feed: its stamps and, per stamp, the period's trade instant -- the
     // last input bar before the next stamp (the stamp itself when no input
     // bar lies in the period, e.g. beyond the chart), whose session-day is

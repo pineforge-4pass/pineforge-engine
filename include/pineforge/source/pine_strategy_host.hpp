@@ -631,6 +631,8 @@ public:
     bool set_aux_security_feed(const Bar* bars, int n,
                                const std::string& input_tf) override;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    bool set_aux_security_feed_borrowed(const Bar* bars, int n,
+                                        const std::string& input_tf) override;
     bool set_aux_security_finer_feed(const Bar* bars, int n,
                                      const std::string& input_tf) override;
 #endif
@@ -1866,6 +1868,7 @@ private:
         return config_.calc_on_order_fills && !config_.calc_on_every_history_tick;
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    bool install_aux_security_feed(const Bar*, int, const std::string&, bool copy);
     void clear_aux_security_chart_ranges();
     void prepare_aux_security_chart_ranges(const Bar*, int, const std::string&);
     std::optional<std::int64_t> aux_security_calling_close_ms() const;

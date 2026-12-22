@@ -21,7 +21,8 @@ See @ref magnifier for the OHLC path used for fill
 resolution.
 
 **Limit.** A run attaches at most two auxiliary request feeds: the one set through
-`BacktestEngine::set_aux_security_feed` (C export `strategy_set_aux_security_feed`) and,
+`BacktestEngine::set_aux_security_feed` (C export `strategy_set_aux_security_feed`, or
+`strategy_set_aux_security_feed_borrowed_v1` to lend the bars instead of copying them) and,
 beside it, one strictly finer feed that divides it (C export
 `strategy_set_aux_security_finer_feed`) — a 5-second feed alongside a 1-minute feed. The
 second serves only the lookahead-off requests finer than the first feed and a whole

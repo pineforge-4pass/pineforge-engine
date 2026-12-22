@@ -136,11 +136,16 @@ void install(Run& r, const Options& o, const Inputs& inputs, bool checked) {
     if (auto fn = PF_BATCH_OPTION(lib, strategy_set_magnifier_volume_weighted); fn && o.weighted)
         fn(r.state, 1);
     const auto& aux = inputs.aux_security;
-    if (aux.count && PF_BATCH_API(lib, strategy_set_aux_security_feed)(
-            r.state, aux.data(), aux.count, o.aux_input_tf.c_str())) {
-        const Failure refused("engine rejected auxiliary request.security feed",
-                              "security_feed_refused", object({{"reason","aux_feed_shape"}}));
-        check_engine_status(lib, r.state, &refused);
+    if (aux.count) {
+        // The rows live in the inputs until the run ends. Lent, no bar is held twice. A library
+        // from before this function copies them.
+        const auto lend = PF_BATCH_OPTION(lib, strategy_set_aux_security_feed_borrowed_v1);
+        const auto install = lend ? lend : PF_BATCH_API(lib, strategy_set_aux_security_feed);
+        if (install(r.state, aux.data(), aux.count, o.aux_input_tf.c_str())) {
+            const Failure refused("engine rejected auxiliary request.security feed",
+                                  "security_feed_refused", object({{"reason","aux_feed_shape"}}));
+            check_engine_status(lib, r.state, &refused);
+        }
     }
     if (o.outputs && PF_BATCH_API(lib,strategy_outputs_set_enabled)(r.state,1)) {
         r.check_status();

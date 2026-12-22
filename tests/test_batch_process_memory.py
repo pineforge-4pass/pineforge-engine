@@ -221,8 +221,9 @@ def every_count(script, work):
     assert small["work_file_fixed_bytes"] == 4 * MIB, small
     # The shell and the system's pages, and the small files.
     assert small["container_fixed_bytes"] - small["fixed_bytes"] == (8 + 4) * MIB, small
+    # Beside an auxiliary feed two numbers for each chart bar lie in files, and no row.
     assert (small["bar_file_bytes"], small["feed_bar_room_bytes"], small["aux_bar_room_bytes"]) == \
-        (BAR, CLOSE, BAR + CLOSE), small
+        (BAR, CLOSE, 2 * CLOSE), small
     text, fast = work / "rows.csv", work / "rows.bin"
     for rows in (0, 1, 999, 1_000, 1_000_000):
         # A plan reads the lines of a text file and the size of a binary one.

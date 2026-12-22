@@ -593,7 +593,6 @@ struct NativeExecutionWindows {
     NativeRows<ProjectionRange> ranges;
     NativeRows<NativeTimeframeText> feeds;
     NativeRowPrefix series;
-    const FeedColumn<Bar>* auxiliary_input = nullptr;
     NativeRowPrefix auxiliary;
     std::size_t auxiliary_base = 0;
     std::int64_t last_auxiliary_ms = 0;
@@ -11412,15 +11411,6 @@ bool NativeExecutionConsumer::contribute_input(
 // from installed DAILY bars, and an installed feed's stamps become the
 // period partition, so a session with no stamp of its own folds into the next
 // trade date's bar.
-
-void NativeExecutionConsumer::bind_auxiliary_input(const detail::FeedColumn<Bar>& input) {
-    requests_.instance_->windows->auxiliary_input = &input;
-}
-
-const detail::FeedColumn<Bar>* NativeExecutionConsumer::auxiliary_input() const noexcept {
-    return requests_.instance_ && requests_.instance_->windows
-        ? requests_.instance_->windows->auxiliary_input : nullptr;
-}
 
 void NativeExecutionConsumer::forget_subscription_feed(const std::string& timeframe) noexcept {
     if (!requests_.instance_ || !requests_.instance_->windows) return;

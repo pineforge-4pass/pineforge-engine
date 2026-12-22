@@ -46,6 +46,7 @@
 // is 64 bytes larger.
 // The consumer also keeps the bounds on a program's lists behind one pointer, where the number of
 // map pairs stood; that moves no size and no offset.
+// BacktestEngine also gains the virtual set_aux_security_feed_borrowed, which moves none either.
 PF_STREAM_LAYOUT_STAMP(33u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 7584)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1488, 4)

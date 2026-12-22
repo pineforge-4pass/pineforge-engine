@@ -49,6 +49,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_set_syminfo_metadata",
     "strategy_set_account_currency_fx_series",
     "strategy_set_aux_security_feed",
+    "strategy_set_aux_security_feed_borrowed_v1",
     "strategy_set_aux_security_finer_feed",
     "strategy_set_native_security_feed",
     "strategy_get_last_error",
@@ -169,7 +170,7 @@ RUNTIME_HEADERS = (
     "report_sink.h", "memory_plan.h",
 )
 
-# Source inventory: pineforge.h 128 + observer 3 + window 3 + sink 5 + memory plan 1.
+# Source inventory: pineforge.h 129 + observer 3 + window 3 + sink 5 + memory plan 1.
 # strategy_set_account_currency_fx_scalar brought the counts to 126/106.
 # strategy_release_run_results_v1 brought the counts to 127/107.
 # expectation corrected: 127 -> 128 and 107 -> 108, because pineforge.h declares
@@ -191,9 +192,11 @@ RUNTIME_HEADERS = (
 # expectation corrected: 138 -> 140 and 118 -> 120, because pineforge.h declares
 # and c_abi.cpp implements pf_array_elements_limit_set_checked and
 # pf_matrix_elements_limit_set_checked.
-EXPECTED_PUBLIC_DECLARATIONS = 140
+# expectation corrected: 140 -> 141 and 120 -> 121, because pineforge.h
+# declares and c_abi.cpp implements strategy_set_aux_security_feed_borrowed_v1.
+EXPECTED_PUBLIC_DECLARATIONS = 141
 # Twenty declarations remain generated.
-EXPECTED_RUNTIME_IMPLEMENTATIONS = 120
+EXPECTED_RUNTIME_IMPLEMENTATIONS = 121
 
 # Per-module implementations, never static-runtime implementations. The
 # capability has its own declaration in native_module.hpp; the other eight

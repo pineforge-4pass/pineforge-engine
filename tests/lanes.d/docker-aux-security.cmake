@@ -11,10 +11,12 @@ add_test(NAME test_run_json_aux_feed
         --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_run_json_aux_feed"
         ${PROJECT_SOURCE_DIR}/tests/test_docker_aux_security.py::test_run_json_aux_feed)
 if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
-    add_test(NAME test_aux_engine_trades
-        COMMAND ${CMAKE_COMMAND} -E env
-            "PINEFORGE_ENTRY_EXPLICIT_LIBRARY=$<TARGET_FILE:entry_quantity_explicit>"
-            ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
-            --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_aux_engine_trades"
-            ${PROJECT_SOURCE_DIR}/tests/test_docker_aux_security.py::test_aux_engine_trades)
+    foreach(name test_aux_engine_trades test_aux_engine_long_feed)
+        add_test(NAME ${name}
+            COMMAND ${CMAKE_COMMAND} -E env
+                "PINEFORGE_ENTRY_EXPLICIT_LIBRARY=$<TARGET_FILE:entry_quantity_explicit>"
+                ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
+                --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/${name}"
+                ${PROJECT_SOURCE_DIR}/tests/test_docker_aux_security.py::${name})
+    endforeach()
 endif()

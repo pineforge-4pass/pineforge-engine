@@ -357,17 +357,20 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
     for (const auto* field : {host.symbol_calendar_opens_.get(), host.symbol_calendar_closes_.get()})
         if (field) feed = plus(feed, sizeof(*field), field->resident_bytes());
 
-    // Recorded series and finer feeds lie on disk behind their windows.
+    // Recorded series lie on disk behind their windows.
     if (host.series_accounting_) feed = plus(feed, host.recorded_series_resident_bytes());
     const auto window = consumer.cache_policy_config().recorded_series_pages.capacity_bytes;
     for (const auto& series : host.recorded_series_)
         feed = plus(feed, series.second.cache_capacity_override.value_or(window));
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // A feed has three columns: its bars, and the first and last bar of each chart row.
-    const std::uint64_t columns = (host.aux_security_bars_.size() ? 3 : 0)
-        + (host.aux_security_finer_feed_ && host.aux_security_finer_feed_->enabled() ? 3 : 0);
-    feed = plus(feed, times(columns, plus(consumer.host_windows().feed_window_bytes,
-        2 * ::pineforge::detail::FeedProjection<Bar>::transfer_workspace_bytes())));
+    // A finer feed is lent or copied. The first one has two columns behind windows
+    // beside it: its first and last bar of each chart row.
+    feed = plus(feed, heap_bytes(host.aux_security_bars_.copied()));
+    if (host.aux_security_finer_feed_)
+        feed = plus(feed, heap_bytes(host.aux_security_finer_feed_->bars()));
+    if (!host.aux_security_bars_.empty())
+        feed = plus(feed, times(2, plus(consumer.host_windows().feed_window_bytes,
+            2 * ::pineforge::detail::FeedProjection<std::size_t>::transfer_workspace_bytes())));
 #endif
 }
 

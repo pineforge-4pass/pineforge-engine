@@ -1,0 +1,6 @@
+/* A library as it was before it could read a finer feed where the caller holds
+   it: this function is missing, every other one stays. */
+{
+  local:
+    strategy_set_aux_security_feed_borrowed_v1;
+};

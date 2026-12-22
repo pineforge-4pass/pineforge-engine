@@ -3979,11 +3979,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
         PineScheduler::InputView bars) {
     security_input_tf_ = input_tf_;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    if (aux_security_feed_enabled()) {
-        security_input_tf_ = aux_security_input_tf_;
-        // Both preparation passes borrow this run's indexed input.
-        NativeExecutionConsumer::bound(*this).bind_auxiliary_input(aux_security_bars_);
-    }
+    if (aux_security_feed_enabled()) security_input_tf_ = aux_security_input_tf_;
 #endif
     validate_security_timeframes(security_input_tf_);
     capture_security_timeframe_warnings(*this, security_input_tf_, security_eval_states_,

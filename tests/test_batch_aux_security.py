@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the batch runner and a compiled strategy through their public interfaces."""
 import csv
+import ctypes
 import hashlib
 import json
 from pathlib import Path
@@ -27,6 +28,22 @@ def invoke(command, expected):
         raise AssertionError(f"NOT COMPARED: expected exit {expected}, got {result.returncode}: "
                              f"{result.stdout!r} {result.stderr!r}")
     return result.stdout
+
+
+def long_feed(command, older, newer):
+    """14.4 MB of finer bars, and 8 MB for all files of the run: none of the bars may lie in one.
+    The older library has no function that lends them. It copies them, and nobody says a word."""
+    said = []
+    for library in (older, newer):
+        result = subprocess.run([command[0], "--so", library, *command[3:],
+                                 "--work-file-limit", "8000000"], capture_output=True)
+        assert result.returncode == 0, result
+        said.append((json.loads(result.stdout)["trades"], result.stderr))
+    assert said[0] == said[1], said
+    lends = [hasattr(ctypes.CDLL(str(library)), "strategy_set_aux_security_feed_borrowed_v1")
+             for library in (older, newer)]
+    assert lends == [False, True], f"NOT COMPARED: {lends}"
+    return said[0][0]
 
 
 def compare_trades(work, module, chart, aux, report):
@@ -57,7 +74,7 @@ def run(case, runner, module, missing, work):
     chart, aux = work / "chart.csv", work / "aux.csv"
     chart.write_text(HEADER + "".join(bar(START + i * 5 * MINUTE, 100 + i)
                                      for i in range(6)), encoding="utf-8")
-    rows = [bar(START + i * MINUTE, 7) for i in range(30)]
+    rows = [bar(START + i * MINUTE, 7) for i in range(300_000 if case == "long" else 30)]
     if case == "rejected":
         rows.append(rows[-1])
     if case == "cut":
@@ -112,8 +129,9 @@ def run(case, runner, module, missing, work):
             "--window-end-ms", str(END), "--preroll-bars", "0"], 1))
         assert failure["code"] == "security_feed_refused", failure
         assert failure["args"]["reason"] == "aux_feed_shape" and "no bars" in failure["error"], failure
-    elif case == "read":
-        trades = json.loads(invoke(command, 0))["trades"]
+    elif case in ("read", "long"):
+        trades = (long_feed(command, module, missing) if case == "long"
+                  else json.loads(invoke(command, 0))["trades"])
         assert [(t["qty"], t["entry_price"], t["exit_price"]) for t in trades] == [(7, 102, 104)], trades
     elif case == "ctypes":
         compare_trades(work, module, chart, aux, json.loads(invoke(command, 0)))

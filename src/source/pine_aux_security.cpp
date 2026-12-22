@@ -23,8 +23,19 @@ using namespace source;
 bool source::PineStrategyHost::set_aux_security_feed(const Bar* bars, int n,
                                            const std::string& input_tf) {
     guard_native_mutation("set_aux_security_feed");
+    return install_aux_security_feed(bars, n, input_tf, true);
+}
+
+bool source::PineStrategyHost::set_aux_security_feed_borrowed(const Bar* bars, int n,
+                                                             const std::string& input_tf) {
+    guard_native_mutation("set_aux_security_feed_borrowed");
+    return install_aux_security_feed(bars, n, input_tf, false);
+}
+
+bool source::PineStrategyHost::install_aux_security_feed(const Bar* bars, int n,
+                                                        const std::string& input_tf, bool copy) {
     if (n == 0) {
-        aux_security_bars_.clear();
+        aux_security_bars_ = {};
         aux_security_input_tf_.clear();
         release_aux_security_chart_ranges();
         return true;
@@ -50,9 +61,7 @@ bool source::PineStrategyHost::set_aux_security_feed(const Bar* bars, int n,
             return false;
         }
     }
-    const auto bytes = NativeExecutionConsumer::bound(*this).host_windows().feed_window_bytes;
-    aux_security_bars_ = ::pineforge::detail::copy_aux_bars(
-        bars, n, input_tf, bytes, report_scratch_directory(), scratch_io_policy_config());
+    aux_security_bars_ = {bars, static_cast<std::size_t>(n), input_tf, copy};
     aux_security_input_tf_ = input_tf;
     clear_aux_security_chart_ranges();
     clear_run_failure(*this);
@@ -70,7 +79,7 @@ bool source::PineStrategyHost::source_aux_security_feed_enabled() const {
 
 void source::PineStrategyHost::source_aux_security_input_view(
         const Bar*& bars, int& n) const {
-    bars = aux_security_bars_.contiguous().data();
+    bars = aux_security_bars_.data();
     n = static_cast<int>(aux_security_bars_.size());
 }
 

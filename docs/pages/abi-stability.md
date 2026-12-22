@@ -194,7 +194,7 @@ the mark and returns -1, as do a NULL handle and a call made once
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
 and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:5562`). For a supported pair of different
+(`src/source/pine_strategy_host.cpp:5345`). For a supported pair of different
 currencies, they use the supplied scalar or the curve point in effect at the
 chart bar's open. The lookup never substitutes the ledger's 1.0 fallback for a
 missing rate. If the lookup fails, the direct conversion helpers stop the run
@@ -228,8 +228,8 @@ both remained at 5.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The stable inventory contains 140 compiled-strategy `PF_API` declarations
-(120 implementations in `src/c_abi.cpp` plus twenty generated declarations)
+The stable inventory contains 141 compiled-strategy `PF_API` declarations
+(121 implementations in `src/c_abi.cpp` plus twenty generated declarations)
 and 43 native-host declarations. A module supplies the generated symbols it
 supports; a script that declares
 `use_bar_magnifier = true` also exports `strategy_declares_bar_magnifier`, and a
@@ -271,6 +271,7 @@ not the complete inventory:
 | `strategy_set_syminfo_metadata` | @ref pf_config |
 | `strategy_set_account_currency_fx_series` | @ref pf_config |
 | `strategy_set_account_currency_fx_scalar` | @ref pf_config |
+| `strategy_set_aux_security_feed`, `strategy_set_aux_security_feed_borrowed_v1` | Finer bars for `request.security` on the chart's symbol, copied or lent |
 | `pf_ta_lookback_limit_set_checked`, `pf_array_elements_limit_set_checked`, `pf_matrix_elements_limit_set_checked`, `pf_map_pairs_limit_set_checked` | Set the series-length TA lookback policy, or where each array, matrix or map of a program ends, before creating a strategy |
 | `strategy_configure_native_fx_curve_v1` | @ref pf_lifecycle |
 | `strategy_get_last_error` | Diagnostics |
@@ -353,7 +354,7 @@ are unchanged. Uncertified hosts and Off requests do not call admission or
 preparation.
 
 Sixteen per-strategy exports include the five create/run/free lifecycle
-functions. The 120 runtime implementations, including the
+functions. The 121 runtime implementations, including the
 closed-trade incarnation accessor, are force-linked into each strategy library,
 so consumers resolve the same complete ABI from the strategy `.so`. All
 additions remain covered by the minor-version append-only guarantee.

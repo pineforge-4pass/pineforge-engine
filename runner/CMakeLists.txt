@@ -40,6 +40,20 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>
                         $<TARGET_FILE:run_json_stdout_strategy>)
             endforeach()
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                # The same strategy in a library without the function that lends the finer bars.
+                add_library(batch_aux_security_copied_strategy MODULE
+                    ${PROJECT_SOURCE_DIR}/tests/batch_aux_security_strategy.cpp)
+                target_link_libraries(batch_aux_security_copied_strategy PRIVATE PineForge::pineforge)
+                target_compile_options(batch_aux_security_copied_strategy PRIVATE -ffp-contract=off)
+                target_link_options(batch_aux_security_copied_strategy PRIVATE
+                    "-Wl,--version-script=${PROJECT_SOURCE_DIR}/tests/batch_aux_security_copied.exports")
+                add_test(NAME test_batch_aux_security_long
+                    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_aux_security.py
+                        long $<TARGET_FILE:pineforge-run>
+                        $<TARGET_FILE:batch_aux_security_copied_strategy>
+                        $<TARGET_FILE:batch_aux_security_strategy>)
+            endif()
             # That module has no memory limit setter either.
             foreach(case minimum usage flag report paths missing unset entrypoint array_elements matrix_elements map_pairs)
                 add_test(NAME test_batch_memory_limit_${case}

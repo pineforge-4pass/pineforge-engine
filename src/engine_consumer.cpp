@@ -553,6 +553,10 @@ bool BacktestEngine::set_aux_security_feed(const Bar*, int, const std::string&) 
     guard_native_mutation("set_aux_security_feed");
     return false;
 }
+bool BacktestEngine::set_aux_security_feed_borrowed(const Bar*, int, const std::string&) {
+    guard_native_mutation("set_aux_security_feed_borrowed");
+    return false;
+}
 bool BacktestEngine::source_aux_security_feed_enabled() const { return false; }
 void BacktestEngine::source_aux_security_input_view(const Bar*&, int&) const {}
 // The second, finer feed (aux_finer_feed.hpp) belongs to a host that reads its

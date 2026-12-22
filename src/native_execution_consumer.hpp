@@ -960,8 +960,6 @@ public:
     const CacheDefaults::NativeWindows& host_windows() const {
         return requests_.instance_->configured;
     }
-    void bind_auxiliary_input(const detail::FeedColumn<Bar>& input);
-    const detail::FeedColumn<Bar>* auxiliary_input() const noexcept;
     detail::NativeWindowStats& host_peaks() { return requests_.instance_->peaks; }
     // Input owners may be installed outside a pump or by another host's
     // callback. Always register their bytes against this consumer's sink.

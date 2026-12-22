@@ -493,7 +493,7 @@ def test_counts_files_and_the_plain_sum_give_the_same_numbers(
     least = ["scratch_area_least_bytes"] if closed else []
     assert list(small) == [*FORMULA[:5], *least, *FORMULA[5:]]
     assert [small[name] for name in FORMULA[3:10]] == [
-        48, 4 * MIB, 1_856, *([0, 8, 56, 48 + 32] if closed else [704, 8, 56, 48])]
+        48, 4 * MIB, 1_856, *([0, 8, 16, 48 + 32] if closed else [704, 8, 16, 48])]
 
 
 def test_binary_files_and_their_counts_have_one_plan(tmp_path, monkeypatch):

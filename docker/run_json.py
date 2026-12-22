@@ -3278,10 +3278,12 @@ def load_strategy(so_path: Path) -> ctypes.CDLL:
         lib.strategy_set_syminfo_metadata.argtypes = [
             ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double]
         lib.strategy_set_syminfo_metadata.restype = None
-    if hasattr(lib, "strategy_set_aux_security_feed"):
-        lib.strategy_set_aux_security_feed.argtypes = [
-            ctypes.c_void_p, ctypes.POINTER(BarC), ctypes.c_int, ctypes.c_char_p]
-        lib.strategy_set_aux_security_feed.restype = ctypes.c_int
+    for name in ("strategy_set_aux_security_feed", "strategy_set_aux_security_feed_borrowed_v1"):
+        if hasattr(lib, name):
+            setter = getattr(lib, name)
+            setter.argtypes = [
+                ctypes.c_void_p, ctypes.POINTER(BarC), ctypes.c_int, ctypes.c_char_p]
+            setter.restype = ctypes.c_int
     # Optional request feeds. install_symbol_feeds checks just the exports
     # needed by the index. The chart's own bars are always copied.
     if hasattr(lib, "strategy_set_native_security_feed"):
@@ -3988,7 +3990,10 @@ class _AuxSecurityFeed:
                        "source_values_sha256": feed_sha256}
 
     def install(self, lib, state):
-        if lib.strategy_set_aux_security_feed(state, self.bars, self.count, self.input_tf) != 0:
+        # self.bars outlives every state, so the rows are lent. An older library copies them.
+        lend = getattr(lib, "strategy_set_aux_security_feed_borrowed_v1", None)
+        setter = lend or lib.strategy_set_aux_security_feed
+        if setter(state, self.bars, self.count, self.input_tf) != 0:
             detail = (_c_text(lib.strategy_get_last_error(state))
                       if hasattr(lib, "strategy_get_last_error") else "")
             error = _request_invalid("engine rejected auxiliary request.security feed"
@@ -10583,7 +10588,7 @@ _BAR_BYTES = 48
 _FEED_BAR_BYTES = 48 + 8
 _OWN_FEED_BAR_BYTES = 48 + 8 + 48
 _AUX_BAR_BYTES = 48 + 48
-_AUX_WINDOW_BYTES = 256 * 1024  # the engine's three windows on an auxiliary feed
+_AUX_WINDOW_BYTES = 256 * 1024  # the engine's windows beside an auxiliary feed
 # The closed profile's tables have two roots of 16 bytes for each bar of the chart, in whole pages
 # (docs/pages/scratch-tables.md). The engine counts the rest of them.
 _TABLE_BAR_BYTES = 2 * 16
@@ -10609,9 +10614,10 @@ _CHART_BAR_WORK_BYTES = 1856
 _CHART_BAR_REPORT_BYTES = 704
 _SERIES_REPORT_BYTES = 24
 _SERIES_WORK_BYTES = 3 * _SERIES_REPORT_BYTES
-# What a bar of another feed leaves in work files. The engine also copies an auxiliary feed there.
+# What a bar of another feed leaves in work files. Beside an auxiliary feed, which counts at least
+# as many bars as the chart, the numbers of the first and last row of each chart bar lie there.
 _FEED_BAR_ROOM_BYTES = 8
-_AUX_BAR_ROOM_BYTES = 8 + 48
+_AUX_BAR_ROOM_BYTES = 2 * 8
 _WORK_FILE_VARIABLE = "PINEFORGE_WORK_FILE_LIMIT_BYTES"
 _WORK_FILE_STEP_BYTES = 15 * 64 * 1024  # WorkFiles::step in include/pineforge/detail/work_files.hpp
 # The bits of open_places in src/memory_plan.hpp: where a run can go above the count.

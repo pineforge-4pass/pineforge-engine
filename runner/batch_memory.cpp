@@ -48,8 +48,9 @@ constexpr std::uint64_t chart_work_bytes = 128 + 768, chart_report_bytes = 64 + 
 constexpr std::uint64_t series_work_bytes = 2 * 24, series_report_bytes = 24;
 // Beside a bar of any other file: its close time, which has a file of its own.
 constexpr std::uint64_t feed_room_bytes = sizeof(int64_t);
-// The engine also copies the rows of an auxiliary feed into a work file.
-constexpr std::uint64_t aux_room_bytes = sizeof(pf_bar_t) + feed_room_bytes;
+// Beside an auxiliary feed, which counts at least as many bars as the chart, the numbers of
+// the first and last row of each chart bar lie in files.
+constexpr std::uint64_t aux_room_bytes = 2 * sizeof(std::size_t);
 // Small files, and the rest of the last block of every file.
 constexpr std::uint64_t small_files_bytes = 4 * mib;
 // The smallest scratch area of a jailed run. Every work file takes a whole MiB of it
@@ -61,7 +62,7 @@ constexpr std::uint64_t spare_bytes = 2 * mib, spare_divisor = 50;
 constexpr std::uint64_t reserve = 512 * kib;
 // The longest line of a CSV file that is counted.
 constexpr std::uint64_t longest_line = 64 * kib;
-// The windows of the three columns of a finer feed, in the engine and in the
+// The windows of the two columns beside a finer feed, in the engine and in the
 // script, and the lists that name the feeds.
 constexpr std::uint64_t finer_feed_bytes = 512 * kib;
 // A byte of JSON text takes up to 16 bytes as values, and a report holds the

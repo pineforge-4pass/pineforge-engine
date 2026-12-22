@@ -33,9 +33,7 @@ bool source::PineStrategyHost::set_aux_security_finer_feed(const Bar* bars, int 
         return true;
     }
     auto feed = std::make_shared<AuxFinerFeed>();
-    const auto bytes = NativeExecutionConsumer::bound(*this).host_windows().feed_window_bytes;
-    const AuxFinerFeed::Refusal refusal = feed->install(
-        bars, n, input_tf, bytes, report_scratch_directory(), scratch_io_policy_config());
+    const AuxFinerFeed::Refusal refusal = feed->install(bars, n, input_tf);
     if (refusal != AuxFinerFeed::Refusal::none) {
         note_run_failure(*this, AuxFinerFeed::text(refusal),
                          RunFailureCode::security_feed_refused,
@@ -93,9 +91,7 @@ void source::PineStrategyHost::prepare_aux_security_feed_ranges(
     prepare_aux_security_chart_ranges(chart_bars, n_chart, chart_tf);
     if (!aux_security_finer_feed_) return;
     const AuxFinerFeed::Refusal refusal = aux_security_finer_feed_->prepare_ranges(
-        chart_bars, n_chart, chart_tf, aux_security_input_tf_,
-        NativeExecutionConsumer::bound(*this).host_windows().feed_window_bytes,
-        report_scratch_directory(), scratch_io_policy_for_run());
+        chart_bars, n_chart, chart_tf, aux_security_input_tf_);
     if (refusal == AuxFinerFeed::Refusal::none) return;
     // A bar that maps to no chart bar is an invariant of the two feeds, as it
     // is for the first one (prepare_aux_security_chart_ranges); every other

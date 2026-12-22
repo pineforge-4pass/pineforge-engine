@@ -25,17 +25,43 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace pineforge {
 
 namespace detail {
-using AuxBars = FeedColumn<Bar>;
 using AuxOffsets = FeedColumn<std::size_t>;
 
-AuxBars copy_aux_bars(const Bar*, std::size_t, const std::string& timeframe,
-                      std::size_t bytes, const std::string& directory, ScratchIoPolicy io);
+// The bars of a finer feed, read in place: the caller's own rows, or a copy.
+class AuxBars {
+public:
+    AuxBars() = default;
+    // Without a copy the caller keeps the rows alive and unchanged.
+    AuxBars(const Bar* bars, std::size_t count, const std::string& timeframe, bool copy);
+
+    std::size_t size() const noexcept { return count_; }
+    bool empty() const noexcept { return !count_; }
+    const Bar* data() const noexcept { return rows_; }
+    const Bar& operator[](std::size_t index) const noexcept { return rows_[index]; }
+    std::int64_t timestamp(std::size_t index) const noexcept { return rows_[index].timestamp; }
+    // The first bar at or after `time`.
+    std::size_t lower_bound_time(std::int64_t time) const noexcept;
+    operator FeedTimes() const noexcept { return rows_; }
+
+    // The copy; empty when the rows are the caller's.
+    const std::vector<Bar>& copied() const noexcept;
+    // One word over the bars and their timeframe.
+    std::uint64_t digest() const noexcept { return digest_; }
+
+private:
+    std::shared_ptr<const std::vector<Bar>> copy_;
+    const Bar* rows_ = nullptr;
+    std::size_t count_ = 0;
+    std::uint64_t digest_ = 0;
+};
+
 std::uint64_t aux_digest(const AuxBars&, const AuxOffsets&, const AuxOffsets&);
 
 // Both inputs are ordered. Emit each completed pair once, including
@@ -81,12 +107,10 @@ public:
     // Copies `n` bars of `timeframe`. On a refusal the feed keeps what it
     // held. clear() drops the bars and the ranges.
     Refusal install(const Bar* bars, int n, const std::string& timeframe);
-    Refusal install(const Bar*, int, const std::string&, std::size_t,
-                    const std::string&, ScratchIoPolicy);
     void clear() noexcept;
 
     bool enabled() const noexcept { return !bars_.empty(); }
-    const std::vector<Bar>& bars() const { return bars_.contiguous(); }
+    const std::vector<Bar>& bars() const noexcept { return bars_.copied(); }
     const detail::AuxBars& rows() const noexcept { return bars_; }
     const std::string& timeframe() const noexcept { return timeframe_; }
     int seconds() const noexcept { return seconds_; }
@@ -99,8 +123,6 @@ public:
     Refusal prepare_ranges(const Bar* chart_bars, int n_chart,
                            const std::string& chart_timeframe,
                            const std::string& coarser_timeframe);
-    Refusal prepare_ranges(const Bar*, int, const std::string&, const std::string&,
-                           std::size_t, const std::string&, ScratchIoPolicy);
     void clear_ranges() noexcept;
     // Forget the borrowed chart and the cursor when the run's batch input is
     // released, and keep the digest, so a state hash read afterwards does not

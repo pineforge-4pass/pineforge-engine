@@ -2379,6 +2379,15 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
     pf_strategy_t s, const char* key, const char* timeframe,
     const pf_bar_t* bars, const int64_t* close_ms, int n);
 
+/** Feature probe for the borrowed setter of the finer feed. */
+#define PINEFORGE_HAS_AUX_SECURITY_FEED_BORROWED_V1 1
+/** Install the feed of #strategy_set_aux_security_feed without copying it.
+ *  The engine reads the rows where they are: the caller keeps @p bars alive
+ *  and unchanged until the feed is replaced or cleared, or #strategy_free.
+ *  Validation and return values match #strategy_set_aux_security_feed. */
+PF_API int strategy_set_aux_security_feed_borrowed_v1(
+    pf_strategy_t s, const pf_bar_t* bars, int n, const char* input_tf);
+
 /** Exact C++ engine layout accepted by the live report accumulator.
  *  Bump whenever that layout changes, independently of #PF_ABI_VERSION. */
 /* Layout 25 includes the additional symbol metadata in the engine and native state; 26 adds the engine's host symbol-string virtual and the native run spec's unfilled order cap. */

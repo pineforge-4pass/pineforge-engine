@@ -717,8 +717,10 @@ copies `aux_security_ohlcv_csv` to `/in/aux_security.csv` and sets
 The entrypoint passes `--aux-security-feed /in/aux_security.csv` and
 `--aux-security-input-tf <tf>` together. A missing partner exits with status 2.
 
-The runner calls `strategy_set_aux_security_feed(state, bars, n, input_tf)`
-before the backtest. The host keeps auxiliary history before the chart
+Before the backtest the runner lends these bars to the engine with
+`strategy_set_aux_security_feed_borrowed_v1(state, bars, n, input_tf)`. A strategy
+library without that function gets a copy through `strategy_set_aux_security_feed`.
+The host keeps auxiliary history before the chart
 start and excludes rows at or after the request cutoff, when set. Use
 `--symbol-feeds` separately for requests on other symbols.
 

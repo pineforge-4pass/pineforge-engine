@@ -11,8 +11,8 @@
  *     incarnation accessor, setters, strategy_get_last_error,
  *     strategy_get_last_error_code, strategy_get_last_error_args,
  *     strategy_get_run_warnings, strategy_write_run_warnings_v1, the
- *     security-feed and symbol-data setters (including the borrowed feed
- *     export), the strategy_stream_*
+ *     security-feed and symbol-data setters (including the two borrowed
+ *     feed exports), the strategy_stream_*
  *     lifecycle including strategy_stream_push_calculation,
  *     the strategy_outputs_* readers, native stream bar
  *     input/action polling/fingerprint/API-version exports, strategy_stream_engine_layout_version, the live-runtime
@@ -1608,6 +1608,19 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
         return static_cast<pineforge::BacktestEngine*>(s)
                        ->set_symbol_feed_borrowed(std::string(key), std::string(timeframe),
                                                    native, close_ms, n)
+            ? 0 : -1;
+    });
+}
+
+PF_API int strategy_set_aux_security_feed_borrowed_v1(
+        pf_strategy_t s, const pf_bar_t* bars, int n, const char* input_tf) {
+    return pf_cabi_int(s, [&] {
+        if (!s || n < 0 || (n > 0 && (!bars || !input_tf))) return -1;
+        const auto* native = reinterpret_cast<const pineforge::Bar*>(bars);
+        return static_cast<pineforge::BacktestEngine*>(s)
+                       ->set_aux_security_feed_borrowed(
+                           native, n,
+                           input_tf ? std::string(input_tf) : std::string())
             ? 0 : -1;
     });
 }

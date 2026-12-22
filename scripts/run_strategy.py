@@ -3035,11 +3035,13 @@ class Strategy:
                 ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64),
                 ctypes.POINTER(ctypes.c_double), ctypes.c_int]
             L.strategy_set_account_currency_fx_series.restype = ctypes.c_int
-        if hasattr(L, "strategy_set_aux_security_feed"):
-            L.strategy_set_aux_security_feed.argtypes = [
-                ctypes.c_void_p, ctypes.POINTER(BarC), ctypes.c_int,
-                ctypes.c_char_p]
-            L.strategy_set_aux_security_feed.restype = ctypes.c_int
+        for name in ("strategy_set_aux_security_feed",
+                     "strategy_set_aux_security_feed_borrowed_v1"):
+            if hasattr(L, name):
+                getattr(L, name).argtypes = [
+                    ctypes.c_void_p, ctypes.POINTER(BarC), ctypes.c_int,
+                    ctypes.c_char_p]
+                getattr(L, name).restype = ctypes.c_int
         if hasattr(L, "strategy_set_aux_security_finer_feed"):
             L.strategy_set_aux_security_finer_feed.argtypes = [
                 ctypes.c_void_p, ctypes.POINTER(BarC), ctypes.c_int,
@@ -3629,7 +3631,10 @@ class Strategy:
             if mag_on and vw_on and hasattr(self.lib, "strategy_set_magnifier_volume_weighted"):
                 self.lib.strategy_set_magnifier_volume_weighted(state, 1)
             if aux_requested:
-                rc = self.lib.strategy_set_aux_security_feed(
+                # Lent as in the programs: aux_bars lives until the state is freed.
+                lend = getattr(
+                    self.lib, "strategy_set_aux_security_feed_borrowed_v1", None)
+                rc = (lend or self.lib.strategy_set_aux_security_feed)(
                     state, aux_bars, aux_n,
                     str(aux_security_input_tf).encode())
                 if rc != 0:
