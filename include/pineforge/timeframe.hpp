@@ -1015,6 +1015,9 @@ struct EarlyOpenings {
     int64_t last_weekend = std::numeric_limits<int64_t>::min();
 };
 int session_trading_date_shift_days(const std::string& session);
+// The trading date of a day on file, read from its close: the local date of its
+// last instant, or a later one that all windows of the hours count from.
+int64_t session_trading_date(int64_t close, const std::string& tz, const std::string& session);
 int64_t partition_day_close_ms(const NativeDayPartition& days, std::size_t index);
 class TradingCalendarScope {
 public:

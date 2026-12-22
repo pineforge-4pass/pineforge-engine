@@ -1928,9 +1928,8 @@ static int64_t first_traded_day_stamp_ms(int64_t stamp, const std::string& tz,
     for (int guard = 0; guard < 7; ++guard) {
         const auto* active = session_at(session, tz, stamp);
         const int64_t close = session_period_close_ms(stamp, tz, session, CalendarPeriod::DAY);
-        struct tm local {};
-        decompose_ms_local(close - 1, tz, local);
-        if (!active || (active->trading_days() & (1u << (local.tm_wday + 1))))
+        const int64_t date = internal::session_trading_date(close, tz, session);
+        if (!active || (active->trading_days() & (1u << (((date + 4) % 7 + 7) % 7 + 1))))
             break;
         stamp = session_period_open_ms(session_covered_instant_ms(close, tz, session), tz, session,
                                        CalendarPeriod::DAY);
@@ -2231,7 +2230,8 @@ int64_t session_trading_day_open_ms(int64_t bar_ms,
     if (const auto day = internal::TradingCalendarScope::corrected_day(bar_ms, tz, session))
         return calendar_boundary_ms_from_seconds(day->date * kSecPerDay);
     if (const auto day = internal::TradingCalendarScope::input_day(bar_ms, tz, session))
-        return calendar_boundary_ms_from_seconds(session_close_date(day->close, tz) * kSecPerDay);
+        return calendar_boundary_ms_from_seconds(
+            internal::session_trading_date(day->close, tz, session) * kSecPerDay);
     const auto* calendar = native_calendar::kept_calendar(session, tz);
     const auto entry = entry_day(calendar, bar_ms);
     if (calendar && !entry && native_calendar::splits_overnight(*calendar)) {
@@ -2282,10 +2282,11 @@ int64_t session_trading_day_open_ms(int64_t bar_ms,
     const auto weekday = [](int64_t d) { return static_cast<int>(((d + 4) % 7 + 7) % 7) + 1; };
     const auto listed = [&](int64_t d) { return days.empty() || days.count(weekday(d)) != 0; };
     // A window that holds the bar gives it a session day within a day of its
-    // date; a listed one wins over one off the list.
+    // date, or as many days ahead as it names; a listed one wins over one off
+    // the list.
     int64_t trading_day = today;
     bool held = false;
-    for (int64_t candidate = today - 1; candidate <= today + 1; ++candidate) {
+    for (int64_t candidate = today - 1; candidate <= today + hours.days_back; ++candidate) {
         if (local_time_in_session_days(hours, local, {weekday(candidate)})
             && (!held || listed(candidate))) {
             trading_day = candidate;
@@ -2355,14 +2356,12 @@ struct TradingDays {
         return n < prefix ? prefix : in_feed(n) ? feed_end() : size();
     }
 
-    int64_t date_at(std::size_t n, const std::string& tz) const {
+    int64_t date_at(std::size_t n, const std::string& tz, const std::string& session) const {
         if (in_feed(n)) {
             return partition->trade_day[n - prefix]
                 + internal::session_trading_date_shift_days(partition->session);
         }
-        std::tm date{};
-        decompose_ms_local((*listed)[listed_index(n)].second - 1, tz, date);
-        return days_from_civil(date.tm_year + 1900, date.tm_mon + 1, date.tm_mday);
+        return internal::session_trading_date((*listed)[listed_index(n)].second, tz, session);
     }
     int64_t stamp_at(std::size_t n) const {
         if (in_feed(n)) return partition->stamps[n - prefix];
@@ -2784,7 +2783,7 @@ std::optional<int64_t> internal::TradingCalendarScope::held_trading_date(int64_t
     if (const auto day = corrected_day(ms, symbol_->timezone, symbol_->session)) return day->date;
     const auto rows = TradingDays::at(ms, symbol_->timezone, symbol_->session, daily_, days_);
     if (!rows) return std::nullopt;
-    return rows->date_at(rows->index, symbol_->timezone);
+    return rows->date_at(rows->index, symbol_->timezone, symbol_->session);
 }
 
 std::optional<int64_t> internal::TradingCalendarScope::held_in_force(
@@ -2834,7 +2833,7 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
     const auto rows = TradingDays::at(ms, tz, session, same_clock ? clock->daily_ : nullptr,
                                       same_clock ? clock->days_ : dates);
     if (rows) {
-        const auto group = [&](std::size_t n) { return key(rows->date_at(n, tz)); };
+        const auto group = [&](std::size_t n) { return key(rows->date_at(n, tz, session)); };
         const int64_t current = group(rows->index);
         // Dates are ordered within each source. Join adjacent parts only
         // while their trading dates are in the same period.

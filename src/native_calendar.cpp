@@ -713,6 +713,8 @@ bool resolve_day_from_open(const SessionCalendar& cal, const CivilDate& open_dat
                 }
             }
         }
+        // Windows that name their days can all close before the date they count from.
+        nominal_end_cm = std::max(nominal_end_cm, civil_minutes(add_days(open_date, named_date_ahead(cal)), 1));
     }
     if (dense) {
         spans.reserve(limit);
@@ -1156,7 +1158,7 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     const auto nominal_day = [&](int64_t ordinal) -> decltype(read_day(ordinal)) {
         if (cal.dated()) return read_day(ordinal);
         const CivilDate date = civil_from_days(ordinal);
-        for (int offset : {0, -1, 1, -2, 2}) {
+        for (int offset : {0, -1, 1, -2, 2, -named_date_ahead(cal)}) {
             auto day = read_day(ordinal + offset);
             if (day && same_civil_date(day->nominal_date, date)) return day;
         }

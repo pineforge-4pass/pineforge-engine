@@ -629,6 +629,11 @@ static int64_t floor_div_day(int64_t ms) {
     return d;
 }
 
+/// Days from the date a session opens on to the one it closes on.
+static int closing_date_shift(const native_calendar::SessionCalendar& calendar) {
+    return (calendar.origin_minutes() + session_grid_policy::regular_end(calendar) - 1) / 1440;
+}
+
 /// Length of the first session window in minutes: 0930-1600 -> 390,
 /// 1700-1700 -> 1440 (wraps midnight), 24x7/empty -> 1440.
 /// Length of the session DAY in minutes, from its open to its close: the
@@ -639,14 +644,15 @@ static int64_t floor_div_day(int64_t ms) {
 static int trading_date_shift(const std::string& session) {
     const auto* calendar = native_calendar::kept_calendar(session, {});
     if (!calendar || calendar->dated()) return 0;
-    return (calendar->origin_minutes() + session_grid_policy::regular_end(*calendar) - 1) / 1440;
+    return std::max(closing_date_shift(*calendar), native_calendar::named_date_ahead(*calendar));
 }
 
 /// Days from a session-day's nominal OPEN date to its TradingView trading
 /// date: the local date the session closes on (last instant before the
-/// close). 1700-1700 -> +1 (the Sunday-17:00 open is Monday's bar);
-/// 0930-1600, 0000-0000 and 24x7 -> 0. So do several entries, whose days are
-/// numbered by trading date.
+/// close), or a later one that its windows name. 1700-1700 -> +1 (the
+/// Sunday-17:00 open is Monday's bar), 1830F-2130F -> +1; 0930-1600,
+/// 0000-0000 and 24x7 -> 0. So do several entries, whose days are numbered
+/// by trading date.
 int internal::session_trading_date_shift_days(const std::string& session) {
     return trading_date_shift(session);
 }
@@ -1056,6 +1062,14 @@ int64_t session_close_date(int64_t close, const std::string& tz) {
     return floor_div_day(calendar_clock_ms(close - 1, tz, true));
 }
 
+int64_t internal::session_trading_date(int64_t close, const std::string& tz, const std::string& session) {
+    const auto date = session_close_date(close, tz);
+    // Only windows with F can all close before the date they count from.
+    const auto* calendar = session.find('F') == session.npos ? nullptr : native_calendar::kept_calendar(session, {});
+    if (!calendar || calendar->dated()) return date;
+    return date + std::max(0, native_calendar::named_date_ahead(*calendar) - closing_date_shift(*calendar));
+}
+
 const SessionDates::value_type* dated_session(const SessionDates& dates, int64_t ms) {
     const auto day = std::upper_bound(dates.begin(), dates.end(), ms,
         [](int64_t t, const auto& row) { return t < row.second; });
@@ -1173,9 +1187,9 @@ void internal::build_calendar_day_partition(
     for (const auto& day : days) p.stamps.push_back(day.first);
     p.last_bound = days.back().second;
     project_day_partition(p, [&](std::size_t k) {
-        // Use the date of the day's last instant on the local clock. The
-        // partition stores session ordinals, so undo their trading date shift.
-        return session_close_date(days[k].second, tz) - trading_date_shift(session);
+        // The partition stores session ordinals, so undo the shift of the
+        // day's trading date.
+        return session_trading_date(days[k].second, tz, session) - trading_date_shift(session);
     }, projection_cache_bytes, scratch_directory);
     out = std::move(p);
 }
@@ -2391,6 +2405,10 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, std::optional<int6
                           || (period.clock && !period.clock->window_mask))) return nominal();
     const auto& input = feed_timeframe(input_tf, periods_->input);
     if (!input) return nominal();
+    // Holiday trading is part of its trading date's period.
+    int64_t filed_at = input_bar.timestamp;
+    if (const auto day = internal::TradingCalendarScope::corrected_day(filed_at, anchor_tz_, anchor_session_);
+        day && day->carried) filed_at = day->filed_at;
     const native_calendar::SessionCalendar* calendar;
     if (single_period) {
         if (!input->is_fixed()) return nominal();
@@ -2399,8 +2417,8 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, std::optional<int6
         calendar = native_calendar::kept_calendar(anchor_session_, anchor_tz_);
     }
     if (!calendar) return nominal();
-    const int64_t instant = single_period ? input_bar.timestamp : session_covered_instant_ms(
-        input_bar.timestamp, anchor_tz_, anchor_session_);
+    const int64_t instant = single_period ? filed_at : session_covered_instant_ms(
+        filed_at, anchor_tz_, anchor_session_);
     auto* memo = single_period ? &native_calendar::window_calendar_memo(*calendar) : nullptr;
     const auto input_interval = memo ? native_calendar::interval_containing(*calendar, *input, instant, *memo)
                                      : native_calendar::interval_containing(*calendar, *input, instant);

@@ -66,8 +66,10 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/timeframe.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/native_rows.hpp>
@@ -162,13 +164,24 @@ bool opens_both_evenings(const SessionCalendar& hours);
 const SessionCalendar* window_mask_calendar(std::string_view session, std::string_view timezone,
                                             int64_t ms);
 
-// Whether any window in the origin-to-origin cycle extends onto the following civil date.
+// Civil days from the date a cycle opens on to the date that all its windows
+// count from: one for "1830F-2130F", which is the evening before its trading date.
+inline int named_date_ahead(const SessionCalendar& calendar) noexcept {
+    if (calendar.windows().empty()) return 0;
+    int days = std::numeric_limits<int>::max();
+    for (const auto& w : calendar.windows())
+        days = std::min(days, (w.start_minutes() < calendar.origin_minutes()) - w.start_day_offset());
+    return days;
+}
+
+// Whether the trading date can follow the date a cycle opens on: a window
+// extends onto the next civil date, or all of them count from a later one.
 inline bool extends_past_midnight(const SessionCalendar& calendar) noexcept {
     for (const auto& w : calendar.windows())
         if (w.start_minutes() < calendar.origin_minutes() || (w.wraps() && w.end_minutes() != 0) ||
             (w.full_day() && w.start_minutes() != 0))
             return true;
-    return false;
+    return named_date_ahead(calendar) > 0;
 }
 
 // Whether a night before a break opens on the listed trading date before its own.
