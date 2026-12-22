@@ -4923,20 +4923,14 @@ void source::PineStrategyHost::evaluate_runtime_request(
     deliver(bar, complete);
 }
 
-// A request reads the closing time of the bar whose expression is running.
+// A request reads the closing time of the bar whose expression is running: what
+// time_close gives there for that bar's own timeframe.
 int64_t source::PineStrategyHost::time_close() const {
     if (foreign_context_) return foreign_context_->close_ms;
     const auto* bar = running_request();
     if (!bar || bar->timeframe.empty()) return chart_time_close();
-    if (!symbol_calendar_.empty()) {
-        if (const auto requested = native_calendar::parse_timeframe(bar->timeframe)) {
-            const auto period = dated_period(symbol_calendar_, bar->open_ms, *requested,
-                                             syminfo_.timezone, syminfo_.session);
-            if (period) return period->close;
-        }
-    }
-    return pineforge::pine_time_close(bar->open_ms, bar->timeframe, "", "", bar->timeframe,
-                                      syminfo_.timezone, syminfo_.session);
+    return pine_time_close(bar->open_ms, bar->timeframe, "", "", bar->timeframe,
+                           syminfo_.timezone, syminfo_.session);
 }
 
 int64_t source::PineStrategyHost::chart_time_close() const {
@@ -5001,6 +4995,10 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
         return na<int64_t>();
     const std::string& sym_tz = syminfo_.timezone;
     const std::string& sym_session = syminfo_.session;
+    if (lacks_own_days()) {
+        const auto trading_days = scoped_trading_days();
+        return pine_time_offset(bar_open_ms, bars_back, tf, session, tz, timeframe_bars_back, close);
+    }
     const auto* site = foreign_context_;
     const auto* requested = requested_bar();
     const auto input = site ? requested_input(*site) : scheduler_.retained_input();
@@ -5035,13 +5033,6 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     const auto chart_close_of = [&](std::int64_t open_ms) -> std::int64_t {
         if (const auto interval = chart_interval(open_ms))
             return interval->last_traded_close_ms;
-        if (calendar_chart) {
-            const auto frame = calendar_frame();
-            if (frame) {
-                const auto cell = dated_period(dates, open_ms, *frame, sym_tz, sym_session);
-                if (cell) return cell->close;
-            }
-        }
         return daily_chart ? pine_time_close(open_ms, clock_tf, "", "", clock_tf,
                                              sym_tz, sym_session)
                            : pineforge::detail::symbol_session_time_close(
@@ -5243,7 +5234,7 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     }
     // Several days step along the counted periods that timeframe.change compares,
     // also over dates without a bar and past both ends of the bars.
-    if (const auto value = counted_time(chart_open, requested_tf, session, tz, -timeframe_bars_back, close))
+    if (const auto value = counted_time(chart_open, requested_tf, session, tz, clock_tf, -timeframe_bars_back, close))
         return *value;
     // A step ends at the next distinct requested open, however many chart
     // slots intervene. Stop if the chart itself can no longer advance.
@@ -5659,7 +5650,7 @@ bool source::PineStrategyHost::reads_own_days(std::int64_t ms, const std::string
 
 std::optional<std::int64_t> source::PineStrategyHost::counted_time(
         std::int64_t ms, const std::string& tf, const std::string& session, const std::string& tz,
-        std::int64_t steps, bool close) const {
+        const std::string& chart_tf, std::int64_t steps, bool close) const {
     const int days = multi_day_count(tf);
     if (!days) return std::nullopt;
     const auto trading_days = scoped_trading_days(true);
@@ -5691,26 +5682,19 @@ std::optional<std::int64_t> source::PineStrategyHost::counted_time(
         *kept = {series, days, steps, *asked, reached, std::nullopt};
     }
     if (!kept->reached) return na<std::int64_t>();
-    static const auto single = *native_calendar::parse_timeframe("1D");
-    static const std::string none;
-    const auto& date = single.literal();
+    static const std::string date = "1D", none;
     const auto opening = [&](std::int64_t open) {
         return own ? open : timeframe_time(open, date, session, tz, date, syminfo_.timezone, syminfo_.session);
     };
     if (!close) return opening(kept->reached->open);
     // On a chart shorter than a day a period closes where the next one opens.
-    if (!tf_is_daily_or_higher(session_timeframe())) return opening(kept->reached->close);
+    if (!tf_is_daily_or_higher(chart_tf)) return opening(kept->reached->close);
     if (!kept->last) {
         // The last trading date opens before the next period does.
         CountedPeriods dates{*this, date, 1, counted_periods(date, 1), nullptr};
         const auto last = dates.run ? dates.before(kept->reached->close) : std::nullopt;
         if (!last) return std::nullopt;
         kept->last = last->open;
-    }
-    if (own) {
-        const auto listed = dated_period(symbol_calendar(), *kept->last, single,
-                                         syminfo_.timezone, syminfo_.session);
-        if (listed) return listed->close;
     }
     return timeframe_time_close(*kept->last, date, own ? none : session, own ? none : tz, date,
                                 syminfo_.timezone, syminfo_.session);
@@ -5724,17 +5708,21 @@ std::int64_t source::PineStrategyHost::pine_time(
     const auto& asked = tf.empty() ? chart_tf : tf;
     if (!multi_day_count(asked) || is_na(own)
         || sym_tz != syminfo_.timezone || sym_session != syminfo_.session) return own;
-    return counted_time(bar_ms, asked, session, tz, 0, false).value_or(own);
+    return counted_time(bar_ms, asked, session, tz, chart_tf, 0, false).value_or(own);
 }
 
 std::int64_t source::PineStrategyHost::pine_time_close(
         std::int64_t bar_ms, const std::string& tf, const std::string& session, const std::string& tz,
         const std::string& chart_tf, const std::string& sym_tz, const std::string& sym_session) const {
+    if (lacks_own_days()) {
+        const auto trading_days = scoped_trading_days();
+        return pine_time_close(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
+    }
     const auto own = pineforge::pine_time_close(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
     const auto& asked = tf.empty() ? chart_tf : tf;
     if (!multi_day_count(asked) || is_na(own)
         || sym_tz != syminfo_.timezone || sym_session != syminfo_.session) return own;
-    return counted_time(bar_ms, asked, session, tz, 0, true).value_or(own);
+    return counted_time(bar_ms, asked, session, tz, chart_tf, 0, true).value_or(own);
 }
 
 // The bars show which listed holidays were traded, and which evening beside a

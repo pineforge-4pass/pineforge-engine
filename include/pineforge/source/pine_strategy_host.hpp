@@ -946,7 +946,7 @@ protected:
     void fixture_publish_source_series(const Bar& bar, bool new_history_slot) {
         scheduler_.fixture_publish_source_series(bar, new_history_slot);
     }
-    int64_t time_close() const;
+    int64_t time_close() const;  // of the bar being read, a request's or the chart's
     int64_t chart_time_close() const;  // the chart bar's own (pine_strategy_host.cpp)
     // The close of the chart bar stamped `stamp`, as chart_time_close reads it.
     int64_t chart_bar_close_ms(int64_t stamp) const;
@@ -2459,6 +2459,12 @@ private:
     // `keep`: the caller asks on every bar, so the answers are kept for it.
     internal::EarlyOpenings* early_openings(bool keep = false) const;
     internal::TradingCalendarScope scoped_trading_days(bool keep = false) const;
+    // Whether a clock word has to open the lists of the chart's symbol itself:
+    // some of its requests run outside a calculation, where nobody has.
+    bool lacks_own_days() const {
+        return !foreign_context_ && lists_trading_days()
+            && !internal::TradingCalendarScope::symbol_in_force(syminfo_.timezone, syminfo_.session);
+    }
     // The one count of an N-day timeframe's periods, for tf_change, pine_time
     // and pine_time_close: the run's partition, or with `scheduled_from` the
     // scheduled periods around that instant, which need no bar. With one day
@@ -2474,6 +2480,7 @@ private:
     // there is none. Empty where the count does not apply.
     std::optional<std::int64_t> counted_time(std::int64_t ms, const std::string& tf,
                                              const std::string& session, const std::string& tz,
+                                             const std::string& chart_tf,
                                              std::int64_t steps, bool close) const;
     // Puts kScriptListLimits in force where the caller chose nothing, and
     // keeps the array's bound here, so that a push reads one plain number.

@@ -352,10 +352,11 @@ inline bool pine_session_ispostmarket(const std::string& session, const std::str
 namespace detail {
 // The close of the intraday `tf` bar holding `bar_ms` on the SYMBOL's own
 // session `session` in `tz`: the chart's time_close as the Pine host reads it
-// on an intraday chart (timeframe_time_close's six-argument reading, no
-// syminfo zone). It keeps the plain wall-clock windows: the session clock
-// above is pinned on script arguments only, and no tape has a symbol session
-// with an endpoint at its zone's switch hour yet.
+// on an intraday chart. On a day that the run lists it is the end by that day's
+// hours (TradingCalendarScope::listed_close), else timeframe_time_close's
+// six-argument reading, no syminfo zone. That keeps the plain wall-clock windows:
+// the session clock above is pinned on script arguments only, and no tape has a
+// symbol session with an endpoint at its zone's switch hour yet.
 int64_t symbol_session_time_close(int64_t bar_ms, const std::string& tf,
                                   const std::string& session, const std::string& tz,
                                   const std::string& chart_tf);

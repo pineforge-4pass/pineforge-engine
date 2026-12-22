@@ -53,6 +53,11 @@ of 12:00 both end at 12:05. With lookahead off, the chart bar that reaches this 
 shows the later one, with all of its trades. A stream shows it after the break,
 when these trades have arrived.
 
+`time_close` is the end of the bar's last trading, on the chart and in a request
+alike. On a day that the run lists with hours of its own that is the end of those
+hours: with hours to 13:00 the `"60"` bar of 12:30 ends at 13:00. The other days
+keep the usual end.
+
 ## Another symbol's bars
 
 A `request.security` of **another** symbol reads that symbol's own bars; no

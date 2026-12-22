@@ -1933,6 +1933,8 @@ namespace detail {
 int64_t symbol_session_time_close(int64_t bar_ms, const std::string& tf,
                                   const std::string& session, const std::string& tz,
                                   const std::string& chart_tf) {
+    if (const auto end = internal::TradingCalendarScope::listed_close(
+            bar_ms, call_timeframe(tf, chart_tf), tz, session)) return *end;
     return session_time_close_reading(bar_ms, tf, session, tz, chart_tf, std::string(),
                                      IntradaySession::Symbol);
 }
@@ -1979,9 +1981,9 @@ static bool symbol_clock_applies(const std::string& resolved_session,
 // its own time, and a stamp exactly at a close is the bar of the session that
 // closes there; a week or month dated on a weekend its session does not trade
 // (a Sunday-dated equity week) sits after its period's last traded close and
-// is the next period's. Exchange holidays and early closes are not modelled
-// (session_period_last_traded_close_ms): TradingView closes US_EQ_A's 2025-07-03
-// at 13:00 ET.
+// is the next period's. Holidays and early closes are the run's lists' to name:
+// a listed day closes by its own hours (TradingCalendarScope::listed_close), any
+// other day by the usual ones.
 // The stamp of the first session day at or after the symbol-clock D stamp
 // `stamp` that trades: its trading date is a day of the session's list, or,
 // for a session with trading hours and no list, a weekday (the weekday rule
@@ -2091,6 +2093,9 @@ static int64_t chart_period_close_ms(int64_t bar_ms, const std::string& tz,
         at = bar_ms - 1;
     }
     const int64_t covered = session_covered_instant_ms(at, tz, session);
+    static const std::string kDay = "1D", kWeek = "1W", kMonth = "1M";
+    const auto& unit = period == CalendarPeriod::DAY ? kDay : period == CalendarPeriod::WEEK ? kWeek : kMonth;
+    if (const auto end = internal::TradingCalendarScope::listed_close(covered, unit, tz, session)) return *end;
     // A list that trades a Saturday or Sunday is read by the session's own
     // calendar (session_argument_bar): the period's last session day of the
     // list closes it, where the runtime's weekday rule stops on Friday.
@@ -2159,6 +2164,12 @@ static int64_t weeks_close_ms(int64_t bar_ms, const std::string& tz, const std::
     return own_close;
 }
 
+// How long before its opening the usual hours stamp the day that holds `ms`.
+static int64_t day_stamp_lead_ms(int64_t ms, const std::string& tz, const std::string& session) {
+    const auto* hours = session_at(session, tz, ms);
+    return hours ? internal::declared_stamp_lead(session_grid_policy::day_stamp_lead(*hours)) * int64_t{60000} : 0;
+}
+
 // One week or one month opens with the first session that takes place, and on
 // an intraday chart the one before it closes there. `scheduled` is that opening
 // by the hours or by the days on file. A list can move it: from a holiday to
@@ -2172,9 +2183,7 @@ static int64_t first_session_open_ms(int64_t scheduled, const std::string& tf,
         || !Days::lists_days(tz, session)) return scheduled;
     // The stamp of a night session's day can lead the session and lie in the
     // day before: ask at the session's own opening.
-    const auto* hours = session_at(session, tz, scheduled);
-    const int lead = hours ? session_grid_policy::day_stamp_lead(*hours) : 0;
-    const int64_t opening = scheduled + lead * int64_t{60000};
+    const int64_t opening = scheduled + day_stamp_lead_ms(scheduled, tz, session);
     const auto day = Days::corrected_day(opening, tz, session);
     if (day && day->bounds.open != opening && !internal::TradingPeriod::on_file(opening, tz, session))
         return session_period_open_ms(day->bounds.open, tz, session, CalendarPeriod::DAY);
@@ -2271,9 +2280,8 @@ int64_t timeframe_time_close(int64_t bar_ms,
             if (!tf_is_daily_or_higher(chart_tf)
                 && !internal::TradingCalendarScope::holds_chart_open(bar_ms, sym_tz, sym_session))
                 return na<int64_t>();
-            if (const auto day = internal::TradingCalendarScope::input_day(bar_ms, sym_tz, sym_session);
-                day && tf_multiplier(tf) == 1)
-                return day->close;
+            if (const auto end = internal::TradingCalendarScope::listed_close(bar_ms, tf, sym_tz, sym_session))
+                return *end;
         }
         if (const int weeks = joined_weeks(tf, cp); weeks > 1)
             return weeks_close_ms(bar_ms, sym_tz, sym_session, weeks, tf_is_daily_or_higher(chart_tf));
@@ -2331,6 +2339,9 @@ int64_t timeframe_time_close(int64_t bar_ms,
         if (cp == CalendarPeriod::MONTH) close = first_traded_day_stamp_ms(close, sym_tz, sym_session);
         return first_session_open_ms(close, tf, sym_tz, sym_session);
     }
+    if (sess.empty())
+        if (const auto end = internal::TradingCalendarScope::listed_close(bar_ms, tf, sym_tz, sym_session))
+            return *end;
     return compute_tf_close_ms(bar_ms, tf, tf_tz, sym_tz, sym_session);
 }
 
@@ -2913,6 +2924,27 @@ internal::TradingCalendarScope::corrected_day(
         return CorrectedDay{carried ? symbol->session : text, *bounds, d, carried, filed_at, held, session_open};
     }
     return std::nullopt;
+}
+
+std::optional<int64_t> internal::TradingCalendarScope::listed_close(
+        int64_t ms, const std::string& timeframe, const std::string& tz, const std::string& session) {
+    const auto* clock = trading_calendar;
+    if (!clock || !clock->matches(tz, session)) return std::nullopt;
+    const auto* row = clock->days_ && !clock->days_->empty() ? dated_session(*clock->days_, ms) : nullptr;
+    // Its own hours lead where a date has them, also over a day on the list.
+    const auto filed = corrected_day(ms, tz, session);
+    if (!row && !filed) return std::nullopt;
+    const auto tf = native_calendar::parse_timeframe(timeframe);
+    if (!tf || (tf->is_calendar() && tf->count() > 1)) return std::nullopt;
+    if (tf->is_calendar() && tf->unit() != native_calendar::TimeframeUnit::Day) {
+        const auto period = row ? dated_period(*clock->days_, *row, ms, *tf, tz, session) : std::nullopt;
+        return period ? std::optional<int64_t>(period->close) : std::nullopt;
+    }
+    const auto day = filed ? SessionDates::value_type{filed->bounds.open - day_stamp_lead_ms(ms, tz, session),
+                                                      filed->bounds.close} : *row;
+    if (ms < day.first || ms >= day.second) return std::nullopt;
+    if (tf->is_calendar()) return day.second;
+    return dated_period(SessionDates{}, day, ms, *tf, tz, filed ? filed->hours : session)->close;
 }
 
 bool internal::TradingCalendarScope::CorrectedDay::trades_at(int64_t ms, const std::string& tz) const {
