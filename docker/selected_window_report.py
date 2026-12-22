@@ -348,22 +348,22 @@ def retained_rows(bars: Any, row_count: int, trim_index: int, fed_count: int,
 
     trim_index 0 returns the original array; otherwise a view of the same allocation is
     returned (ctypes from_buffer at the byte offset), which holds a reference to the original,
-    so the original stays alive as long as the view does. fed_count must be exactly
-    row_count - trim_index (the planner's equality supplied = trimmed + fed); a mismatch is an
-    engine invariant. With nothing to feed the original array is returned with count 0."""
+    so the original stays alive as long as the view does. count is row_count - trim_index, the
+    rows of a period cut by the start included; the planner's fed_count leaves those out, so it
+    may be smaller. A larger one is an engine invariant. With nothing to feed the original
+    array is returned with count 0."""
     for name, value in (("row_count", row_count), ("trim_index", trim_index),
                         ("fed_count", fed_count)):
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise _internal(f"{name} must be a nonnegative int, got {value!r}")
-    if trim_index > row_count or fed_count != row_count - trim_index:
+    count = row_count - trim_index
+    if fed_count > count:
         raise _invariant(f"the plan keeps {fed_count} rows after trimming {trim_index} of "
                          f"{row_count} supplied rows")
-    if trim_index == 0:
-        return bars, fed_count
-    if fed_count == 0:
-        return bars, 0
-    view = (row_type * fed_count).from_buffer(bars, trim_index * ctypes.sizeof(row_type))
-    return view, fed_count
+    if trim_index == 0 or count == 0:
+        return bars, count
+    view = (row_type * count).from_buffer(bars, trim_index * ctypes.sizeof(row_type))
+    return view, count
 
 
 def _row_layout_is_record(row_type: Any, record_size: int) -> bool:
@@ -489,7 +489,7 @@ def build_report_window(request: WindowRequest, plan: Mapping[str, Any], *, appl
         raise _invariant(f"the plan's trim_start_ms is {trim_start!r}, not an i53")
     available, used = counts["available_script_bars"], counts["used_script_bars"]
     window_script, window_input = counts["window_script_bars"], counts["window_input_bars"]
-    if (counts["supplied_input_bars"] != counts["trim_index"] + counts["fed_input_bars"]
+    if (counts["supplied_input_bars"] < counts["trim_index"] + counts["fed_input_bars"]
             or counts["supplied_script_bars"] != available + window_script
             or counts["fed_input_bars"] != counts["preroll_input_bars"] + window_input
             or counts["fed_script_bars"] != used + window_script

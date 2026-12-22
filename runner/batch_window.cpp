@@ -267,7 +267,7 @@ void Window::prepare(const Options& o, Inputs& in) {
     invariant(!p.status, "the selected primary planner failed on an internal error ('" + option + "')");
     const auto requested = static_cast<std::uint64_t>(preroll);
     invariant(p.supplied_input_bars == static_cast<std::uint64_t>(bars.count) &&
-              p.trim_index <= p.supplied_input_bars && p.fed_input_bars == p.supplied_input_bars-p.trim_index &&
+              p.trim_index <= p.supplied_input_bars && p.fed_input_bars <= p.supplied_input_bars-p.trim_index &&
               p.supplied_script_bars == p.available_script_bars+p.window_script_bars &&
               p.fed_input_bars == p.preroll_input_bars+p.window_input_bars &&
               p.fed_script_bars == p.used_script_bars+p.window_script_bars &&
@@ -276,7 +276,7 @@ void Window::prepare(const Options& o, Inputs& in) {
               bool(p.shortfall) == (p.available_script_bars < requested),
               "the plan breaks the wire's counting equalities");
     bars.offset = p.trim_index;
-    bars.count = static_cast<int>(p.fed_input_bars);
+    bars.count = static_cast<int>(p.supplied_input_bars-p.trim_index);  // with the rows of a period cut by the start
     const auto evaluated = bars.offset ? bar_digest(bars,false) : bars.digest;
     auto stamp = [&](unsigned bit, int64_t v) -> Value {
         if (!(p.present_mask & (1u << bit))) return {};

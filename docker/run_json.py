@@ -5483,8 +5483,8 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         session=swr.calendar_session(session_text))
     if refusal is not None:
         raise refusal
-    # The retained rows are a view of the same allocation; the evaluated hash restarts the
-    # existing primary hash domain over them (equal to the supplied hash when nothing is cut).
+    # The retained rows are a view of the same allocation, up to its end: fed_count includes the
+    # rows of a period cut by the start, the plan's count does not. The hash covers all of them.
     retained, fed_count = swr.retained_rows(
         bars, n, plan["trim_index"], plan["fed_input_bars"], BarC)
     evaluated_values_sha256 = source_values_sha256
@@ -5667,8 +5667,8 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         replay_options = _read_report_replay(lib, state, args, sink)
         builder = _build_sink_report if sink is not None else build_report_dict
         out = builder(
-            report, args.ohlcv, fed_count, plan["fed_first_data_ms"], plan["fed_last_data_ms"],
-            elapsed, inputs, overrides, applied_runtime,
+            report, args.ohlcv, plan["fed_input_bars"], plan["fed_first_data_ms"],
+            plan["fed_last_data_ms"], elapsed, inputs, overrides, applied_runtime,
             sink if sink is not None else trade_entry_incarnations,
             window_anchor=True, initial_capital=engine_initial_capital, **replay_options)
         if sink is None:

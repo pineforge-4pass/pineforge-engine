@@ -323,7 +323,8 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
     const auto& b = inputs.chart;
     const auto first = o.selected ? inputs.window.at("feed").at("first_data_ms") : Value(b.data()[0].timestamp);
     const auto last = o.selected ? inputs.window.at("feed").at("last_data_ms") : Value(b.data()[b.count-1].timestamp);
-    const auto input = object({{"ohlcv",o.chart},{"bars",b.count},{"first_ts",first},{"last_ts",last},
+    const auto bars = o.selected ? inputs.window.at("counts").at("fed_input_bars") : Value(b.count);
+    const auto input = object({{"ohlcv",o.chart},{"bars",bars},{"first_ts",first},{"last_ts",last},
         {"first_time",first.null() ? Value{} : Value(utc(first.integer()))},
         {"last_time",last.null() ? Value{} : Value(utc(last.integer()))}});
     const auto applied = runtime(o, inputs, run);

@@ -1298,3 +1298,15 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
             refused native $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_memory_native>)
 endif()
 endif()
+
+# A window that starts inside a chart bar: both batch runners with the built planner, and one plan that counts too much.
+if(PINEFORGE_BUILD_BATCH_RUNNER AND PINEFORGE_BUILD_TESTS AND TARGET replay_rq_strategy)
+    add_library(batch_window_planner MODULE ${PROJECT_SOURCE_DIR}/tests/batch_window_planner.cpp)
+    target_link_libraries(batch_window_planner PRIVATE PineForge::pineforge)
+    foreach(case cut no_warmup empty aligned overfed)
+        add_test(NAME test_batch_window_${case}
+            COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_window_start.py
+                ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:replay_rq_strategy>
+                $<TARGET_FILE:pineforge_window_plan> $<TARGET_FILE:batch_window_planner>)
+    endforeach()
+endif()

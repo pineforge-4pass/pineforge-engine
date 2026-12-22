@@ -125,6 +125,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: a margin call closes a trade with exit ID `Close position order` and comment `Margin call` in a Pine program; the C interface returns that ID instead of `__margin_call__`. The filled order is named `Margin call 0`, `Margin call 1` and so on, and a native program's trade carries that name too.
 - When a `strategy.risk` limit closes a position, Pine now reads the limit's text as the exit ID, the same text as the comment. The C closed-trade exit id of a risk close now reads the limit's text, as Pine already did.
 - Pine projects missing bars across day boundaries and reports unsupported selected windows the same way for all continuous seven-day sessions.
+- Changed: `--window-start-ms` may lie inside a chart bar, with or without `--preroll-bars`. That bar is left out of the run and of the counted bars; `evaluated_source_values_sha256` in the report still covers its rows. 1.16.0 refused such a start with `window_boundary_unaligned`.
 - `ta.sma` and `math.sum` stay `na` after their running total overflows, even when the length changes. This also applies to simple-average seeds for RMA and EMA.
 - Requests for another symbol now read its supplied `syminfo.pointvalue`, or `na` if omitted.
 - Set `trading_hours` on a requested symbol to restart its daily VWAP at the local session open.

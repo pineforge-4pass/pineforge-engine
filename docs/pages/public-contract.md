@@ -359,6 +359,9 @@ E; the execution count does not trim the feed at E. The report anchor stays at T
 For a bounded plan, F and E still have to be chart opens. Use `trim_index`
 as the offset into the supplied rows. When the retained suffix includes
 the period cut by T, its rows do not contribute to the reported fed counts.
+The engine still receives them, so `evaluated_source_values_sha256` in the
+report covers every row from `trim_index` to the end of the supplied rows.
+When those rows end inside that period, `last_bar_time` is the last row's time.
 
 The policy and report shape follow the [report schema](report-schema.md),
 including its [revision 3.1 clarification](../design/selected-window-wire-v1.3-revision-3.1.md).
