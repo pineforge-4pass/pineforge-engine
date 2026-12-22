@@ -38,7 +38,9 @@
 // expectation corrected: 30u -> 31u, because the run-memory stores grow BacktestEngine from 7336 to
 // 7520 bytes (members from stream_phase_ on sit 96 bytes later, those from last_run_status_ on 184
 // bytes later) and the consumer's selected_epoch_ sits 24 bytes earlier in an 11648-byte consumer.
-PF_STREAM_LAYOUT_STAMP(31u)
+// expectation corrected: 31u -> 32u, because the run virtuals take the bar magnifier switch as an
+// int; no size or offset moves.
+PF_STREAM_LAYOUT_STAMP(32u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 7520)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1424, 4)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 3152, 1)

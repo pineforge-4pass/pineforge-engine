@@ -2347,7 +2347,8 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 /* Layout 28 keeps live and projected lot balances in the order machine. */
 /* Layout 29 changed the sizes of BacktestEngine and NativeExecutionConsumer; 30 changes DrawingFile, DrawingLabelSource and DrawingSlot. */
 /* Layout 31 adds the run-memory stores to BacktestEngine. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 31u
+/* Layout 32 passes the bar magnifier switch through the run virtuals as an int. */
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 32u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.
