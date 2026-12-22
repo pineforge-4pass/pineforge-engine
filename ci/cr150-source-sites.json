@@ -22980,6 +22980,19 @@
   },
   {
    "file": "src/native_calendar.cpp",
+   "symbol": "windows",
+   "scope": [
+    "namespace pineforge :: native_calendar #1",
+    "inline namespace native_calendar_v2 #1",
+    "namespace #1",
+    "bool masks_window_opens ( const SessionCalendar & cal ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "windows = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_calendar.cpp",
    "symbol": "spans",
    "scope": [
     "namespace pineforge :: native_calendar #1",
