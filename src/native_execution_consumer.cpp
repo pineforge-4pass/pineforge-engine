@@ -5190,20 +5190,20 @@ bool NativeExecutionConsumer::opens_under_block(
         || !std::holds_alternative<native_order::Independent>(request.owner)
         || !std::holds_alternative<native_order::NoGroup>(request.group)
         || !NativeOrderLink::can_quote(request.trigger)) return false;
-
     // Leave invalid requests to the ordinary command checks.
     const auto* tx = std::get_if<native_order::Transact>(&request.intent);
     if (ctx.surface == native_order::CommandSurface::MarketOnly && !tx) return false;
     if (native_order::has_explicit_units(request.intent)
         && (!std::isfinite(units) || units == 0.0
             || (ctx.quantity_grid && !native_order::quantity_on_grid(units, *ctx.quantity_grid)))) return false;
-
     // A target always opens its new size.
     if (std::holds_alternative<native_order::ReverseTo>(request.intent)) return true;
-    const auto change = order_action::plan(position(engine).signed_units,
-                                           tx ? *tx : order_action::Transact{units},
+    const double held = position(engine).signed_units;
+    // A size that is known only at the fill can close only against the position.
+    if (const auto side = native_order::LiveRequest::deferred_opening_side(request))
+        return held == 0.0 || (held > 0.0) == (*side == native_order::Side::Long);
+    const auto change = order_action::plan(held, tx ? *tx : order_action::Transact{units},
                                            ctx.quantity_grid.value_or(0.0));
-    // A size that is known only at the fill has no closing units here.
     return !change || change->open_units() != 0.0 || change->close_units() == 0.0;
 }
 

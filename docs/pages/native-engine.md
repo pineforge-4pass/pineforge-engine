@@ -1343,7 +1343,7 @@ streak; any other day resets it. The streak is settled when the next day opens.
 **The block.** While it lasts, an order that would open is refused whole when it
 is placed or replaced: `RequestRejectReason::PlacementAdmission`, no handle. One
 that already rests, or has an owner or a group, is refused at its match with
-`MatchRejectReason::RiskLimit`, ahead of the per-opening caps. An order waiting
+`MatchRejectReason::RiskLimit`, ahead of the per-opening caps. An order against the position whose size is known only at its fill is judged there. An order waiting
 for a gap at the open trades before the block begins. A reduction is never an
 opening, so exits, brackets and the margin model's own liquidation still fill.
 `NativeRiskAction::FlattenAndBlock` also sends one `Flatten` for a held position
