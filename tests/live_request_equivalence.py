@@ -10,6 +10,11 @@ strategy_stream_end. Both get the chart's bars and nothing else, and every numbe
 the two reports has to be the same, to the last bit. A live run starts after a third of the
 bars, one after half of a bar of each period the strategy asks for, one a bar before the end.
 
+The order actions of a live run are what a broker gets. They have to be the entries and exits
+of the trades in the run over all bars, each handed out with its own bar and with the same time,
+price, units and lot. A later live run has to hand out the same ones as the first, in the same
+order, with the same order id and comment.
+
 BARS.csv has a header line and then closed bars of one period without gaps, from a market that
 is open round the clock in UTC: opening time in milliseconds, open, high, low, close, volume.
 --market FILE says that they come from another market. The file is one that docker/run_json.py
@@ -19,9 +24,10 @@ stand at other times than usual although the file lists no holiday or other sess
 NAMES.txt has one name a line; without it every library of the folder runs.
 
 A line has five parts with a tab between them: the name, the verdict, what the run over all
-bars did, where each live run began with its first difference, and what the strategy asks for.
-In a difference "expected" is the run over all bars and "actual" the live run. The lines with
-a # at the end count the verdicts. The exit code is 0 whatever the strategies do.
+bars did and how many order actions the first live run handed out, where each live run began
+with its first difference, and what the strategy asks for. In a difference "expected" is the
+run over all bars and "actual" the live run; for "actions" both are live runs. The lines with a
+# at the end count the verdicts. The exit code is 0 whatever the strategies do.
 
 --shift-close shows that a difference is found: it moves the last close of the live run by one
 price step, and then no strategy may be equal.
@@ -42,7 +48,7 @@ import subprocess
 import sys
 from zoneinfo import ZoneInfo
 
-from native_live_equivalence_e2e import Strategy, chart_bar_array, first_difference, scalar
+from native_live_equivalence_e2e import Strategy, StreamAction, chart_bar_array, first_difference, scalar
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "docker")]
@@ -59,7 +65,12 @@ PERIOD = re.compile(r"(\d*)([SDWM]?)")
 
 # The field that says when a row of the report came about.
 ROW_TIME = {"closed_trades": "exit_time", "terminal_trades": "exit_time", "equity_curve": "time_ms",
-            "trace": "timestamp", "events": "bar_open_ms", "bar_times": "open_ms"}
+            "trace": "timestamp", "events": "bar_open_ms", "bar_times": "open_ms",
+            "entries": "timestamp_ms", "exits": "timestamp_ms", "actions": "timestamp_ms"}
+
+# What a trade tells about the order actions that made it. An id and a comment aren't among it:
+# a trade that strategy.close closed names the entry, and the action names the closing order.
+FILL = ("timestamp_ms", "bar_index", "after_bar", "is_long", "price", "quantity", "entry_incarnation")
 
 RECEIPT = ([ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
             ctypes.c_char_p, ctypes.c_size_t], ctypes.c_int)
@@ -174,6 +185,7 @@ class Library(Strategy):
             for name in TRADE_TEXTS:
                 trade[name] = decoded(getattr(self.library, "strategy_closed_trade_" + name)(handle, index))
             trade["close_cause"] = self.library.strategy_closed_trade_close_cause(handle, index)
+            trade["entry_incarnation"] = self.library.strategy_closed_trade_entry_incarnation(handle, index)
         parts["security_diag"] = [scalar(row) for row in report.security_diag[:report.security_diag_len]]
         parts["trace"] = [scalar(row) for row in report.trace[:report.trace_len]]
         parts["trace_names"] = [decoded(name) for name in report.trace_names[:report.trace_names_len]]
@@ -227,19 +239,35 @@ class Library(Strategy):
             self.library.report_free(ctypes.byref(report))
             self.library.strategy_free(handle)
 
+    def order_actions(self, handle, bar):
+        """What a live run hands out after this bar, for a broker; the library lets go of it then."""
+        rows = []
+        for index in range(self.library.strategy_stream_order_actions_len(handle)):
+            action = StreamAction()
+            self.check(self.library.strategy_stream_order_action_get(handle, index, ctypes.byref(action)))
+            row = scalar(action)
+            del row["sequence"]  # It counts from the beginning of its own live run.
+            rows.append({**row, "order_id": decoded(row["order_id"]), "comment": decoded(row["comment"]),
+                         "after_bar": bar})
+        if rows:
+            self.library.strategy_stream_order_actions_clear(handle)
+        return rows
+
     def live(self, bars, place, period):
-        """The report of one live run, first as a live runner reads it and then after the run's end."""
-        handle = self.create()
+        """The report of one live run with its order actions, first as a live runner reads it and then
+        after the run's end."""
+        handle, actions = self.create(), []
         try:
             self.require(handle, self.library.strategy_stream_begin(handle, bars, place, period, period),
                          Refused)
             for index in range(place, len(bars)):
                 self.require(handle, self.library.strategy_stream_push_bar(
                     handle, ctypes.byref(bars[index])), Stopped)
-                self.library.strategy_stream_order_actions_clear(handle)
-            yield "before the end", self.read_report(handle)
+                actions += self.order_actions(handle, index)
+            yield "before the end", {**self.read_report(handle), "actions": actions}
             self.require(handle, self.library.strategy_stream_end(handle, 0), Stopped)
-            yield "after the end", self.read_report(handle)
+            actions += self.order_actions(handle, len(bars))
+            yield "after the end", {**self.read_report(handle), "actions": actions}
         finally:
             self.library.strategy_free(handle)
 
@@ -298,6 +326,32 @@ def period_of(request, chart):
     if text in ("", "timeframe.period"):
         return chart
     return text if PERIOD.fullmatch(text) else None
+
+
+def fills(report, place):
+    """The entries and exits from this place on, as the trades of a run over all bars tell them."""
+    def fill(leg, trade, units):
+        bar = trade[leg + "_bar_index"]
+        return dict(zip(FILL, (trade[leg + "_time"], bar, bar, trade["is_long"], trade[leg + "_price"],
+                               units, trade["entry_incarnation"])))
+
+    lots = defaultdict(list)
+    for trade in report["closed_trades"] + report["terminal_trades"]:
+        lots[trade["entry_incarnation"]].append(trade)
+    # The library counts units in steps of 0.00000001. A lot that was closed in parts is their sum.
+    rows = {"entries": [fill("entry", parts[0], parts[0]["qty"] if len(parts) == 1 else
+                             sum(round(part["qty"] * 1e8) for part in parts) * 1e-8)
+                        for _, parts in sorted(lots.items())],
+            "exits": [fill("exit", trade, trade["qty"]) for trade in report["closed_trades"]]}
+    return {leg: [row for row in told if row["bar_index"] >= place] for leg, told in rows.items()}
+
+
+def handed_out(actions):
+    """The entries and exits among the order actions of a live run, the entries in the order of their lots."""
+    rows = {leg: [{name: action[name] for name in FILL} for action in actions if action["is_entry"] == entry]
+            for leg, entry in (("entries", 1), ("exits", 0))}
+    rows["entries"].sort(key=lambda row: row["entry_incarnation"])
+    return rows
 
 
 def row_time(part, difference, whole, live):
@@ -373,13 +427,21 @@ def examine(library, bars, chart, shift):
         # A period nobody knows before the run counts as an hour.
         periods = {period_of(request, chart) or "60" for request in requests} or {chart}
         live_bars = shifted(bars) if shift else bars
+        earlier = None
         for name, place in places(times, periods, library.market).items():
             found = []
+            expected = {**whole, **fills(whole, place)}
+            if earlier is not None:
+                expected["actions"] = [action for action in earlier if action["bar_index"] >= place]
             try:
                 for reading, report in library.live(live_bars, place, chart.encode()):
-                    first, *others = differences(whole, report) or [None]
+                    actions = report["actions"]
+                    first, *others = differences(expected, {**report, **handed_out(actions)}) or [None]
                     if first:
                         found.append({"read": reading, **first, "also": [other["path"] for other in others]})
+                if earlier is None:
+                    earlier = actions
+                    yield "actions", len(actions)
             except Stopped as words:
                 found.append({"path": "stopped", "expected": None, "actual": str(words)})
             yield "run", {"place": f"{name}@{place}", "found": found}
@@ -412,7 +474,7 @@ def judge(name, limit):
         verdict = "equal" if seen["trades"][0] else "equal without a trade"
     if any(run["found"] for run in seen["run"]):
         verdict = "different"
-    did = " ".join(f"{kind}={count}" for kind in ("trades", "plotted") for count in seen[kind])
+    did = " ".join(f"{kind}={count}" for kind in ("trades", "plotted", "actions") for count in seen[kind])
     runs = [f"{run['place']} {' '.join(map(json.dumps, run['found'])) or 'equal'}" for run in seen["run"]]
     asks = [request["text"] for request in seen["request"]] + seen["need"]
     parts = (name, verdict, did, "; ".join(runs + words), "; ".join(asks))

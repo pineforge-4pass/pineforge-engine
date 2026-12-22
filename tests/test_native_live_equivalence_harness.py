@@ -13,7 +13,7 @@ import tempfile
 import textwrap
 import time
 
-from live_request_equivalence import Market, differences, places, unlisted_days
+from live_request_equivalence import Market, differences, fills, handed_out, places, unlisted_days
 from native_live_equivalence_e2e import (
     Strategy, first_difference, live_action, ordered_delivery_effects,
     require_replay_after_restart, synthetic_prints,
@@ -362,6 +362,29 @@ class HarnessContract(unittest.TestCase):
         # A trade that is missing altogether parts at its entry, on bar 1.
         self.assertEqual(differences(whole, {**whole, "closed_trades": []})[0]["time"],
                          "1970-01-01T00:01:00+00:00")
+
+    def test_order_actions_are_the_entries_and_exits_of_the_trades(self):
+        def trade(lot, entry, exit, units):
+            return {"entry_incarnation": lot, "is_long": 1, "qty": units,
+                    "entry_bar_index": entry, "entry_time": entry * 60000, "entry_price": 100.0 + entry,
+                    "exit_bar_index": exit, "exit_time": exit * 60000, "exit_price": 100.0 + exit}
+
+        def action(lot, bar, is_entry, units, after_bar=None):
+            return {"entry_incarnation": lot, "is_entry": is_entry, "is_long": 1, "quantity": units,
+                    "bar_index": bar, "timestamp_ms": bar * 60000, "price": 100.0 + bar,
+                    "order_id": "", "comment": "", "after_bar": bar if after_bar is None else after_bar}
+
+        # The live run begins with bar 4. Lot 7 was bought before it. Lot 8 is sold in two parts, and
+        # 10,000,000 + 20,000,000 steps of 0.00000001 are 0.3, not 0.1 + 0.2. Lot 9 stays open.
+        report = {"closed_trades": [trade(7, 2, 5, 1.0), trade(8, 5, 6, 0.1), trade(8, 5, 8, 0.2)],
+                  "terminal_trades": [trade(9, 6, 9, 0.5)]}
+        actions = [action(7, 5, 0, 1.0), action(8, 5, 1, 0.3), action(8, 6, 0, 0.1),
+                   action(9, 6, 1, 0.5), action(8, 8, 0, 0.2)]
+        self.assertEqual(differences(fills(report, 4), handed_out(actions)), [])
+        # An action that comes one bar late is found, though it names the right bar.
+        late = [*actions[:2], action(8, 6, 0, 0.1, after_bar=7), *actions[3:]]
+        self.assertEqual(differences(fills(report, 4), handed_out(late)), [
+            {"time": "1970-01-01T00:06:00+00:00", "path": "exits[1].after_bar", "expected": 6, "actual": 7}])
 
     def test_genuine_tape_checks_digest_ids_and_exact_decimal_volume(self):
         with tempfile.TemporaryDirectory() as directory:
