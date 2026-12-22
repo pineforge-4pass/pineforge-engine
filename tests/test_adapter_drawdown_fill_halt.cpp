@@ -703,6 +703,15 @@ ExpectedRow fill_row(const char* id, bool side, double qty, int entry_bar, doubl
     return {std::move(row), execution::CloseCause::RiskLimit};
 }
 
+// Still held when the data ends, on bar 3 at 100.
+ExpectedRow held_row(const char* id, bool side, double qty, int entry_bar, double entry_price) {
+    auto row = fill_row(id, side, qty, entry_bar, entry_price, 3, 100);
+    row.trade.exit_id = row.trade.exit_comment = "";
+    row.trade.open_at_end = true;
+    row.cause = execution::CloseCause::RangeEnd;
+    return row;
+}
+
 void drawdown_after_opening_round() {
     // A TradingView reading shows rule 22 after the opening round; this tape is synthetic.
     struct AtOpen final : DrawdownPair {
@@ -747,23 +756,18 @@ void drawdown_after_order_on_close() {
         const double open = side ? 96.0 : 104.0;
         Tape tape(4, 100.0);
         tape.at(1, close).at(2, open);
-        // docs/order-machine.md, Drawdown: the close size is set once, with the
-        // units held at the look that detects the breach. In TradingView
+        // docs/order-machine.md, risk limits: the close is made for everything
+        // held at the look after the round, and it is never resized. In TradingView
         // recordings with an older market order the close keeps that size too.
         // Here it takes the 5, and the 3 that the limit opens stay to the end.
-        auto left = fill_row("L", side, 3, 2, open, 3, 100);
-        left.trade.exit_id = left.trade.exit_comment = "";
-        left.trade.open_at_end = true;
-        left.cause = execution::CloseCause::RangeEnd;
         run_adapter<AtClose>(side ? "R14 long close" : "R14 short close", tape, side, {
             fill_row("A", side, 30, 0, 100, 1, close, "Close entry(s) order A"), // Entry close.
             fill_row("B", side, 5, 0, 100, 2, open),
-            left}, {{2, side ? 3.0 : -3.0}});
+            held_row("L", side, 3, 2, open)}, {{2, side ? 3.0 : -3.0}});
     }
 }
 
 void drawdown_after_stop_on_the_way() {
-    // A TradingView reading shows rule 22 after a stop fills between halts; this tape is synthetic.
     struct OnTheWay final : DrawdownPair {
         const double stop;
         explicit OnTheWay(double price) : DrawdownPair(price < 100.0, false), stop(price) {}
@@ -784,13 +788,20 @@ void drawdown_after_stop_on_the_way() {
         tape.bars[2].high = side ? 105.0 : extreme;
         for (double distance : {2.0, 1.0}) {
             const double stop = side ? 100.0 - distance : 100.0 + distance;
-            const char* name = distance == 2.0
+            const bool reached = distance == 2.0; // The 35 units lose 70 or 35 at the stop.
+            const char* name = reached
                 ? (side ? "R15 long stop" : "R15 short stop")
                 : (side ? "R15 long extreme loss" : "R15 short extreme loss");
+            // expectation corrected: with 35 lost at the stop and 53 at the extreme, B and L closed
+            // at the extreme -> both are held to the end, because "The largest drawdown is counted
+            // only at fills that end units." (recorded on TradingView). The limit is 50.
             run_adapter<OnTheWay>(name, tape, stop, {
                 fill_row("A", side, 30, 1, 100, 2, stop, "S"),
-                fill_row("B", side, 5, 1, 100, 2, extreme),
-                fill_row("L", side, 3, 2, limit, 2, extreme)}, {{2, 0.0}});
+                reached ? fill_row("B", side, 5, 1, 100, 2, extreme)
+                        : held_row("B", side, 5, 1, 100),
+                reached ? fill_row("L", side, 3, 2, limit, 2, extreme)
+                        : held_row("L", side, 3, 2, limit)},
+                {{2, reached ? 0.0 : side ? 8.0 : -8.0}});
         }
     }
 }

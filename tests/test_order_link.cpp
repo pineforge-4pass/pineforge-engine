@@ -2903,6 +2903,8 @@ void limit_after_cut(int d, Reason limit, bool all, CutAt when) {
 // Three out eight points down: 7*8 + 2*3 = 62 lost before posting.
 // If the next order takes the rest, its last lot sees 10*8 = 80 lost.
 // At the extreme the loss including cuts is 24 + 70 + 10 or 80 + 6.
+// The drawdown is tested at fills that end units: 24 + 56 + 6 at the
+// cut is below the 104, which only the margin call's fill reaches.
 void limit_on_the_way(int d, Reason limit, bool all) {
     Strategy s;
     auto& config = s.declaration();
@@ -2920,6 +2922,7 @@ void limit_on_the_way(int d, Reason limit, bool all) {
         s.link.order("later", d > 0, later, none, 1, {}, {}, 0);
     });
     bool seen = false;
+    const bool called = limit == Reason::Drawdown && !all;
     const auto& risk = source::OrderLinkTest::risk(s.link);
     s.play(d > 0 ? bar(1, 100, 101, 90, 92) : bar(1, 100, 110, 99, 108),
            [&](const Piece& piece, bool closing) {
@@ -2927,20 +2930,35 @@ void limit_on_the_way(int d, Reason limit, bool all) {
         seen = true;
         if (!check("NOT COMPARED: fills before reply", all ? 4u : 3u, risk.fills())
             || !check("NOT COMPARED: before reply", all ? 0 : 9 * d, s.signed_position_size())
-            || !check("NOT COMPARED: risk stop", true, risk.refuses())) return;
+            || !check("NOT COMPARED: risk stop", !called, risk.refuses())) return;
         // Inspect before the reply can discard an unnumbered call while flat.
         check("only a balance order can wait", !all,
               source::OrderLinkTest::machine(s.link).has_waiting_call());
     });
     if (!check("NOT COMPARED: calculation at the extreme", true, seen)
-        || !check("NOT COMPARED: cuts across A and B", 3u, s.closed_trade_count())) return;
+        || !check("NOT COMPARED: cuts across A and B", called ? 4u : 3u,
+                  s.closed_trade_count())) return;
     check("first cut", cut, s.closed_trade(0).exit_price);
-    for (int i : {1, 2}) {
-        const auto t = s.closed_trade(i);
-        if (!all) check_limit(t, limit, extreme, i == 1 ? 7 : 2);
-        else check("both script cuts", cut, t.exit_price);
+    if (called) {
+        // expectation corrected: the limit closed 7 and 2 at the extreme, without a margin call ->
+        // the call takes 4 (long) or 2 (short) there and the limit closes the rest at the bar's
+        // close, because "The largest drawdown is counted only at fills that end units."
+        // (recorded on TradingView).
+        const int taken = d > 0 ? 4 : 2;
+        const auto call = s.closed_trade(1);
+        check("units called", taken, call.qty);
+        check("price of the call", extreme, call.exit_price);
+        check("margin trade", "Margin call", call.exit_comment);
+        check_limit(s.closed_trade(2), limit, cut, 7 - taken); // The bar closes at the cut's price.
+        check_limit(s.closed_trade(3), limit, cut, 2);
+    } else {
+        for (int i : {1, 2}) {
+            const auto t = s.closed_trade(i);
+            if (!all) check_limit(t, limit, extreme, i == 1 ? 7 : 2);
+            else check("both script cuts", cut, t.exit_price);
+        }
     }
-    check("no liquidation", 0u, source::OrderLinkTest::margin_calls(s.link));
+    check("margin calls", called ? 1u : 0u, source::OrderLinkTest::margin_calls(s.link));
     s.play(flat(2, later));
     s.link.end();
     check("resting script order trades", d, s.signed_position_size());

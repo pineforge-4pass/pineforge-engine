@@ -72,9 +72,9 @@ struct Terms {
     }
 };
 
-// Only the first look after a fill took units marks the peak and drawdown.
-inline std::optional<double> mark_drawdown(std::size_t& cuts, double& peak, double equity) {
-    if (!std::exchange(cuts, 0)) return {};
+// Only a fill that took units marks the peak and drawdown.
+inline std::optional<double> mark_drawdown(std::size_t cuts, double& peak, double equity) {
+    if (!cuts) return {};
     peak = std::max(peak, equity);
     return peak - equity;
 }

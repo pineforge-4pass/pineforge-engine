@@ -792,7 +792,7 @@ At full margin it gives `na` for longs and a price for shorts. Near full margin 
 The paid entry fee counts. No second fee is reserved.
 
 **22. Risk limits.** Check whether trading is blocked where a script order would be made.
-A limit leaves the script's waiting orders in place. They can trade later and open a position that no rule closes again. Daily loss, drawdown and the daily filled-order limit replace a margin call still waiting to join a round or made at the look that finds the breach, even if the close waits for the next open or nothing is held.
+A limit leaves the script's waiting orders in place. They can trade later and open a position that no rule closes again. Daily loss, drawdown and the daily filled-order limit replace a margin call still waiting to join a round or made at the look after the breach, even if the close waits for the next open or nothing is held.
 While one of these limits holds, the account makes no margin call, also for a lot that a waiting order opens later.
 Calls made after it don't trade, for the rest of the run or, with the daily limits, of the day.
 A daily block ends with the next day's first bar. Drawdown and consecutive losing days block trading for the run.
@@ -804,9 +804,9 @@ A repeated waiting exit sets the terms for a new lot on the next day. A trail st
 When trading resumes, do not recreate missed orders. Wait for a new call, a new covered lot or a trail starting or moving its stop.
 
 The position cap limits new entries (rule 4). Lowering it alone sells nothing. The next entry call on that side sells what stands above it, unless the side is barred or the `pyramiding` limit is reached.
-The four account limits close the position in these ways:
+The four account limits close the position in these ways. A limit's close is made once, at the look after the round that reaches the limit, for everything held then, and it is never resized. What that round has already collected still trades first, a margin call too. A margin call that only waits for the next round goes.
 
-- **Drawdown.** Test at a pause if units have closed since the last look. Include open profit and all fees. Take the place of a waiting or simultaneous margin call. Set the close size once, using the units held at the look that detects the breach (rule 22). The order trades in the second round here, at the next extreme after a fill on the way, or at the next open after a closing fill.
+- **Drawdown.** The largest drawdown is counted only at fills that end units. At such a fill the equity (its booked price, every result and fee booked, the open lots at that price) is the new peak if it is the highest so far; the capital is the first peak. If it lies below the peak by the limit or more, the limit is reached. If the same fill also reaches the daily filled-order limit, the close is that limit's. The order trades in the second round here, at the next extreme after a fill on the way, or at the next open after a closing fill.
 - **Consecutive losing days.** Compare end equity, including open profit, with the previous day's end. A finite non-losing day resets the count. Allow entries while the count is below the limit. Make a market order at the end of the last losing day for the units then held. It trades in the next opening round by its ordinary place. Keep its size even if earlier orders intervened.
 - **Daily filled orders.** Count each filled order once. Send the close at the threshold fill. It trades where a margin call found at that fill would trade, for everything held then. Other market orders at the open trade before its second round.
   If an earlier order in the same round reaches the daily filled-order limit, a margin call already in that round still trades its full size and counts as a filled order. The limit's close takes whatever is held after the call.

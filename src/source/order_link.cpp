@@ -603,7 +603,7 @@ void OrderLink::Run::traded(const order_machine::Fill& fill) {
                 arm.cover, arm.index, arm.leg, arm.level, arm.place));
         }
     }
-    risk.count_fill(fill.taken.size());
+    risk.count_fill(fill.taken.size(), account.equity(account.state().last));
 }
 
 order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiting) {
@@ -624,9 +624,9 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
         risk.look_loss(equity);
     risk.mark_day(equity);
     here = machine.state().here;
-    // The host receives the round later. Its trade count would miss cuts
-    // just booked here. The account takes the balance at its turn.
-    risk.drawdown(equity);
+    // A fill that took units has tested the drawdown itself, without the fees of
+    // later fills. A limit reached since the last look sends its one order here,
+    // for all that is held now. The account takes the balance at its turn.
     if (auto call = close_for(risk.passed(equity, closing, has_position, due, machine)))
         due.close = machine.balance_close(*call);
     return std::move(due);

@@ -80,19 +80,20 @@ public:
         return streak_.end_day(equity, limits.losing_days);
     }
 
-    // One filled order, even if it closes several lots or reverses.
-    void count_fill(std::size_t cuts) {
-        cuts_since_look_ += cuts;
+    // One filled order, even if it closes several lots or reverses. The day's
+    // count is noted first. Then the drawdown, but only if the order took
+    // units: equity is the whole book at this fill's price, with every result
+    // and fee booked up to it and none of a later fill.
+    void count_fill(std::size_t cuts, double equity) {
         ++fills_;
-    }
-
-    // Mark the whole book, including all fees,
-    // at the first account look after one or more fills took units.
-    void drawdown(double equity) {
-        const auto loss = om::mark_drawdown(cuts_since_look_, peak_, equity);
+        const auto loss = om::mark_drawdown(cuts, peak_, equity);
         if (loss && limits.drawdown.active()) {
             const double limit = limits.drawdown.threshold(peak_);
-            if (*loss >= limit) reach(Reason::Drawdown, drawdown_reached_, pending_);
+            if (*loss >= limit) {
+                // If the count's order is still to come, that one closes for both.
+                if (count_due()) drawdown_reached_ = true;
+                else reach(Reason::Drawdown, drawdown_reached_, pending_);
+            }
         }
     }
 
@@ -111,8 +112,7 @@ public:
     // Check the same changes of price as at the halts, from the account's
     // last one. Leave threshold errors to the look that would report them.
     bool quiet(const om::Account::Values& values, bool held, double last) const {
-        if (!day_equity_ || cuts_since_look_ || pending_ != Reason::None
-            || (at_cap() && !fills_reached_)) return false;
+        if (!day_equity_ || pending_ != Reason::None || count_due()) return false;
         const bool loss = watching_loss();
         if (loss && limits.loss_per_day.overflows(*day_equity_)) return false;
         const bool draw = !drawdown_reached_ && limits.drawdown.active();
@@ -187,6 +187,9 @@ private:
                fills_ >= static_cast<std::size_t>(limits.fills_per_day);
     }
 
+    // The count has reached its limit, and the next look sends its order.
+    bool count_due() const { return at_cap() && !fills_reached_; }
+
     // Finish the whole round before closing. Simultaneous limits share a close.
     static void reach(Reason reason, bool& reached, Reason& slot) {
         if (reached) return;
@@ -196,7 +199,6 @@ private:
 
     double peak_;
     om::LossStreak streak_;
-    std::size_t cuts_since_look_ = 0;
     std::optional<double> day_equity_;
     std::size_t fills_ = 0;
     bool fills_reached_ = false;

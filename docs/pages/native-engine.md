@@ -1377,7 +1377,7 @@ adapter.** The adapter never sets `risk`, for a structural
 reason first: Pine's risk calls are per-bar script statements, so the adapter
 learns a limit on the first script bar, after `configure_native` has fixed
 and digested the spec — a begin-time declaration has nowhere to receive it.
-The adapter tests drawdown at the first account look after a fill closes units;
+The adapter tests drawdown at each fill that closes units;
 the kernel tests it at every look. The adapter's consecutive-loss streak settles
 each exchange risk day's change in closing equity at the next risk day's open.
 A loss extends the streak; a zero or gain resets it. The intraday loss is

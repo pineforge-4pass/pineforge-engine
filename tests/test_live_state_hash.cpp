@@ -76,7 +76,7 @@ public:
         auto& risk = book.risk;
         risk.limits.fills_per_day = 1;
         const auto empty = broker_state_hash();
-        risk.count_fill(0);
+        risk.count_fill(0, 1000);
         const auto counted = broker_state_hash();
         CHECK(counted != empty);
         // One fill reaches the limit. The account look blocks further
