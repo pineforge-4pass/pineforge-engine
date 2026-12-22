@@ -119,7 +119,7 @@ struct Book final : pineforge::source::PineStrategyHost {
         if (kind == 1) loss_trades_count_ = maximum - remaining;
         if (kind == 2) eventrades_count_ = maximum - remaining;
     }
-    void net(double value) { set_closed_profit_sums(internal::ProfitSums::from_result(value)); }
+    void net(double value) { net_profit_sum_ = value; }
     double net() const { return net_profit_sum_; }
     double marked(double price) const { return marked_equity(price); }
     double gross_profit() const { return gross_profit_sum_; }
@@ -302,17 +302,10 @@ void cycle_and_generic_cash_precedence() {
         Book b; seed(b, s); b.fields(maximum, -1, nan); b.exhaust_cycle();
         overflow_atomic(b, s, fill(), "position cycle sequence exhausted");
     }
-    scenario = "cash overflow carries on to the source day counter";
+    scenario = "generic cash overflow stays before source day counter";
     for (Seam s : {Seam::NativeBook, Seam::SourceBook}) {
         Book b; b.open(huge / 2); b.net(-huge); b.fields(maximum, -1, 0);
-        if (source(s)) {
-            overflow_atomic(b, s, fill(0), "closed trade counter exhausted"); // moved: an overflow carries on and prints absent
-        } else {
-            const auto r = b.effect(s, x::Flatten{}, fill(0));
-            REQUIRE(r.status == x::Status::Applied && r.closed_trade_count == 1); // moved: an overflow carries on and prints absent
-            exact(b.rows().back().pnl, -huge / 2);
-            CHECK(std::isinf(b.net()) && b.net() < 0);
-        }
+        status_atomic(b, s, x::Flatten{}, fill(0), x::Status::InvalidAccounting);
     }
 }
 

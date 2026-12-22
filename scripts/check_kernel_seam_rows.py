@@ -165,8 +165,7 @@ MUTATE = (r"(?:\.|->)\s*(?:push_back|emplace_back|emplace|insert|erase|clear|ass
 EXCURSION_FIELDS = ("max_runup", "max_drawdown")
 EXCURSION_WRITERS = {
     "PyramidEntry": (("src/source/order_link.cpp", "OrderLink::Run::update_open_excursions"),),
-    "Trade": (("src/source/order_link.cpp", "OrderLink::Run::book_fill"),
-              ("src/source/order_link_book.cpp", "reported_cut")),
+    "Trade": (("src/source/order_link_book.cpp", "reported_cut"),),
 }
 #: The kernel's own containers of its rows, by the row struct each holds.
 ROW_CONTAINERS = {"trades_": "Trade", "pyramid_entries_": "PyramidEntry"}
