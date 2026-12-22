@@ -239,14 +239,14 @@ and supplies the account, market and calculation settings to the order machine.
   selectors were removed. Placement evidence still exposes `holds_stop`
   (`src/compat/pine/exit_activation.cpp:21`) and `holds_limit`
   (`src/compat/pine/exit_activation.cpp:26`). The machine attaches exits
-  in `attach` (`src/order_machine.cpp:2445-2485`) and reviews their reservations in
+  in `attach` (`src/order_machine.cpp:2445-2488`) and reviews their reservations in
   `review` (`src/order_machine.cpp:2402-2443`). The historical birth predicate is
   now inline (`historical_cascade_reach` `include/pineforge/compat/pine/order_birth.hpp:13`).
 - **Trail and tick conventions.** The old adapter trail and trigger helpers
   and terms override are gone. The link passes the trail fields in
   `exit_call` (`src/source/order_link_calls.cpp:379-385`). The machine resolves
   levels in `resolve` (`src/order_machine.cpp:275-296`) and checks for
-  crossings in `next` (`src/order_machine.cpp:3013-3015`).
+  crossings in `next` (`src/order_machine.cpp:3019-3021`).
 - **Money arithmetic.** Ten-significant-digit half-up money (`money_round`
   `order_action.hpp:467-469`, called by `tv_money_round` `pine_policy_support.hpp:9-15`).
 - **Quantity dust.** The old `on_native_applied` dust sweep is gone.
@@ -359,7 +359,7 @@ The adapter tracks a partial exit by lot and exit ID. `Desk::reduced`
 (`include/orders/call.hpp:461-469`) records the fill and selects the matching
 exits on that lot. `targets` (`include/orders/call.hpp:586-597`) looks up
 that record on a later call. Once the reservation is gone, `reserve_cover`
-(`src/order_machine.cpp:2491-2546`) skips that lot. Another opening has its
+(`src/order_machine.cpp:2494-2549`) skips that lot. Another opening has its
 own lot number. Cancelling an unfilled exit withdraws the reservation without
 recording a fill (`cancel` `include/orders/call.hpp:626-651`).
 

@@ -2478,8 +2478,11 @@ What Machine::attach(Lot& lot, const Cover& cover, Round& round, bool birth, Tic
         const auto made = review(lot, round, round.price, it->number, &cover);
         return found ? made : What::Placed;
     }
-    // Distances start at the booked price. A due child joins this round.
+    // Distances start at the booked price, and a trail sees that price
+    // first, wherever the round stands. A due child joins this round.
+    const double chart = std::exchange(round.chart, lot.opened_at);
     review(lot, round, lot.opened_at, it->number, &cover, true);
+    round.chart = chart;
     collect(lot, *it, round, false);
     return What::Placed;
 }
@@ -2977,8 +2980,11 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
     if (const auto ticket = cover_to_end(order, result))
         erase_covers([&](const Cover& c) { return c.number == ticket && !queued(c); });
     if (partial) {
+        // The trail of an exit that gets units back here sees the price of the fill.
+        const double chart = std::exchange(round.chart, price);
         for (auto& lot : state_.lots)
             if (lot.number == partial) review(lot, round, price);
+        round.chart = chart;
     }
     if (lots().empty() && !result.taken.empty())
         erase_covers([](const Cover& c) { return !c.waiting; });

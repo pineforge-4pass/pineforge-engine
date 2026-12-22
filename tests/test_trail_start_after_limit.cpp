@@ -4,7 +4,7 @@
 // risk limit is reached, so the limit's close trades at the start. An exit that a limit has left
 // without an order keeps its start as it was called and compares it with the chart's own prices.
 // The path halts at ticks only, so that start is a halt exactly if it is a tick, also after the
-// limit has ended.
+// limit has ended. If the lot opens under the limit, the trail first sees the price it was booked at.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -94,6 +94,25 @@ constexpr NextDay next_days[] = {
     {"next day, a tick", 12, false, 20, 12, 17},
 };
 
+// The same limit, but X for three units is called before the order at -5 opens "late". The bar falls
+// to -10, and the price stays there for the rest of the day. The next day's first bar rises to its
+// best price and then falls to -20. X is born without an order, and its trail with a start of -7 is
+// under way from -5, the price its lot was booked at. Only a better price gives X its order.
+struct Birth {
+    const char* name;
+    int beyond;  // the ticks by which the price has to pass the order at -5
+    double best; // the next day's
+    double sold; // the price of X
+};
+
+constexpr Birth births[] = {
+    // Derived. The price stands at -7 or -8 when the lot is booked at -5.
+    {"born without an order, back to the booked price", 0, -5, none},
+    {"born without an order, two ticks beyond, back to the booked price", 2, -5, none},
+    {"born without an order, three ticks beyond, past the start", 3, -6, none},
+    {"born without an order, three ticks beyond, a better price", 3, -4, -7},
+};
+
 struct Book : source::PineStrategyHost {
     explicit Book(int direction) : side(direction) {}
 
@@ -141,23 +160,54 @@ struct Strategy final : Book {
     const Row& row;
 };
 
-struct Kept final : Book {
-    Kept(const NextDay& plan, int direction) : Book(direction), row(plan) {
+// Nine bars at 0, six to a day. The three orders of bar 0 fill on bar 1 and are the day's limit.
+struct Limited : Book {
+    explicit Limited(int direction, int beyond = 0) : Book(direction) {
         source::PineStrategyConfig config;
         config.initial_capital = 100'000;
         config.close_entries_rule_any = true;
+        config.backtest_fill_limits_assumption = beyond;
         settle(config);
         set_syminfo_session("24x7");
         set_syminfo_timezone("UTC");
         set_chart_timezone("UTC");
         set_pine_risk_max_intraday_filled_orders(3);
+        for (int i = 0; i < n; ++i) flat(i, 0);
     }
 
+    void order_at_first() {
+        for (const char* id : {"a", "b", "c"}) strategy_order(id, is_long(true), 1);
+        strategy_order("late", is_long(true), 10, price(-5));
+    }
+    void flat(int bar, double ahead) {
+        constexpr std::int64_t four_hours = 4 * 60 * 60'000LL;
+        constexpr std::int64_t first_bar = 20'000LL * 6 * four_hours;
+        const double at = price(ahead);
+        bars[bar] = {at, at, at, at, 1, first_bar + bar * four_hours};
+    }
+    void reach(int bar, double ahead) {
+        bars[bar].high = std::max(bars[bar].high, price(ahead));
+        bars[bar].low = std::min(bars[bar].low, price(ahead));
+    }
+
+    // Has the limit ended the three orders?
+    bool limit_reached() {
+        run(bars, n, "240", "240");
+        bool ok = !last_run_status() && last_error().empty() && closed_trade_count() >= 3;
+        for (std::size_t i = 0; ok && i < 3; ++i)
+            ok = closed_trade(i).exit_id == count && closed_trade(i).exit_bar_index == 1;
+        return ok;
+    }
+
+    static constexpr int n = 9;
+    Bar bars[n];
+};
+
+struct Kept final : Limited {
+    Kept(const NextDay& plan, int direction) : Limited(direction), row(plan) {}
+
     void on_source_bar(const Bar&) override {
-        if (pine_bar_index() == 0) {
-            for (const char* id : {"a", "b", "c"}) strategy_order(id, is_long(true), 1);
-            strategy_order("late", is_long(true), 10, price(-5));
-        }
+        if (pine_bar_index() == 0) order_at_first();
         if (pine_bar_index() == 2) {
             strategy_close("late", "", 4);
             strategy_exit("X", "late", row.passed ? price(-8) : none, none, none, 3,
@@ -167,6 +217,21 @@ struct Kept final : Book {
 
     const NextDay& row;
 };
+
+struct Born final : Limited {
+    using Limited::Limited;
+
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 2) booked = open_trade_entry_price(0);
+        if (pine_bar_index() != 0) return;
+        order_at_first();
+        strategy_exit("X", "late", none, none, none, 3, price(-7), none, "", 3);
+    }
+
+    double booked = none; // the price of "late"
+};
+
+const char* side_name(int side) { return side > 0 ? ", the bar rises: " : ", the bar falls: "; }
 
 bool check(const Row& row, int side) {
     Strategy s(row, side);
@@ -190,8 +255,7 @@ bool check(const Row& row, int side) {
             && got.exit_bar_index == 2;
     }
     if (ok) return true;
-    std::cerr << "FAIL " << row.name << (side > 0 ? ", the bar rises: " : ", the bar falls: ")
-              << "expected";
+    std::cerr << "FAIL " << row.name << side_name(side) << "expected";
     for (const auto& want : row.trades)
         std::cerr << ' ' << want.units << ' ' << want.entry << " by " << want.exit << " at "
                   << s.price(want.at) << ',';
@@ -202,27 +266,13 @@ bool check(const Row& row, int side) {
 
 bool check(const NextDay& row, int side) {
     Kept s(row, side);
-    constexpr std::int64_t four_hours = 4 * 60 * 60'000LL;
-    constexpr std::int64_t first_bar = 20'000LL * 6 * four_hours; // six bars make a day
-    constexpr int n = 9;
-    Bar bars[n];
-    for (int i = 0; i < n; ++i) bars[i] = {100, 100, 100, 100, 1, first_bar + i * four_hours};
-    const auto reach = [&](Bar& bar, double ahead) {
-        bar.high = std::max(bar.high, s.price(ahead));
-        bar.low = std::min(bar.low, s.price(ahead));
-    };
-    reach(bars[2], -6);
-    reach(bars[6], -1);
-    reach(bars[6], row.extreme);
-    bars[6].close = s.price(10);
-    s.run(bars, n, "240", "240");
-
-    const char* side_name = side > 0 ? ", the bar rises: " : ", the bar falls: ";
-    bool ready = !s.last_run_status() && s.last_error().empty() && s.closed_trade_count() >= 3;
-    for (std::size_t i = 0; ready && i < 3; ++i)
-        ready = s.closed_trade(i).exit_id == count && s.closed_trade(i).exit_bar_index == 1;
-    if (!ready) {
-        std::cerr << "NOT COMPARED " << row.name << side_name << "the limit did not end a, b and c, got";
+    s.reach(2, -6);
+    s.reach(6, -1);
+    s.reach(6, row.extreme);
+    s.bars[6].close = s.price(10);
+    if (!s.limit_reached()) {
+        std::cerr << "NOT COMPARED " << row.name << side_name(side)
+                  << "the limit did not end a, b and c, got";
         s.print();
         return false;
     }
@@ -242,8 +292,35 @@ bool check(const NextDay& row, int side) {
     const int left = std::isnan(row.closed) ? 10 : 10 - 4 - 3;
     if (ok && same(closed, s.price(row.closed)) && same(sold, s.price(row.sold))
         && s.live_position_size() == side * left) return true;
-    std::cerr << "FAIL " << row.name << side_name << "expected the close at " << s.price(row.closed)
-              << ", X at " << s.price(row.sold) << ", then " << side * left << " held, got";
+    std::cerr << "FAIL " << row.name << side_name(side) << "expected the close at "
+              << s.price(row.closed) << ", X at " << s.price(row.sold) << ", then " << side * left
+              << " held, got";
+    s.print();
+    return false;
+}
+
+bool check(const Birth& row, int side) {
+    Born s(side, row.beyond);
+    s.reach(2, -10);
+    s.bars[2].close = s.price(-10);
+    for (int bar = 3; bar < s.n; ++bar) s.flat(bar, bar < 7 ? -10 : -20);
+    s.reach(6, row.best);
+    s.reach(6, -20);
+    s.bars[6].close = s.price(-20);
+
+    const bool ready = s.limit_reached(), sold = !std::isnan(row.sold);
+    const std::size_t trades = sold ? 4 : 3;
+    const int left = sold ? 10 - 3 : 10;
+    bool ok = ready && s.booked == s.price(-5) && s.closed_trade_count() == trades
+        && s.live_position_size() == side * left;
+    if (ok && sold) {
+        const auto got = s.closed_trade(3);
+        ok = got.entry_id == "late" && got.exit_id == "X" && got.qty == 3 && got.exit_bar_index == 6
+            && got.exit_price == s.price(row.sold);
+    }
+    if (ok) return true;
+    std::cerr << (ready ? "FAIL " : "NOT COMPARED ") << row.name << side_name(side) << "expected X at "
+              << s.price(row.sold) << ", then " << side * left << " held, got";
     s.print();
     return false;
 }
@@ -267,5 +344,6 @@ bool check_all(const Rows& rows) {
 int main() {
     const bool block = check_all(rows);
     const bool next_day = check_all(next_days);
-    return block && next_day ? 0 : 1;
+    const bool birth = check_all(births);
+    return block && next_day && birth ? 0 : 1;
 }
