@@ -3,11 +3,10 @@
 // PineForge tutorial — MACD line/signal crossover.
 //
 // This is the original Pine v6 source the tutorial is built around.
-// It is kept here for reference only; PineForge ships its compiler
-// closed-source, so the actual backtest binary is built from the
-// sibling generated.cpp (which mirrors the engine bytecode this Pine
-// would produce). Read both side-by-side to see how each Pine line
-// maps onto the runtime API.
+// Our converter, https://github.com/pineforge-4pass/pineforge-codegen-oss,
+// turns it into the sibling generated.cpp, and the tutorial runs that.
+// Read both side by side to see how each Pine line maps onto the
+// runtime API.
 //
 strategy("MACD Crossover (tutorial)",
      overlay            = false,

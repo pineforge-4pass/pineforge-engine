@@ -7,8 +7,8 @@
 // Python harness can sweep them without rebuilding the .so.
 //
 // Read alongside generated_htf.cpp to see how each Pine line maps onto
-// the runtime API. The .pine here is reference only — the closed-source
-// transpiler emits the sibling .cpp.
+// the runtime API. Our converter writes that file from this one:
+// https://github.com/pineforge-4pass/pineforge-codegen-oss
 //
 strategy("PineForge MTF tutorial — HTF SMA filter",
      overlay            = false,

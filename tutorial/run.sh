@@ -14,6 +14,6 @@ if [[ ! -f "${BUILD_DIR}/CMakeCache.txt" ]]; then
     cmake -B "${BUILD_DIR}" -S "${REPO_ROOT}" -DCMAKE_BUILD_TYPE=Release
 fi
 
-cmake --build "${BUILD_DIR}" --target strategy_tutorial_macd -j
+cmake --build "${BUILD_DIR}" --target strategy_tutorial_macd -j "$(nproc 2>/dev/null || echo 4)"
 
 python3 "${SCRIPT_DIR}/run.py" "$@"
