@@ -723,6 +723,8 @@ public:
     // nothing gets the default, in every run.
     void set_type_ends_short_periods(bool ends) noexcept { type_ends_short_periods_ = ends; }
     bool type_ends_short_periods() const noexcept { return type_ends_short_periods_; }
+    void set_first_bar_dates_periods(bool dates) noexcept { first_bar_dates_periods_ = dates; }
+    bool first_bar_dates_periods() const noexcept { return first_bar_dates_periods_; }
     // Which hooks the host implements. A capability of the host, kept
     // across runs and folded into nothing: the kernel skips only work whose
     // one reader is the missing hook, and the run is the one the host would
@@ -2348,6 +2350,11 @@ private:
     // close where the hours run round the clock. It stands before the run's
     // first input, so no hash folds it.
     bool type_ends_short_periods_ = true;
+    // How a week or a month of a series is dated. True: by its first day with a
+    // bar, unless a list of dates names its first day. False: by the day on
+    // which it opens, that is the first one of a run round the clock, and every
+    // one in hours of several windows or of several weeks. Not hashed either.
+    bool first_bar_dates_periods_ = true;
     std::vector<NativeDriverPoint> driver_log_;
     std::vector<NativeAccountObservation> account_log_;
     // V19-B: the newest driver point and account observation the run

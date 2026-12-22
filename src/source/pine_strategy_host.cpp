@@ -658,6 +658,8 @@ void source::PineStrategyHost::on_native_run_begin() {
     native_acknowledge_events(0);
     // A requested bar within the day ends with its last bar for every type.
     detail::run_consumer(*this).set_type_ends_short_periods(false);
+    // A requested week or month is dated by the day on which it opens.
+    detail::run_consumer(*this).set_first_bar_dates_periods(false);
     // The spec facts the per-bar callbacks read, once for the run (the
     // per-pump state cache, pine_host_reads.hpp).
     detail::take_run_facts(detail::run_consumer(*this), adapter_, adapter_.run_counter_);

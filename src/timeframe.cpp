@@ -2227,7 +2227,8 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     const auto dated = cal_period == CalendarPeriod::DAY ? listed(input_bar.timestamp) : std::nullopt;
     if (s.sub_bar_count == 0 || boundary) {
         // On a continuous calendar the first trade sets the prices, not the period's open.
-        if (!boundary && !interval && !native_periods && !trading_session())
+        if (!boundary && !interval && !native_periods && !s.confirmation.dated_by_first_bar
+            && !trading_session())
             s.period_open = s.agg->bucket_open_ms(input_bar.timestamp);
         // Finish the old period first, then check the new input against its own end.
         if (boundary && !s.current_emitted_complete) {
@@ -2567,7 +2568,11 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, std::optional<int6
             ? std::min(horizon, *next_input_ms) : horizon;
         const native_calendar::NativeInterval interval{
             group->open, group->open, *group->last_close, *group->next_open, 0};
-        s.period_open = group->open;
+        // A list of dates names the period's first day. Without one, a series
+        // dated by its first bar goes by the first day that has one.
+        s.period_open = confirmation.dated_by_first_bar
+                && !internal::TradingPeriod::has_dates(anchor_tz_, anchor_session_)
+            ? bar_label_ms(input_bar.timestamp) : group->open;
         return feed_calendar_mode(input_bar, s, cal_period_, input_seconds_, next_input_ms,
                                   calling_close_ms, {}, &interval, end);
     }

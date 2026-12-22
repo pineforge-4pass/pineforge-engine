@@ -769,6 +769,59 @@ void test_finer_than_input_is_refused() {
     CHECK(unordered_setup.validation.field == NativeRunSpecField::SubscriptionBars);
 }
 
+// ---- a week and a month are dated by their first day with a bar -----------
+//
+// include/pineforge/timeframe.hpp, bar_label_ms: "the D/W/M bar is dated by its
+// first TRADED session-day". So is the one a run begins in, and one whose
+// Monday has no bar, round the clock as with a night part.
+void test_a_period_is_dated_by_its_first_traded_day() {
+    struct Row {
+        const char* name;
+        const char* hours;
+        const char* type;
+        const char* input;
+        std::int64_t width;
+        std::vector<std::pair<int, int>> parts;  // minutes from a date's midnight
+    };
+    const Row rows[] = {
+        {"first traded day, round the clock", "24x7", "crypto", "360", 6 * kHour, {{0, 1440}}},
+        {"first traded day, a night part and a day part", "1500-0500,0845-1345:1234567",
+         "futures", "15", kQuarter, {{-540, 300}, {525, 825}}},
+    };
+    for (const Row& row : rows) {
+        scenario = row.name;
+        const auto at = [](int date, int minute) {  // January 2024 begins on a Monday
+            return utc_ms(2024, 1, 1) + (date - 1) * kDay + minute * kMinute;
+        };
+        std::vector<Bar> bars;
+        for (int date = 3; date <= 33; ++date) {  // a Wednesday to Friday 2 February
+            if (date == 15) continue;             // a Monday
+            for (const auto& [from, until] : row.parts)
+                for (auto open = at(date, from); open < at(date, until); open += row.width)
+                    bars.push_back({100.0, 101.0, 99.0, 100.0, 1.0, open});
+        }
+        NativeRunSpec spec = base_spec(row.input, row.input, "native-first-traded-day");
+        spec.type = row.type;
+        spec.session = row.hours;
+        for (const char* tf : {"W", "M"}) {
+            NativeTimeframeSubscription series;
+            series.tf = tf;
+            spec.subscriptions.push_back(series);
+        }
+        SeriesHost host;
+        CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+        host.run(bars.data(), static_cast<int>(bars.size()), row.input, row.input, false, 4,
+                 MagnifierDistribution::ENDPOINTS);
+        CHECK(host.last_error().empty());
+        const int opens = row.parts.front().first;
+        std::vector<std::int64_t> weeks, months;
+        for (const auto& delivery : host.deliveries)
+            (delivery.subscription == 0 ? weeks : months).push_back(delivery.bar.timestamp);
+        CHECK((weeks == std::vector<std::int64_t>{at(3, opens), at(8, opens), at(16, opens), at(22, opens)}));
+        CHECK((months == std::vector<std::int64_t>{at(3, opens)}));
+    }
+}
+
 // ---- 6. a spec without subscriptions keeps its continuation identity -------
 
 // The portable pin of that identity. A raw native_continuation_hash() constant
@@ -2621,6 +2674,7 @@ int main(int argc, char** argv) {
     test_fixed_period_identity_between_deliveries();
     test_fixed_period_live_input_identity();
     test_fixed_period_off_grid_classification();
+    test_a_period_is_dated_by_its_first_traded_day();
     std::printf("native HTF subscriptions: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

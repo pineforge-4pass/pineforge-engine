@@ -210,8 +210,9 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
     const bool within_day = aggregator.calendar_period() == CalendarPeriod::NONE;
     auto confirmation = within_day ? NativeCloseConfirmation{confirmed}
         : aggregator.native_period_confirmation(target, input, confirmed);
-    confirmation.waits_round_the_clock =
-        !NativeExecutionConsumer::bound(*this).type_ends_short_periods();
+    const auto& consumer = NativeExecutionConsumer::bound(*this);
+    confirmation.waits_round_the_clock = !consumer.type_ends_short_periods();
+    confirmation.dated_by_first_bar = consumer.first_bar_dates_periods();
     auto result = within_day ? aggregator.feed(bar, next, caller_close, confirmation)
         : aggregator.feed(bar, next, caller_close, input, target, confirmation);
     // Between the listed days the next input can lie on one of them, and is asked for there.

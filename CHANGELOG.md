@@ -262,6 +262,7 @@ version number follows semantic versioning over the surfaces the
 - Exit fills follow the close rule: FIFO takes the oldest lots first and ANY takes the covered trade's own lot first, including when an entry and its exit limit fill at the same open (#1483).
 - A weekly request waits for the next week's first bar when the symbol calendar lists an unprinted final session. Refs #1117
 - A weekly request starts at its first listed session and confirms on its last scheduled daily bar, including a shortened week. Refs #1387
+- A week or a month of a native program's own series is dated by its first day with a bar, as in 1.16.0, also where a run round the clock begins in its middle.
 - Changed: data of a higher timeframe is complete on its last input bar; 1.16.0 could wait for the next one. Only without a dated close, and only when the last price comes before the session's close, does a day, week or month request wait for the next period's first bar. Refs #1117, Refs #1387
 - A request reads its own closing time and clips its last intraday bucket at the dated session close on both regular and short days. Refs #1519
 - Fixed: each trading day now uses its own entry in the symbol's session corrections, also when several days in a row have one. A holiday without an entry of its own counts toward the next trading day. `time("D")`, `time_close`, `time_tradingday`, the first and last bar of a session and daily, weekly and monthly requests all read these hours. `session.ismarket`, `session.ispremarket` and `session.ispostmarket` still read the recurring hours.
