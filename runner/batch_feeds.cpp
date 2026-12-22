@@ -56,7 +56,10 @@ void resolve_chart(Options& o, Inputs& in) {
             o.binary = true;
         }
     }
-    if (o.chart.empty()) throw Unsupported("missing --ohlcv");
+    if (o.chart.empty()) {
+        std::fputs("pineforge-run: unsupported mode: missing --ohlcv\n", stderr);
+        throw Failure("missing --ohlcv", "run_request_invalid", object({{"option","ohlcv"}}), 2);
+    }
     // pathlib drops redundant separators and '.' components, but preserves '..'.
     fs::path path;
     for (auto& part : fs::path(o.chart)) if (part != "." && !part.empty()) path /= part;

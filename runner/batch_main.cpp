@@ -379,7 +379,13 @@ Options options(int argc, char** argv, int output, bool supervised,
     // The flag wins: beside it the variable is not even checked.
     if (const auto value = std::getenv(memory_name); value && !o.memory_limit)
         o.memory_limit = memory_bytes(memory_name, value);
-    if (o.so.empty()) throw Unsupported("missing --so");
+    if (o.so.empty()) {
+        // Like run_json.py, the record says "arguments" when the chart bars are missing too.
+        const bool no_chart = !o.capabilities && chart.empty() && binary.empty() && o.index.empty();
+        std::fputs("pineforge-run: unsupported mode: missing --so\n", stderr);
+        throw Failure("missing --so", "run_request_invalid",
+                      object({{"option", no_chart ? "arguments" : "so"}}), 2);
+    }
     if (!chart.empty() && !binary.empty()) throw Unsupported("--ohlcv and --ohlcv-bin");
     o.binary = !binary.empty();
     o.chart = o.binary ? binary : chart;
