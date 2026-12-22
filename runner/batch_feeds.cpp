@@ -499,8 +499,9 @@ Value install_feeds(const Library& lib, pf_strategy_t state, const Inputs& in) {
         }
         for (const auto& feed : entry.feeds) {
             const auto& b = feed.bars;
-            auto install = b.mapped ? PF_BATCH_API(lib, strategy_set_symbol_feed_borrowed_v1)
-                                    : PF_BATCH_API(lib, strategy_set_symbol_feed);
+            // The rows live here until the run ends. Lent, no bar is held twice.
+            const auto lend = PF_BATCH_OPTION(lib, strategy_set_symbol_feed_borrowed_v1);
+            const auto install = lend ? lend : PF_BATCH_API(lib, strategy_set_symbol_feed);
             handoff(b, true);
             check(!install(state, entry.key.c_str(), feed.frame.c_str(), b.data(), b.ends(), b.count),
                   "refused auxiliary feed");
