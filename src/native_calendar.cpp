@@ -599,11 +599,12 @@ std::optional<SessionDay> session_day_from_open(const SessionCalendar& cal,
 // period's first and last days and their neighbours -- however many instants
 // have been asked: it follows what one question reads and never their
 // number, with no capacity to choose or to exceed. Calendars are held side
-// by side, one such set each, until forget_interval_days releases the
-// calling thread's sets. An evaluator's registration does that, so a run
-// that registers and feeds its evaluators on one thread starts with none of
-// an earlier run's days; a caller that registers nothing keeps its sets
-// until its thread ends.
+// by side, one such set each, and a thread holds a fixed number of sets
+// (kIntervalDaySets): a set that enough others were asked for after goes,
+// and its text is parsed again when it is next asked for.
+// forget_interval_days releases all the calling thread's sets. An
+// evaluator's registration does that, so a run that registers and feeds its
+// evaluators on one thread starts with none of an earlier run's days.
 
 struct KeptSessionDay {
     int64_t open_day = 0;
@@ -640,11 +641,20 @@ struct IntervalDaysReading {
     const SessionCalendar* calendar = nullptr;
 };
 
+// Sets are asked for in rounds of this many. A thread holds the sets of the
+// present round and of the one before it, so at most two rounds of them. The
+// cache of session arguments (session_time.cpp) keeps 32 texts, and a text can
+// need a calendar in the script's zone and one in UTC: 64 covers them all.
+constexpr std::size_t kIntervalDaySets = 64;
+
 // One set per calendar value and zone database root the calling thread's
-// memo-free interval lookups have asked about.
+// memo-free interval lookups have asked about: first the tl_round_sets of the
+// present round, then the ones not asked for since the round before it.
 thread_local std::vector<std::unique_ptr<IntervalDays>> tl_interval_days;
-// The pointee stays put when the vector grows. Only kept_calendar sets
-// this hint, so a hit still selects the first set matching its text key.
+thread_local std::size_t tl_round_sets = 0;
+// The pointee stays put when the vector changes. Only kept_calendar sets
+// this hint, so a hit still selects the first set matching its text key. It
+// names a set of the present round.
 thread_local const IntervalDays* tl_last_calendar = nullptr;
 thread_local CalendarUse* active_calendar_use = nullptr;
 // Empty outside a memo-free interval lookup.
@@ -704,21 +714,53 @@ bool same_calendar_value(const SessionCalendar& a, const SessionCalendar& b) {
     return true;
 }
 
+// Takes the set at `at` into the present round. When the round is full a new
+// one starts, and the sets nobody asked for during the full one go. A lent
+// calendar therefore lasts until more than kIntervalDaySets other sets have
+// joined after it was last asked for. A borrower that can ask for that many
+// asks for its own again, and a borrow that is stored ends with the round: it
+// is good for one calendar_generation only.
+IntervalDays& join_round(std::size_t at) noexcept {
+    auto& sets = tl_interval_days;
+    std::swap(sets[tl_round_sets], sets[at]);
+    // A lookup that is running keeps its own set.
+    if (tl_round_sets >= kIntervalDaySets && tl_interval_days_reading.kept == nullptr) {
+        sets.resize(tl_round_sets + 1);
+        std::swap(sets.front(), sets.back());
+        tl_round_sets = 0;
+        tl_last_calendar = nullptr;
+        tz_util::ZoneRestoreScope::forget_calendars();
+    }
+    return *sets[tl_round_sets++];
+}
+
+// The held set that matches, or null. The present round comes first, and only
+// a set found after it has to move.
+template <class Matches>
+IntervalDays* held_interval_days(const Matches& matches) {
+    auto& sets = tl_interval_days;
+    const std::size_t round = tl_round_sets;
+    for (std::size_t i = 0; i < round; ++i)
+        if (matches(*sets[i])) return sets[i].get();
+    for (std::size_t i = round; i < sets.size(); ++i)
+        if (matches(*sets[i])) return &join_round(i);
+    return nullptr;
+}
+
 // The set of this calendar value under the zone database root in force, made
 // when the calling thread holds none.
 IntervalDays& interval_days_set(const SessionCalendar& calendar) {
     const auto root = tz_util::ZoneRestoreScope::database_root();
-    for (const std::unique_ptr<IntervalDays>& held : tl_interval_days) {
-        if (std::string_view(held->zone_root) == root
-            && same_calendar_value(held->calendar, calendar)) {
-            return *held;
-        }
-    }
+    IntervalDays* const held = held_interval_days([&](const IntervalDays& set) {
+        return std::string_view(set.zone_root) == root
+            && same_calendar_value(set.calendar, calendar);
+    });
+    if (held) return *held;
     auto fresh = std::make_unique<IntervalDays>();
     fresh->calendar = calendar;
     fresh->zone_root.assign(root.data(), root.size());
     tl_interval_days.push_back(std::move(fresh));
-    return *tl_interval_days.back();
+    return join_round(tl_interval_days.size() - 1);
 }
 
 // That set for one question. A question about a new instant first drops the
@@ -2226,6 +2268,7 @@ void forget_interval_days() noexcept {
     if (tl_interval_days_reading.kept != nullptr) return;
     tz_util::ZoneRestoreScope::forget_calendars();
     tl_last_calendar = nullptr;
+    tl_round_sets = 0;
     tl_interval_days.clear();
     tl_interval_days.shrink_to_fit();
 }
@@ -2266,7 +2309,8 @@ internal::CalendarBinding* CalendarUse::for_zone(std::string_view zone) noexcept
 // nothing and is asked again every time (null). A throw from the parse or
 // from making the set leaves the sets as they were. The zone file is
 // therefore read when the set is made and not again while it is held. The
-// pointer is good until the calling thread's sets are next released.
+// pointer is good until more than kIntervalDaySets other sets have joined
+// after it (join_round), or the calling thread's sets are released.
 static const SessionCalendar* lookup_calendar(std::string_view session, std::string_view timezone) {
 #ifndef NDEBUG
     ++tz_util::ZoneRestoreScope::calendar_lookups_for_test;
@@ -2280,11 +2324,9 @@ static const SessionCalendar* lookup_calendar(std::string_view session, std::str
             && std::string_view(held.calendar.timezone()) == zone;
     };
     if (tl_last_calendar && matches(*tl_last_calendar)) return &tl_last_calendar->calendar;
-    for (const std::unique_ptr<IntervalDays>& held : tl_interval_days) {
-        if (matches(*held)) {
-            tl_last_calendar = held.get();
-            return &held->calendar;
-        }
+    if (const IntervalDays* const held = held_interval_days(matches)) {
+        tl_last_calendar = held;
+        return &held->calendar;
     }
     const auto parsed = parse_session(session, timezone);
     if (!parsed) return nullptr;

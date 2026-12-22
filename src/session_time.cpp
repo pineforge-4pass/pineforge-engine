@@ -1294,7 +1294,11 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
     if (!arg_cache(session, tz, bar_ms).ok)
         return false;
     const auto* calendar = native_calendar::kept_calendar(session, tz);
+    const bool dated = calendar && calendar->dated();
     const auto day_bar = [&](int64_t d) {
+        // Every dated day can have a text of its own. Enough of them end the
+        // loan of this calendar, so ask for it again.
+        if (dated) calendar = native_calendar::kept_calendar(session, tz);
         const auto& text = calendar ? calendar->on_day(d).literal() : session;
         return arg_day_bar(arg_cache(text, tz, bar_ms), d, daily_chart);
     };
@@ -2383,7 +2387,11 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
             [](const ArgWindow& w) { return w.day_offset < 0; })) return std::nullopt;
     const int64_t date = floor_div(session_trading_day_open_ms(ms, session, tz), kMsPerDay);
     const auto* calendar = native_calendar::kept_calendar(session, tz);
+    const bool dated = calendar && calendar->dated();
     const auto hours_at = [&](int64_t d) -> ArgCache& {
+        // Every dated day can have a text of its own. Enough of them end the
+        // loan of this calendar, so ask for it again.
+        if (dated) calendar = native_calendar::kept_calendar(session, tz);
         return arg_cache(calendar ? calendar->on_day(d).literal() : session, tz, ms);
     };
     const auto listed = [&](int64_t d) {
