@@ -102,7 +102,7 @@ The label does not widen the scope.
 Pine checks the call's own size when it makes an order. That includes a calculated size.
 Above `1e12` units it stops with `RE10024`. Equality passes. From `1e100` units on, an entry or plain order is dropped instead, and the script runs on.
 On a turn, check before adding the opposite position.
-Pine refuses a negative request with `RE10024`, except that `strategy.exit` takes the magnitude of `qty`.
+Pine refuses a negative request with `RE10024`, except that `strategy.exit`, and `strategy.close` under FIFO, take the magnitude of `qty`.
 For an entry or plain order, `qty = +∞` asks for the default, with or without group cancellation.
 
 A position cap of zero or below stops the run with `RE10001`. A negative literal fails compilation with `CE10039`.
@@ -309,7 +309,7 @@ Under ANY, then play the margin call's market exits into the book as for a close
 
 **7. Closes.** A close's scope is the open lots of the entry id it names; for `strategy.close_all`, every lot.
 All exits of the scope's lots fall asleep, also when the close then does nothing.
-Only lots open at the call count. For a lone negative lot, FIFO makes one order sized from P; ANY places nothing. Below one step, use `qty_percent` if given, otherwise everything in scope. A `qty_percent` of 0 or less stops the script with `RE10025`.
+Only lots open at the call count. For a lone negative lot, FIFO makes one order sized from P; ANY places nothing. Below one step, use `qty_percent` if given, otherwise everything in scope. A `qty_percent` of 0 or less, or above 100, stops the script with `RE10025`.
 At exactly one step, use the given quantity.
 
 - **FIFO:** make one order. Take the least of the request, the scope's holdings and what P still shows on that side. A share uses the combined holdings left, with at least one step. With no units, or fewer lots in the book than in scope, do nothing and keep any older close. The close takes priority over earlier exits.
@@ -400,7 +400,7 @@ At each look remove spent ids before dividing the lot.
 A plan asks for the whole lot, a share or a quantity. A quantity applies separately to each lot.
 Count a share from the lot's original units. Cut it to whole steps, with a minimum of one step.
 For an exit, take the magnitude of `qty` before comparing it with a step.
-Below a step, a given quantity counts as missing. Use the share if given, otherwise the whole lot. A share of 0 or less stops the script with `RE10025`.
+Below a step, a given quantity counts as missing. Use the share if given, otherwise the whole lot. A share of 0 or less, or above 100, stops the script with `RE10025`.
 Each claim is the plan up to what earlier plans leave.
 
 Every covering call brings a look, even a repeat. A call whose id is spent on a lot does not cover that lot. Keep a changed request even when it gets no more units now.
