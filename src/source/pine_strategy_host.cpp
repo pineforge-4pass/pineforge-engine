@@ -4938,19 +4938,26 @@ int64_t source::PineStrategyHost::chart_time_close() const {
 }
 
 int64_t source::PineStrategyHost::chart_bar_close_ms(int64_t stamp) const {
-    const auto& consumer = detail::run_consumer(*this);
-    if (const auto interval = consumer.script_period_interval(stamp))
-        return interval->last_traded_close_ms;
     auto& clock = chart_clock_;
     const auto& timeframe = clock.period ? clock.frame : native_calendar::parse_timeframe(script_tf_);
+    const auto period = clock.period ? *clock.period : calendar_period_for(script_tf_);
     if (timeframe && timeframe->is_calendar() && timeframe->count() > 1) {
-        // The enum-only compatibility projection below describes one period.
-        // Use the run's full parsed interval for a calendar multiple, even
-        // when the supplied chart aggregate is still developing.
+        // Several days, weeks or months close with their last session that takes place, as
+        // time_close() tells for the chart's own timeframe. A run can also join them from shorter
+        // bars by another count, or have no bar yet to count days from: then the interval of the
+        // chart bar itself tells.
+        const auto& consumer = detail::run_consumer(*this);
+        const bool days = period == CalendarPeriod::DAY;
+        if (!consumer.aggregates_input() || consumer.script_period_interval(stamp)
+            || (!days && internal::counts_agree(period, timeframe->count()))) {
+            const auto close = days ? counted_time(stamp, script_tf_, "", "", script_tf_, 0, true)
+                : std::optional<int64_t>(pine_time_close(stamp, script_tf_, "", "", script_tf_,
+                                                         syminfo_.timezone, syminfo_.session));
+            if (close) return *close;
+        }
         const auto interval = consumer.script_calendar_interval(stamp);
         return interval ? interval->last_traded_close_ms : na<int64_t>();
     }
-    const auto period = clock.period ? *clock.period : calendar_period_for(script_tf_);
     std::optional<native_calendar::CalendarUse> use;
     if (!foreign_context_) use.emplace(clock.symbol, syminfo_.session, syminfo_.timezone);
     if (period != CalendarPeriod::NONE) {
@@ -5031,8 +5038,7 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
         && (!daily_chart || (calendar_period_for(clock_tf) == CalendarPeriod::DAY
                              && clock_seconds == 86400));
     const auto chart_close_of = [&](std::int64_t open_ms) -> std::int64_t {
-        if (const auto interval = chart_interval(open_ms))
-            return interval->last_traded_close_ms;
+        if (!requested && !site) return chart_bar_close_ms(open_ms);
         return daily_chart ? pine_time_close(open_ms, clock_tf, "", "", clock_tf,
                                              sym_tz, sym_session)
                            : pineforge::detail::symbol_session_time_close(

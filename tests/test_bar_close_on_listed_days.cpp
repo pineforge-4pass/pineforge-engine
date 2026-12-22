@@ -13,8 +13,9 @@
 // that the run lists by that day's own hours. A day that no list names keeps the
 // usual end. Inside a request it is the requested bar's own. It is the same
 // instant as time_close(<the bar's own timeframe>), and the next bar reads it one
-// bar back. A live run gives what the run over all bars gives. The dates, hours
-// and prices are made up.
+// bar back. A live run gives what the run over all bars gives. A chart of several
+// days, weeks or months goes the same way, also when the run joins its bars from
+// shorter ones. The dates, hours and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -59,8 +60,9 @@ bool names_day(Lists lists, const Special& special) {
         || (lists == DaysOff && special.kind == Special::Off);
 }
 
-enum Way { OnChart, Requested, Lookahead };
-constexpr const char* way_names[]{"the chart's bar", "a request", "a request with lookahead"};
+enum Way { OnChart, Joined, Requested, Lookahead };
+constexpr const char* way_names[]{"the chart's bar", "the chart's bar, joined from shorter ones", "a request",
+                                  "a request with lookahead"};
 
 class Reader final : public source::PineStrategyHost {
 public:
@@ -78,11 +80,11 @@ public:
 private:
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        if (way_ != OnChart) register_security_eval(0, row_.timeframe, input_tf_, way_ == Lookahead, false);
+        if (way_ >= Requested) register_security_eval(0, row_.timeframe, input_tf_, way_ == Lookahead, false);
     }
     void evaluate_security(int, const Bar& bar, bool) override { read(bar.timestamp); }
     void on_source_bar(const Bar& bar) override {
-        if (way_ != OnChart) return;
+        if (way_ >= Requested) return;
         read(bar.timestamp);
         if (before_ == row_.opens)
             readings.push_back({"time_close one bar back",
@@ -123,19 +125,22 @@ std::vector<Bar> bars_of(const Row& row, const std::string& timeframe) {
         const double price = 100 + static_cast<double>(bars.size());
         bars.push_back({price, price, price, price, 1, time});
     };
-    Stamp period = -1;
+    const char unit = timeframe.back();
+    const Stamp count = timeframe.size() > 1 ? std::stoi(timeframe) : 1;
+    Stamp period = -1, trading_day = 0;
     for (const auto date : dates_of(row)) {
         const auto session = session_of(row, date);
-        if (timeframe == "W" || timeframe == "M") {
-            // One bar for each week or month, at its first opening.
-            const auto now = timeframe == "W" ? (date + 3) / 7
-                : static_cast<Stamp>(native_calendar::native_civil_date(date).month);
+        if (unit == 'D' || unit == 'W' || unit == 'M') {
+            // One bar for each period, at its first opening. Several days count from 1 January,
+            // where their rows begin, several weeks from the year's first Monday, 6 January, and
+            // several months from January.
+            const Stamp now = (unit == 'D' ? trading_day++ : unit == 'W' ? (date - on(1, 6)) / 7
+                : native_calendar::native_civil_date(date).month - 1) / count;
             if (now != period) add(session.first);
             period = now;
             continue;
         }
-        const Stamp step = timeframe == "D" ? session.second - session.first : std::stoi(timeframe) * minute;
-        for (auto time = session.first; time < session.second; time += step) add(time);
+        for (auto time = session.first; time < session.second; time += count * minute) add(time);
     }
     return bars;
 }
@@ -160,8 +165,8 @@ bool give(Reader& host, const Row& row, Lists lists) {
 }
 
 bool check(const Row& row, Lists lists, Way way, bool live) {
-    const std::string chart = way == OnChart ? row.timeframe : "30";
-    auto bars = bars_of(row, chart);
+    const std::string chart = way < Requested ? row.timeframe : "30", input = way == OnChart ? row.timeframe : "30";
+    auto bars = bars_of(row, input);
     // A live run asks the hours and the first two lists whether a bar is missing. With
     // the list of all days it ends before the hole behind the special day.
     if (live && lists == AllDays && row.special.kind != Special::None)
@@ -172,11 +177,11 @@ bool check(const Row& row, Lists lists, Way way, bool live) {
     if (live) {
         std::size_t next = 0;
         while (bars[next].timestamp < row.opens) ++next;
-        ok = ok && host.stream_begin(bars.data(), static_cast<int>(next), chart, chart);
+        ok = ok && host.stream_begin(bars.data(), static_cast<int>(next), input, chart);
         for (; ok && next < bars.size(); ++next) ok = host.stream_push_bar(bars[next]);
         ok = ok && host.stream_end(false);
     } else {
-        host.run(bars.data(), static_cast<int>(bars.size()), chart, chart);
+        host.run(bars.data(), static_cast<int>(bars.size()), input, chart);
         ok = ok && !host.last_run_status();
     }
 
@@ -205,9 +210,12 @@ bool check_all(const std::vector<Row>& rows, std::initializer_list<Way> ways) {
         for (const auto lists : {NoList, OwnHours, DaysOff, AllDays})
             for (const auto way : ways) {
                 ok &= check(row, lists, way, false);
-                // A live run takes no hole that no list explains, and no chart of months.
+                // A live run takes no hole that no list explains, and no chart of months. Charts of
+                // several periods are compared over all bars alone.
                 const bool explained = row.special.kind == Special::None || names_day(lists, row.special);
-                if (explained && !(way == OnChart && row.timeframe == std::string("M")))
+                const std::string timeframe = row.timeframe;
+                const bool several = timeframe.size() > 1 && timeframe.back() > '9';
+                if (explained && !(way < Requested && (several || timeframe == "M")))
                     ok &= check(row, lists, way, true);
             }
     return ok;
@@ -250,9 +258,28 @@ const std::vector<Row> counted{
     {"two days, the second one short", "2D", by_day, {Special::Short, on(1, 8)}, on(1, 1), on(1, 14),
      at(on(1, 7), 930), at(on(1, 8), 1600), at(on(1, 8), 1300)},
 };
+// Bars of the chart itself. 3 January is a Friday and the third trading date, so its period
+// ends on Monday. A day off behind a period doesn't make it longer.
+const std::vector<Row> charts{
+    {"two days around a weekend", "2D", by_day, {}, on(1, 1), on(1, 14), at(on(1, 3), 930),
+     at(on(1, 6), 1600), at(on(1, 6), 1600)},
+    {"two days before a day off", "2D", by_day, {Special::Off, on(1, 9)}, on(1, 1), on(1, 15), at(on(1, 7), 930),
+     at(on(1, 8), 1600), at(on(1, 8), 1600)},
+    {"three months whose last day is off", "3M", by_day, {Special::Off, on(6, 30)}, on(1, 1), on(7, 3),
+     at(on(4, 1), 930), at(on(6, 30), 1600), at(on(6, 27), 1600)},
+};
+// Supplied as they are. 7 July begins the fourteenth two weeks, 1 June is a Sunday.
+const std::vector<Row> supplied{
+    {"two weeks whose Friday is off", "2W", by_day, {Special::Off, on(7, 18)}, on(6, 23), on(7, 23),
+     at(on(7, 7), 930), at(on(7, 18), 1600), at(on(7, 17), 1600)},
+    {"five months", "5M", by_day, {}, on(1, 1), on(11, 4), at(on(6, 2), 930),
+     at(on(10, 31), 1600), at(on(10, 31), 1600)},
+};
 }  // namespace
 
 int main() {
-    const bool ok = check_all(rows, {OnChart, Requested, Lookahead});
-    return check_all(counted, {Requested, Lookahead}) && ok ? 0 : 1;
+    bool ok = check_all(rows, {OnChart, Requested, Lookahead});
+    ok &= check_all(counted, {OnChart, Joined, Requested, Lookahead});
+    ok &= check_all(charts, {OnChart, Joined});
+    return check_all(supplied, {OnChart}) && ok ? 0 : 1;
 }
