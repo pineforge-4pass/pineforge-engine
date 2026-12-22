@@ -439,6 +439,11 @@ bool print_at_the_close() {
          {{1, 800, 1200}, {2, 1200, 1200}, {3, 800, 1200}}, {{2, 1200, "1111"}}},
         {"the same bar on a chart with early and late bars", Rule, one, {},
          {{1, 800, 1200}, {2, 1200, 1200}, {3, 800, 1200}}, {{2, 1200, "1000"}}, {Batch}, named},
+        // Hours that name no days hold for a Saturday as well, up to its print.
+        {"a Saturday with a print", Rule, one, none_or_another,
+         {{4, 800, 1200}, {5, 800, 1200}, {7, 800, 1200}}, {{5, 1145, "0000"}, {5, 1200, "0101"}}},
+        {"the same Saturday on a chart with early and late bars", Rule, one, {},
+         {{4, 800, 1200}, {5, 800, 1200}, {7, 800, 1200}}, {{5, 1145, "0001"}, {5, 1200, "0000"}}, {Batch}, named},
         // A live run does not know that a print will come.
         {"live, the bar before the print", Release, one, {},
          {{1, 800, 1200}, {2, 800, 1200}}, {{2, 1145, "0101"}}, {Live}},

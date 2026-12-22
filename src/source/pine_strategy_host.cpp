@@ -4459,6 +4459,11 @@ void source::PineStrategyHost::SessionFlags::update(
     // Chart flags are published before the script callback opens its clock.
     const auto trading_days = host.scoped_trading_days();
     const auto filed = internal::TradingCalendarScope::corrected_day(stamp, tz, session);
+    // The print at the close of a day beside the usual ones has that day's hours.
+    if (!market && !filed) {
+        extra_day = hours_at_hand(session, tz, *calendar, stamp - 1);
+        if (extra_day && native_calendar::in_session(*calendar, stamp - 1)) extra_day.reset();
+    }
     std::optional<native_calendar::CalendarUse> use;
     if (chart && !filed) use.emplace(clock.flags, session, tz);
     // Trading on a listed holiday is filed under a later date and keeps the
@@ -4508,7 +4513,7 @@ void source::PineStrategyHost::SessionFlags::update(
     // Without extended trading it owns both last flags. A break ends only
     // an inner span, and a continuous session's next open owns its own day.
     const auto closing_print = [&](std::int64_t ms) {
-        const auto day = native_calendar::session_day_at(own ? *hours : *calendar, stamp);
+        const auto day = native_calendar::session_day_at(*hours, stamp);
         if (!day || day->spans.empty() || day->spans.back().second != ms || !day->holds(ms))
             return false;
         // The usual close ends no day that a calendar ends earlier.
