@@ -126,10 +126,10 @@ written in the call, as in `time("W", "0930-1600")`, know no holidays and no
 early closes.
 
 `"extended"` follows the same rules on a regular chart. On a chart whose own
-hours are the extended hours, hours and days read like a call without a
-session, while a week or a month still opens at its first session that takes
-place. Trading on a holiday belongs to the next trading date there, and opens
-its session (see @ref timeframes).
+hours are the extended hours it reads like a call without a session. Only on a
+weekly or monthly chart, or in such a request, is it still the one that opens a
+week or a month at its first session that takes place. Trading on a holiday
+belongs to the next trading date there, and opens its session (see @ref timeframes).
 
 On an intraday chart, `time_close("W", …)` of either word gives the opening of
 the next week's first session, not the end of this week's last one. A month

@@ -1727,9 +1727,9 @@ static void check_session_argument(const std::string& session, const std::string
 // alike, but on the symbol's calendar: `symbol` hands session_argument_bar its
 // weekdays and holidays. "extended" whose hours are the chart's own, in the
 // symbol's own zone, stays on the symbol's clock: no argument, with `symbol`
-// set, since a week or a month reads it by the word's rule. A word without
-// hours of its own reads as before: "regular" names the symbol's session, and
-// "extended" is no argument.
+// set, since on a weekly or monthly chart it differs from a call without a
+// session. A word without hours of its own reads as before: "regular" names
+// the symbol's session, and "extended" is no argument.
 // Each text is one of the call's own strings, a text of the symbol in force or
 // a constant, named by reference, so a call (once per bar per site) copies
 // none.
@@ -2159,6 +2159,28 @@ static int64_t weeks_close_ms(int64_t bar_ms, const std::string& tz, const std::
     return own_close;
 }
 
+// One week or one month opens with the first session that takes place, and on
+// an intraday chart the one before it closes there. `scheduled` is that opening
+// by the hours or by the days on file. A list can move it: from a holiday to
+// the next day that trades, or to the trading on a holiday that counts for the
+// first day. A day on file keeps its opening, and several months keep the
+// scheduled one.
+static int64_t first_session_open_ms(int64_t scheduled, const std::string& tf,
+                                     const std::string& tz, const std::string& session) {
+    using Days = internal::TradingCalendarScope;
+    if (calendar_period_for(tf) < CalendarPeriod::WEEK || tf_multiplier(tf) > 1
+        || !Days::lists_days(tz, session)) return scheduled;
+    // The stamp of a night session's day can lead the session and lie in the
+    // day before: ask at the session's own opening.
+    const auto* hours = session_at(session, tz, scheduled);
+    const int lead = hours ? session_grid_policy::day_stamp_lead(*hours) : 0;
+    const int64_t opening = scheduled + lead * int64_t{60000};
+    const auto day = Days::corrected_day(opening, tz, session);
+    if (day && day->bounds.open != opening && !internal::TradingPeriod::on_file(opening, tz, session))
+        return session_period_open_ms(day->bounds.open, tz, session, CalendarPeriod::DAY);
+    return Days::early_open(opening, tz, session, std::nullopt).value_or(scheduled);
+}
+
 int64_t timeframe_time(int64_t bar_ms,
                   const std::string& tf_in,
                   const std::string& session,
@@ -2187,14 +2209,6 @@ int64_t timeframe_time(int64_t bar_ms,
         return na<int64_t>();
 
     const CalendarPeriod cp = calendar_period_for(tf);
-    // "extended" on the chart's own hours: a week or a month that starts on a
-    // listed date opens with the first session that takes place. Trading on a
-    // holiday opens the day it belongs to, so ask for that day's opening.
-    if (resolved.symbol && cp >= CalendarPeriod::WEEK && tf_multiplier(tf) == 1) {
-        const int64_t start = session_period_open_ms(bar_ms, sym_tz, sym_session, cp);
-        if (const auto day = internal::TradingCalendarScope::corrected_day(start, sym_tz, sym_session))
-            return session_period_open_ms(day->bounds.open, sym_tz, sym_session, CalendarPeriod::DAY);
-    }
     if (symbol_clock_applies(sess, cp)) {
         if (cp == CalendarPeriod::DAY) {
             if (!tf_is_daily_or_higher(chart_tf)
@@ -2212,17 +2226,18 @@ int64_t timeframe_time(int64_t bar_ms,
         }
         if (const int weeks = joined_weeks(tf, cp); weeks > 1)
             return weeks_open_ms(bar_ms, sym_tz, sym_session, weeks);
-        if (cp >= CalendarPeriod::WEEK) {
-            const auto period = internal::TradingPeriod::at(bar_ms, sym_tz, sym_session, cp, tf_multiplier(tf));
-            if (period) return period->open;
+        const auto period = internal::TradingPeriod::at(bar_ms, sym_tz, sym_session, cp, tf_multiplier(tf));
+        int64_t open = period ? period->open : session_period_open_ms(bar_ms, sym_tz, sym_session, cp);
+        if (cp == CalendarPeriod::MONTH && !period) {
+            // A bar on a day the list's reading steps over proves the day
+            // trades: the month opened by then.
+            const int64_t traded = first_traded_day_stamp_ms(open, sym_tz, sym_session);
+            if (traded <= bar_ms) open = traded;
         }
-        const int64_t open = session_period_open_ms(bar_ms, sym_tz, sym_session, cp);
-        if (cp != CalendarPeriod::MONTH)
-            return open;
-        // A bar on a day the list's reading steps over proves the day trades:
-        // the month opened by then.
-        const int64_t traded = first_traded_day_stamp_ms(open, sym_tz, sym_session);
-        return traded <= bar_ms ? traded : open;
+        // On a weekly or monthly chart, and in a requested week or month, a
+        // call without a session keeps the scheduled day.
+        if (!resolved.symbol && calendar_period_for(chart_tf) >= CalendarPeriod::WEEK) return open;
+        return first_session_open_ms(open, tf, sym_tz, sym_session);
     }
     return compute_tf_open_ms(bar_ms, tf, tf_tz, sym_tz, sym_session);
 }
@@ -2251,15 +2266,6 @@ int64_t timeframe_time_close(int64_t bar_ms,
         return na<int64_t>();
 
     const CalendarPeriod cp = calendar_period_for(tf);
-    // "extended" on the chart's own hours: a week or a month of an intraday
-    // chart closes where the next one opens, as that of a written session does.
-    const bool word = resolved.symbol && cp >= CalendarPeriod::WEEK && tf_multiplier(tf) == 1
-        && !tf_is_daily_or_higher(chart_tf);
-    if (word) {
-        const int64_t next = session_period_close_ms(bar_ms, sym_tz, sym_session, cp);
-        if (const auto day = internal::TradingCalendarScope::corrected_day(next, sym_tz, sym_session))
-            return session_period_open_ms(day->bounds.open, sym_tz, sym_session, CalendarPeriod::DAY);
-    }
     if (symbol_clock_applies(sess, cp)) {
         if (cp == CalendarPeriod::DAY) {
             if (!tf_is_daily_or_higher(chart_tf)
@@ -2295,22 +2301,9 @@ int64_t timeframe_time_close(int64_t bar_ms,
         std::optional<int64_t> scheduled_end;
         if (cp >= CalendarPeriod::WEEK) {
             const auto period = internal::TradingPeriod::at(bar_ms, sym_tz, sym_session, cp, tf_multiplier(tf));
-            // A calendar that holds the next one's first day knows its opening.
-            // Without it a list tells whether the scheduled day takes place, and
-            // the bars whether trading on a holiday opened it before.
-            const bool held = period && period->next_open
-                && internal::TradingPeriod::has_dates(sym_tz, sym_session);
-            if (!word && !held && tf_multiplier(tf) == 1
-                && internal::TradingCalendarScope::lists_days(sym_tz, sym_session)) {
-                const int64_t next = session_period_close_ms(bar_ms, sym_tz, sym_session, cp);
-                const auto day = internal::TradingCalendarScope::corrected_day(next, sym_tz, sym_session);
-                if (day)
-                    return session_period_open_ms(day->bounds.open, sym_tz, sym_session, CalendarPeriod::DAY);
-                if (const auto early = internal::TradingCalendarScope::early_open(next, sym_tz, sym_session, day))
-                    return *early;
-            }
             if (period) {
-                if (period->next_open) return *period->next_open;
+                if (period->next_open)
+                    return first_session_open_ms(*period->next_open, tf, sym_tz, sym_session);
                 // The listed days end inside this period. Its trading date
                 // still identifies the period whose scheduled end we need.
                 const auto date = arg_period_first_day(arg_period_key(period->first_date, cp)
@@ -2336,10 +2329,7 @@ int64_t timeframe_time_close(int64_t bar_ms,
         int64_t close = scheduled_end ? *scheduled_end
             : session_period_close_ms(bar_ms, sym_tz, sym_session, cp);
         if (cp == CalendarPeriod::MONTH) close = first_traded_day_stamp_ms(close, sym_tz, sym_session);
-        // Trading on a holiday before it can have opened the next one's first day.
-        return !word ? close
-            : session_period_open_ms(session_covered_instant_ms(close, sym_tz, sym_session),
-                                     sym_tz, sym_session, CalendarPeriod::DAY);
+        return first_session_open_ms(close, tf, sym_tz, sym_session);
     }
     return compute_tf_close_ms(bar_ms, tf, tf_tz, sym_tz, sym_session);
 }
@@ -3169,6 +3159,14 @@ const NativeDayPartition* internal::TradingPeriod::charted_days(
     const auto* days = has_dates(tz, session) ? nullptr : active_native_day_partition();
     return days && !days->empty() && days->tz == tz && days->session == session
         && days->stamps.back() == days->last_bound ? days : nullptr;
+}
+
+bool internal::TradingPeriod::on_file(int64_t open, const std::string& tz, const std::string& session) {
+    const auto* clock = trading_calendar;
+    if (!clock || !clock->matches(tz, session)) return false;
+    // For a date without a bar a daily feed answers with the day before it.
+    const auto rows = TradingDays::at(open, tz, session, clock->daily_, clock->days_);
+    return rows && rows->date_at(rows->index, tz, session) >= recurring_date(open, tz, session);
 }
 
 std::optional<internal::TradingPeriod> internal::TradingPeriod::at(

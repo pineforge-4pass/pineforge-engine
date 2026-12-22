@@ -1335,6 +1335,9 @@ struct TradingPeriod {
     // The rows in force where no dates are supplied and the chart's own bars date its days.
     // Their last stamp only ends the last day that those bars show.
     static const NativeDayPartition* charted_days(const std::string& tz, const std::string& session);
+    // Whether the date that the usual hours open at `open` is on file. A day of
+    // the feed that joins several dates counts for each of them.
+    static bool on_file(int64_t open, const std::string& tz, const std::string& session);
     static std::optional<TradingPeriod> at(int64_t ms, const std::string& tz,
                                            const std::string& session,
                                            CalendarPeriod unit, int count = 1);
