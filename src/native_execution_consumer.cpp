@@ -4202,9 +4202,8 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     engine.input_tf_ = input_tf_.literal();
     engine.diag_input_bars_processed_ = 0;
     engine.diag_script_bars_processed_ = 0;
-    // The magnifier counters are kernel report facts. The Pine adapter may
-    // still mirror them from its callback context, but a bare host gets the
-    // same values from this generic driver.
+    // The magnifier counters are kernel report facts. The Pine adapter may still mirror them from
+    // its callback context, but a bare host gets the same values from this generic driver.
     engine.diag_magnifier_sub_bars_processed_ = 0;
     engine.diag_magnifier_sample_ticks_processed_ = 0;
     // Report-only: did this spec declare an intrabar path? The consumer walks
@@ -4232,6 +4231,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
         engine.report_sink_state_.scratch_dir, scratch_io_policy_run_,
         native_windows.match_cache_bytes, native_windows.subscription_cache_bytes,
         native_windows.diagnostic_cache_bytes, requests_.instance_->peaks);
+    begin_run_warnings();
     requests_.instance_->order_transfer_bytes = native_windows.order_cache_bytes;
     requests_.configure_cohort_storage(engine.report_sink_state_.scratch_dir, scratch_io_policy_run_);
     requests_.set_journal_cache_bytes(native_windows.event_cache_bytes);
@@ -16981,6 +16981,31 @@ std::int64_t NativeExecutionConsumer::fixed_clock_seat(
             if (span.first > observed_ms) return std::min(horizon_ms, span.first);
     }
     return horizon_ms;
+}
+
+// A new run has a new list. Hours with a window over midnight, a comma and no
+// named days leave the choice of days to the engine, so the list says so.
+void NativeExecutionConsumer::begin_run_warnings() noexcept {
+    // Cleared twice: early in begin_ready, so that a start that fails on its way
+    // here does not show the mark of the run before, and here with the new list.
+    run_warnings_unavailable_ = false;
+    if (calendar_.dated() || calendar_.declared_days()) return;
+    bool comma = false, overnight = false;
+    for (const auto& window : calendar_.windows()) {
+        comma = comma || window.separator_before() == ',';
+        // A window that ends at 0000 stays within its day.
+        overnight = overnight || (window.wraps() && window.end_minutes() != 0);
+    }
+    if (!comma || !overnight) return;
+    try {
+        std::string args = "{\"session\":";
+        internal::canonical_json::append_json_string(args, calendar_.literal());
+        args.push_back('}');
+        record_run_warning(0, "session_days_not_named", std::move(args));
+        finish_run_warnings();
+    } catch (...) {
+        run_warnings_unavailable_ = true;
+    }
 }
 
 }  // namespace pineforge::engine_script_run_v23

@@ -437,3 +437,19 @@ def test_native_strategy_wrapper_binds_and_reads_warnings(tmp_path, monkeypatch)
     assert result["trades"] == []
     assert strategy.lib.strategy_get_run_warnings.argtypes == [ctypes.c_void_p]
     assert strategy.lib.strategy_get_run_warnings.restype is ctypes.c_char_p
+
+
+def test_native_engine_reports_hours_that_name_no_days(tmp_path):
+    # This strategy is linked with the engine, so the engine raises the warning.
+    hours = "1900-0745,0830-1320"
+    syminfo = tmp_path / "syminfo.json"
+    syminfo.write_text(json.dumps({"timezone": "UTC", "session": hours}), encoding="utf-8")
+    with contextlib.redirect_stdout(io.StringIO()) as stdout:
+        status = run_json.main([
+            "--so", os.environ["PF_OWN_FEEDS_SO"],
+            "--ohlcv", str(csv_file(tmp_path, step=3_600_000)),
+            "--input-tf", "60", "--script-tf", "60", "--syminfo", str(syminfo),
+        ])
+    assert status == 0, stdout.getvalue()
+    assert json.loads(stdout.getvalue())["diagnostics"].get("warnings") == [
+        {"args": {"session": hours}, "code": "session_days_not_named"}]
