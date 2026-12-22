@@ -683,6 +683,11 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
             set(_pf_genuine_retry_environment "DYLD_INSERT_LIBRARIES=${_pf_genuine_retry_runtime}")
         else()
             set(_pf_genuine_retry_environment "LD_PRELOAD=${_pf_genuine_retry_runtime}")
+            if(PINEFORGE_ENABLE_SANITIZERS)
+                # AddressSanitizer looks up the real __cxa_throw as the process starts. Python loads
+                # no C++ runtime, so without libstdc++ here the first throw in a strategy stops it.
+                string(APPEND _pf_genuine_retry_environment ":libstdc++.so.6")
+            endif()
         endif()
         if(PINEFORGE_ENABLE_SANITIZERS)
             # Match ci_verify: Apple's runtime has no LeakSanitizer.
