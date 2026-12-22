@@ -436,6 +436,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: closed trades keep the order in which they closed, in the trade list and in `strategy.closedtrades`. 1.16.0 sorted the exits of one entry that closed on the same bar by the script's calls, and sorted them again when the script called one of them once more.
 - Changed: the live report values an open position at the bar's close, like the backtest report.
 - Changed: a trade's `entry_bar_index` and `exit_bar_index` count from the first bar of the chart period, so they can be lower than in 1.16.0 by the bars loaded before the chart starts.
+- Changed: in a live run, `strategy.opentrades.entry_time`, `strategy.closedtrades.entry_time` and `strategy.closedtrades.exit_time` give the opening time of the bar in which the order filled; 1.16.0 gave the time of the trade itself. The list of trades keeps the time of the trade.
 - Changed: a fee is rounded per unit, also on a single fill, so fees and profit can differ from 1.16.0 in the last digits, and the all-trades totals can differ from long plus short in the last digits.
 - Changed: CAGR and Calmar use the closing mark of the position, also when the equity curve ends at a fill; 1.16.0 used the curve's last point.
 - Changed: a trade's numeric close cause follows what closed the lot, not the exit's name or comment.
