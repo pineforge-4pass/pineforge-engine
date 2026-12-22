@@ -55,7 +55,7 @@ the same byte semantics.
 The slab uses design (b), maintained transforms. Deferring the sort until a
 hash request would put the work on the per-bar path. The scheduler calls
 `scheduler_record_broker_hash` at the end of a script dispatch
-(`src/source/pine_scheduler_native.cpp:1066`) or before the early return for
+(`src/source/pine_scheduler_native.cpp:1068`) or before the early return for
 an already published stream bar (`scheduler_record_broker_hash` at
 `src/source/pine_scheduler_native.cpp:1008-1011`). With recording enabled,
 the host appends `broker_state_hash` (`src/source/pine_strategy_host.cpp:4833`).

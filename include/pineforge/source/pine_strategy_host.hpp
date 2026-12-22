@@ -1829,11 +1829,11 @@ private:
     void scheduler_mark_curve_point(std::int64_t script_bar_ts);
     void scheduler_record_broker_hash();
     void capture_script_continuation_hash();
-    // The one writer of the chart's session flags below. SessionFlags::update
-    // answers them for the chart and for every request; this call hands it the
-    // script bar being published and the next input.
+    // Notes the script bar being published. SessionFlags::update answers its
+    // flags, as those of a request, when a script first reads one; they are
+    // kept until the next bar is noted.
     void scheduler_update_session_state();
-    void set_chart_session_flags(const SessionFlags&);
+    const SessionFlags& chart_session_flags() const;
     RequestedSession& requested_session() const;  // of the request being read
     const SessionFlags& requested_session_flags(const internal::RequestedBar&) const;
     PineScheduler::InputView requested_input(const ForeignSecuritySite&) const;
@@ -2118,13 +2118,13 @@ protected:
     bool probe_suppress_tail_logic_ = false;
 
     // A request reads its own bar and neighbours without overwriting the chart.
+    // The first read of a bar works out all five flags.
     template<bool SessionFlags::*Value>
     struct SessionFlag {
         const PineStrategyHost& host;
-        bool chart = false;
         operator bool() const {
             const auto* bar = host.requested_bar();
-            return bar ? host.requested_session_flags(*bar).*Value : chart;
+            return (bar ? host.requested_session_flags(*bar) : host.chart_session_flags()).*Value;
         }
     };
     SessionFlag<&SessionFlags::market> session_ismarket_{*this};
@@ -2132,6 +2132,15 @@ protected:
     SessionFlag<&SessionFlags::last> session_islastbar_{*this};
     SessionFlag<&SessionFlags::first_regular> session_isfirstbar_regular_{*this};
     SessionFlag<&SessionFlags::last_regular> session_islastbar_regular_{*this};
+    // The chart's bar as it was published, and its flags once one was read.
+    struct ChartFlags {
+        NativeDecisionContext bar{};
+        std::optional<std::int64_t> before;  // the open of the bar before it
+        signed char day_roll = 0;
+        bool unread = false;
+        SessionFlags flags{};
+    };
+    mutable ChartFlags chart_flags_;
     // The run's syminfo session and timezone, parsed at begin for the flag
     // lookup. Derived from the run inputs, so it folds into no hash.
     std::optional<native_calendar::SessionCalendar> session_flag_calendar_;

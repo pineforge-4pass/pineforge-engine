@@ -337,8 +337,8 @@ and supplies the account, market and calculation settings to the order machine.
   position-view freezing (`PineLanguageState` `pine_language_state.hpp:12`); the session flags,
   `PineStrategyHost` members since the kernel session-day integration (`session_ismarket_`
   `pine_strategy_host.hpp:2130`). `scheduler_update_session_state`
-  (`pine_strategy_host.cpp:4391-4412`) hands the kernel's session-day facts to
-  `SessionFlags::update` (`pine_strategy_host.cpp:4437-4641`), which also uses the chart's
+  (`pine_strategy_host.cpp:4391-4400`) notes the kernel's session-day facts; the first read
+  of a flag asks `SessionFlags::update` (`pine_strategy_host.cpp:4437-4641`), which also uses the chart's
   trading dates to detect a new day. The two last-bar flags go by the timetable, not by the
   kernel's close facts, and the plain `session.isfirstbar` / `islastbar` pair includes
   extended hours: both are Pine policies. Generated code reads two of them;

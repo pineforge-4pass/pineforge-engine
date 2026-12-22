@@ -669,7 +669,7 @@ void source::PineStrategyHost::on_native_run_begin() {
     source_callback_count_ = 0;
     chart_clock_ = ChartClock{};
     chart_columns_ = ChartColumns{};
-    set_chart_session_flags({});
+    chart_flags_ = ChartFlags{};
     source_prepare_failed_ = false;
     // run_begin registers this run's foreign sites in configure_security_evaluators().
     foreign_security_sites_.clear();
@@ -4389,34 +4389,34 @@ std::optional<native_calendar::SessionCalendar> hours_at_hand(
 }  // namespace
 
 void source::PineStrategyHost::scheduler_update_session_state() {
-    // The last flags can need the next input. A fill can publish the bar
-    // before its close, so look from the callback's input index.
     const NativeCurrentPointView* point = detail::callback_point(*this);
     if (!point) return;
-    const auto& facts = point->decision;
-    const auto next = [&]() -> std::optional<std::int64_t> {
-        if (const auto bar = next_session_input(scheduler_, facts, detail::run_consumer(*this)))
-            return bar->timestamp;
-        return std::nullopt;
-    };
-    const auto slot = [&](std::int64_t ms) {
-        return detail::run_consumer(*this).script_calendar_interval(ms);
-    };
-    const auto edges = [&] {
-        return detail::run_consumer(*this).script_clipped_day_edges(facts.script_bar_open_ms);
-    };
-    SessionFlags flags;
-    flags.update(*this, facts, session_flag_calendar_ ? &*session_flag_calendar_ : nullptr,
-                 script_tf_seconds_, scheduler_.last_published_script_open(), next, slot, edges);
-    set_chart_session_flags(flags);
+    const auto& bar = point->decision;
+    chart_flags_ = {bar, scheduler_.last_published_script_open(), internal::tl_day_roll, true, {}};
+    // An early or late bar makes the chart an extended one for the bars after
+    // it, also when no script reads its flags. Its label is out of session.
+    if (!chart_clock_.extended && (!bar.in_session || bar.script_interval.eligible_open_ms > bar.script_bar_open_ms))
+        (void)chart_session_flags();
 }
 
-void source::PineStrategyHost::set_chart_session_flags(const SessionFlags& flags) {
-    session_ismarket_.chart = flags.market;
-    session_isfirstbar_.chart = flags.first;
-    session_islastbar_.chart = flags.last;
-    session_isfirstbar_regular_.chart = flags.first_regular;
-    session_islastbar_regular_.chart = flags.last_regular;
+const source::PineStrategyHost::SessionFlags& source::PineStrategyHost::chart_session_flags() const {
+    auto& chart = chart_flags_;
+    if (!chart.unread) return chart.flags;
+    auto& run = detail::run_consumer(*this);
+    // Wherever the read stands, the bar is judged as it was published. A fill
+    // can publish it before its close, so look on from its own input index.
+    const NativeDayPartitionScope partition(nullptr);
+    const internal::DayRollScope day_roll(chart.day_roll);
+    const auto next = [&]() -> std::optional<std::int64_t> {
+        if (const auto bar = next_session_input(scheduler_, chart.bar, run)) return bar->timestamp;
+        return std::nullopt;
+    };
+    const auto slot = [&](std::int64_t ms) { return run.script_calendar_interval(ms); };
+    const auto edges = [&] { return run.script_clipped_day_edges(chart.bar.script_bar_open_ms); };
+    chart.flags.update(*this, chart.bar, session_flag_calendar_ ? &*session_flag_calendar_ : nullptr,
+                       script_tf_seconds_, chart.before, next, slot, edges);
+    chart.unread = false;
+    return chart.flags;
 }
 
 // Whether a bar opens its session and whether it ends it. The chart and every

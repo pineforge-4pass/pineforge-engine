@@ -88,20 +88,26 @@ public:
     std::vector<Look> chart, request;
     std::string asks;  // the timeframe to request of symbol B
     bool every_trade = false;
+    Stamp reads_from = 0;  // the first chart bar whose flags the script reads
+    int worked_out = 0;    // chart bars whose flags were worked out, read or not
+
+    std::string flags() const {
+        std::string digits;
+        for (const bool flag : {bool(session_isfirstbar_), bool(session_islastbar_),
+                                bool(session_isfirstbar_regular_), bool(session_islastbar_regular_)})
+            digits += flag ? '1' : '0';
+        return digits;
+    }
 
 private:
     void configure_security_evaluators() override {
         security_eval_states_.clear();
         if (!asks.empty()) register_security_eval(0, "B", asks, input_tf_, false, false, false);
     }
-    void evaluate_security(int, const Bar& bar, bool) override { request.push_back(look(bar)); }
-    void on_source_bar(const Bar& bar) override { chart.push_back(look(bar)); }
-    Look look(const Bar& bar) const {
-        std::string flags;
-        for (const bool flag : {bool(session_isfirstbar_), bool(session_islastbar_),
-                                bool(session_isfirstbar_regular_), bool(session_islastbar_regular_)})
-            flags += flag ? '1' : '0';
-        return {bar.timestamp, flags};
+    void evaluate_security(int, const Bar& bar, bool) override { request.push_back({bar.timestamp, flags()}); }
+    void on_source_bar(const Bar& bar) override {
+        if (bar.timestamp >= reads_from) chart.push_back({bar.timestamp, flags()});
+        worked_out += !chart_flags_.unread;
     }
 };
 }  // namespace
@@ -620,6 +626,57 @@ bool who_asks() {
          {{2, 945, "0101", Request}, {3, 945, "0101", Request}}, {Batch}, plain, "15", &daily},
     });
 }
+
+// The flags of a bar are worked out when the script first reads one, and once.
+// An early bar makes the chart an extended one, read or not. The run's final bar
+// keeps its flags after the run.
+bool worked_out_when_read() {
+    struct Case {
+        const char* name;
+        int opens;         // the 2nd: from here to 11:45. The 3rd: from 08:00 to 11:45.
+        Stamp reads_from;  // the first bar that the script reads
+        int worked_out;
+        const char* final_bar;
+    };
+    const Stamp final_bar = at(3, 1145);
+    bool ok = true;
+    for (const auto& row : {
+             Case{"no bar read", 800, final_bar + 1, 0, "0101"},
+             // From 08:00 to 12:00 there are 4 * 4 = 16 bars a day, 2 * 16 = 32.
+             Case{"every bar read", 800, 0, 32, "0101"},
+             // The bar at 04:00 and the final one. 11:45 + 0:15 = 12:00 ends the
+             // regular hours alone.
+             Case{"the final bar read, early bars the day before", 400, final_bar, 2, "0001"}}) {
+        for (const bool live : {false, true}) {
+            std::vector<Bar> bars;
+            for (Stamp open = at(2, row.opens); open <= at(2, 1145); open += 15 * minute)
+                bars.push_back({100, 100, 100, 100, 1, open});
+            const auto known = bars.size();
+            for (Stamp open = at(3, 800); open <= final_bar; open += 15 * minute)
+                bars.push_back({100, 100, 100, 100, 1, open});
+            Reader host;
+            host.reads_from = row.reads_from;
+            host.set_syminfo_timezone("UTC");
+            host.set_syminfo_session(one.front());
+            bool ran = host.set_syminfo_string("session_kind", plain.front());
+            if (live) {
+                ran = ran && stream(host, bars, known, "15", final_bar + 15 * minute);
+            } else if (ran) {
+                host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+                ran = host.last_run_status() == 0;
+            }
+            const auto during = host.chart.empty() ? row.final_bar : host.chart.back().flags;
+            const auto after = host.flags();
+            if (ran && host.worked_out == row.worked_out && during == row.final_bar && after == row.final_bar)
+                continue;
+            std::cerr << "FAIL " << row.name << (live ? " [live]" : " [batch]") << ": expected " << row.worked_out
+                      << " bars worked out and the final bar " << row.final_bar << ", got " << host.worked_out
+                      << " and " << during << ", after the run " << after << ", '" << host.last_error() << "'\n";
+            ok = false;
+        }
+    }
+    return ok;
+}
 }  // namespace
 
 int main() {
@@ -632,5 +689,6 @@ int main() {
     ok &= traded_holidays();
     ok &= hours_of_single_dates();
     ok &= who_asks();
+    ok &= worked_out_when_read();
     return ok ? 0 : 1;
 }

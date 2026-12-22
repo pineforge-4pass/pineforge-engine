@@ -1058,6 +1058,8 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
         // This count ends a batch or the warm-up. The check consumes no
         // orders, so the same book can continue after the warm-up.
         host.link_.end();
+        // A read after the run gives the last bar's flags. They can need the input.
+        (void)host.chart_session_flags();
     }
     if (at_or_after_source_end() && evaluate_chart && !suppress_probe_tail && !history_mode_)
         host.scheduler_record_range_end(current_script_bar_);
