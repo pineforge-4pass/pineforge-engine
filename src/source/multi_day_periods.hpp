@@ -13,7 +13,8 @@
 // Where held sessions supply the calendar and no holiday is listed, count the
 // feeds' dates in their range. Elsewhere a scheduled date needs no bar.
 // A held daily bar supplies its own timestamp; intraday and unheld dates
-// use the session stamp. Generate through the year after the last held date.
+// use the session stamp. Planning proves the periods through the year after
+// the last held date. The source goes on after it, as a live run does.
 //
 // The bounded form. The periods are never stored. On ordered feeds a
 // generator walks the feeds once, in time order, turning the sessions it
@@ -91,8 +92,8 @@ struct MultiDayFeeds {
     std::string session;             ///< the symbol's session
     bool exchange_calendar = false;  ///< the held sessions are the trading dates
     bool single_dates = false;       ///< with days = 1: every trading date is a period
-    /// Without bars: the scheduled periods from the last one of the year before
-    /// this instant's through the year after it.
+    /// Without bars: the scheduled periods, beginning with the last one of the
+    /// year before this instant's.
     std::optional<std::int64_t> scheduled_from;
 };
 
@@ -163,7 +164,7 @@ struct Params {
     std::int64_t first = 0;       // the first and last session day any feed holds
     std::int64_t last = 0;
     std::int64_t first_year = 0;  // the year of the first held day
-    std::int64_t last_year = 0;   // the year after the last held day's
+    std::int64_t last_year = 0;   // the year after the last held day's, the last one planned
 
 private:
     OwnedAllocator<Params> allocation_;
@@ -302,13 +303,15 @@ private:
     bool live_;
 };
 
-// Both date lookups feed the same year count and opening clock.
+// Both date lookups feed the same year count and opening clock. The walk that
+// proves a plan ends with its last year; the one a source reads goes on.
 template<class Days>
 class PeriodWalk {
 public:
-    explicit PeriodWalk(const Params& params)
+    explicit PeriodWalk(const Params& params, bool goes_on = false)
         : params_(&params),
           held_(params),
+          goes_on_(goes_on),
           year_(params.first_year),
           day_(native_calendar::native_civil_days(params.first_year, 1, 1)),
           year_end_(native_calendar::native_civil_days(params.first_year + 1, 1, 1)) {}
@@ -397,14 +400,14 @@ private:
         return (mask_ & (1u << day)) != 0;
     }
 
-    // The opens of every year from the first held day's through the year after
-    // the last's: the year's trading dates counted from its first, one in N
-    // opening a period.
+    // The opens of every year from the first held day's on: the year's trading
+    // dates counted from its first, one in N opening a period.
     bool next_open(Open& open) {
         const Params& p = *params_;
         for (;;) {
             if (day_ >= year_end_) {
-                if (year_ >= p.last_year) return false;
+                // Once the hours have ended for good, a year has no trading date.
+                if (year_ >= p.last_year && (!goes_on_ || count_ == 0)) return false;
                 ++year_;
                 day_ = native_calendar::native_civil_days(year_, 1, 1);
                 year_end_ = native_calendar::native_civil_days(year_ + 1, 1, 1);
@@ -438,6 +441,7 @@ private:
     Days held_;
     const native_calendar::SessionCalendar* active_ = nullptr;
     std::uint8_t mask_ = 0;
+    bool goes_on_;
     std::int64_t year_;
     std::int64_t day_;
     std::int64_t year_end_;
@@ -521,7 +525,7 @@ private:
     // one after it.
     void restart() {
         NativeDayPartitionScope nominal(nullptr);
-        stamps_ = std::make_unique<Stamps>(*params_);
+        stamps_ = std::make_unique<Stamps>(*params_, true);
         recent_.clear();
         has_next_ = false;
         std::int64_t first = 0;
@@ -673,7 +677,7 @@ private:
         NativeDayPartitionScope nominal(nullptr);
         // Release the previous date window before allocating the next one.
         stamps_.reset();
-        stamps_ = std::make_unique<RescannedStamps>(*params_);
+        stamps_ = std::make_unique<RescannedStamps>(*params_, true);
         recent_.clear();
         has_next_ = false;
         std::int64_t first = 0;

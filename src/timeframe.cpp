@@ -2100,7 +2100,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         }
         if (dated && dated->carried) s.period_open = s.agg->bucket_open_ms(input_bar.timestamp);
         feed_reset_current(s, input_bar);
-        if (!interval && weeks == 1 && !counted_close && !s.confirmation.confirm) return pending_result();
+        if (!interval && weeks == 1 && !s.agg->counts_days() && !s.confirmation.confirm) return pending_result();
     } else {
         feed_merge_into_current(s, input_bar);
     }
@@ -2599,8 +2599,8 @@ int TimeframeAggregator::native_index(int64_t ms) const {
 
 std::optional<int64_t> TimeframeAggregator::counted_day_close(
         int64_t ms, std::optional<int64_t> next_input_ms) const {
-    if (cal_period_ != CalendarPeriod::DAY || (next_input_ms && *next_input_ms > ms)
-        || !periods_->target || periods_->target->count() == 1) return std::nullopt;
+    // A later input that is known says itself whether it leaves the period.
+    if (!counts_days() || (next_input_ms && *next_input_ms > ms)) return std::nullopt;
 
     // The partition counts trading dates and cuts the last group at year end.
     int64_t next = 0;

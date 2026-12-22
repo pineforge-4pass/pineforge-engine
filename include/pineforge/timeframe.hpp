@@ -776,7 +776,7 @@ public:
         /// The open of the latest period at or before `ms`; false before the
         /// first period. `last` says that period is the final one.
         virtual bool stamp_at(int64_t ms, int64_t& stamp, bool& last) = 0;
-        /// The final period's open.
+        /// The final period's open; of a source that goes on, the last one planned.
         virtual int64_t last_stamp() const = 0;
         /// How many period opens the source holds in memory right now.
         virtual std::size_t stamps_held() const = 0;
@@ -834,6 +834,12 @@ public:
     bool has_native_periods() const {
         return !native_stamps_.empty() || native_source_ != nullptr
             || !native_late_opens_.empty();
+    }
+
+    /// Whether the installed partition counts several trading days to a period.
+    bool counts_days() const {
+        return cal_period_ == CalendarPeriod::DAY && has_native_periods()
+            && periods_->target && periods_->target->count() > 1;
     }
 
     /// For daily, weekly and monthly periods, use the session template
