@@ -16,6 +16,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
     add_test(NAME test_tick_list_closed_harness
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_tick_list_report.py closed harness
             $<TARGET_FILE:pineforge-run> $<TARGET_FILE:tick_list_strategy>)
+    add_test(NAME test_tick_list_descriptor_runner
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_tick_list_report.py descriptor runner
+            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:tick_list_strategy>)
+    add_test(NAME test_tick_list_descriptor_harness
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_tick_list_report.py descriptor harness
+            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:tick_list_strategy>)
     # These two compare highest uses, so no other test runs at the same time.
     add_test(NAME test_tick_list_memory_runner
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_tick_list_report.py memory runner

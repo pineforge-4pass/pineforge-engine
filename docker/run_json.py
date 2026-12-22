@@ -2403,12 +2403,13 @@ class _WarningText:
 
     Future codes and their argument objects stay as they are. The items of a
     list among the arguments go to a column, each as the report writes it, so
-    such a list is never held as a whole.
+    such a list is never held as a whole. `new_column` gets the number of the
+    list, counted from 0.
     """
 
     def __init__(self, new_column):
         import codecs
-        self.new_column = new_column
+        self.new_column, self.lists = new_column, 0
         self.decode = codecs.getincrementaldecoder("utf-8")().decode
         self.scan = json.JSONDecoder().raw_decode
         # Non-finite numbers or excessive nesting must not break report encoding.
@@ -2511,7 +2512,8 @@ class _WarningText:
         def item():
             text = self.encode((yield from self._value()))
             if not args[name]:
-                args[name] = self.new_column()
+                args[name] = self.new_column(self.lists)
+                self.lists += 1
             args[name].append_ascii(text.encode("ascii"))
 
         yield from self._each("[]", item)
@@ -2522,7 +2524,7 @@ _WriteWarningsFn = ctypes.CFUNCTYPE(
     ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64)
 
 
-def _engine_warnings(lib, state, new_column) -> list:
+def _read_warnings(lib, state, new_column) -> list:
     """The run's warnings, read piece by piece where the library hands them out so."""
     write = getattr(lib, "strategy_write_run_warnings_v1", None)
     text, fault = _WarningText(new_column), None
@@ -2537,18 +2539,23 @@ def _engine_warnings(lib, state, new_column) -> list:
             return 1
         return 0
 
+    status = -1 if write is None else write(state, take, None)
+    if fault is not None:
+        raise fault
+    if status != 0:
+        # An older library, or the engine can't read its own file any more.
+        text = _WarningText(new_column)
+        text.take(lib.strategy_get_run_warnings(state))
+    text.take(None)
+    return text.warnings
+
+
+def _engine_warnings(lib, state, new_column) -> list:
+    """The run's warnings, or none when their text can't be read."""
     try:
-        status = -1 if write is None else write(state, take, None)
-        if fault is not None:
-            raise fault
-        if status != 0:
-            # An older library, or the engine can't read its own file any more.
-            text = _WarningText(new_column)
-            text.take(lib.strategy_get_run_warnings(state))
-        text.take(None)
+        return _read_warnings(lib, state, new_column)
     except (TypeError, ValueError, RecursionError):
         return []
-    return text.warnings
 
 
 def engine_failure_code(lib, strat):
@@ -6685,11 +6692,11 @@ def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
     if not hasattr(lib, "strategy_get_run_warnings"):
         return
 
-    def new_column():
+    def new_column(number):
         # A long list waits beside the report's own file; the jailed and fd
-        # routes may not create one.
+        # routes may not create one, so there it stays with the engine.
         if args.profile == "jailed" or getattr(sink, "fd_mode", False):
-            return _JSONTextColumn(resources)
+            return _EngineList(lib, state, number)
         resources._window_budget = _artifact_windows(resources if sink is None else sink)
         return _JSONColumn(resources, args.spill_dir if sink is None else sink.directory)
 
@@ -8450,19 +8457,32 @@ class _JSONColumn(_JSONRecordArray):
                              {"reason": "scratch_io"}) from error
 
 
-class _JSONTextColumn(_JSONColumn):
-    """A column that is only written out, for the routes that create no file."""
+class _EngineList(_JSONRecordArray):
+    """A list in the run's warnings, for the routes that create no file.
 
-    def __init__(self, resources):
-        _JSONRecordArray.__init__(self, None, 0)
-        self.file = resources.enter_context(
-            io.TextIOWrapper(io.BytesIO(), encoding="ascii", newline=""))
-        self.empty = True
+    Its rows stay in the engine's own file and are only counted here. write()
+    has the engine hand out the whole text once more, so the run must live
+    until the report is written.
+    """
 
-    def append_ascii(self, data, *, row_count=1):
-        self.file.buffer.write(data if self.empty else b"," + data)
-        self.empty = False
-        self.length += row_count
+    def __init__(self, lib, state, number, destination=None):
+        super().__init__(None, 0)
+        self.lib, self.state, self.number = lib, state, number
+        self.destination = destination
+
+    def append_ascii(self, data):
+        if self.destination is not None:
+            _write_json_ascii(self.destination, b"," + data if self.length else data)
+        self.length += 1
+
+    def write(self, destination):
+        def new_column(number):
+            return again if number == self.number else _EngineList(self.lib, self.state, number)
+
+        again = _EngineList(self.lib, self.state, self.number, destination)
+        _read_warnings(self.lib, self.state, new_column)
+        if again.length != self.length:
+            raise OSError("the run's warnings could not be read again")
 
 
 def _json_temporary(resources, directory, window=None):
@@ -8597,6 +8617,12 @@ def _stream_json_value(value, destination):
         while chunk := value.file.read(64 * 1024):
             destination.write(chunk)
         destination.write("]")
+    elif isinstance(value, _EngineList):
+        if isinstance(destination, _DroppedText):
+            return  # every row was encoded once when it was counted
+        destination.write("[")
+        value.write(destination)
+        destination.write("]")
     elif isinstance(value, _JSONEquityArray) and _BULK_E_ENABLED:
         _stream_equity_array(value, destination)
     elif isinstance(value, _JSONRecordArray):
@@ -8726,7 +8752,7 @@ class _DroppedText:
 class _DirectReport:
     """A proven document that is serialized while it goes to the report channel.
 
-    Its rows are read from the run's arrays, so close() frees the run, once.
+    Its rows are read from the run, so close() frees the run, once.
     """
 
     def __init__(self, document):
@@ -8764,23 +8790,33 @@ class _DirectReport:
 
 
 def _free_after_report(prepared, free):
-    """Free the run now, or after the last byte of a report that reads its arrays."""
+    """Free the run now, or after the last byte of a report that reads its rows."""
     if isinstance(prepared, _DirectReport):
         prepared.release = free
     else:
         free()
 
 
+def _holds_engine_list(document):
+    return any(isinstance(value, _EngineList)
+               for warning in document.get("diagnostics", {}).get("warnings", ())
+               for value in warning["args"].values())
+
+
 def _prepare_report_json(document, resources, args, sink):
     # The jailed and fd routes may not create a report file.
-    if args.profile == "jailed" and sink is None:
+    fd_mode = getattr(sink, "fd_mode", False)
+    if args.profile == "jailed" and sink is None or fd_mode and _holds_engine_list(document):
         # Serialize once without keeping the text: whatever refuses the document
-        # does it here, before the first byte. The rows stay in the run's arrays.
+        # does it here, before the first byte. The rows stay in the run.
         _stream_json(document, _DroppedText())
+        if fd_mode:
+            # The caller may read the rows of the run to their end before it reads the report.
+            sink.close()
         report = _DirectReport(document)
         resources.callback(report.close)
         return report
-    if getattr(sink, "fd_mode", False):
+    if fd_mode:
         # Only the bounded summary; the rows went to the descriptor.
         buffer = resources.enter_context(io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n"))
         _stream_json(document, buffer)
@@ -10679,7 +10715,8 @@ class _ProcessMemory:
         self.program = self.outside = self.engine = self.places = 0
         self.store_minimum = self.store_most = self.store_bytes = 0
         self.arena = self.report = self.windows = self.outputs = 0
-        self.warning_text = self.warning_rows = self.held_text = 0
+        self.warning_text = self.warning_rows = 0
+        self.makes_no_file = False
         self.host_limits, self.host_files = [], os.environ.get(_WORK_FILE_VARIABLE)
         self.file_most = self.files_refused = None
         self.named_files, self.files_before = [], {}
@@ -10823,10 +10860,12 @@ class _ProcessMemory:
             # is read in blocks of 4,096 rows, times included.
             self.outputs = (12 * len(_outputs_manifest(lib, state))
                             + (3 + self.series) * 128 * 1024 + _MEBIBYTE)
-        if args.report_sink_fd is not None:
+        # Where the run makes no file, the list of the warnings stays in the engine's.
+        self.makes_no_file = self.closed or args.report_sink_fd is not None
+        if args.report_sink_fd is not None and not self.warning_text:
             self.report = _MEBIBYTE  # a summary; the rows go to the descriptor
-        elif args.profile == "jailed":
-            # The rows stay in the run's arrays. One 1 MiB piece on its way out exists as text,
+        elif self.makes_no_file:
+            # The rows stay in the run. One 1 MiB piece on its way out exists as text,
             # encoded and once more as its unsent rest, beside a batch of 256 KiB, joined and in
             # parts, and up to 4,096 short texts.
             self.report = 4 * _MEBIBYTE
@@ -10836,10 +10875,6 @@ class _ProcessMemory:
             self.windows = budget.worst_case_bytes
             # One 1 MiB piece on its way out exists as bytes, as text and encoded.
             self.report = self.windows + 3 * _MEBIBYTE
-        # Where the run makes no file that list waits as text, with up to an eighth of free room.
-        # Beside a row descriptor the finished report is held once more as a whole.
-        copies = 2 if args.report_sink_fd is not None else 1 if self.closed else 0
-        self.held_text = copies * (self.warning_text + self.warning_text // 8)
         if args.report_sink_fd is not None or args.profile != "jailed" and args.metrics_only is None:
             self.report += _REPORT_WRITER_BYTES
         if args.generated_cpp is not None:
@@ -10874,7 +10909,7 @@ class _ProcessMemory:
     def counts(self):
         """(bytes for each one, how many) of everything that the number grows with."""
         tables = _TABLE_BAR_BYTES if self.closed else 0
-        return {"chart_bar_bytes": (_BAR_BYTES + tables + self.held_text, self.chart_rows),
+        return {"chart_bar_bytes": (_BAR_BYTES + tables, self.chart_rows),
                 "feed_bar_bytes": (_FEED_BAR_BYTES, sum(self.symbol_rows)),
                 "own_feed_bar_bytes": (_OWN_FEED_BAR_BYTES, self.own_rows),
                 "aux_bar_bytes": (_AUX_BAR_BYTES, self.aux_rows),
@@ -10913,9 +10948,10 @@ class _ProcessMemory:
 
     def work_bar(self):
         """What a bar of the chart leaves in the run's own files. The list of the warnings lies
-        there as the engine's rows and text, in a list file and in the finished report."""
+        there as the engine's rows and text and, where the run makes files for its report, in a
+        list file and in the finished report."""
         return (_CHART_BAR_WORK_BYTES + _SERIES_WORK_BYTES * self.series + self.warning_rows
-                + (0 if self.held_text else 2 * self.warning_text))
+                + (0 if self.makes_no_file else 2 * self.warning_text))
 
     def work_files(self):
         """What the run's own files may hold while it goes on."""
@@ -10925,7 +10961,8 @@ class _ProcessMemory:
 
     def file_limit(self):
         """All room for the run's own files. The report is written when the engine's files are
-        gone, so until then they can have its room too."""
+        gone, so until then they can have its room too. Beside a list that stays with the engine
+        both are there at once, each in its own room."""
         return _SMALL_FILES_BYTES + self.work_files() + self.report_bar() * self.chart_rows
 
     def scratch_area(self):

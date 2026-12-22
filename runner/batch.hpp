@@ -206,14 +206,22 @@ Value install_feeds(const Library&, pf_strategy_t, const Inputs&);
 // Disk-backed columns allow validation, replay joins and native cleanup before
 // the first report byte is committed, without retaining the curve in a DOM.
 class Column {
+public:
+    // Hands every row to its argument.
+    using Reading = std::function<void(const std::function<void(string_view)>&)>;
+private:
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file_{nullptr, &std::fclose};
     // Without a file. A full piece stays where it is, so the text is there once.
     vector<string> pieces_;
+    // Or the rows stay with the engine. They are only counted here, and read again at the end.
+    Reading again_;
     std::uint64_t bytes_ = 0; // in the file, counted only beside a limit
 public:
     static constexpr std::size_t piece_bytes = 16 * 1024;
     std::size_t size = 0;
     explicit Column(const string& directory);
+    explicit Column(Reading again) : again_(std::move(again)) {}
+    bool needs_run() const { return bool(again_); }
     void append(string_view row);
     void rewind();
     Value read();
@@ -227,6 +235,9 @@ struct Report {
     // The lists of the recorded outputs come behind the end, each with the text after it.
     vector<std::pair<Column, string>> lists;
     std::optional<int64_t> closed; // trades, without those still open at the end
+    // The bars, the library and the run, for a list whose rows are still with the engine. The
+    // last one is freed first.
+    std::array<std::shared_ptr<void>, 3> run;
     explicit Report(const string& dir) : trades(dir), equity(dir) {}
     string& tail() { return lists.empty() ? end : lists.back().second; }
     void publish(int fd);

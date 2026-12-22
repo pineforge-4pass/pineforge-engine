@@ -14,6 +14,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
     add_test(NAME test_tick_list_number_closed_harness
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_tick_list_number.py closed harness
             $<TARGET_FILE:pineforge-run> $<TARGET_FILE:tick_list_strategy>)
+    add_test(NAME test_tick_list_number_memory_runner
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_tick_list_number.py memory runner
+            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:tick_list_strategy>)
+    add_test(NAME test_tick_list_number_memory_harness
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_tick_list_number.py memory harness
+            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:tick_list_strategy>)
     add_test(NAME test_tick_list_number_files_runner
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_tick_list_number.py files runner
             $<TARGET_FILE:pineforge-run> $<TARGET_FILE:tick_list_strategy>)
@@ -25,4 +31,13 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
         test_tick_list_number_closed_runner test_tick_list_number_closed_harness
         test_tick_list_number_files_runner test_tick_list_number_files_harness
         PROPERTIES LABELS "slow;mem")
+    # These two compare highest uses, so no other test runs at the same time.
+    add_test(NAME test_tick_list_number_growth_runner
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_tick_list_number.py growth runner
+            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:tick_list_strategy>)
+    add_test(NAME test_tick_list_number_growth_harness
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_tick_list_number.py growth harness
+            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:tick_list_strategy>)
+    set_tests_properties(test_tick_list_number_growth_runner test_tick_list_number_growth_harness PROPERTIES
+        LABELS "mem;serial-slice" RUN_SERIAL TRUE)
 endif()

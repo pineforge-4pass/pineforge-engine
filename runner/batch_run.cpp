@@ -386,7 +386,9 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     // To count the memory of a run the library is loaded first and the bars come later.
     const bool counted = o.counted();
     if (counted) steady_allocator();
-    Inputs inputs;
+    // The report gets these, the library and the run when it still has to read from the engine.
+    const auto kept_inputs = std::make_shared<Inputs>();
+    Inputs& inputs = *kept_inputs;
     std::optional<BarFiles> files;
     if (!o.capabilities) {
         admit_request(o, inputs, window);
@@ -403,7 +405,8 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
             throw Failure("cannot load the strategy library: SHA-256 mismatch",
                           "strategy_library_incompatible", object({{"reason","load_failed"}}));
     }
-    Library lib(o.so);
+    const auto kept_library = std::make_shared<Library>(o.so);
+    const Library& lib = *kept_library;
     const int abi = PF_BATCH_API(lib, pf_abi_version)();
     if (abi != PF_ABI_VERSION)
         throw Failure("pineforge ABI mismatch: .so reports " + std::to_string(abi) +
@@ -522,7 +525,8 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
             if (o.jailed || !trial.capture.primary.empty()) trial.check_status();
         }
     }
-    Run run(lib);
+    const auto kept_run = std::make_shared<Run>(lib);
+    Run& run = *kept_run;
     configure(run, o, inputs, checked, true);
     // Only the loaded library knows how many series it records and what its warnings take.
     if (o.work_limit_auto) {
@@ -592,6 +596,11 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         if (registration.observe) {
             auto fn = std::exchange(registration.observe,nullptr);
             check(!fn(run.state,nullptr), "observer removal failed");
+        }
+        if (!result.warnings.empty() && result.warnings.front().needs_run()) {
+            // The caller may read the rows of the run to their end before it reads the report.
+            run.capture.writer.reset();
+            result.run = {kept_inputs, kept_library, kept_run};
         }
         return result;
     } catch (const Failure& e) {

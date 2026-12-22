@@ -25,6 +25,18 @@ public:
 
     void on_source_bar(const pineforge::Bar& bar) override {
         constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+        if (syminfo_.ticker == "WAITING") {
+            // Two orders of one group wait from the warm-up on, where a fill of one
+            // reduces the other. A third is placed again at every bar and never fills.
+            if (bar_index_ == 5) {
+                strategy_order("near", true, 100.0, kNaN, 110.0, "either", 2, "near");
+                strategy_order("dear", true, 400.0, kNaN, 120.0, "either", 2, "dear");
+            } else if (bar_index_ == 4600) {
+                strategy_close_all("out");
+            }
+            strategy_order("again", true, 1.0, 50.0 + bar_index_ % 2);
+            return;
+        }
         const int phase = bar_index_ % 14;
         if (phase == 1) {
             strategy_entry("L1", true, kNaN, kNaN, 2.0, "mkt-long-1");

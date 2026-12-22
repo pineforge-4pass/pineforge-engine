@@ -279,9 +279,6 @@ void require_countable(const Config& c) {
         throw std::runtime_error(option + " cannot be combined with --native-event-retention " +
             (*c.native_event_retention == pineforge::NativeEventRetention::Full ? "full" : "commands") +
             ": the events that it keeps grow with the inputs");
-    if (c.order_events && c.native_config.empty())
-        throw std::runtime_error(option + " cannot be combined with --order-events without --native-config: "
-                                          "the events that it keeps grow with the inputs");
 }
 Config args(int argc, char **argv) {
     Config c;
@@ -1508,16 +1505,11 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
         std::cerr << "pineforge-live: warning: --native-event-retention is not applied to this module: "
                      "no current engine layout stamp (strategy_stream_engine_layout_version); "
                      "keeping the whole event record and TEXT checkpoint storage\n";
+    // --order-events needs no more than a converted strategy keeps by itself:
+    // the reader's own mark holds every row that it has not read.
     if (apply_event_retention)
         pineforge::keep_live_event_window(*static_cast<pineforge::BacktestEngine*>(strategy.state),
                                           *c.native_event_retention);
-    else if (c.order_events && !c.native.present)
-        // PineStrategyHost projects Window retention and acknowledges command
-        // events inside on_native_bar() before retire_journal() runs; keep the
-        // command journal intact so OrderEventTracker::drain() observes every
-        // open/intrabar event after stream_push_bar() returns.
-        pineforge::keep_live_event_window(*static_cast<pineforge::BacktestEngine*>(strategy.state),
-                                          pineforge::NativeEventRetention::Commands);
     const auto settings_receipt = strategy.effective_settings();
     const auto capabilities_receipt = strategy.capabilities();
     const auto confirmed_bar_receipt = strategy.capabilities(true);

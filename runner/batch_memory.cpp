@@ -40,8 +40,8 @@ constexpr std::uint64_t bar_file_bytes = sizeof(pf_bar_t);
 // Work files: 128 for the bar and 768 for the trade, in the engine's file of
 // report rows and in its own lists. The report: 64 for the row of the bar and 640
 // for the trade. The program's own lists for the report are made before it is
-// there, and the engine's files are gone when it is written. So both numbers
-// together hold all files at every moment.
+// there, and the engine's files are gone when it is written, unless the program
+// makes no lists. So both numbers together hold all files at every moment.
 constexpr std::uint64_t chart_work_bytes = 128 + 768, chart_report_bytes = 64 + 640;
 // The same for each recorded series: the text of one value with its comma, twice
 // in work files and once in the report.
@@ -304,7 +304,7 @@ void ProcessMemory::note() const {
     memory_record.open = ",\"open_places\":" + known(open_) + ",\"code\":";
 }
 
-BarFiles::BarFiles(const Options& o, const Inputs& in) : lists_in_memory(o.jailed || o.rows_out) {
+BarFiles::BarFiles(const Options& o, const Inputs& in) : makes_no_file(o.jailed || o.rows_out) {
     const auto add = [&](Count kind, const FileSize& file) {
         counts[kind] += file.rows;
         file_bytes += file.bytes;
@@ -347,7 +347,7 @@ BarFiles::BarFiles(const Options& o, const Inputs& in) : lists_in_memory(o.jaile
 void BarFiles::add_warnings(const pf_memory_plan_v1& plan) {
     warning_text = plan.chart_bar_text_bytes;
     // The engine keeps the row and its text, and the list for the report is the text once more.
-    warning_work = plan.chart_bar_row_bytes + (lists_in_memory ? 0 : warning_text);
+    warning_work = plan.chart_bar_row_bytes + (makes_no_file ? 0 : warning_text);
 }
 std::uint64_t BarFiles::chart_work(std::uint64_t series) const {
     return chart_work_bytes + series * series_work_bytes + warning_work;
@@ -422,14 +422,13 @@ void ProcessMemory::add(const EngineMemory& asked) {
     if (!asked.plans.empty()) add_warnings(asked.plans.back());
     if (recorded_) parts_[outputs].fixed = recorded_lists(series_, keeps_text_);
     if (keeps_text_) {
-        // The rows of the bars and of the trades, with the last piece of both texts.
+        // The rows of the bars and of the trades, with the last piece of both texts. The list
+        // of the warnings does not wait here.
         parts_[report].fixed += 2 * Column::piece_bytes;
-        parts_[report].each[chart_bars] = chart_report(series_);
-    } else if (lists_in_memory) {
-        // Those rows go out at once, so only the list of the warnings waits.
-        parts_[report].each[chart_bars] = warning_text;
+        parts_[report].each[chart_bars] = chart_report(series_) - warning_text;
     }
-    if (lists_in_memory && warning_text) parts_[report].fixed += Column::piece_bytes; // its last piece
+    // One piece of that list on its way out of the engine's file.
+    if (makes_no_file && warning_text) parts_[report].fixed += Column::piece_bytes;
     // An area that the caller has made counts with its own size.
     if (made_area_ || jailed_) counts[area_bytes] = made_area_.value_or(area(series_));
     if (asked.plans.empty()) return;
@@ -483,7 +482,8 @@ std::uint64_t ProcessMemory::container_share() const {
     return container_bytes + small_files_bytes + (channel_ ? channel_bytes : 0);
 }
 std::uint64_t ProcessMemory::files() const {
-    // A jailed run has its work files in the area and the text of the report in memory.
+    // A jailed run has its work files in the area, and the text of the report in memory or,
+    // for the list of the warnings, in the area too.
     if (jailed_) return file_bytes;
     return sum({file_bytes, work_bytes(series_), product(chart_report(series_), counts[chart_bars])});
 }
@@ -545,8 +545,9 @@ Value ProcessMemory::document() const {
     // place of fixed_bytes and are raised to whole MiB. The first one has the files on top.
     // work files = work_file_fixed_bytes and the work and room bytes of each bar. A jailed run
     // has them in its area: scratch_area_least_bytes, or the work files raised to whole MiB when
-    // that is more. Its n has the area on top, and the text of the report is in chart_bar_bytes.
-    // Both its numbers of a container have only the bar files on top.
+    // that is more. Its n has the area on top, and the text of the report is in chart_bar_bytes,
+    // without the list of the warnings. Both its numbers of a container have only the bar files
+    // on top.
     const auto each = [&](Count kind) {
         std::uint64_t bytes = 0;
         for (const auto& part : parts_) bytes += part.each[kind];

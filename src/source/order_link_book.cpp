@@ -455,12 +455,20 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     }
 
     auto event = execution_event(fill, part, note.kind);
+    const auto placed = fill.refused ? machine.accepted_orders.placed_units(fill.place) : std::nullopt;
     if (event.definition) machine.accepted_orders.filled(fill);
     if (fill.refused) {
         if (event.definition) {
             const auto& core = NativeExecutionConsumer::bound(host).request_core();
-            if (auto accepted = journal_definition(core, event.handle()))
+            if (auto accepted = journal_definition(core, event.handle())) {
                 event.definition = std::move(accepted);
+            } else if (placed) {
+                // The journal can have let go of the acceptance. A fill of its group can
+                // have reduced this turn, but the order was placed with these units.
+                auto definition = std::make_shared<native_order::RequestDefinition>(*event.definition);
+                definition->request.intent = native_order::Transact{*placed};
+                event.definition = std::move(definition);
+            }
         }
         return event;
     }

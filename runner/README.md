@@ -638,10 +638,9 @@ pineforge-live probe --status-file status.json --max-age 3 --ready
   limit below `minimum_bytes` is refused before a ledger is made. At the limit
   the run ends with exit status 1 and names the option to raise. Started again
   with a larger limit, it goes on from its ledger. The limit includes
-  `--native-event-retention window`. It refuses `commands`, `full`, and
-  `--order-events` without `--native-config`, because these grow with the
-  inputs. The folder of the ledger has to lie on a disk. The parts of the number
-  and the rules are in the
+  `--native-event-retention window`. It refuses `commands` and `full`, because
+  these grow with the inputs. The folder of the ledger has to lie on a disk.
+  The parts of the number and the rules are in the
   [memory guide](../docs/pages/memory-management.md#memory_live).
 
 Headroom is approximately twice the accounted SQLite page bytes, plus any

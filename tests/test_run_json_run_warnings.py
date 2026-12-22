@@ -193,17 +193,17 @@ def _in_pieces(text, size, status=0):
 
 
 def _written_warnings(library, directory):
-    """The warnings as the report writes them; a directory of None keeps lists in memory."""
+    """The warnings as the report writes them; without a directory the lists stay in the engine."""
     with run_json.ExitStack() as resources:
-        warnings = run_json._engine_warnings(library, 7, lambda: (
-            run_json._JSONTextColumn(resources) if directory is None
+        warnings = run_json._engine_warnings(library, 7, lambda number: (
+            run_json._EngineList(library, 7, number) if directory is None
             else run_json._JSONColumn(resources, str(directory))))
         text = io.StringIO()
         run_json._stream_json(warnings, text)
     return text.getvalue()
 
 
-@pytest.mark.parametrize("in_file", [True, False], ids=["file", "memory"])
+@pytest.mark.parametrize("in_file", [True, False], ids=["file", "engine"])
 @pytest.mark.parametrize("size", [None, 1, 2, 3, 5, 4096])
 def test_lists_are_written_the_same_from_pieces_and_from_the_whole_text(tmp_path, size, in_file):
     library = (SimpleNamespace(strategy_get_run_warnings=lambda state: LISTS) if size is None
@@ -239,13 +239,21 @@ def test_failure_of_a_column_is_not_taken_for_unreadable_text():
     failure = run_json.RunFailure(
         "report sink write failed", "report_sink_failed", {"reason": "scratch_io"})
 
-    def no_column():
+    def no_column(number):
         raise failure
 
     library = SimpleNamespace(strategy_write_run_warnings_v1=_in_pieces(LISTS, 5))
     with pytest.raises(run_json.RunFailure) as caught:
         run_json._engine_warnings(library, 7, no_column)
     assert caught.value is failure
+
+
+def test_list_that_the_engine_does_not_give_again_is_an_error():
+    texts = [LISTS, b'[{"args":{},"code":"run_warnings_unavailable"}]']
+    library = SimpleNamespace(strategy_get_run_warnings=lambda state: texts.pop(0))
+    with pytest.raises(OSError, match="the run's warnings could not be read again"):
+        _written_warnings(library, None)
+    assert texts == []
 
 
 @pytest.mark.parametrize("payload", [

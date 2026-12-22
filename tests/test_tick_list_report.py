@@ -4,17 +4,22 @@
 The run's warnings hold a list with a row for each chart bar then. The case "memory" allows a
 tenfold run no more than its bars need. The case "bytes" compares the list with the one from a
 library that gives the warnings only as a whole. The case "closed" compares it with the one from
-the closed profile, which creates no file.
+the closed profile, which creates no file. The case "descriptor" does so with such a run whose
+rows go to a descriptor. Its caller reads all of them before it reads the report.
 """
 import ctypes
+import fcntl
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import threading
 
 from kept_pages import compares_memory
 from test_batch_aux_security import HEADER, MINUTE, START
-from test_batch_memory_limit import FIXED_CLOCK, RUN_JSON, launch
+from test_batch_memory_limit import FIXED_CLOCK, RUN_JSON, VARIABLE, launch
 from test_batch_memory_peak import measured
 
 sys.path.insert(0, str(RUN_JSON.parent))
@@ -41,6 +46,7 @@ fcntl.fcntl(area, 1033, 7)  # seal it: not larger, not smaller, no other seal
 os.dup2(area, 5)
 os.execv(sys.argv[2], sys.argv[2:])
 """
+CLOSED_SETTINGS = {"PF_SCRATCH_ARENA_FD": "5", "PF_SCRATCH_ARENA_BYTES": str(AREA)}
 
 
 def chart(work, count, *prices):
@@ -62,14 +68,17 @@ def rows_of(warnings, count):
     return rows
 
 
-def warnings_text(command, count, extra=()):
+def warnings_of(report, count):
     """The warnings of a report, byte for byte."""
-    report = launch(command, 0, STORES, {**FIXED_CLOCK, **dict(extra)}).decode("ascii")
-    name = '"warnings":'
+    report, name = report.decode("ascii"), '"warnings":'
     start = report.index(name) + len(name)
     warnings, end = json.JSONDecoder().raw_decode(report, start)
     rows_of(warnings, count)
     return report[start:end]
+
+
+def warnings_text(command, count, extra=()):
+    return warnings_of(launch(command, 0, STORES, {**FIXED_CLOCK, **dict(extra)}), count)
 
 
 def same_bytes(host, work, module, whole):
@@ -82,13 +91,45 @@ def same_bytes(host, work, module, whole):
         assert part in pieces, f"{part} is missing: {pieces[:3000]}"
 
 
+def in_closed_profile(command):
+    return [sys.executable, "-I", "-S", "-c", CLOSED, str(AREA), *command, "--profile", "jailed"]
+
+
 def same_in_closed_profile(host, work, module):
     command = [*host, "--so", module, *chart(work, 200, SMALL, LARGE)]
     ordinary = warnings_text([*command, "--spill-dir", work], 200)
-    closed = warnings_text(
-        [sys.executable, "-I", "-S", "-c", CLOSED, str(AREA), *command, "--profile", "jailed"], 200,
-        {"PF_SCRATCH_ARENA_FD": "5", "PF_SCRATCH_ARENA_BYTES": str(AREA)})
+    closed = warnings_text(in_closed_profile(command), 200, CLOSED_SETTINGS)
     assert closed == ordinary, f"\n{closed[:3000]}\n{ordinary[:3000]}"
+
+
+def report_after_rows(command, settings):
+    """The report of a run whose caller first reads its rows from a descriptor, to their end."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("PINEFORGE_", "PF_"))}
+    reader, end = os.pipe()
+    writer = fcntl.fcntl(end, fcntl.F_DUPFD_CLOEXEC, 10)  # not 5, which is for the area
+    os.close(end)
+    with subprocess.Popen([*command, "--report-sink-fd", str(writer)], env={**env, **settings},
+                          pass_fds=[writer], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as run:
+        os.close(writer)
+        # A run that writes its report with the descriptor still open would never end.
+        stop = threading.Timer(60, run.kill)
+        stop.start()
+        with open(reader, "rb") as source:
+            rows = source.read()
+        report, errors = run.communicate()
+        stop.cancel()
+    assert run.returncode == 0 and b'["E",' in rows, \
+        f"exit {run.returncode}, rows {rows[:1000]}, report {report[:1000]}, errors {errors[-1000:]}"
+    return report
+
+
+def same_beside_a_descriptor(host, work, module):
+    command = [*host, "--so", module, *chart(work, 200, SMALL, LARGE)]
+    ordinary = warnings_text([*command, "--spill-dir", work], 200)
+    assert len(ordinary) > 1 << 16, f"NOT COMPARED: a pipe holds all {len(ordinary)} bytes of the list"
+    beside = warnings_of(report_after_rows(
+        in_closed_profile(command), {**CLOSED_SETTINGS, VARIABLE: str(STORES)}), 200)
+    assert beside == ordinary, f"\n{beside[:3000]}\n{ordinary[:3000]}"
 
 
 def same_memory(host, work, module):
@@ -106,5 +147,5 @@ if __name__ == "__main__":
     case, program, runner, *modules = sys.argv[1:]
     host = {"runner": [runner], "harness": [sys.executable, "-B", RUN_JSON]}[program]
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
-        {"bytes": same_bytes, "closed": same_in_closed_profile, "memory": same_memory}[case](
-            host, Path(directory), *map(Path, modules))
+        {"bytes": same_bytes, "closed": same_in_closed_profile, "descriptor": same_beside_a_descriptor,
+         "memory": same_memory}[case](host, Path(directory), *map(Path, modules))

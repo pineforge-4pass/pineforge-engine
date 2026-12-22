@@ -15,7 +15,7 @@ struct BarFiles {
     // The run's warnings can hold a list with a row for each bar of the chart: the most that
     // such a row takes in work files, and its text in the report.
     std::uint64_t warning_work = 0, warning_text = 0;
-    bool lists_in_memory; // the lists of the report, for a run that makes no file for them
+    bool makes_no_file; // for the lists of its report, so that list stays with the engine
     BarFiles(const Options& o, const Inputs& in);
     void add_warnings(const pf_memory_plan_v1& plan);
     // For each bar of the chart, with so many recorded series.
@@ -27,6 +27,7 @@ struct BarFiles {
     std::uint64_t work_limit(std::uint64_t series) const;
     // All room for the run's own files. The report is written when the engine's files are
     // gone, so until then they can have its room too: the program's own limit for work files.
+    // Beside a list that stays with the engine both are there at once, each in its own room.
     std::uint64_t file_limit(std::uint64_t series) const;
     // The scratch area that a jailed run of these files needs.
     std::uint64_t area(std::uint64_t series) const;

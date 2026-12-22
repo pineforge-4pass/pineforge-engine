@@ -90,6 +90,10 @@ Column::Column(const string& dir) {
     }
 }
 void Column::append(string_view row) {
+    if (again_) {
+        ++size;
+        return;
+    }
     if (!file_) {
         const auto length = row.size() + 1;
         if (pieces_.empty() || pieces_.back().capacity() - pieces_.back().size() < length) {
@@ -130,6 +134,20 @@ Value Column::read() {
     return parse({line, static_cast<std::size_t>(n-1)}, true);
 }
 void Column::publish(int fd) {
+    if (again_) {
+        string piece;
+        std::size_t rows = 0;
+        again_([&](string_view row) {
+            if (rows++) piece += ',';
+            piece += row;
+            if (piece.size() < piece_bytes) return;
+            write_all(fd, piece);
+            piece.clear();
+        });
+        check(rows == size, "column read failed");
+        write_all(fd, piece);
+        return;
+    }
     if (!file_) {
         for (const auto& piece : pieces_) write_all(fd,piece);
         return;

@@ -1251,6 +1251,9 @@ if(PINEFORGE_BUILD_TESTS)
         add_test(NAME test_native_live_replay_order_events_stop_resume_pine
             COMMAND test_native_live_replay_equivalence
             $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> stop-resume-pine-order-events)
+        add_test(NAME test_native_live_replay_order_events_waiting_pine
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> waiting-pine-order-events)
         add_test(NAME test_native_live_replay_order_events_http_polling_pine
             COMMAND test_native_live_replay_equivalence
             $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> http-polling-pine-order-events)
@@ -1271,6 +1274,7 @@ if(PINEFORGE_BUILD_TESTS)
             test_native_live_replay_order_events_ticks_pine
             test_native_live_replay_order_events_batch_intake_pine
             test_native_live_replay_order_events_stop_resume_pine
+            test_native_live_replay_order_events_waiting_pine
             test_native_live_replay_order_events_http_polling_pine
             test_native_live_replay_order_events_websocket_pine
             test_native_live_replay_order_events_webhook_pine
@@ -1359,6 +1363,7 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
         set(_pf_live_limit_cases numbers numbers_large bars ticks budget resumed refused throws ends goes_on)
         if(host STREQUAL "pine")
             target_compile_definitions(native_live_limit_${host} PRIVATE TEST_PINE_MODULE=1)
+            list(APPEND _pf_live_limit_cases order_events)
         else()
             list(APPEND _pf_live_limit_cases divided memory_folder below_minimum full_disk)
         endif()
@@ -1368,7 +1373,7 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
                 set(_pf_live_limit_module native_live_limit_${host})
             endif()
             set(_pf_live_limit_labels mem LAB-DISKSCRATCH)
-            if(case MATCHES "^(numbers_large|bars|ticks|budget)$")
+            if(case MATCHES "^(numbers_large|bars|ticks|budget|order_events)$")
                 list(APPEND _pf_live_limit_labels slow)
             endif()
             add_test(NAME native_live_limit_${case}_${host}

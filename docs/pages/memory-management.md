@@ -601,8 +601,7 @@ A run with a limit differs from one without it in these points:
 * **The report lies in files.** The equity curve and the settled rows of the report
   go to files. A saved report above 1 MiB is stored as a BLOB with the same bytes.
 * **Some options are refused,** because their memory grows with the inputs:
-  `--native-event-retention commands` or `full`, and `--order-events` without
-  `--native-config`.
+  `--native-event-retention commands` and `full`.
 * **The ledger needs a disk.** A live run with a limit needs the folder of its
   ledger on a disk. A container that keeps its files in memory, as on Cloud Run,
   can't give it one.

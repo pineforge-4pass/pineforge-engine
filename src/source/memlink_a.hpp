@@ -420,6 +420,11 @@ public:
         if (auto n = legs_.places.find(place)) return legs_.rows[n - 1].incarnation;
         return place;
     }
+    // The units that a waiting order was placed with. Its turn can have less left.
+    std::optional<double> placed_units(Ticket place) const {
+        const auto n = parents_.places.find(place);
+        return n ? std::optional{parents_.rows[n - 1].signed_units} : std::nullopt;
+    }
     void set(const Record& row) {
         (row.parent ? legs_ : parents_).set(row);
     }
