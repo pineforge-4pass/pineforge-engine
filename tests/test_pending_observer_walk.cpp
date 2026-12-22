@@ -712,9 +712,9 @@ void cost_row(const pf_pending_order_v1_t& raw, pf_pending_order_v1_t& row,
         row.quantity_intent_units = raw.qty;
     }
     // Named exits reduce. An entry or plain order with no group kind
-    // has no group, even if the call supplied a name.
+    // joins no group, but its row shows the name the call supplied.
     row.oca_type = waiting ? 2 : raw.oca_type;
-    copy_pending_string(row.oca_type ? raw.oca_name : "", row.oca_name,
+    copy_pending_string(raw.oca_name, row.oca_name,
                         &row.oca_name_truncated, &row.oca_name_hash64);
     copy_pending_string("", row.pine_frozen_market_instruction_target_id,
                         &row.pine_frozen_market_instruction_target_id_truncated,
