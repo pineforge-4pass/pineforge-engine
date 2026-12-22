@@ -2,14 +2,481 @@
 
 @tableofcontents
 
-This page tells a host how much memory a run can use, which part of it is
+This page tells how much memory a run can use, which part of it is
 bounded, and which part grows with the bars, the trades or the open orders of
-the strategy it runs. Figures are engine constants, documented admission
-policy values, or formulas evaluated by hand from the sources named. None is
-an RSS measurement unless the text says it was measured. A figure that was not measured says so in its
-row.
+the strategy it runs.
 
-## Set one memory limit for a run {#memory_total}
+* **You run a backtest, or you build an app on it.** Read the first four
+  sections: [the memory of a run before it starts](#memory_plan), [a limit for
+  the whole program](#memory_process), [the size of a container](#memory_container)
+  and [a limit for the stores](#memory_total).
+* **You run a strategy live.** Read [the memory of a live run](#memory_live).
+* **You write your own host.** The sections after them name every store and its
+  size. [One table](#memory_scaling) says what each store grows with.
+
+Figures are engine constants, documented admission
+policy values, or formulas evaluated by hand from the sources named. None is
+an RSS measurement unless the text says it was measured.
+
+## Know the memory of a run before it starts {#memory_plan}
+
+Add `--memory-plan` to the command of a run. The program then runs nothing. It
+prints one line of JSON that says how much memory this run needs.
+
+```bash
+pineforge-run --so strategy.so --ohlcv chart.csv --input-tf 1 --script-tf 60 \
+    --symbol-feeds index.json --memory-plan
+```
+
+Three keys matter most:
+
+* `total_bytes` is the number for the program. Use it as the
+  [limit of the run](#memory_process).
+* `container_bytes` is the number for a container that keeps its files in memory,
+  as Cloud Run does. `container_disk_bytes` is the number for a container that
+  has a disk for them. Use the one that fits as the
+  [memory of the container](#memory_container).
+
+The number depends on the strategy, on its settings and on how many symbols and
+bars it loads. It does not depend on what the run does. Two trades and 100,000
+trades give the same number. A target timeframe of one minute and one of a day
+give the same number too. The same command prints the same number every time.
+
+`run_json.py` has the same option. It is another program, so it has a number of
+its own. Ask the program that will do the run. The plan works on Linux. A
+[live run](#memory_live) has a plan too.
+
+### Plan before you have the bars
+
+The plan does not need the bar files. Write how many bars there will be in the
+place of each file:
+
+| In place of | Write |
+| --- | --- |
+| `--ohlcv FILE` or `--ohlcv-bin FILE` | `--chart-bars N` |
+| `--aux-security-feed FILE` | `--aux-bars N` |
+| a file name in the index of `--symbol-feeds` | the number of bars |
+
+This index stands for 40,000 and 7,000 one-minute bars of two symbols:
+
+```json
+{"symbols":{"EXAMPLE:ONE":{"feeds":{"1":40000}},"EXAMPLE:TWO":{"feeds":{"1":7000}}}}
+```
+
+The chart's own feeds, `own_feeds` in the index, take a number too.
+
+`total_bytes` is the same as with files of these lengths, to the byte. A chart
+that you do not name counts 0 bars. Every feed in the index counts, also one that
+the script never asks for.
+
+The plan can't know the size of a file that is not there. It takes each number
+for a binary file, with 48 bytes for each bar. A CSV file is larger. This changes
+`files_bytes` and `container_bytes` only. [Put the real size
+in](#memory_formula_file) if your files are CSV files.
+
+Only a plan takes numbers of bars. A run refuses them. A plan with files counts
+their rows, but it does not check them. A bad row shows when the run reads it.
+
+### What the plan prints
+
+The plan is one line on standard output. If the command asks for a report
+channel, the plan counts the channel but does not open it. All sizes are in
+bytes.
+
+| Key | What it says |
+| --- | --- |
+| `program_name` | The program that this number is for: `pineforge-run` or `run_json.py` |
+| `program` | The program, its libraries and the strategy, with the start and the stack |
+| `bars` | The bars of every file, and the copies that the engine keeps |
+| `reading` | One fixed size for reading a file, CSV or binary |
+| `engine` | What the engine needs beside its stores: requests, open positions, waiting orders and the script's own values and lists. `pineforge-run` names the parts in `engine_parts` |
+| `arena` | The scratch area of the [jailed profile](#memory_closed), else 0 |
+| `outputs` | What it takes to record `--outputs` |
+| `report` | What it takes to write the report |
+| `spare` | 2 MiB and a fiftieth of the parts above, for the allocator, and what it takes to begin with whole MiB |
+| `stores` | What the [engine's stores](#memory_total) get under the limit. Without a limit: what they would get under `total_bytes` |
+| `minimum_bytes` | The smallest limit that this run accepts. It is possible, but [slow](#memory_process) |
+| `total_bytes` | The number for the program: `minimum_bytes` and 64 MiB. With `--memory-limit M`: all parts but the stores, M and 16 MiB |
+| `files_bytes` | All files of the run: its bar files, its work files and its report. In the jailed profile: the bar files alone |
+| `container_bytes` | The number for a [container](#memory_container) that keeps all these files in its memory |
+| `container_disk_bytes` | The number for a container that has a disk for these files |
+| `scratch_area_bytes` | The size that the scratch area should have. It is there only in the jailed profile |
+| `process_memory_limit` | The limit of the run. It is there only when you set one |
+| `open` | What can still go above the number, in words |
+| `formula` | The factors to [work the number out](#memory_formula_file) for other bars and symbols |
+
+### What this gives in numbers
+
+We measured these runs on x86. Every symbol has one-minute bars in a CSV file,
+and the strategy is a small one. "Number" is `total_bytes`. "Used" is the most
+memory that the program had. 1 MB is 1,000,000 bytes here.
+
+| Bars of each symbol | Other symbols | `pineforge-run`: number | used | `run_json.py`: number | used |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100,000 | 0 | 144 MB | 19 MB | 225 MB | 69 MB |
+| 100,000 | 1 | 150 MB | 25 MB | 231 MB | 75 MB |
+| 100,000 | 5 | 174 MB | 47 MB | 256 MB | 97 MB |
+| 100,000 | 10 | 204 MB | 75 MB | 287 MB | 125 MB |
+
+The number is above what a small strategy uses. It has to hold for every run of
+the strategy. So it also counts a full stack, the most that one call of a script
+can take, and 64 MiB for the stores and for what the script makes. This room is
+nearly the same for every number of bars.
+
+### What can go above the number
+
+A script can make things while it runs, such as names of orders or long texts.
+The plan counts each of them up to a fixed size. `open` names the ones that this
+script may take further, for example `"open":{"engine":"session texts, ids or comments"}`.
+Most strategies show at least one of these words. That is normal.
+
+| Words in `open` | The run can go above the number when |
+| --- | --- |
+| `exit names`, `exits on open lots` | the script makes exit names at run time, and more than 1,000 exits are in place |
+| `session texts` | the script makes a session text at run time, and it has more than six windows |
+| `text patterns` | a pattern of `str.match` is longer than 1,024 characters |
+| `open lots` | `strategy.order` has more than 1,000 lots open |
+| `ids or comments` | an id or a comment is longer than 64 characters |
+| `waiting orders` | the script makes order names at run time, and more than 1,000 orders wait. With `max_unfilled_orders` at 1,000 or less this can't happen |
+| `objects of the script's own types, texts in lists` | the script keeps objects of its own types, or long texts in a list, and they need more than the free room |
+
+A word in `open` is not an error. It says that the plan can't rule this place
+out. `"open":{}` says that the plan found no such place. A run with a
+[limit](#memory_process) never takes more than the limit, whatever `open` says.
+If a run ends with `out_of_memory`, start it again with a larger limit.
+
+A list and a matrix have [an end of their own](#memory_script_ends). The plan
+counts each list of the script up to its end. What does not fit of a matrix or a
+map goes to work files.
+
+### Work the number out without the program {#memory_formula_file}
+
+An app can show the number while its user still picks symbols and dates. It does
+not need the program for that. After you compile a strategy, save its plan once:
+
+```bash
+pineforge-run --so strategy.so --memory-plan > strategy.memory.json
+```
+
+Add the settings that the run will have, but no bars. The file is small. Its
+`formula` holds the factors of these sums:
+
+```text
+n = chart_bar_bytes    x bars of the chart
+  + feed_bar_bytes     x bars of all other symbols
+  + own_feed_bar_bytes x bars of the chart symbol's own feeds
+  + aux_bar_bytes      x bars of the auxiliary feed
+  + symbol_bytes       x other symbols
+  + feed_bytes         x feeds in the index
+
+total_bytes = fixed_bytes + n + n / spare_divisor
+
+files_bytes = the size of all bar files
+            + (chart_bar_work_bytes + chart_bar_report_bytes) x bars of the chart
+            + feed_bar_room_bytes x bars of all other symbols and of own feeds
+            + aux_bar_room_bytes  x bars of the auxiliary feed
+
+container_disk_bytes = container_fixed_bytes + n + n / spare_divisor
+container_bytes      = container_fixed_bytes + n + n / spare_divisor + files_bytes
+```
+
+Use whole numbers and round each division down. Raise the two numbers of a
+container to whole MiB. The results are then exactly the numbers that the program
+prints. The jailed profile has [sums of its own](#memory_closed).
+
+Count like this:
+
+* Every bar of every symbol counts at the finest timeframe that is loaded,
+  whatever the target timeframe is.
+* The feeds of the chart's own symbol are feeds in the index too.
+* An auxiliary feed counts at least as many bars as the chart has. The engine
+  keeps the chart's bars once more beside it.
+* A bar file counts with its real size. If you only know its bars, take
+  `bar_file_bytes` for each of them. That is the size of a binary file. A CSV file
+  is larger.
+
+**An example.** A chart and ten other symbols have 1,051,200 one-minute bars
+each. That is two years of a market that never closes. The strategy is a small
+one with every word in `open`. Its file from `pineforge-run` has 139,460,608 as
+`fixed_bytes` and 152,043,520 as `container_fixed_bytes`:
+
+| Part | Sum | Bytes |
+| --- | --- | ---: |
+| The chart | 48 x 1,051,200 | 50,457,600 |
+| The bars of ten other symbols | 56 x 10,512,000 | 588,672,000 |
+| Ten other symbols | 262,144 x 10 | 2,621,440 |
+| Ten feeds | 32,768 x 10 | 327,680 |
+| `n` | the four rows above | 642,078,720 |
+| `n / spare_divisor` | 642,078,720 / 50 | 12,841,574 |
+| `total_bytes` | 139,460,608 + 642,078,720 + 12,841,574 | 794,380,902 |
+| `container_disk_bytes` | 152,043,520 + 642,078,720 + 12,841,574 = 806,963,814, raised to 770 MiB | 807,403,520 |
+| All bar files, binary | 48 x 11,563,200 | 555,033,600 |
+| Work files and report for the chart | (896 + 704) x 1,051,200 | 1,681,920,000 |
+| Work files for ten other symbols | 8 x 10,512,000 | 84,096,000 |
+| `files_bytes` | the three rows above | 2,321,049,600 |
+| `container_bytes` | 806,963,814 + 2,321,049,600 = 3,128,013,414, raised to 2,984 MiB | 3,128,950,784 |
+
+Take the factors from your own file. Those of `run_json.py` are larger for a
+symbol, for a feed and for the work files.
+
+**Save the file again** when one of these changes:
+
+* the script, the version of PineForge, the image or the kind of machine;
+* `pyramiding` or `max_unfilled_orders`;
+* the inputs and overrides that you pass, the syminfo file or the facts of a
+  symbol, because their texts count;
+* `--memory-limit`, `--outputs` or `--generated-cpp`;
+* the way of the report: a report sink, a report channel, `--metrics-only`, a
+  selected window (`--report-policy`) or the jailed profile.
+
+These need no new file: the number of bars, the symbols and their feeds, the
+timeframes, the dates, the time zone, the bar magnifier and recalculation after
+fills.
+
+## Keep the whole program inside its number {#memory_process}
+
+Add `--process-memory-limit auto` to the run, or set
+`PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES=auto`. The run then takes its own number,
+`total_bytes`, as its limit. To set another limit, write a number of bytes in
+the place of `auto`, in decimal digits. The flag wins over the variable. This
+works on Linux.
+
+```bash
+pineforge-run --so strategy.so --ohlcv chart.csv --input-tf 1 --script-tf 60 \
+    --symbol-feeds index.json --process-memory-limit auto
+```
+
+Use `total_bytes`, which `auto` takes.
+
+* **The result stays the same.** Every limit that is accepted gives the same
+  trades and the same report.
+* **The smallest limit is possible, but slow.** A run held to the smallest limit
+  gives the same report, but a long one can take many times longer. We measured a
+  run with 100,000 closed trades. It took 5.6 seconds without a limit, 5.7 seconds
+  with `auto` and 27 seconds with `minimum_bytes`.
+* **A limit that is too small is refused.** That happens before a bar is read.
+  `setting_rejected` gives `input="process_memory_limit"`,
+  `reason="value_below_minimum"` and `minimum_bytes` in decimal digits. Any
+  limit from `minimum_bytes` upwards is accepted.
+* **At the limit the run ends.** Linux gives the program no more private memory
+  than the limit. A script that makes more than that ends the run with
+  `out_of_memory` and exit status 1. The message names the limit, its parts, the
+  words of `open` and the option to raise. The run never goes on with a part of
+  the result missing.
+* **A lower limit of the host stays.** The program never raises a limit that the
+  host has set.
+
+The limit is shared like this. Everything but the engine's stores is counted
+first. Of what the limit leaves above `minimum_bytes`, half stays free, but no
+more than 16 MiB. This room is for what the script makes beyond the
+[counted sizes](#memory_plan), such as long texts. The
+[engine's stores](#memory_total) get the rest, up to their default sizes. So with
+`auto` 16 MiB stay free, and the stores get 48 MiB more than their smallest
+sizes. With `--memory-limit M` they get up to M bytes: `auto` and
+`--memory-limit 67108864` give the stores exactly 64 MiB.
+
+Both programs count the [jailed profile](#memory_closed). `pineforge-run` cannot
+combine the plan, the limit, the [record](#memory_record) or
+[`--work-file-limit auto`](#memory_work_files) with `--bench`, `--report-replay` or
+`--metrics-only`. Its plan also refuses `--report-sink-fd`, `--capabilities-json`
+and `--validate-window-only`. `run_json.py` refuses the plan
+together with `--validate-window-only` or `--run-phase-fd`.
+
+A strategy library can be too old to count its memory. A run with a limit or with
+a record then ends with `strategy_library_incompatible`, `reason="setter_missing"`,
+in both programs. So does a plan of `run_json.py`. A plan of `pineforge-run` has
+null in the place of every sum. Compile the strategy again.
+
+### Keep the work files inside a limit {#memory_work_files}
+
+A run writes work files: the rows that do not fit into the engine's stores, and
+the rows that its report is made from. `--work-file-limit auto` limits them, and
+so does the variable `PINEFORGE_WORK_FILE_LIMIT_BYTES=auto`. The flag wins over the variable.
+This helps most in a container that keeps its files in memory:
+
+```bash
+pineforge-run --so strategy.so --ohlcv chart.csv --input-tf 1 --script-tf 60 \
+    --symbol-feeds index.json --process-memory-limit auto --work-file-limit auto
+```
+
+`auto` is all the room that the plan has for the run's own files, work files and
+report together. You can write a number of bytes in the place of `auto`.
+
+* **The result stays the same.** A run inside its limit gives the same report.
+* **At the limit the run ends.** It ends with `run_resource_quota_exceeded` and
+  exit status 1. The message names the limit and the option to raise.
+* **Every file that the run makes counts:** those of the engine and those of the
+  program, with the rows of the report and, in `run_json.py`, its finished text.
+  The bar files do not count, nor does a file that was open before the run.
+* **The count is taken from the blocks in use,** so a file with holes counts only
+  what is written. The engine and the program each look before they write, and
+  again before about 1 MiB more is written. So a run can use up to about 1 MiB
+  more than its limit before it ends.
+* **The jailed profile refuses this limit.** Its work files lie in the
+  [scratch area](#memory_closed), which has a size of its own.
+
+A strategy library from before this limit does not know it. It runs without the
+limit, and nothing says so. Compile the strategy again.
+
+### Keep a record of each run {#memory_record}
+
+`--memory-record FILE`, or the variable `PINEFORGE_MEMORY_RECORD`, writes one
+line of JSON after the last byte of the report. It works with a limit and
+without one, and also when the run ends with an error. It does not change the
+report. The sizes in this line are made up:
+
+```json
+{"version":1,"number_bytes":91234567,"limit_bytes":91234567,"peak_bytes":61234567,"chart_bars":100000,"feed_bars":[40000,7000],"trades":25000,"open_places":4,"code":null}
+```
+
+| Key | What it says |
+| --- | --- |
+| `number_bytes` | `total_bytes` of the plan for this command |
+| `limit_bytes` | The limit of the run, or null without one |
+| `peak_bytes` | The most memory that the program had, as Linux counts it (`VmHWM`). In the jailed profile add `scratch_arena_high_water_bytes` of the report |
+| `chart_bars` | The bars of the chart |
+| `feed_bars` | The bars of each other symbol, in the order of the index, all its feeds together |
+| `trades` | The closed trades of the report, or null when there is no report |
+| `open_places` | The words of `open` as bits, 0 when there are none |
+| `code` | The code of the error, or null |
+
+A number is null when the run ended before it was known. Without a limit
+`peak_bytes` can be above `number_bytes`, because the stores then have their
+default sizes.
+
+On ARM the engine doesn't hand memory back to the system during a run. Some Linux
+kernels handle that wrongly. `peak_bytes` can be above the limit there, because
+pages of the work files stay in it until the files are closed.
+
+The file is made empty when the program starts. So it also tells how a run ended:
+
+* **One line:** the run came to its end, well or with an error.
+* **An empty file:** the program was ended from outside, for example by the
+  system.
+* **No file:** the program never started.
+
+A file that cannot be written is refused at the start. In a container, name a file
+in a folder that you mounted. Otherwise the file is gone with the container.
+
+## Give a run a container of the right size {#memory_container}
+
+The [plan](#memory_plan) has a number for each kind of machine:
+
+| Key | Use it when |
+| --- | --- |
+| `container_bytes` | the machine has no disk of its own for the files. They then lie in the memory of the container, as on Cloud Run. The bar files, the work files and the report are in this number |
+| `container_disk_bytes` | the bar files, the work files and the report lie on a disk |
+
+1. Take the key that fits from the plan, or [work it out](#memory_formula_file).
+   Put it into the memory setting of the container.
+2. Set `PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES=auto` for the run. The program then
+   stays inside `total_bytes`.
+3. If the files lie in memory, set `PINEFORGE_WORK_FILE_LIMIT_BYTES=auto` too. The
+   [work files](#memory_work_files) then stay inside their room.
+
+Give a container this number only when nothing else runs in it. A service in the
+same container needs its own memory on top.
+
+Both numbers are larger than `total_bytes`. They count the shell that starts the
+program and the pages that the system needs for itself. With a report channel
+they also count the report supervisor, which is a second process. So ask for the
+plan with the options of that channel.
+
+In the image, `PINEFORGE_MEMORY_PLAN=1` prints the plan in the place of the run.
+The chart is then optional.
+
+### The room for the files
+
+`files_bytes` says how large the files of a run can get. A bar file counts with
+its own size. The room for the work files and the report is one closed trade on
+every bar of the chart, over the whole period. A usual run writes much less. We
+measured these sizes with one-minute bars:
+
+| Bars | Work files | Report |
+| --- | ---: | ---: |
+| 100,000 bars of one symbol | 12 MB | 6 MB |
+| 1,051,200 bars of one symbol | 126 MB | 66 MB |
+| 1,051,200 bars of each of eleven symbols | 170 MB | 75 MB |
+
+A run that closes more trades than the chart has bars can need more room. So can a
+script that takes back several orders on every bar and places them again, when none
+of them fills for most of the run. With `--work-file-limit auto` such a run ends
+with `run_resource_quota_exceeded`. Start it again with a larger number of bytes in
+the place of `auto`.
+
+A run on every history tick has a list in its report with a row for each bar of
+the chart. The plan counts these rows in the work files and in the report. In the
+jailed profile and with `--report-sink-fd` the text of the list waits in memory. It
+is then a part of `total_bytes` too.
+
+A disk makes the container much smaller. In the [example](#memory_formula_file) it
+takes 770 MiB with a disk and 2,984 MiB without one. If your service can give the
+container a disk volume, put the files there and use `container_disk_bytes`.
+
+The work files go to `TMPDIR`, else `/tmp`. If that is a tmpfs or ramfs, both
+programs take `/var/tmp`. If that is one too, they refuse the run. This also
+holds on a machine without a disk.
+
+### The jailed profile {#memory_closed}
+
+With `--profile jailed` a run writes no file. Its work files lie in a scratch
+area. That is a sealed memory file that the caller makes and names with
+`PF_SCRATCH_ARENA_FD` and `PF_SCRATCH_ARENA_BYTES`. The area is memory, so it is a
+part of the number.
+
+1. Ask for the plan with `--profile jailed`, before there is an area.
+2. Make the area with exactly `scratch_area_bytes`.
+3. Start the run with `--process-memory-limit auto`.
+
+If you ask again when the area is there, the plan is the same.
+
+To [work the numbers out](#memory_formula_file), save the plan of this profile. Add
+the scratch area to `n`. Everything else in the sum for `n` stays:
+
+```text
+scratch_area_bytes = work_file_fixed_bytes
+                   + chart_bar_work_bytes x bars of the chart
+                   + feed_bar_room_bytes  x bars of all other symbols and of own feeds
+                   + aux_bar_room_bytes   x bars of the auxiliary feed
+
+n           = the sum for n + scratch_area_bytes
+total_bytes = fixed_bytes + n + n / spare_divisor
+
+files_bytes          = the size of all bar files
+container_bytes      = container_fixed_bytes + n + n / spare_divisor + files_bytes
+container_disk_bytes = container_bytes
+```
+
+Raise `scratch_area_bytes` to whole MiB. If it is below
+`scratch_area_least_bytes`, take that number.
+
+`chart_bar_report_bytes` is not in these sums. In `pineforge-run` it is already a
+part of `chart_bar_bytes`. In `run_json.py` it is 0, because the report goes out
+in pieces.
+
+The area has room for one closed trade on every bar of the chart. A run that
+closes more trades than the chart has bars can need a larger one. An area of
+another size is taken as it is, and `arena` says how large it is. A run that needs
+more than its area ends with `report_sink_failed`, `reason="arena_exhausted"`.
+With a limit the message also names the `scratch_area_bytes` of this run.
+
+### Compile in a step of its own
+
+Compile each strategy once. All its runs then use the same library. Compiling
+took about 10 seconds and 700 to 850 MB for the 312 strategies that we measured.
+Give that step 1 GiB. With `PINEFORGE_BUILD_ONLY=1` the image compiles a strategy
+and does not run it. `PINEFORGE_WORK_DIR` then names the empty folder for the
+library.
+
+The compiler is not in the plan. A container that compiles and then runs needs
+the larger of the two: 1 GiB or its own number from the plan. The compiler has
+ended before the run starts.
+
+## Set one memory limit for the stores {#memory_total}
+
+The engine keeps its rows in stores, such as the closed trades, the equity curve
+and the order history. This limit is for the stores alone. For the whole program
+use [the limit above](#memory_process).
 
 Pass a whole number of bytes to `pineforge-run --memory-limit BYTES`, `run_json.py --memory-limit BYTES` or
 `pineforge-live run --memory-limit BYTES`. All three also read
@@ -36,37 +503,123 @@ its default size. Omit the total to use the individual defaults below.
 The limit covers the run's store windows together: order and fill history,
 trade and account rows, the equity curve, state hashes, report construction
 buffers, output and trace rows, request and calendar caches, script history, container caches and the shared
-scratch pages. Overflow goes to local scratch storage and is read back when
-needed. This can slow the run. It does not shorten history, cap orders or
-trades, or change results, state hashes or continuation data. Results are the
-same with every limit; a small limit takes longer (the smallest took 24 seconds
-where the run without a limit took 8).
+scratch pages. No store gets more than its default size, and what is left over
+stays unused. So a high limit does not make a run larger. To give one store
+more, set that store with its own entry.
 
-A limit higher than the default lets the stores use more memory than without a
-limit: with ten symbols, 215 MB under a limit of 1 GiB, 115 MB without one. Set
-it to what you want to spend, not as high as possible.
+Overflow goes to local scratch storage and is read back when needed. This can
+slow the run. It does not shorten history, cap orders or trades, or change
+results, state hashes or continuation data. Results are the same with every
+limit. A small limit takes longer.
 
-The limit covers the engine's own stores. The price bars, the program itself,
-waiting orders, open positions and the script's own lists come on top, so the
-process uses more than this number. Allow as well for fixed work buffers, up
-to 64 KiB of settings changed during a live stream, pages the caller reads
-from a mapped report, arrays of a second report held at the same time and one
-oversized row.
+The price bars, the program itself, waiting orders, open positions and the
+script's own lists are not in this limit. They come on top, so the process uses
+more than this number. The [plan](#memory_plan) counts them all, and the
+[limit for the whole program](#memory_process) covers them all. If you write
+your own host, allow as well for fixed work buffers, up to 64 KiB of settings
+changed during a live stream, pages the caller reads from a mapped report,
+arrays of a second report held at the same time and one oversized row.
 
-The container compiles the strategy first, and that needs about 700 MB,
-whatever limit is set for the run. Give it 1 GB or more.
+Compiling a strategy is [a step of its own](#memory_container). It takes 700 to
+850 MB, whatever limit is set for the run.
 
-With binary files one bar of another symbol costs the process about 64 bytes,
-and each symbol about 2 MB more. CSV files need more while they are read,
-because each one is read whole. Measured with ten symbols of 200,000 bars:
-`pineforge-run` 162 MB with binary files and 199 MB with CSV, `run_json.py`
-207 MB and 291 MB.
+Bar files are read in pieces, CSV files too. So a long file takes no more memory
+to read than a short one. What stays are its bars: 48 bytes for each bar of the
+chart and 56 bytes for each bar of another symbol.
 
-The first report of a live run holds every trade closed before the start for a
-moment, about 10 KB each: 10,000 trades take about 100 MB. Later reports cover
-only new trades. A script that builds a new session text on every bar keeps
-about 13 KB for each different text until the next run. These two figures are
-counted from the code, not measured.
+With `--outputs`, `pineforge-run` writes the recorded times, series and events
+into temporary files in the spill directory and copies them into the report.
+That takes about 10 KB of memory for each series and about 1 MB more, whatever
+the number of bars. It takes about as much disk space as the recorded part of
+the report. The jailed profile has no spill directory. Without a report
+descriptor it keeps the recorded part in memory as text.
+
+The first report of a live run covers the whole history: every trade closed
+before the start and one point for each bar. Its rows go to files beside the
+ledger one at a time, so a longer history does not make it hold more text. While
+it is read, the engine holds 112 bytes for each closed trade, above 64 KiB in a
+scratch file that is mapped into memory. Later reports cover only new trades.
+
+A script can build a new session text on every bar. The engine keeps at most 129
+of these texts in parsed form, whatever the number of bars.
+
+## The memory of a live run {#memory_live}
+
+A live run can name the memory that it needs before it starts. It can then stay
+at or under this number for as long as it runs. This works on Linux:
+
+```bash
+pineforge-live run ... --memory-plan
+pineforge-live run ... --process-memory-limit auto
+```
+
+`--memory-plan` prints one line of JSON and starts nothing. No bar is played, and
+no ledger is opened or made. The strategy, the history and the options of the run
+give the number. Closed trades, inputs and the length of the run do not raise it.
+
+`--process-memory-limit` is a limit for the whole process: the program, the
+strategy library, the engine with its stores, the report, the pages of the ledger,
+the messages on their way and every thread. Write `auto` for the run's own number,
+or a number of bytes. `PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES` says the same, and the
+flag wins. A limit that is too small is refused with every part of the number,
+before a ledger is made.
+
+| Key | What it says |
+| --- | --- |
+| `program` | The program, its libraries and the strategy. What the process holds beside them when it starts, in steps of 8 MiB. A main stack of 8 MiB, 768 KiB for each of its own threads and 512 KiB for each request at a time |
+| `bars` | 48 bytes for each bar of history with a converted strategy, because the engine keeps a copy. 0 for a native module |
+| `reading` | What the start needs beyond the parts from `report` to `status`. The program reads the history and gives it back before those parts are used. So this is 0 up to about 840,000 bars |
+| `engine` | What the engine needs beside its stores with this history. `engine_parts` names the parts |
+| `arena`, `outputs` | 0: a live run has no scratch area and records no outputs |
+| `report` | 5.5 MiB for two report documents with their files |
+| `ledger` | 15 MiB for what SQLite keeps in memory |
+| `input` | 23 MiB for one input of 1 MiB with its events and its report. 12 MiB more when the feed comes whole with every request |
+| `delivery` | 19 MiB with a receiver, for the queue of 8 MiB and the message that is sent |
+| `web` | With a receiver or a feed URL: 4 MiB, 4 MiB for each list of certificates and 256 KiB for each request at a time |
+| `status` | 1 MiB with `--status-file` |
+| `spare` | 2 MiB and a fiftieth of the parts above, for the allocator |
+| `stores` | What the engine's stores get under the limit. Without a limit: what they would get with `auto` |
+| `minimum_bytes` | The smallest limit that this run accepts. It is possible, but slow |
+| `total_bytes` | The run's own number, which `auto` takes: `minimum_bytes` and 64 MiB. With `--memory-limit M`: all parts but the stores, M and 16 MiB |
+| `container_disk_bytes` | The number for a container that has a disk for the ledger and the report's files, and in which nothing else runs: `total_bytes` and 12 MiB, raised to whole MiB |
+| `files_bytes`, `container_bytes` | null. The ledger and the report's files grow with the inputs. So there is no number for a container that keeps its files in memory |
+| `open` | What can still go above the number, [in the same words](#memory_plan) as for a backtest |
+
+`program_name` names the program, and `process_memory_limit` is the limit when you
+set one. The sizes in this table are counted, not measured. The stores share the
+limit [as in a backtest](#memory_process). The [record](#memory_record), the option
+[`--work-file-limit`](#memory_work_files) and numbers of bars in the place of a
+file are for the backtest programs alone.
+
+A run with a limit differs from one without it in these points:
+
+* **The result stays the same.** Orders, state hashes, ledger rows and report
+  lines are those of a run without a limit.
+* **Events are a window.** Under a memory limit the event record of a native module
+  is a window, whatever its own setting says. It is the window of
+  `--native-event-retention window`.
+* **The report lies in files.** The equity curve and the settled rows of the report
+  go to files. A saved report above 1 MiB is stored as a BLOB with the same bytes.
+* **Some options are refused,** because their memory grows with the inputs:
+  `--native-event-retention commands` or `full`, and `--order-events` without
+  `--native-config`.
+* **The ledger needs a disk.** A live run with a limit needs the folder of its
+  ledger on a disk. A container that keeps its files in memory, as on Cloud Run,
+  can't give it one.
+* **The history is a regular file,** and the strategy is compiled with the current
+  engine. A system without `/proc/self/maps` refuses the option.
+
+A script can still need more than was counted, at the places that `open` names. So
+can one input that fills more than 256 orders, and an input of up to 1 MiB that is
+no feed event. The run then ends with exit status 1. One sentence names the limit,
+every part and the option to raise. The input at hand is in the ledger whole or not
+at all. Start the same command with a larger limit, and the run goes on from its
+ledger. An order that was sent and had no answer yet is sent once more with the same
+idempotency key, as after every restart.
+
+The system keeps copies of messages for open connections. They count for the
+container, not for the process. On ARM a tool that shows the memory of the process
+can show [more than the limit](#memory_record).
 
 ## Text windows and migration {#memory_text_windows}
 
@@ -115,7 +668,7 @@ exception messages and final output storage are separate.
 
 | Place | What is in it | Grows with |
 | --- | --- | --- |
-| Process heap | The live orders and lots, the resident windows of the stores below, the resident parts of the strategy's containers (including map handles and their read caches), and report rows that fit their allowance | See [what scales with what](#memory_scaling) |
+| Process heap | The live orders and lots, the resident windows of the stores below, the resident parts of the strategy's containers (including map handles and their read caches), and report rows that fit their allowance | See [what each store grows with](#memory_scaling) |
 | Scratch backing | The spilled part of the trade ledger, the command journals, the order book, the id tables, the report chain and the default script store for Pine maps. Without an arena these are unlinked files in a writable, disk-backed directory (`TMPDIR`, else `/tmp`; a tmpfs is refused). In the jailed profile they live in the inherited arena (descriptor 5, a sealed memfd), which the host charges as memory | The run's own counts (including bars, closed trades, distinct ids, successor rows and map entries) |
 | Input bars | The OHLCV arrays. The engine borrows them and copies nothing; they must outlive the run. `docker/run_json.py` maps a binary bars file privately, copy-on-write, so touched pages count toward its resident size | Input bars N |
 
@@ -263,17 +816,15 @@ There is no RAM fallback (the comment on `ScratchFile`
 include/pineforge/detail/scratch_file.hpp:486-490).
 
 A **jailed run without `--report-sink-fd` has no sink at all**:
-`_new_report_sink` docker/run_json.py:6746-6767 returns `None`, so it retains
-the native curve and owning FULL report copy described above. It also builds
-the whole report text in memory before writing stdout, and that text is the
-largest per-bar term of this route. It is held as UTF-8 bytes: about one byte
-of resident text per output byte, plus bounded encoding and read-back buffers
-(it used to be held as a string of four-byte characters, about five bytes per
-output byte). Measured at 8,000,000 bars (kernel peak RSS slope, stdout
-byte-equal): 191.0 B per bar for a module with 63 B per bar of stdout and
-289.7 B per bar for one with 144 B per bar of stdout, down from 363.0 and
-767.4 B per bar; the remainder of those slopes is not decomposed here. This is
-`O(output)`: it is the report the caller asked for.
+`_new_report_sink` docker/run_json.py:6748 returns `None`, so it retains
+the native curve and owning FULL report copy described above. It does not keep
+the report text. It serializes the document once without keeping the text, so
+that everything that can still refuse the run does so before the first byte.
+Then it serializes the document again and writes it to stdout in pieces of at
+most 1 MiB, each trade and point read from the engine's arrays. State and arrays
+are freed after the last byte. What stays for each bar are the bar itself (48 B)
+and the two native curve arrays (24 B each). What stays for each trade are the
+native rows (112 B), on the heap up to 3.9 MB and in the arena beyond it.
 **"O(1) in bars" is not claimed for the jailed arena or the sink-off path.**
 These report bounds also exclude input mappings, strategy histories and the
 other stores listed on this page.
@@ -284,6 +835,10 @@ proportion to the inputs it has processed. The bound is opt-in: by default a
 module configured with `--native-config` keeps the whole event record its
 configuration declares, as 1.13.0 did, and grows with the inputs.
 Pass `--native-event-retention window` to keep memory bounded.
+`--process-memory-limit` includes it and also sets an upper number for the whole
+process ([the memory of a live run](#memory_live)). What this part says of a run
+with `window` is true for every run with that limit, also with a converted
+strategy.
 For a module with the matching engine-layout
 stamp, every mode (the default stream included, and a run without JSONL
 output) holds the scalar members of the cumulative JSON document and the rows
@@ -291,13 +846,19 @@ of the newest input. Rows that a later input can no longer change are
 serialized once and appended to anonymous files beside the ledger
 (`SpooledReportArray` runner/report_spool.hpp:296), and a `--report-jsonl` line
 is written to stdout from those files (`write_cumulative_line`
-runner/main.cpp:1128) instead of being rebuilt from a retained document. With
+runner/main.cpp:1128) instead of being rebuilt from a retained document. The
+first report carries every trade the warm-up closed, every point of the equity
+curve and every state hash a module recorded: these rows go to those files one
+at a time (`begin` runner/report.hpp:302), and the ledger compares, hashes and
+stores the report from them (`verify_first_report`
+runner/store.cpp:1605). With
 `--native-event-retention window` only, the
 curve for the exact ratios is the engine's binary curve scratch file, read
 through one 64 KiB window, and the points the reader has taken leave the
 engine's own vector as well (`LiveReportAccumulator` src/live_report.hpp:30);
 a default run keeps that curve in memory, as 1.13.0 did, and creates no curve
-scratch file.
+scratch file. With `--memory-limit` a default run keeps the curve only up to its
+share of that limit and then reads the engine's own record.
 `--native-event-retention window` keeps only the unread window of the
 kernel's event record (`keep_live_event_window` src/live_report.hpp:67);
 without the option the runner does not call it and the configuration's whole
@@ -319,7 +880,14 @@ JSON frame is written into its row in pieces, at any cursor
 same bytes; under a ledger
 byte budget that write is admitted whole first and then lets SQLite spill its
 pages, so it does not wait in memory for its commit. Without the option the
-payload is built as one string and stored as TEXT, as in 1.13.0. The ledger's
+payload is built as one string and stored as TEXT, as in 1.13.0. The report row
+of cursor 0 does not need the option: above 1 MiB every run of a module with the
+stamp writes it in pieces and stores it as a BLOB with the same bytes, because
+SQLite takes a TEXT value only whole; up to 1 MiB it is TEXT. Under a ledger
+byte budget it is admitted whole first, as such a checkpoint is. No checkpoint
+can be folded over a first report above 1 MiB; the attempt is recorded as a build
+failure without reading that row (`prepare_report_checkpoint`
+runner/store.cpp:416). The ledger's
 schema is unchanged (the column is declared `TEXT` and SQLite keeps each
 value's own type), so `CAST(payload AS TEXT)` reads a BLOB payload as text.
 The spooling, the checkpoint fold from cursor 0 and the settled rows'
@@ -342,7 +910,7 @@ not write, and every later one, in memory behind the bytes already in its file,
 at the same offsets, and the runner prints one `warning:` line naming the
 cause. The report bytes stay the same; from then on the settled rows grow in
 memory as in 1.13.0, in every mode, `--native-event-retention window`
-included. A checkpoint fold falls back the same way. The ledger and the curve scratch file are not covered: a write of either past such a limit ends the process with SIGXFSZ unless the process ignores that signal (the ledger's does so in 1.13.0), and a failed write of the curve scratch file (written only with `window`) ends the run with exit status 1 before the input commits, and a restart replays the ledger; this is the `window` contract. A read error of a spool file (the files the cumulative `--report-jsonl` lines are written from; `cumulative report spool read failed`) is not covered either and cannot fall back, since the bytes are only in the file: it ends the run with exit status 1 after the input is durable, and a restart replays the ledger (1.13.0 read no such files).
+included. A checkpoint fold falls back the same way. Under a [process memory limit](#memory_live) nothing falls back, because rows in memory have no largest number. A failed write of the settled rows then ends the run with exit status 1, and a restart replays the ledger. A checkpoint fold that fails leaves out its checkpoint, which is recorded as a build failure, and the run goes on. The ledger and the curve scratch file are not covered: a write of either past the per-file size limit ends the process with SIGXFSZ unless the process ignores that signal (the ledger's does so in 1.13.0), and a failed write of the curve scratch file (written only with `window`) ends the run with exit status 1 before the input commits, and a restart replays the ledger; this is the `window` contract. A read error of a spool file (the files the cumulative `--report-jsonl` lines are written from; `cumulative report spool read failed`) is not covered either and cannot fall back, since the bytes are only in the file: it ends the run with exit status 1 after the input is durable, and a restart replays the ledger (1.13.0 read no such files).
 
 This claim does not cover: a run without `--native-event-retention window`
 (see above); a run whose spool fell back to memory (above); a module without the stamp, which keeps the
@@ -388,6 +956,7 @@ quadratic in the cursor on top of the output); it does not catch a walk that
 is linear in the cursor at every input, because the output of each input is
 linear in the cursor too.
 These are the test's bounds, not RSS measurements.
+On Linux for ARM the peak is printed and not compared.
 `test_native_live_report_memory_budgeted` runs the same row under a finite
 `--max-ledger-bytes`; both carry the ctest label `memory-flat`.
 The time of one input is not flat, and cannot be while the bytes stay the
@@ -402,16 +971,14 @@ this page publishes no measured figure for the route and does not give the
 reading as a bound; the sink and arena paragraphs above govern the report
 bytes.
 
-The sink-off jailed route buffers the whole report text before writing to
-stdout, so a serialization error publishes no partial report
-(`_prepare_report_json`, `docker/run_json.py:8748`; publication in
-`_write_report`, `docker/run_json.py:5468`). Its UTF-8 byte buffer uses about
-one byte of resident text per output byte, plus bounded encoding and
-read-back buffers, on top of the input mapping and the engine's storage:
-this is `O(output)` memory for the report the caller requested. Passing
-`--report-sink-fd` selects the fd sink before the jailed no-sink fallback
-(`_new_report_sink`, `docker/run_json.py:6748`), avoiding the full report-text
-buffer; stdout then buffers only the bounded summary.
+The sink-off jailed route serializes the report twice: first without keeping the
+text, so a serialization error publishes no partial report
+(`_prepare_report_json`, `docker/run_json.py:8748`), then straight to stdout in
+pieces of at most 1 MiB (`_write_report`, `docker/run_json.py:5468`). The text
+takes no memory that grows with the output. The run's state and arrays stay until
+the last byte is out. Passing `--report-sink-fd` selects the fd sink before the
+jailed no-sink fallback (`_new_report_sink`, `docker/run_json.py:6748`); stdout
+then buffers only the bounded summary.
 
 ## The report-sink descriptor: what a caller passes and what it gets {#memory_sink_fd}
 
@@ -546,6 +1113,12 @@ to EOF got exit status 0 and a complete verified trailer.
 
 | Control | Kind | Default | What it does |
 | --- | --- | --- | --- |
+| `--memory-plan` | flag of `pineforge-run`, `run_json.py` and `pineforge-live run`; Linux | off | Prints the memory of a [backtest](#memory_plan) or of a [live run](#memory_live) and runs nothing |
+| `PINEFORGE_MEMORY_PLAN=1` | environment, read by the release entry point | unset | Prints the [plan](#memory_container) in the place of the run |
+| `--process-memory-limit auto` or `BYTES`, `PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES` | flag of `pineforge-run`, `run_json.py` and `pineforge-live run`, or environment; Linux | no limit | One limit for the whole program, for a [backtest](#memory_process) or a [live run](#memory_live) |
+| `--work-file-limit auto` or `BYTES`, `PINEFORGE_WORK_FILE_LIMIT_BYTES` | flag of `pineforge-run` and `run_json.py`, or environment | no limit | [One limit for the work files of a run](#memory_work_files). The engine reads the variable, so a number in it holds in every host; `auto` is for these two programs. Beside a scratch area the engine does not count |
+| `--memory-limit BYTES`, `PINEFORGE_MEMORY_LIMIT_BYTES` | flag of `pineforge-run`, `run_json.py` and `pineforge-live run`, or environment | the default size of each store | [One limit for all stores](#memory_total), at least 437,888 bytes |
+| `--memory-record FILE`, `PINEFORGE_MEMORY_RECORD` | flag of `pineforge-run` and `run_json.py`, or environment; a file | none | Writes [one line about the run](#memory_record) when it is over |
 | `PINEFORGE_COMMAND_SCRATCH_MAX_BYTES` | environment, positive decimal `uint64` | unset: no cap | Caps the bytes the command-store backings of one thread may extend, in total. A malformed value fails the run with `scratch_configuration_invalid`; exceeding it fails with `scratch_io_failed` |
 | `PINEFORGE_COMMAND_SCRATCH_DIR`, `TMPDIR` | environment, a directory | `TMPDIR`, else `/tmp` | Without an arena the first scratch owner selects the run's directory. A command store uses `PINEFORGE_COMMAND_SCRATCH_DIR` if set. Later stores share the run file. `--spill-dir` sets the directory for engine scratch and unlinked report temporaries. A tmpfs or ramfs is refused. |
 | `PF_SCRATCH_ARENA_FD`, `PF_SCRATCH_ARENA_BYTES` | environment | none | The inherited arena: descriptor 5 (only 5 is accepted) and its size in bytes, in whole 1 MiB chunks (under 1 MiB is refused). A run that crosses it fails with `report_sink_failed`, reason `arena_exhausted`, and the failure carries a lower bound of the bytes needed |
@@ -571,9 +1144,9 @@ in backing.
 
 | Store | Resident bound | Bytes per entry | Spills to scratch |
 | --- | --- | --- | --- |
-| Trade ledger (`TradeLedger`), descriptor window | 64 rows (`kResidentRows`) and a fixed payload tail of the same size | 200 B per row descriptor (`kRecordBytes`), so 12,800 B for the rows and 12,800 B for the tail; the four strings of a row are variable | Retiring sink runs erase published rows and return complete head chunks, keeping at most one head chunk per extent plus the unsealed suffix; each head retains fewer than 4,096 B of the newest retired index and payload bytes per file until the next zero-fill block completes or the chunk holding them is returned; other runs retain 200 B plus text per closed trade |
+| Trade ledger (`TradeLedger`), descriptor window | 64 rows (`kResidentRows`) and a fixed payload tail of the same size | 216 B per row descriptor (`kRecordBytes`), so 13,824 B for the rows and 13,824 B for the tail; the four strings of a row are variable | Retiring sink runs erase published rows and return complete head chunks, keeping at most one head chunk per extent plus the unsealed suffix; each head retains fewer than 4,096 B of the newest retired index and payload bytes per file until the next zero-fill block completes or the chunk holding them is returned; other runs retain 216 B plus text per closed trade |
 | Trade ledger, percentage averages | One set of sums and counts for each of three row prefixes: the sealed rows, the rows before the descriptor window, and all closed rows | Three fixed folds and one row ordinal in `sizeof(State)` | Reads use the complete fold without reading rows. Rewinds and changes to the percent or profit sign of older rows may replay descriptors from the sealed prefix to preserve the original order of addition. |
-| Trade ledger, read cache | The [default byte budget](#memory_defaults) holds 195,066 entries on LP64: 761 full pages of 256 slots and a last page of 250. The first read creates the pointer table. Each page allocates on first touch. Through the cap each row has its own slot. Beyond it, the global row ordinal selects a four-way set, replacing its least recently used slot. Crossing the cap clears cached rows but keeps the pages. Retirement or rewind releases the pages. Copies start cold; moves transfer the cache. | 344 B per slot (`kLedgerEntryBytes`: 200 B record, 16 B key and generation, 128 inline string bytes). The default charges 67,102,704 B for entries plus 6,096 B for 762 pointers. An explicit 65,536-entry cap charges 22,546,432 B including 2,048 B for pointers. `cache_resident_bytes()` includes the fixed base, allocated directory and pages once, excluding allocator overhead, returned owning trades and separate materialized copies. | Writes publish to backing before a cache fill. A cold miss reads the requested descriptor and text. |
+| Trade ledger, read cache | The [default byte budget](#memory_defaults) holds 186,397 entries on LP64: 728 full pages of 256 slots and a last page of 29. The first read creates the pointer table. Each page allocates on first touch. Through the cap each row has its own slot. Beyond it, the global row ordinal selects a four-way set, replacing its least recently used slot. Crossing the cap clears cached rows but keeps the pages. Retirement or rewind releases the pages. Copies start cold; moves transfer the cache. | 360 B per slot (`kLedgerEntryBytes`: 216 B record, 16 B key and generation, 128 inline string bytes). The default charges 67,102,920 B for entries plus 5,832 B for 729 pointers. An explicit 65,536-entry cap charges 23,595,008 B including 2,048 B for pointers. `cache_resident_bytes()` includes the fixed base, allocated directory and pages once, excluding allocator overhead, returned owning trades and separate materialized copies. | Writes publish to backing before a cache fill. A cold miss reads the requested descriptor and text. |
 | Command journal | 2,048 events (`JournalStore::kMaxResident`, `src/native_order.cpp:2237`), in 32-event chunks (`kChunk`). Spilling stops when the incoming events fit or the resident count is at most 128 (`kKeepResident`, a stopping threshold rather than a floor) | Events own variable-size payloads. One journal prepared to spill also holds 163,880 B of transfer buffers: one 32,776 B write buffer and four 32,776 B reload buffers (`SpillStorage`, `src/native_order.cpp:2348`). The four decoded page slots hold the full values, including a large event's strings and opening lists | Each transfer holds up to 32,768 B of event data (`kSpillPageBytes`, `src/native_order.cpp:2242`) followed by an 8 B seal. A larger event gets one directory entry and spans as many transfers as needed. The final seal covers the directory record and all preceding page bytes. The journal verifies the whole page before decoding; for a spanning event it also checks each transfer again as it decodes |
 | Order book | 4,096 rows | See the drain plateau below | Older rows |
 | Command-store resident prefix / read cache | Up to five 64 KiB payloads, each with at most 128 direct-mapped lines in `ReadThroughCache`. Default K is `5 * (65536 + 128 * (ReadThroughCache::line_bytes(512) - 512) + 2048)` bytes (`CachedScratchBacking::kCommandScratchMemoryBytes`, `src/command_scratch_cache.hpp`): the slab includes all shared tags, pins and replacement metadata; the 2 KiB allowance bounds each decorator's fixed control. For another representable build default C = `kCacheBytes`, the same bound is `K = 5 * (C + floor(C/512) * (ReadThroughCache::line_bytes(512) - 512) + 2048)`. The bound still includes the former sequence index alongside trade, dependency, exit and dormant book storage. Pages larger than the selected payload (64 KiB by default) or smaller than 512 B bypass it | Independent of extent and bars. For internal payload capacity C and page size P, N = floor(C/P) and optional slab bytes are `C + N * (ReadThroughCache::line_bytes(P) - P)`; control bytes are separate. Capacities are `std::size_t` and page ids are 64-bit; no capacity-sized array enlarges the fixed object when the default is raised. Zero, sub-page or unrepresentable capacity bypasses. The host policy supplies independent inclusive allowances for the supported owners. Optional slab allocation failure selects direct backing I/O. The former 330 KiB K did not include the shared cache's larger metadata and no longer applies | Each disk store holds its prefix in the same slab until its extent exceeds the selected prefix capacity, then spills the prefix once and lends the slab to the shared read cache. Shared tags are constructed only after the entire prefix has landed. Failed spills retain the authoritative prefix for rollback and retry. Direct mode still charges logical extent against the same byte budget. Attached arenas retain direct mapped admission |
@@ -650,8 +1223,8 @@ successor rows:
 
 The equity curve is not in this sum: with no sink it stays on the heap, at
 `24 x 100,000 = 2,400,000` bytes plus the vector's spare capacity. The trade
-ledger window adds a fixed `12,800 + 12,800 = 25,600` bytes of heap, and the
-spilled rows add `200 x 1,000 = 200,000` bytes of scratch plus their text.
+ledger window adds a fixed `13,824 + 13,824 = 27,648` bytes of heap, and the
+spilled rows add `216 x 1,000 = 216,000` bytes of scratch plus their text.
 These are hand-derived logical peaks, not an allocation or RSS measurement,
 and they exclude the engine's own objects, the strategy's containers and the
 input bars.
@@ -927,7 +1500,7 @@ Every capacity is in bytes. `PF_CACHE_KIND_LEDGER_CACHE` (value 1) includes
 decoded entries and the private page directory. It selects the largest row
 count R satisfying
 `R * TradeLedger::kLedgerEntryBytes + ceil(R / 256) * sizeof(void*) <= capacity_bytes`.
-The entry width is 344 bytes and each page pointer is 8 bytes on LP64.
+The entry width is 360 bytes and each page pointer is 8 bytes on LP64.
 Both host and standalone byte settings use `TradeLedger::cache_rows_for_capacity`
 (`include/pineforge/trade_ledger.hpp:83`). Explicit zero selects the engine's existing
 zero-row bypass minimum. A nonzero setting below one decoded entry plus one
@@ -996,7 +1569,7 @@ owners of a setting share its allowance. Transfer sizes stay independent.
 | `NativeWindows::lot_cache_bytes` | 64 KiB | bytes | Keep recent open-lot fee marks available. |
 | `NativeWindows::subscription_cache_bytes` | 64 KiB | bytes | Bound each series, feed name, bucket and range sequence. |
 | `NativeWindows::calendar_cache_bytes` | 64 KiB | bytes | Share span certificates across four days; fall back to exact calendar lookup. |
-| `NativeWindows::diagnostic_cache_bytes` | 64 KiB | bytes | Index warning objects without copying their text into the index. |
+| `NativeWindows::diagnostic_cache_bytes` | 64 KiB | bytes | Index warning objects without copying their text into the index. A second window of this size holds the coverage rows of a run on every history tick. |
 | `NativeWindows::feed_cache_bytes` | 64 KiB | bytes | Share the allowance per table of staged feed descriptors and pointer slots. Oversize arrays use scratch; the host still owns the bars. |
 | `NativeWindows::event_payload_bytes` | 4,096 B | bytes | Journal payload visitor and optional codec preload per event. Text transfers use at most 4,096 B, one byte at zero, plus the existing page workspace. Zero disables preload. |
 | `NativeWindows::tick_chunk_bytes` | 64 KiB | bytes | C trade tick conversion. Preflight covers the whole batch. The converted prefix goes to scratch before the first callback. |
@@ -1305,6 +1878,7 @@ is still charged separately.
 | Hash ordering | `hash_cache_bytes`, 64 KiB of optional address slots, shared equally by outer and inner sorts. Larger sorts use the existing fixed scratch sequence merge workspace (four 64 KiB windows per active sort, plus controls). |
 | Process registries | `endpoint_slots`, 4096 distinct concurrent quota sockets; `replay_handle_limit`, 4096 simultaneous replay configurations. Excess registrations are charged until removal. A duplicate socket shares a slot; a copied replay shares its immutable configuration but has its own cursor. |
 | Allocation observer | `accounting_window_bytes`, 64 KiB per walk or the argument to `OwnedStorage(bytes)`. Address and type identities spill together. The window then covers the read cache. `observer_workspace_bytes` includes the spill control object separately from the measured owner's allocations. |
+| Coverage rows of a run on every history tick | `NativeWindows::diagnostic_cache_bytes`, 64 KiB: half for the rows, half for their observations. The row of the current bar stays in memory, the others use scratch: 120 bytes for a chart bar and 16 for each of its calculations. |
 
 Pinned storage can grow past these targets. Include the excess in a host
 memory estimate, along with the external string capacities (including
@@ -1327,8 +1901,10 @@ clamped to 1–4096 bytes per transfer. An empty text field has one empty
 fragment. `IdPairStore::visit_parts` uses 1–512 bytes per transfer.
 Owning projections (`events()`, field vectors, decoded events, escaped
 strings and legacy live patches) still require space for their requested
-contents. `LiveReportAccumulator::visit_update` sends trades, security
-rows and names in order; publish those suffixes only if the call succeeds.
+contents. `LiveReportAccumulator::visit_update` sends equity points, trades,
+security rows, state hashes and names, each array in order, and leaves no rows in
+the patch; publish them only if the call succeeds. The live runner takes its
+first read this way.
 
 ## Script value windows {#memory_script_windows}
 
@@ -1418,50 +1994,126 @@ reuse workspace. The eigenvalue export has its own optional window.
   default arena and may re-place the run on a larger one after `arena_exhausted`
   (a host that makes one attempt, such as the current development service,
   returns the failure instead).
-* An engine export or report field that returns a planned byte count before a
-  run: none exists in this release, so the formula and the constants above are the
-  only way to size a run before it starts.
+* The whole program: `--memory-plan` prints [one number for it](#memory_plan)
+  before the run starts. The formula and the constants above size the scratch
+  backing alone.
+* The engine's own part: another host can ask `strategy_memory_plan_v1` (header
+  `include/pineforge/memory_plan.h`) after the settings and feeds are installed
+  and before the run. The call changes nothing. The program, the chart rows and
+  other rows that the caller owns are not counted.
 
-## What scales with what {#memory_scaling}
+`store_bytes` and the seven sizes below it add up to the engine's own memory.
+`list_bytes` counts the lists that the script keeps, each filled to its end of
+100,000 entries. It is 0 when the compiled strategy does not state its lists.
 
-`N` is the number of script bars, `T` the number of closed trades and `R` the
-number of live and pending orders. The last column is the version that fixes
-or bounds the row.
+`chart_bar_text_bytes` and `chart_bar_row_bytes` are not a part of this memory.
+They are for a run on every history tick, else 0. The first is the longest text
+that one bar of the chart adds to the run's warnings. The second is what the
+engine keeps in work files for this bar, its text included.
 
-The row allowance cannot evict live orders and open lots. On 64-bit
+`open_places` is 0 when no part of the run can go above its number. A bit names
+a part that can:
+
+| Bit | Part | The run goes above the number when |
+| ---: | --- | --- |
+| 1, 2 | `position_bytes` | more than 1,000 exits under names made at run time wait or stand on open lots |
+| 4 | `fixed_bytes` | a session text made at run time has more than six windows |
+| 8 | `script_bytes` | a pattern of `str.match` is longer than 1,024 characters |
+| 16 | `position_bytes` | `strategy.order` has more than 1,000 lots open |
+| 64 | `position_bytes`, `order_bytes` | an id or a comment is longer than 64 characters |
+| 128 | `position_bytes`, `order_bytes` | more than 1,000 orders under names made at run time wait |
+| 256 | `list_bytes` | objects of the script's own types, or texts in a list, take room that is not counted |
+
+## What each store grows with {#memory_scaling}
+
+The last column says where the rows go that do not fit into the size of the
+store. *Scratch* is an unlinked file in the spill directory. In the jailed
+profile it is the inherited arena, which counts as memory.
+
+| What | Grows with | When it is full |
+| --- | --- | --- |
+| Bars | Bars: 48 bytes for a bar of the chart, 56 for a bar of another symbol | They stay in memory. On a host of your own they are the arrays of the host |
+| Equity curve, no report sink | Bars: 24 bytes for a script bar, and 24 more for a point of a FULL report | With a row allowance or a [memory limit](#memory_total) older points go to scratch, and a report array that does not fit is a scratch file mapped into memory. Without them the curve stays on the heap |
+| Equity curve, with a report sink | Bars: 24 bytes for a script bar, on scratch | Memory holds the point that can still change and one batch of 64 KiB |
+| State hashes, when they are recorded | Bars: 8 bytes for a script bar, and 8 more in the report | The same as the equity curve without a sink |
+| Recorded outputs | Bars: 8 bytes for each value, and two times of 8 bytes for each output bar | Scratch, with a row allowance or a memory limit |
+| Coverage rows of a run on every history tick | Bars: 120 bytes for a chart bar, and 16 for each of its calculations | Scratch. Memory holds 64 KiB and the row of the current bar. The report takes the rows from there one at a time. In the jailed profile and with `--report-sink-fd` a run makes no file for the report, and the text of these rows stays in memory. The [plan](#memory_container) counts them |
+| Closed trades | Trades: 216 bytes for a trade, and its text | Scratch. Memory holds 64 rows and a [read cache](#memory_defaults) with a fixed size. With a report sink and a script that never reads its closed trades, published rows are [given back](#memory_places) |
+| Closed trades of a FULL report | Trades: 112 bytes for a trade | Above 3.9 MB, or the [size that you set](#memory_trade_windows), a scratch file mapped into memory. A report sink avoids this array |
+| Command journal | Orders and fills | Scratch. Memory holds at most 2,048 events |
+| Waiting orders | Open orders: 240 bytes for an order, and its text | They stay in memory. `max_unfilled_orders` limits them |
+| Standing exits | Open orders: 248 bytes for an exit, 400 for each open lot that it covers, and their text | They stay in memory. `max_unfilled_orders` counts them too |
+| Open lots | Open lots: 368 bytes for a lot in all three books, and its text | They stay in memory. `pyramiding` limits the lots of `strategy.entry` |
+| Order names and their pairs | Different names, by [the formula](#memory_formula) | Scratch, or the slab. The admitted maxima bound them |
+| History of series and indicators | The bars back that the script asks for | Scratch. All of them share one cache |
+| Maps, matrices and drawings of the script | What the script stores | Scratch, above their [windows](#memory_script_windows) |
+| Lists, texts and objects of the script | What the script stores | They stay in memory |
+| Request and calendar caches, work buffers | Nothing | A cache drops an entry and works it out again |
+| Session texts that a script makes | Nothing: at most 129 are kept | An older text is parsed again when the script uses it again |
+| Report text | Nothing: pieces of at most 1 MiB | It goes to stdout, to a temporary file or to the sink |
+
+**Orders and lots.** A row allowance cannot move live orders and open lots out of
+memory. On 64-bit
 libstdc++ with 32-byte strings, the structure sizes, **text apart**, are
 240 B per waiting `Order`, 128 B per order-machine `Lot`, 72 B per
 `Account::Lot` and 168 B per `PyramidEntry`. An open lot represented in
 all three books therefore uses 368 B. Add 248 B per standing `Cover`
-and 400 B per lot `Exit` where applicable. These sizes exclude separate
+and 400 B per lot `Exit` where applicable. `max_unfilled_orders` counts
+every standing exit instruction beside the waiting orders, so at its
+default of 100,000 the `Cover` entries take at most 25 MB; each open lot
+an instruction covers adds one `Exit`. These sizes exclude separate
 allocations for text, vector spare capacity, indexes and the contents of
 the scratch-backed slices. A partial fill can leave a smaller live lot;
 the last cut removes it. Vector capacity can survive that removal.
 
-| What | Grows with | Where it lives | Fix |
-| --- | --- | --- | --- |
-| C/C++ or Python host with no sink: equity curve | `N`: 24 B per script bar and another 24 B per point for the FULL report. Serialized report text is separate. | Heap by default. A row allowance puts older batches on scratch and oversized report arrays in writable mappings. | Account for disk scratch or jailed arena memory as in [Report memory](#memory_sink). A sink avoids the owning array. |
-| Same route (no sink): closed trades | `T`: one ledger record plus text per trade | Scratch with a fixed descriptor window and a byte-limited decoded cache. A FULL report above the [numeric row limit](#memory_trade_windows) uses a writable mapping. The array's virtual size and backing extent grow with `T`. | Install a report sink to avoid the closed-row array |
-| Default report sink route (native or Pine host, history streamed or not) | Equity-report buffers are bounded (an editable tail and one 64 KiB writer batch, plus bounded metric-read windows); the ledger has 64 descriptor rows and a [byte-limited read cache](#memory_defaults). Closed-trade rows below the published base are released only with an explicit no-history capability and a streamable policy (a read below the base then refuses with `engine_invariant`); retirement also releases the ledger's cache pages, which the retained rows allocate again by first touch; otherwise the full history is kept (`O(T)`). The trailing block of rows that share the last exit time stays resident only when history is streamed (`K` lots closed at one time, `O(K)`). Binary curve scratch grows at 24 B per script bar; `E` output and the default path route's JSON artifact also grow | Disk scratch without an arena; RAM-backed scratch in the jailed arena, plus resident buffers and the sink file or stream; sources in [Report memory](#memory_sink) | Not applicable |
-| Pine product host (`PineStrategyHost`) | It cannot select `STREAMED` or `SUMMARY_ONLY`. With a sink installed and the default report mode (the legacy route) its resident equity buffers and ledger cache are bounded as in the row above: the curve through the scratch writer (`ScratchCurveWriter` at `src/engine_report.cpp:1889`), selected by the Pine host's report policy (`KernelRecordedAtHostMarks` at `src/source/pine_adapter.cpp:1049`) and the install condition (`report_policy` at `src/engine_report.cpp:1883`); and the ledger through its fixed descriptor window and lazy read cache. Script containers are accounted for separately | Resident equity buffers and ledger cache bounded; curve scratch grows on disk or in the jailed RAM-backed arena; see the containers below | Not applicable |
-| Pending-book reads | `R`: `O(R^2)` for a size or a late indexed copy, `O(P R^2)` for a full indexed walk of `P` projected rows, up to `O(R^3)` when `P = R`; this is time, and it was already so in v1.6.3 | CPU | Planned, with no release date |
-| Adapter cohort lookups | The former cohort table searched resident rows and a scratch index | CPU and scratch reads | Version 2.0.0 removed that table |
-| Waiting orders and open lots | `R` working orders plus the open lots and their reservations; structure sizes above | Live vectors on the heap | Limit concurrent orders and open lots separately from retained history |
-| Closed-trade reads from a script | `O(T)` per call, one scratch read per older row; not measured | CPU and scratch I/O | Planned, with no release date |
-| The strategy's own containers (arrays, strings, maps, matrices, user-defined types, series and indicator history, drawing objects) | What the script stores | Heap and, for paged containers, the script store. A Pine map stores entries, key index and string payloads in the store. Maps and generic matrices share the run's element store for opted-in values; opaque values without a codec use charged owning slots. | Maps have used paged storage since 1.8.0. Ordinary map reads and writes now leave frequently used disk pages available in the operating system's cache |
-| Distinct ids, pairs and successor rows | `D`, `Q`, `R`, by the formulas above | Scratch, or the slab | Bounded by the admitted maxima |
-| Input bars | `N` bars of OHLCV | The host | Not applicable |
+**With a report sink.** Closed-trade rows below the published base are released
+only with an explicit no-history capability and a streamable policy (a read
+below the base then refuses with `engine_invariant`). Retirement also releases
+the ledger's cache pages, which the retained rows allocate again by first touch.
+Otherwise the full history is kept. The trailing block of rows that share the
+last exit time stays resident only when history is streamed. The sink file and
+the JSON artifact of the default path route grow with the run too.
+
+**A Pine host** (`PineStrategyHost`) cannot select `STREAMED` or `SUMMARY_ONLY`.
+With a sink and the default report mode its equity buffers and ledger cache are
+bounded as in the table: the curve through the scratch writer
+(`ScratchCurveWriter` at `src/engine_report.cpp:1889`), selected by the host's
+report policy (`KernelRecordedAtHostMarks` at
+`src/source/pine_adapter.cpp:1049`) and the install condition (`report_policy`
+at `src/engine_report.cpp:1883`), and the ledger through its fixed descriptor
+window and lazy read cache.
+
+**Time, not memory.** With `R` live and pending orders, a size or a late indexed
+copy of the pending book takes `O(R^2)`, a full indexed walk of `P` projected
+rows `O(P R^2)`. A script's read of closed trades takes one scratch read for
+each older row; this is not measured.
+
+### Where a list, a matrix and a map end {#memory_script_ends}
+
+A list ends at 100,000 entries and a matrix at 100,000 cells, as on TradingView. A
+call that would go beyond its end stops the run in this call, with the words that
+TradingView uses.
+
+A map has no end unless `--limit-map-pairs` sets one. On TradingView it ends at
+50,000 pairs.
+
+The end of a matrix is in the engine. The end of a list is in the compiled
+strategy: the converter writes it there. A strategy that an older version compiled
+doesn't have it. Convert and compile it again.
 
 ## When a bound is exceeded {#memory_failures}
 
 | Signal | Meaning |
 | --- | --- |
 | `scratch_capacity_exceeded`, argument `resource` | `cohort_ids_total`: historical cohort IDs or their aggregate bytes exceed `U/B_U` (default 65,536 IDs / 4,194,304 bytes); `cohort_orders_live`: admission would exceed the host's explicit live-ID limit in the bounded profile; `cohort`: an ID is longer than 64 bytes, generic cohort-region capacity, or a nonzero generic Store live-object policy. Other names identify the exhausted slab region, except `layout`, which labels a layout refusal and is not a byte region. Refusals precede store changes. The former capped Store default is now 0 (unbounded); exact native limits replace normalization, and finite text omits the approved maximum. Native embedders/tests alone set this policy; scripts need recompilation with new headers for the default. Admit larger maxima, close/cancel live orders sooner, or use shorter/reused IDs as applicable before another attempt |
-| `report_sink_failed`, reason `arena_exhausted` | The inherited arena filled. A host may re-place the run on a larger arena; one that makes a single attempt returns the failure |
+| `report_sink_failed`, reason `arena_exhausted` | The inherited arena filled. A host may re-place the run on a larger arena; one that makes a single attempt returns the failure. The plan names [the size that the area should have](#memory_closed) |
+| `run_resource_quota_exceeded`, resource `scratch_bytes` | The work files of the run need more than [their limit](#memory_work_files). The message names the limit and the option to raise. A quota of the host has the same code |
 | `scratch_io_failed` | A scratch read, write, create or resize failed, including real syscall `ENOMEM`, or the command-scratch byte cap was reached |
 | `report_sink_failed`, reason `scratch_io` | The native command journal could not read or write its scratch file, or the page did not match its directory record and seal. File-offset exhaustion, disk errors and missing bytes remain typed failures. A failed spill leaves the event resident for retry |
-| `scratch_configuration_invalid` | `PINEFORGE_COMMAND_SCRATCH_MAX_BYTES` is not a positive decimal |
-| `out_of_memory` | A required C++ allocation failed, including script scratch, arena directories/metadata, store workspace, owning decode, caller-owned output values or error-diagnostic construction. It is not relabelled as I/O or a capacity failure |
+| `scratch_configuration_invalid` | `PINEFORGE_COMMAND_SCRATCH_MAX_BYTES` or `PINEFORGE_WORK_FILE_LIMIT_BYTES` is not a positive decimal. The message says which of the two it is |
+| `out_of_memory` | A required C++ allocation failed, including script scratch, arena directories/metadata, store workspace, owning decode, caller-owned output values or error-diagnostic construction. It is not relabelled as I/O or a capacity failure. With a [limit for the whole program](#memory_process) it also says that the run needs more than this limit. The message then names the limit, its parts and the option to raise |
+| `setting_rejected`, input `process_memory_limit` | The limit for the whole program is below `minimum_bytes`. No bar was read |
+| `pine_string_error`, reason `regex_resource_limit` | `str.match` stopped a search that needs too much work space. That happens with a very long text and a pattern that repeats, such as `([ab])*c`. Use a shorter text or a simpler pattern |
 
 Failure to allocate the optional command-cache slab disables both the cache and
 its resident prefix for that backing's entire lifetime. Reads and writes use the

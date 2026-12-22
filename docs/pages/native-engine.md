@@ -206,7 +206,7 @@ Always set, with documented defaults in the header:
   C: the `max_unfilled_orders` tail of `pf_native_run_spec_ext_v1` under
   `PF_NATIVE_SPEC_EXT_MAX_UNFILLED_ORDERS`). Native and script orders count
   as soon as they enter the book, even if their size is set at the fill.
-  Children waiting for a parent to fill and reserved exits do not count.
+  Children waiting for a parent to fill do not count; a standing exit does.
   At the cap you can replace an order. A fill or cancellation frees a place.
   Adding another order beyond the cap stops the run with
   `max_unfilled_orders_exceeded`, the attempted `count` and the `limit`.

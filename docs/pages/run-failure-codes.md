@@ -118,7 +118,8 @@ added in 1.12.0, 1 added in 1.13.0, and 1 added in 2.0.0. One unnamed
 The 2.0.0 addition is `max_unfilled_orders_exceeded` (class
 `strategy_limit`, code 90), the stop of a run whose next order would make the
 orders open in the book that have not filled any part more than the run
-parameter `max_unfilled_orders` allows (default 100000). Its `count` is the
+parameter `max_unfilled_orders` allows (default 100000). A standing exit
+instruction counts as one such order. Its `count` is the
 number of such orders the placement would make and its `limit` the
 parameter's value; at the parameter exactly the run goes on. Its
 retryability and typed arguments are listed below.
@@ -817,6 +818,25 @@ descriptors are checked in that order before adding any of the deltas.
 Partial realization remains charged; cancel returns only the unrealized
 portion. Successful shrink or last-close releases storage; already produced
 output stays charged for the whole attempt, including repetitions.
+
+The [limit for the work files](@ref memory_work_files) of a run ends it with
+`run_resource_quota_exceeded` too. It needs none of the host inputs above. Its
+sum is taken after the writes, so here `used` is above `limit`:
+
+- `limit` is the limit for the work files;
+- `used` is what the run's open work files take now, in blocks in use;
+- `peak` is the highest `used` so far;
+- `requested` is the size of the next write;
+- `resource` is `scratch_bytes`;
+- `stage` is `execution` when the engine was writing. `artifact` is then `sink`
+  for the file of the report sink, else `table`;
+- `stage` is `assembly` and `artifact` is `json` when the program was writing.
+
+The engine reads this limit from `PINEFORGE_WORK_FILE_LIMIT_BYTES`. A value there
+that is not a positive decimal number ends the run with
+`scratch_configuration_invalid` before the first bar. `pineforge-run` and
+`run_json.py` look at the value before the engine does. They refuse a text that
+is not a number, with `run_request_invalid`.
 
 The required `stage` vocabulary is `admission`, `transpile`, `compile`,
 `execution`, `assembly`, `finalizer`, `converter`, `publication`. Resource

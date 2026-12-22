@@ -181,16 +181,17 @@ those feeds with `load_bars_bin` docker/run_json.py:4357.
 | Each extra-feed path | **Extension only**: exact `Path.suffix == ".bin"` maps a binary feed; anything else, including `.BIN`, uses the CSV feed loader. | `suffix` docker/run_json.py:4356; `_load_symbol_feed` docker/run_json.py:4360 |
 
 A binary chart with CSV extra feeds is allowed; so are a CSV chart with
-binary extra feeds and an index containing both feed formats. CSV feeds use
-the copying setter, binary feeds the borrowed setter (`setter`
-docker/run_json.py:4456-4457). The existing empty-feed example explicitly runs a
+binary extra feeds and an index containing both feed formats. Both lend another
+symbol's rows to the engine with the borrowed setter; a library without that
+setter copies CSV rows (`setter` docker/run_json.py:4456). The existing
+empty-feed example explicitly runs a
 binary index chart with a header-only CSV extra feed
 (`test_zero_bar_feed_stays_a_header_only_csv_in_a_binary_index`
-tests/test_run_json_bin.py:330). A binary feed additionally needs the library
+tests/test_run_json_bin.py:330). A binary feed needs the library
 export `strategy_set_symbol_feed_borrowed_v1`; absence is
 `symbol_feeds_refused` with reason `library_without_symbol_feeds`
-(`missing` docker/run_json.py:4425-4428; `SymbolFeedsError`
-docker/run_json.py:4429-4432).
+(`missing` docker/run_json.py:4425-4429; `SymbolFeedsError`
+docker/run_json.py:4430-4433).
 
 | Request | Refusal / behavior | Source |
 |---|---|---|

@@ -117,9 +117,11 @@ Pine translation, and compiles the copy. The local opt-out skips only the
 digest check. Empty or whitespace-only source, a finding from the allowlist,
 or an allowlist check that cannot run stops the request before compilation.
 
-The container compiles the strategy first, and that needs about 700 MB,
-whatever limit is set for the run (`PINEFORGE_MEMORY_LIMIT_BYTES`). Give it
-1 GB or more.
+The container compiles the strategy first, whatever limit is set for the run.
+That took 700 to 850 MB and about 10 seconds for the 312 strategies that we
+measured. Give it 1 GiB. With `PINEFORGE_MEMORY_PLAN=1` the container prints how
+much memory the run itself needs, in the place of the run. See
+[the size of a container](../docs/pages/memory-management.md#memory_container).
 
 ### Check the compiled strategy before loading
 
@@ -165,10 +167,9 @@ Transpile mode is on for exactly `1` or `true` too.
 The manifest is one ASCII-escaped JSON object with schema
 `pineforge-engine-step/v1`, atomically published with mode 0600. Its `argv`
 is the single Bash array assembled for the ordinary engine invocation.
-`argv[0]` is the absolute result of resolving `python3` during the build;
-phase 2 performs no interpreter lookup through `PATH`. An interpreter
-resolution that is relative, or a manifest publication failure, returns
-status 4 with `harness_internal_error`. Other phase-1 failures retain their
+`argv[0]` is the absolute path of `pineforge-run`, so phase 2 looks up no
+program through `PATH`. A path that is relative, or a manifest publication failure,
+returns status 4 with `harness_internal_error`. Other phase-1 failures retain their
 ordinary statuses: missing input or C++ attestation or allowlist refusal 2,
 copying, compilation or binding 3, compile-guard refusal 4, translation 5.
 
@@ -179,7 +180,7 @@ is authoritative.
 
 | Arguments | Source and inclusion rule |
 | --- | --- |
-| Interpreter, `run_json.py` | Resolved `python3`, then `${PINEFORGE_PREFIX:-/opt/pineforge}/bin/run_json.py` |
+| Program | `${PINEFORGE_PREFIX:-/opt/pineforge}/bin/pineforge-run` |
 | `--so`, `--ohlcv` | Built library, then the input directory's `ohlcv.csv` |
 | `--inputs`, `--overrides` | `PINEFORGE_INPUTS`, `PINEFORGE_OVERRIDES`; always passed, empty when unset |
 | `--input-tf`, `--script-tf`, `--bar-magnifier` | Corresponding `PINEFORGE_INPUT_TF`, `PINEFORGE_SCRIPT_TF`, `PINEFORGE_BAR_MAGNIFIER`; always passed, empty when unset |
@@ -195,7 +196,8 @@ is authoritative.
 | `--report-sink-fd`, `--run-id` | Corresponding `PINEFORGE_REPORT_SINK_FD`, `PINEFORGE_RUN_ID` is set; empty strings are retained |
 | `--bench`, `--warmup`, `--repeats` | `PINEFORGE_BENCH` is `1`, `true`, `yes` or `on`; warmup/repeats use `PINEFORGE_WARMUP`/`PINEFORGE_REPEATS`, with unset or empty values defaulting to `3`/`20` |
 | `--report-policy`, window arguments | Nonempty `PINEFORGE_REPORT_POLICY`, followed by each nonempty `PINEFORGE_WINDOW_START_MS`, `PINEFORGE_WINDOW_END_MS`, `PINEFORGE_PREROLL_BARS`, `PINEFORGE_FED_START_MS` as `--window-start-ms`, `--window-end-ms`, `--preroll-bars`, `--fed-start-ms` |
-| `--request-feed-inventory` | Last, when the selected path produced a bound inventory |
+| `--request-feed-inventory` | The selected path produced a bound inventory |
+| `--memory-plan` | Last, when `PINEFORGE_MEMORY_PLAN` is `1`, `true`, `yes` or `on`. Without an `ohlcv.csv` an empty `--ohlcv` follows |
 
 Run phase 2 in the manifest's `cwd`, the entrypoint's working directory.
 In particular, relative syminfo and symbol-feed index paths resolve there.
@@ -205,7 +207,9 @@ it as the default for `--limit-ta-lookback`. The engine also reads
 `PINEFORGE_RUN_JSON_PROFILE`,
 `PINEFORGE_COMMAND_SCRATCH_MAX_BYTES`, `PINEFORGE_COMMAND_SCRATCH_DIR`,
 `TMPDIR`, `PF_SCRATCH_ARENA_FD`, `PF_SCRATCH_ARENA_BYTES`,
-`PF_SCRATCH_ARENA_JAILED`, `PF_SCRATCH_WINDOW_BYTES`, `PATH` and locale
+`PF_SCRATCH_ARENA_JAILED`, `PF_SCRATCH_WINDOW_BYTES`,
+`PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES`, `PINEFORGE_MEMORY_LIMIT_BYTES`,
+`PINEFORGE_WORK_FILE_LIMIT_BYTES`, `PINEFORGE_MEMORY_RECORD`, `PATH` and locale
 settings. Build mode exports or clears none of them.
 
 Preserve stdin and the inherited descriptors. Stdout carries the JSON report;

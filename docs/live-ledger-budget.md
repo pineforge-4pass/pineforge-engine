@@ -24,6 +24,8 @@ allocations therefore do not change the request for the same write. A refusal
 rolls back the cached changes before any database or WAL growth. Dirty pages
 stay resident until admission and COMMIT, so a large transaction also needs
 memory for its dirty pages. Unlimited ledgers retain SQLite's normal spilling.
+Two writes are admitted before the transaction begins and may then spill: a
+checkpoint payload that is written in pieces, and a first report above 1 MiB.
 
 An identical committed input, routing document, report or redelivery request
 needs no write admission. Schema creation and migration use the same cached

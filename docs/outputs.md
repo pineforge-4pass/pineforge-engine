@@ -265,7 +265,8 @@ and `scripts/test_run_json_outputs.py` runs the harness end to end.
   `engine_invariant`, not a typed limit. The C creation-time setting is described below.
 - A row costs 8 bytes per slot and is kept for the whole run or stream; each
   recorded series costs one 64 KiB report window in `run_json` (so 1,000 declared
-  series hold 64 MB of windows), independent of the number of bars; this memory
+  series hold 64 MB of windows), and in `pineforge-run` one open temporary file
+  with about 10 KB, independent of the number of bars; this memory
   follows the script's own declared structure.
 - The event queue holds at most `INT_MAX` events between clears, and a run
   at most `INT_MAX` rows; one more fails the run as `outputs_limit`.
