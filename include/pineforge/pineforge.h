@@ -2387,6 +2387,7 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 /* Layout 29 changed the sizes of BacktestEngine and NativeExecutionConsumer; 30 changes DrawingFile, DrawingLabelSource and DrawingSlot. */
 /* Layout 31 adds the run-memory stores to BacktestEngine. */
 /* Layout 32 passes the bar magnifier switch through the run virtuals as an int; 33 adds the regular and extended hours of a symbol. */
+/* It also keeps the bounds on a program's lists behind one pointer of NativeExecutionConsumer. */
 #define PF_STREAM_ENGINE_LAYOUT_VERSION 33u
 
 /** Optional module declaration that its strategy handles point directly to
@@ -2423,11 +2424,14 @@ PF_API int pf_output_series_limit_failure(int64_t* maximum);
 
 /** Set this module's map-pair creation policy on the calling thread.
  *  Call before strategy_create/strategy_create_checked (or C++ construction).
- *  NULL or 0 means unlimited, the default. A positive value is the maximum
- *  number of distinct pairs in EACH map; replacement never consumes a pair.
+ *  NULL means not set, the start value: the kind of host decides. A converted
+ *  script then ends each map at 50,000 pairs; a native host has no limit.
+ *  0 means no limit. A positive value is the maximum number of distinct pairs
+ *  in EACH map; replacement never consumes a pair.
  *  Each host captures the policy and installs it during script preparation
  *  and callbacks, including maps first created on a later bar. Each map then
- *  retains its own limit through copy, clear and rollback.
+ *  retains its own limit through copy, clear and rollback. A state hash names
+ *  the limit only when it isn't the default of the kind of host.
  *  Restore NULL after the factory call; existing hosts keep their policy.
  *  Returns a pf_settings_status_t and follows the checked-settings buffer
  *  protocol. A negative maximum returns #PF_SETTINGS_INVALID_ARGUMENT
@@ -2435,6 +2439,26 @@ PF_API int pf_output_series_limit_failure(int64_t* maximum);
  *  through the pine_map_capacity_exceeded run-failure catalog entry. */
 PF_API int pf_map_pairs_limit_set_checked(const int64_t* maximum,
                                          char* error, size_t error_capacity);
+/** Set this module's array-element creation policy on the calling thread: the
+ *  maximum number of elements in EACH array. NULL, 0, the moment of the call
+ *  and the status codes are those of #pf_map_pairs_limit_set_checked. A
+ *  converted script then ends each array at 100,000 elements; a native host
+ *  has no limit. The script's generated code makes the check, before the
+ *  array takes memory. The containers of a C++ host aren't counted.
+ *  A refused call raises pine_runtime_limit with array_elements and the limit. */
+PF_API int pf_array_elements_limit_set_checked(const int64_t* maximum,
+                                              char* error, size_t error_capacity);
+/** Set this module's matrix-element creation policy on the calling thread: the
+ *  maximum number of cells in EACH matrix. NULL, 0, the moment of the call
+ *  and the status codes are those of #pf_map_pairs_limit_set_checked. A
+ *  converted script then ends each matrix at 100,000 cells; a native host has
+ *  no limit. Without a limit a side and a count still have to fit an int.
+ *  A refused call raises pine_runtime_limit with matrix_elements and the limit. */
+PF_API int pf_matrix_elements_limit_set_checked(const int64_t* maximum,
+                                               char* error, size_t error_capacity);
+/** Feature probe for the array and matrix setters, and for NULL as "not set"
+ *  apart from 0 in the map setter. */
+#define PINEFORGE_HAS_LIST_LIMITS_V1 1
 
 /** @ingroup pf_config
  *  Install the host's scalar account-currency rate: account-currency units per

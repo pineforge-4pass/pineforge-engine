@@ -440,6 +440,7 @@ _WINDOW = {
     "indices": {"fed_script_index_of_window_first": _Nullable(_count),
                 "supplied_script_index_of_window_first": _Nullable(_count)},
 }
+_LIST_LIMITS = {key: _count for key in ("array_elements", "matrix_elements", "map_pairs")}
 _RUNTIME = {
     **{key: _text for key in ("input_tf", "script_tf", "magnifier_dist", "chart_tz")},
     **{key: _count for key in ("input_tf_seconds", "script_tf_seconds", "script_tf_ratio",
@@ -447,6 +448,7 @@ _RUNTIME = {
     **{key: _boolean for key in ("needs_aggregation", "bar_magnifier",
                                 "magnifier_volume_weighted", "outputs")},
     "trade_start_ms": _I, "syminfo": {"qty_step": _number, "mincontract": _number},
+    "list_limits": _LIST_LIMITS,
     "symbol_feeds": {"canonicalization": _text, "symbols": _Map({
         "facts": {**{key: _text for key in ("canonical", "type", "timezone", "session", "currency")},
                   "mintick": _number}, "feeds": _Map(_FEED_RECORD)})},
@@ -520,6 +522,7 @@ _DIAGNOSTICS = {
         "magnifier_sub_bars_total", "magnifier_sample_ticks_total",
         "scratch_arena_high_water_bytes", "scratch_arena_bytes")},
     "bar_magnifier_enabled": _boolean,
+    "list_limits": _LIST_LIMITS,
     "run_profile": lambda value: type(value) is str and value in ("unjailed", "jailed"),
     "scratch_arena_jailed": _boolean,
     "annualization": {"cagr": _text, "calmar": _text},

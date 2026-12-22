@@ -424,6 +424,12 @@ The replay converter retains valid supplied fields and reads older reports
 without them, without inferring a profile or successful admission.
 These diagnostics leave sink wire and fingerprint versions unchanged.
 
+`/diagnostics/list_limits` is an object. It is present only when the arrays,
+matrices or maps of the script don't end at [their default](@ref memory_script_ends).
+It has an integer for each such end, with 0 for no end: `array_elements`,
+`matrix_elements` or `map_pairs`. `applied_runtime` has the same object, so it is
+also in `fingerprint.provenance.runtime`.
+
 The host queries optional per-run diagnostics after report assembly and before
 strategy release for ordinary and selected runs. Cache counters require
 `pf_report_cache_stats`; warnings require `strategy_get_run_warnings`:

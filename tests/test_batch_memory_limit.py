@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The batch runner's memory limit and count options, against docker/run_json.py's answers."""
+"""The batch runner's memory limit, count and list options, against docker/run_json.py's answers."""
 import hashlib
 import json
 import os
@@ -149,6 +149,42 @@ def magnifier(given, hosts, request, start):
                         on, on, on, on, "with_magnifier" if on else "no_magnifier"), (text, output)
 
 
+def lists(kind, hosts, request, without_setter, start):
+    """Where one kind of a script's lists ends: by flag in both programs, and by its variable
+    through the entrypoint. No number leaves the script's default, and 0 takes it away."""
+    flag, variable = "--limit-" + kind.replace("_", "-"), "PINEFORGE_LIMIT_" + kind.upper()
+    # The number given, the size of the list and the number at which it stops.
+    rows = [(None, 4, None), (0, 4, None), (3, 3, None), (3, 4, 3)]
+    # The defaults of docs/pages/memory-management.md. That of a map is in
+    # tests/cr559_cli_pair.sh, because so many pairs take a while.
+    if kind != "map_pairs":
+        rows += [(None, 100_001, 100_000), (0, 100_001, None)]
+    for number, size, end in rows:
+        grow = {"TEST_LIST": kind, "TEST_LIST_SIZE": str(size)}
+        by_flag, by_variable = ([], {}) if number is None else (
+            [flag, str(number)], {variable: str(number)})
+        failed = end is not None
+        outputs = [launch(host + request + by_flag, int(failed), extra=grow) for host in hosts]
+        outputs.append(start(4 if failed else 0, settings={**grow, **by_variable}))
+        for output in outputs:
+            document = json.loads(output)
+            if failed:
+                stop = ("pine_map_capacity_exceeded", {
+                    "code": "RE10070", "maxSize": end, "currSize": end + 1, "bar_index": 1,
+                }) if kind == "map_pairs" else ("pine_runtime_limit", {"limit": kind, "max": end})
+                assert (document["code"], document["args"]) == stop, (number, size, document)
+                continue
+            assert document["trades"], "NOT COMPARED: the run made no trade"
+            # The report names a bound only when it isn't the default.
+            named = None if number is None else {kind: number}
+            for part in ("applied_runtime", "diagnostics"):
+                assert document[part].get("list_limits") == named, (number, part, document[part])
+    if kind == "map_pairs":
+        # A library without the setter has no end for maps, so a 0 asks nothing of it.
+        for host in hosts:
+            launch(host + without_setter + [flag, "0"], 0)
+
+
 def entrypoint(start):
     unlimited = start(0)
     assert json.loads(unlimited)["trades"], "NOT COMPARED: the run made no trade"
@@ -208,6 +244,8 @@ def run(case, runner, module, missing, work):
         entrypoint(through_entrypoint(runner, module, chart, aux, work))
     elif case in COUNTS:
         count(case, both, request, through_entrypoint(runner, module, chart, aux, work))
+    elif case in ("array_elements", "matrix_elements", "map_pairs"):
+        lists(case, both, request, without_setter, through_entrypoint(runner, module, chart, aux, work))
     elif case in ("magnifier_not_set", "magnifier_false"):
         magnifier(["false"] if case == "magnifier_false" else [None, ""], both, request,
                   through_entrypoint(runner, module, chart, aux, work))

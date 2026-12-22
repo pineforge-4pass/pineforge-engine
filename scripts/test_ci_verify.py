@@ -3690,8 +3690,8 @@ class CAbiRuntimeInventory(unittest.TestCase):
         header = [name for relative in RUNTIME_HEADERS
                   for name in _pf_api_names(ROOT / 'include/pineforge' / relative)]
         runtime = _pf_api_names(ROOT / 'src/c_abi.cpp')
-        # Source rows: pineforge.h 126 + observer 3 + window 3 + sink 5 + plan 1;
-        # 118 c_abi.cpp definitions and twenty generated declarations.
+        # Source rows: pineforge.h 128 + observer 3 + window 3 + sink 5 + plan 1;
+        # 120 c_abi.cpp definitions and twenty generated declarations.
         # expectation corrected: 127 -> 128 and 107 -> 108, because the runtime
         # adds the export strategy_set_scratch_live_order_ids_limit_v1.
         # expectation corrected: 128 -> 129 and 108 -> 109, because the runtime
@@ -3710,8 +3710,12 @@ class CAbiRuntimeInventory(unittest.TestCase):
         # expectation corrected: 137 -> 138 and 117 -> 118, because pineforge.h
         # declares strategy_write_run_warnings_v1: "Hands the text of
         # #strategy_get_run_warnings to write in pieces of any size".
-        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 138)
-        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 118)
+        # expectation corrected: 138 -> 140 and 118 -> 120, because pineforge.h
+        # declares two more setters beside the one of maps: "Set this module's
+        # array-element creation policy" and "Set this module's matrix-element
+        # creation policy".
+        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 140)
+        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 120)
         self.assertEqual(len(EXPECTED_RUNTIME), EXPECTED_RUNTIME_IMPLEMENTATIONS)
         self.assertEqual(len(header), EXPECTED_PUBLIC_DECLARATIONS)
         self.assertEqual(len(header), len(set(header)))

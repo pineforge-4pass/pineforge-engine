@@ -1,13 +1,16 @@
 #pragma once
 
 #include <pineforge/cache_policy.hpp>
+#include <pineforge/detail/list_limits.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/detail/script_store.hpp>
 #include <pineforge/run_failure.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -17,20 +20,32 @@
 
 namespace pineforge::detail {
 
-// The most cells a matrix can have, whatever their type.
-inline constexpr std::size_t kMatrixCells = 100000;
-
-[[noreturn, gnu::noinline, gnu::cold]] inline void matrix_too_large() {
+[[noreturn, gnu::noinline, gnu::cold]] inline void matrix_too_large(std::uint64_t most) {
     throw coded<std::overflow_error>(
-        RunFailureCode::pine_runtime_limit, {{"limit", "matrix_elements"}, {"max", kMatrixCells}},
-        "Matrix is too large. Maximum size of the matrix is " + std::to_string(kMatrixCells)
+        RunFailureCode::pine_runtime_limit, {{"limit", "matrix_elements"}, {"max", most}},
+        "Matrix is too large. Maximum size of the matrix is " + std::to_string(most)
             + " elements.");
+}
+
+// The end that a refused side or count names. Both are ints, so without a
+// bound on cells the range of an int is what is left.
+inline int matrix_end() noexcept {
+    constexpr std::uint64_t widest = std::numeric_limits<int>::max();
+    const auto most = list_limits().matrix.maximum();
+    return static_cast<int>(most ? std::min(most, widest) : widest);
+}
+
+inline std::size_t matrix_product(std::size_t a, std::size_t b) {
+    if (a && b > std::numeric_limits<std::size_t>::max() / a)
+        throw std::length_error("matrix storage extent overflow");
+    return a * b;
 }
 
 // The cells of a shape, checked before any memory is taken for them.
 inline std::size_t matrix_extent(std::size_t rows, std::size_t cols) {
-    if (rows && cols > kMatrixCells / rows) matrix_too_large();
-    return rows * cols;
+    const auto most = list_limits().matrix.maximum();
+    if (most && rows && cols > most / rows) matrix_too_large(most);
+    return matrix_product(rows, cols);
 }
 
 // A fixed shape has no resident row directory. If a complete plane cannot
@@ -51,7 +66,7 @@ public:
     MatrixBuffer(std::size_t count, std::size_t limit,
                  const std::shared_ptr<ScriptCacheBudget>& budget, const MatrixBuffer* = nullptr) {
         if (!count) return;
-        const auto bytes = count * sizeof(T);
+        const auto bytes = matrix_product(count, sizeof(T));
         if constexpr (spillable) {
             if (count > limit || !charge_.acquire(budget, bytes)) {
                 ScratchFile::check_extent(bytes, 0);

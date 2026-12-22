@@ -82,8 +82,13 @@ void install(Run& r, const Options& o, const Inputs& inputs, bool checked) {
         auto lookback = o.lookback;
         if (ta && o.compat && !lookback) lookback = 15000;
         Limit history(ta, lookback, "--limit-ta-lookback");
-        Limit maps(PF_BATCH_OPTION(lib, pf_map_pairs_limit_set_checked),
-                   o.map_limit == 0 ? std::nullopt : o.map_limit, "--limit-map-pairs");
+        Limit arrays(PF_BATCH_OPTION(lib, pf_array_elements_limit_set_checked),
+                     o.array_limit, "--limit-array-elements");
+        Limit matrices(PF_BATCH_OPTION(lib, pf_matrix_elements_limit_set_checked),
+                       o.matrix_limit, "--limit-matrix-elements");
+        // Without this setter a library's maps have no end, which is what a 0 asks for.
+        const auto pairs = PF_BATCH_OPTION(lib, pf_map_pairs_limit_set_checked);
+        Limit maps(pairs, !pairs && o.map_limit == 0 ? std::nullopt : o.map_limit, "--limit-map-pairs");
         Limit series(PF_BATCH_OPTION(lib, pf_output_series_limit_set_checked),
                      o.series_limit == 0 ? std::nullopt : o.series_limit, "--limit-output-series");
         Buffer error{};

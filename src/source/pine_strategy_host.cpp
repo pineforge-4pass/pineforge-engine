@@ -5612,4 +5612,27 @@ void source::PineStrategyHost::RequestCallerIds::cut(
     key.second = last + 1;
 }
 
+std::size_t source::PineStrategyHost::adopt_list_limits() {
+    auto& consumer = NativeExecutionConsumer::bound(*this);
+    consumer.set_usual_list_limits(kScriptListLimits.array_elements,
+                                   kScriptListLimits.matrix_elements, kScriptListLimits.map_pairs);
+    const auto most = consumer.list_limits().array.maximum();
+    return most ? most : std::numeric_limits<std::size_t>::max();
+}
+
+std::string source::PineStrategyHost::list_limits_receipt() const {
+    std::string members;
+    const auto name = [&members](const char* kind, const ::pineforge::detail::ListLimit& limit) {
+        if (!limit.named()) return;
+        members += members.empty() ? "\"" : ",\"";
+        members += kind;
+        members += "\":" + std::to_string(limit.maximum());
+    };
+    const auto& limits = NativeExecutionConsumer::bound(*this).list_limits();
+    name("array_elements", limits.array);
+    name("matrix_elements", limits.matrix);
+    name("map_pairs", limits.map);
+    return members.empty() ? members : "\"list_limits\":{" + members + "},";
+}
+
 }  // namespace pineforge

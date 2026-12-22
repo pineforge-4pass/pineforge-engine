@@ -117,7 +117,8 @@ struct Options {
     bool binary = false, verify = true, compat = false, bench = false;
     int samples = 4, dist = 3, warmup = 3, repeats = 20;
     int64_t feed_limit = 0;
-    std::optional<int64_t> start, series_limit, map_limit, lookback;
+    std::optional<int64_t> start, series_limit, lookback;
+    std::optional<int64_t> array_limit, matrix_limit, map_limit; // 0: none; empty: the strategy's default
     Value inputs = object(), overrides = object();
     Value window = object();
     string inventory;

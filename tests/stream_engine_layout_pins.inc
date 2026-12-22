@@ -44,6 +44,8 @@
 // bytes, regular_hours and extended_hours: BacktestEngine grows from 7520 to 7584 bytes and
 // NativeExecutionConsumer from 11648 to 11712, the members after them sit 64 bytes later and state_
 // is 64 bytes larger.
+// The consumer also keeps the bounds on a program's lists behind one pointer, where the number of
+// map pairs stood; that moves no size and no offset.
 PF_STREAM_LAYOUT_STAMP(33u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 7584)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1488, 4)

@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "0dc1a70c667c52a483a51f677977d134112b3ce2fa0c036a54f83ff9eada8b9d"
+    "catalogSha256": "fa62bb490417972e865a38d6072ecd0ab5f9f36a7442c5fe3bda0d14783db2b8"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -39,6 +39,19 @@
     }
   ],
   "changed": [
+    {
+      "code": "pine_map_capacity_exceeded",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "description",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": "A distinct map insertion exceeds that map's configured pair limit. Zero or omitted selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070.",
+          "after": "A distinct map insertion exceeds that map's pair limit: the number the caller set, else 50,000 in a converted script and none in a native host. Zero selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070."
+        }
+      ]
+    },
     {
       "code": "pine_matrix_error",
       "collection": "codes",

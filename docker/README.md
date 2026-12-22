@@ -202,9 +202,9 @@ is authoritative.
 Run phase 2 in the manifest's `cwd`, the entrypoint's working directory.
 In particular, relative syminfo and symbol-feed index paths resolve there.
 Preserve the phase-1 environment unchanged, as `inherits.environment` states.
-The runner reads `PINEFORGE_LIMIT_TA_LOOKBACK` from that environment and uses
-it as the default for `--limit-ta-lookback`. The engine also reads
-`PINEFORGE_RUN_JSON_PROFILE`,
+The runner reads `PINEFORGE_LIMIT_TA_LOOKBACK`, `PINEFORGE_LIMIT_ARRAY_ELEMENTS`,
+`PINEFORGE_LIMIT_MATRIX_ELEMENTS` and `PINEFORGE_LIMIT_MAP_PAIRS` from that environment, each as the
+default of its flag (`--limit-ta-lookback` and so on). The engine also reads `PINEFORGE_RUN_JSON_PROFILE`,
 `PINEFORGE_COMMAND_SCRATCH_MAX_BYTES`, `PINEFORGE_COMMAND_SCRATCH_DIR`,
 `TMPDIR`, `PF_SCRATCH_ARENA_FD`, `PF_SCRATCH_ARENA_BYTES`,
 `PF_SCRATCH_ARENA_JAILED`, `PF_SCRATCH_WINDOW_BYTES`,
@@ -802,13 +802,13 @@ docker run --rm \
   timeframe, and `strategy_set_symbol_feed` installs the bars as given. A `240`
   feed does not serve a `D` request, and a `1` feed serves only a request at
   `1`, so give each requested timeframe its own bars.
-- Series-length TA windows keep their full history by default. Set
-  `PINEFORGE_LIMIT_TA_LOOKBACK` to cap them at N bars back; a length of N + 1
-  fits. An explicit `--limit-ta-lookback N` passed to `run_json.py` takes
-  precedence over the environment. `PINEFORGE_TV_COMPAT=1` selects 15,000
-  when neither is supplied.
-  An explicit `0` means unlimited; empty, negative and non-integer values
-  are usage errors.
+- Series-length TA windows keep their full history by default. Set `PINEFORGE_LIMIT_TA_LOOKBACK` to cap
+  them at N bars back; a length of N + 1 fits. `PINEFORGE_TV_COMPAT=1` selects 15,000 when it is not set.
+- A script's arrays, matrices and maps end where TradingView's end. `PINEFORGE_LIMIT_ARRAY_ELEMENTS`,
+  `PINEFORGE_LIMIT_MATRIX_ELEMENTS` and `PINEFORGE_LIMIT_MAP_PAIRS` set another end:
+  [one table](../docs/pages/memory-management.md#memory_script_ends) has the three ends and settings.
+- In all four, `0` means no limit; empty, negative and non-integer values are usage errors. The flag of
+  `run_json.py`, such as `--limit-ta-lookback N`, takes precedence over its variable.
 - An index or feed the harness cannot install (for example: not JSON, a bad
   timeframe spelling, two feeds at one timeframe, a CSV without `close`,
   timestamps that do not strictly increase, a close after the next bar's open,

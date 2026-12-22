@@ -310,6 +310,14 @@ A caller embedding a strategy library can use
 `pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2497`)
 before creating the strategy.
 
+The arrays, matrices and maps of a converted script end where TradingView's
+end: at 100,000 elements, 100,000 cells and 50,000 pairs. The runner's
+`--limit-array-elements N`, `--limit-matrix-elements N` and
+`--limit-map-pairs N` set another end, and `0` takes it away. A call past the
+end stops the run. A native host has no end unless it sets one.
+[One table](@ref memory_script_ends) has the options, their environment
+variables, the C functions and the errors.
+
 Before relying on the CLI path, probe the library with
 `docker/run_json.py --so LIB --capabilities-json`. The probe is
 `_capabilities_main` (`docker/run_json.py:5561`); its support decision is

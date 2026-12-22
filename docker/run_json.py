@@ -82,8 +82,8 @@ The latter is recorded as [name, value] pairs in setter order, including explici
 zeros; nonfinite doubles use their text spelling. An origin enables both warmup
 contexts; later raw settings win. Without these declarations the key is absent.
 
-applied_runtime also holds "symbol_feeds" when --symbol-feeds installed other
-symbols' bars for request.security (see load_symbol_feeds):
+applied_runtime also holds "list_limits" (see _list_limits) and, when --symbol-feeds
+installed other symbols' bars for request.security, "symbol_feeds" (see load_symbol_feeds):
     {"canonicalization": "pf-symbol-feed-barc-close-le-v1",
      "symbols": {"<symbol string>": {
          "facts": {"canonical": str, "type": str, ..., "mintick": float, "pointvalue": float},
@@ -4987,8 +4987,8 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
             "magnifier_sub_bars_total":     int(report.magnifier_sub_bars_total),
             "magnifier_sample_ticks_total": int(report.magnifier_sample_ticks_total),
             "bar_magnifier_enabled":        bool(report.bar_magnifier_enabled),
-            **_annualization_block(
-                equity_curve, metrics, trades, window_anchor, initial_capital),
+            **{k: v for k, v in (applied_runtime or {}).items() if k == "list_limits"},
+            **_annualization_block(equity_curve, metrics, trades, window_anchor, initial_capital),
         },
         "trades": trades,
         "metrics": metrics,
@@ -5785,7 +5785,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             "magnifier_dist":     args.magnifier_dist.strip().lower() or "endpoints",
             "magnifier_volume_weighted": vw_on,
             "trade_start_ms":     None,
-            "chart_tz":           args.chart_tz or "",
+            "chart_tz":           args.chart_tz or "", **_list_limits(args, settings_receipt),
         }
         if syminfo_applied:
             applied_runtime["syminfo"] = syminfo_applied
@@ -6444,7 +6444,7 @@ def _main(argv, binary_inputs) -> int:
             "magnifier_dist":     args.magnifier_dist.strip().lower() or "endpoints",
             "magnifier_volume_weighted": vw_on,
             "trade_start_ms":     args.trade_start_ms,
-            "chart_tz":           args.chart_tz or "",
+            "chart_tz":           args.chart_tz or "", **_list_limits(args, settings_receipt),
         }
         if syminfo_applied:
             applied_runtime["syminfo"] = syminfo_applied
@@ -10275,6 +10275,14 @@ def _output_series_count(text):
     return _nonnegative_int64(text, "series count")
 
 
+def _array_elements_count(text):
+    return _nonnegative_int64(text, "array-element count")
+
+
+def _matrix_elements_count(text):
+    return _nonnegative_int64(text, "matrix-element count")
+
+
 def _map_pairs_count(text):
     return _nonnegative_int64(text, "map-pair count")
 
@@ -10317,9 +10325,10 @@ def _parse_output_series_limit(parser, argv):
         help="Maximum declared output series (N >= 0); 0 or omitted means no limit.")
     parser.add_argument(
         "--limit-map-pairs", dest="max_map_pairs", type=_map_pairs_count,
-        default=None, metavar="N",
-        help="Maximum distinct pairs per map; 0 or omitted means no limit. "
-             "Use 50000 for TradingView parity.")
+        default=os.environ.get("PINEFORGE_LIMIT_MAP_PAIRS"), metavar="N",
+        help="Maximum distinct pairs per map; 0 means no limit. Defaults to "
+             "PINEFORGE_LIMIT_MAP_PAIRS, then 50000 for a converted script and no limit "
+             "for a native strategy.")
     parser.add_argument(
         "--limit-ta-lookback", dest="ta_lookback", type=_ta_lookback_count,
         default=os.environ.get("PINEFORGE_LIMIT_TA_LOOKBACK"), metavar="N",
@@ -10328,10 +10337,35 @@ def _parse_output_series_limit(parser, argv):
              "or unlimited without it.")
     previous = tuple(s for s in parser._option_string_actions if s.startswith("--"))
     parser.add_argument(
+        "--limit-array-elements", dest="max_array_elements", type=_array_elements_count,
+        default=os.environ.get("PINEFORGE_LIMIT_ARRAY_ELEMENTS"), metavar="N",
+        help="Maximum elements per array; 0 means no limit. Defaults to "
+             "PINEFORGE_LIMIT_ARRAY_ELEMENTS, then 100000 for a converted script and no limit "
+             "for a native strategy.")
+    parser.add_argument(
+        "--limit-matrix-elements", dest="max_matrix_elements", type=_matrix_elements_count,
+        default=os.environ.get("PINEFORGE_LIMIT_MATRIX_ELEMENTS"), metavar="N",
+        help="Maximum cells per matrix; 0 means no limit. Defaults to "
+             "PINEFORGE_LIMIT_MATRIX_ELEMENTS, then 100000 for a converted script and no limit "
+             "for a native strategy.")
+    parser.add_argument(
         "--memory-limit", type=_memory_bytes, metavar="BYTES",
         default=os.environ.get("PINEFORGE_MEMORY_LIMIT_BYTES"),
         help="Total run store bytes; overrides PINEFORGE_MEMORY_LIMIT_BYTES.")
-    return _parse_process_memory(parser, _legacy_abbreviations(argv, previous, previous + ("--memory-limit",)))
+    # A prefix that is unique without these three keeps its meaning.
+    every = tuple(s for s in parser._option_string_actions if s.startswith("--"))
+    return _parse_process_memory(parser, _legacy_abbreviations(argv, previous, every))
+
+
+def _list_limits(args, receipt):
+    """{"list_limits": {...}} with each bound on the run's own lists that is not its default,
+    0 for none; {} when all are. The strategy's settings receipt names them. A library
+    without a receipt has no defaults, so there it is each number given."""
+    limits = receipt.get("list_limits") if receipt is not None else {
+        name: getattr(args, "max_" + name)
+        for name in ("array_elements", "matrix_elements", "map_pairs")
+        if getattr(args, "max_" + name, None)}
+    return {"list_limits": limits} if limits else {}
 
 
 def _output_series_limit_functions(lib, maximum):
@@ -10382,37 +10416,44 @@ def _create_strategy_with_output_limit(lib, checked: bool, max_output_series=Non
         setter(None, error, len(error))
 
 
-def create_strategy(lib, checked: bool, max_output_series=None, max_map_pairs=None):
-    """Install map policy before construction, then restore the thread default."""
-    if max_map_pairs == 0:
-        max_map_pairs = None
-    name = "pf_map_pairs_limit_set_checked"
-    if not hasattr(lib, name):
-        if max_map_pairs is not None:
-            raise StrategyLibraryError(
-                f"the library lacks {name}; rebuild to configure map pairs",
-                {"reason": "symbol_missing", "missing": name})
-        return _create_strategy_with_output_limit(lib, checked, max_output_series)
-    setter = getattr(lib, name)
-    setter.argtypes = [ctypes.POINTER(ctypes.c_int64), ctypes.c_char_p, ctypes.c_size_t]
-    setter.restype = ctypes.c_int
-    maximum = None if max_map_pairs is None else ctypes.c_int64(max_map_pairs)
+def create_strategy(lib, checked: bool, max_output_series=None, max_map_pairs=None,
+                    max_array_elements=None, max_matrix_elements=None):
+    """Install the bounds on the strategy's own lists before construction, then take them back.
+    None leaves the default of the kind of strategy, 0 takes the bound away."""
     error = ctypes.create_string_buffer(_SETTINGS_ERROR_CAPACITY)
-    if setter(None if maximum is None else ctypes.byref(maximum),
-              error, len(error)) != PF_SETTINGS_OK:
-        raise _request_invalid(
-            "error: --limit-map-pairs: " + _c_text(error.value), "arguments")
+    setters = []
+    for words, name, maximum, missing in (
+            ("array elements", "pf_array_elements_limit_set_checked", max_array_elements, {}),
+            ("matrix elements", "pf_matrix_elements_limit_set_checked", max_matrix_elements, {}),
+            ("map pairs", "pf_map_pairs_limit_set_checked", max_map_pairs,
+             {"missing": "pf_map_pairs_limit_set_checked"})):
+        if hasattr(lib, name):
+            setter = getattr(lib, name)
+            setter.argtypes = [ctypes.POINTER(ctypes.c_int64), ctypes.c_char_p, ctypes.c_size_t]
+            setter.restype = ctypes.c_int
+            setters.append((setter, words, maximum))
+        elif maximum or maximum == 0 and words != "map pairs":  # maps have no end without a setter
+            raise StrategyLibraryError(
+                f"the library lacks {name}; rebuild to configure {words}",
+                {"reason": "symbol_missing", **missing})
     try:
+        for setter, words, maximum in setters:
+            setting = None if maximum is None else ctypes.byref(ctypes.c_int64(maximum))
+            if setter(setting, error, len(error)) != PF_SETTINGS_OK:
+                option = "--limit-" + words.replace(" ", "-")
+                raise _request_invalid(f"error: {option}: " + _c_text(error.value), "arguments")
         return _create_strategy_with_output_limit(lib, checked, max_output_series)
     finally:
-        # The native consumer and constructor-created maps retain the policy;
-        # callbacks reinstall that host's value before creating later maps.
-        setter(None, error, len(error))
+        # The run keeps the bounds it took at its birth and puts them in force
+        # around each call of the script.
+        for setter, _, _ in setters:
+            setter(None, error, len(error))
 
 
 def _create_strategy_with_ta_lookback(lib, checked, args):
     maximum = getattr(args, "ta_lookback", None)
-    options = (getattr(args, "max_output_series", None), getattr(args, "max_map_pairs", None))
+    options = tuple(getattr(args, name, None) for name in (
+        "max_output_series", "max_map_pairs", "max_array_elements", "max_matrix_elements"))
     name = "pf_ta_lookback_limit_set_checked"
     setter = getattr(lib, name, None)
     if setter is None:

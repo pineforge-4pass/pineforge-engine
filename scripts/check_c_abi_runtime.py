@@ -152,6 +152,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_report_sink_summary_v1",
     "strategy_stream_engine_layout_version", "pf_output_series_limit_set_checked", "pf_output_series_limit_failure",
     "pf_map_pairs_limit_set_checked", "strategy_memory_plan_v1",
+    "pf_array_elements_limit_set_checked", "pf_matrix_elements_limit_set_checked",
     "pf_ta_lookback_limit_set_checked",
     # The host's scalar account-currency rate, beside the curve setter above.
     "strategy_set_account_currency_fx_scalar",
@@ -168,7 +169,7 @@ RUNTIME_HEADERS = (
     "report_sink.h", "memory_plan.h",
 )
 
-# Source inventory: pineforge.h 126 + observer 3 + window 3 + sink 5 + memory plan 1.
+# Source inventory: pineforge.h 128 + observer 3 + window 3 + sink 5 + memory plan 1.
 # strategy_set_account_currency_fx_scalar brought the counts to 126/106.
 # strategy_release_run_results_v1 brought the counts to 127/107.
 # expectation corrected: 127 -> 128 and 107 -> 108, because pineforge.h declares
@@ -187,9 +188,12 @@ RUNTIME_HEADERS = (
 # declares and c_abi.cpp implements strategy_memory_plan_v1.
 # expectation corrected: 137 -> 138 and 117 -> 118, because pineforge.h
 # declares and c_abi.cpp implements strategy_write_run_warnings_v1.
-EXPECTED_PUBLIC_DECLARATIONS = 138
+# expectation corrected: 138 -> 140 and 118 -> 120, because pineforge.h declares
+# and c_abi.cpp implements pf_array_elements_limit_set_checked and
+# pf_matrix_elements_limit_set_checked.
+EXPECTED_PUBLIC_DECLARATIONS = 140
 # Twenty declarations remain generated.
-EXPECTED_RUNTIME_IMPLEMENTATIONS = 118
+EXPECTED_RUNTIME_IMPLEMENTATIONS = 120
 
 # Per-module implementations, never static-runtime implementations. The
 # capability has its own declaration in native_module.hpp; the other eight

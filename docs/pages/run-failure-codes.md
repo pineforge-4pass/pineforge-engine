@@ -276,7 +276,7 @@ other `strategy_create_failed` lines omit it.
 | `outputs_rejected` | `input` | no | `reason` (vocab, 3 values) | Recorded outputs were asked of a strategy library that records none, or the recording cannot be honoured as asked. |
 | `pine_array_error` | `strategy` | no | `collection` (vocab, 2 values, optional), `method` (vocab, 12 values, optional), `reason` (vocab, 5 values) | An array call failed: an index out of bounds, an inverted slice, an empty array, an invalid size, or a modified historical collection. |
 | `pine_invalid_argument` | `strategy` | no | `argument` (identifier, optional), `function` (identifier, optional), `rule` (vocab, 6 values) | A built-in refused the value of one of its arguments. |
-| `pine_map_capacity_exceeded` | `strategy_limit` | no | `bar_index` (integer), `code` (identifier), `currSize` (integer), `maxSize` (integer) | A distinct map insertion exceeds that map's configured pair limit. Zero or omitted selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070. |
+| `pine_map_capacity_exceeded` | `strategy_limit` | no | `bar_index` (integer), `code` (identifier), `currSize` (integer), `maxSize` (integer) | A distinct map insertion exceeds that map's pair limit: the number the caller set, else 50,000 in a converted script and none in a native host. Zero selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070. |
 | `pine_matrix_error` | `strategy` | no | `function` (vocab, 18 values), `reason` (vocab, 12 values) | A matrix built-in refused its arguments (an index, a dimension, a size, a missing element, an empty or a singular matrix). |
 | `pine_na_reference` | `strategy` | no | `object` (vocab, 10 values) | The script called a method on an na reference (an array, matrix, map, drawing or object id). |
 | `pine_runtime_limit` | `strategy_limit` | no | `limit` (vocab, 7 values), `max` (integer, optional) | The script reached a TradingView or PineForge resource limit. |
@@ -739,12 +739,15 @@ TradingView's own words (its error RE10043):
 
 > Array is too large. Maximum size is {max}.
 
-A matrix of any type holds at most 100,000 cells. The call that would make
-it larger raises `pine_runtime_limit` with
-`{"limit":"matrix_elements","max":100000}` and TradingView's own words
-(its error RE10089):
+The call that would make a matrix of any type larger than its end raises
+`pine_runtime_limit` with `{"limit":"matrix_elements","max":100000}` and
+TradingView's own words (its error RE10089):
 
 > Matrix is too large. Maximum size of the matrix is 100000 elements.
+
+In both, the number is the end that the run has: 100,000 in a converted script,
+or the one that the caller set. [One table](@ref memory_script_ends) has the ends
+of arrays, matrices and maps, and how to set them.
 
 For series-length TA, a positive `--limit-ta-lookback N` sets the maximum for
 `max_bars_back`. The adapter raises `pine_runtime_limit` with `max: N` when a

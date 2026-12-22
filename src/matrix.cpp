@@ -29,11 +29,11 @@ bool matrix_equal(double a, double b) {
 }
 
 int dimension(std::int64_t n) {
-    if (n > std::numeric_limits<int>::max()) detail::matrix_too_large();
-    if (n < 0) throw coded<std::overflow_error>(RunFailureCode::pine_runtime_limit,
-        {{"limit", "matrix_elements"}, {"max", detail::kMatrixCells}},
-        "matrix dimension overflow");
-    return static_cast<int>(n);
+    constexpr int widest = std::numeric_limits<int>::max();
+    if (n >= 0 && n <= widest) return static_cast<int>(n);
+    if (const int most = detail::matrix_end(); n > widest && most < widest) detail::matrix_too_large(most);
+    throw coded<std::overflow_error>(RunFailureCode::pine_runtime_limit,
+        {{"limit", "matrix_elements"}, {"max", detail::matrix_end()}}, "matrix dimension overflow");
 }
 
 struct DenseInput {
@@ -55,7 +55,7 @@ struct NumericMatrix::Storage {
             Eigen::MatrixXd* result = nullptr)
         : budget(std::move(owner)), height(dimension(r)), width(dimension(c)) {
         const auto count = detail::matrix_extent(height, width);
-        const auto bytes = count * sizeof(double);
+        const auto bytes = detail::matrix_product(count, sizeof(double));
         if (!count || (count <= budget->policy.matrix_cells && charge.acquire(budget, bytes))) {
             if (result) dense.swap(*result);
             else dense.resize(r, c);

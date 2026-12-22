@@ -6,6 +6,7 @@
 #define PINEFORGE_TEST_ALLOCATION_BYTES
 #include "global_allocation_replacement.hpp"
 
+#include <pineforge/detail/list_limits.hpp>
 #include <pineforge/detail/store_memory.hpp>
 #include <pineforge/matrix.hpp>
 #include <pineforge/memory_plan.h>
@@ -363,6 +364,39 @@ int main() try {
         const Row lists{"three full lists", counted, host.used};
         lists.print();
         ok &= lists.within();
+    }
+    {
+        // A list counts up to the end that the caller chose for the run, and an end that the
+        // caller took away counts as before and is left open.
+        const auto plan = [](std::int64_t array, std::int64_t matrix) {
+            detail::ListLimits caller;
+            caller.array.chosen = array;
+            caller.matrix.chosen = matrix;
+            const detail::ListLimitsScope in_force(caller);
+            Script host;
+            return planned(host, 2);
+        };
+        state(kEntry, "null", "", list(sizeof(double), false, false, 0));
+        // One list of numbers has twice its places while it grows, and its old block: 3 x 8 bytes.
+        const struct { const char* name; std::int64_t array, matrix; std::uint64_t bytes; std::uint32_t open; }
+            rows[] = {{"the default ends", -1, -1, 24 * 100000, 0},
+                      {"arrays that end at 60,000", 60000, -1, 24 * 60000, 0},
+                      {"arrays without an end", 0, -1, 24 * 100000, 256},
+                      {"matrices without an end", -1, 0, 24 * 100000, 256}};
+        for (const auto& row : rows) {
+            const auto found = plan(row.array, row.matrix);
+            if (found.list_bytes == row.bytes && found.open_places == row.open) continue;
+            std::cerr << "FAIL " << row.name << ": list_bytes=" << found.list_bytes << " open_places="
+                      << found.open_places << " expected " << row.bytes << " and " << row.open << '\n';
+            ok = false;
+        }
+        const auto usual = plan(-1, -1).script_bytes, larger = plan(-1, 400000).script_bytes,
+                   endless = plan(-1, 0).script_bytes;
+        if (larger <= usual || endless != usual) {
+            std::cerr << "FAIL the work space of a matrix: " << usual << " by default, " << larger
+                      << " with 400,000 cells, " << endless << " without an end\n";
+            ok = false;
+        }
     }
     return ok ? 0 : 1;
 } catch (const std::exception& error) {

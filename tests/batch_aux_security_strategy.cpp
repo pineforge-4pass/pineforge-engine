@@ -1,16 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/checked_settings.hpp>
+#include <pineforge/map.hpp>
+#include <pineforge/matrix.hpp>
 #include <pineforge/run_failure.hpp>
 
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <string>
 
 namespace {
 namespace settings = pineforge::checked_settings;
 
 class AuxStrategy final : public pineforge::source::PineStrategyHost {
     double requested_close_ = 0;
+
+    // Makes a list of the kind and size that the driver names. Generated code asks for the
+    // room of an array like this.
+    void fill(const std::string& kind, int size) const {
+        if (kind == "matrix_elements") {
+            (void)pineforge::NumericMatrix::new_(1, size);
+        } else if (kind == "map_pairs") {
+            auto pairs = pineforge::PineMap<int, int>::new_();
+            for (int i = 0; i < size; ++i) (void)pairs.put(i, i);
+        } else if (const auto most = array_elements_limit(); static_cast<std::size_t>(size) > most) {
+            const auto text = "Array is too large. Maximum size is " + std::to_string(most) + ".";
+            pineforge::pine_limit_stop("array_elements", static_cast<std::int64_t>(most), text.c_str());
+        }
+    }
 
 public:
     AuxStrategy() { configure_pine_strategy({}); }
@@ -25,6 +44,8 @@ public:
     }
 
     void on_source_bar(const pineforge::Bar&) override {
+        if (const char* kind = std::getenv("TEST_LIST"); kind && pine_bar_index() == 1)
+            fill(kind, std::atoi(std::getenv("TEST_LIST_SIZE")));
         const double unset = std::numeric_limits<double>::quiet_NaN();
         if (pine_bar_index() == 1 && requested_close_ > 0)
             strategy_entry("aux", true, unset, unset, requested_close_);
@@ -56,10 +77,12 @@ PF_API void strategy_free(pf_strategy_t state) {
 }
 
 // The driver binds feed metadata against the module's declared inputs.
-PF_API int strategy_get_effective_settings(pf_strategy_t, char* json, std::size_t capacity,
+PF_API int strategy_get_effective_settings(pf_strategy_t state, char* json, std::size_t capacity,
                                            std::size_t* required, char* error, std::size_t size) {
     return settings::boundary(error, size, [&] {
-        settings::receipt(R"({"version":1,"inputs":[],"overrides":[]})", json, capacity, required);
+        const auto& host = *static_cast<AuxStrategy*>(static_cast<pineforge::BacktestEngine*>(state));
+        settings::receipt("{\"version\":1," + host.list_limits_receipt()
+                              + R"("inputs":[],"overrides":[]})", json, capacity, required);
     });
 }
 

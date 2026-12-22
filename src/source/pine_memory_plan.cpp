@@ -64,8 +64,6 @@ constexpr std::uint64_t kMostPeriods = 3;
 constexpr std::size_t kSessionChars = 64;
 // The longest name of a time zone.
 constexpr std::size_t kZoneChars = 32;
-// A list of the script ends here.
-constexpr std::uint64_t kListRows = 100000;
 
 using Version = std::uint32_t (*)();
 using Receipt = int (*)(pf_strategy_t, char*, std::size_t, std::size_t*, char*, std::size_t);
@@ -185,6 +183,9 @@ MemorySites memory_sites(const BacktestEngine& host, bool again) {
     if (!lists || lists->kind != Json::Kind::Array) return sites;
     const bool recalculates = again || word(*document, "recalculates") != "false";
     bool left_out = word(*document, "lists_in_objects") != "false";
+    // Where this run ends a list. Without an end one counts at the usual end.
+    const auto end = NativeExecutionConsumer::bound(host).list_limits().array.maximum();
+    const auto longest = end ? end : kScriptListLimits.array_elements;
     std::uint64_t bytes = 0, largest = 0;
     for (const auto& list : lists->items) {
         const auto element = number(&list, "bytes"), history = number(&list, "history");
@@ -192,7 +193,7 @@ MemorySites memory_sites(const BacktestEngine& host, bool again) {
         // A list that grew has up to twice the room. A second calculation
         // keeps one more copy of a var list, and one to undo it.
         const auto copies = plus(2, *history, recalculates && word(list, "var") != "false" ? 2 : 0);
-        const auto rows = times(*element, kListRows);
+        const auto rows = times(*element, longest);
         bytes = plus(bytes, times(rows, copies));
         largest = std::max(largest, rows);
         left_out = left_out || word(list, "text") != "false";

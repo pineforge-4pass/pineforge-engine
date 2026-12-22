@@ -138,16 +138,16 @@ Most strategies show at least one of these words. That is normal.
 | `open lots` | `strategy.order` has more than 1,000 lots open |
 | `ids or comments` | an id or a comment is longer than 64 characters |
 | `waiting orders` | the script makes order names at run time, and more than 1,000 orders wait. With `max_unfilled_orders` at 1,000 or less this can't happen |
-| `objects of the script's own types, texts in lists` | the script keeps objects of its own types, or long texts in a list, and they need more than the free room |
+| `objects of the script's own types, texts in lists` | the script keeps objects of its own types, or long texts in a list, and they need more than the free room. The words also stand here when a setting took [the end](#memory_script_ends) of the script's arrays or matrices away |
 
 A word in `open` is not an error. It says that the plan can't rule this place
 out. `"open":{}` says that the plan found no such place. A run with a
 [limit](#memory_process) never takes more than the limit, whatever `open` says.
 If a run ends with `out_of_memory`, start it again with a larger limit.
 
-A list and a matrix have [an end of their own](#memory_script_ends). The plan
-counts each list of the script up to its end. What does not fit of a matrix or a
-map goes to work files.
+Arrays, matrices and maps have [an end of their own](#memory_script_ends). The plan
+counts each array of the script up to the end that the run has. Without an end it
+counts 100,000 elements. What does not fit of a matrix or a map goes to work files.
 
 ### Work the number out without the program {#memory_formula_file}
 
@@ -1126,6 +1126,7 @@ to EOF got exit status 0 and a complete verified trailer.
 | `pf_scratch_tables_v1` through `strategy_set_scratch_tables_v1` | descriptor of eleven maxima | disk tables; with `bounded_memory`, the policy values of [Scratch tables](@ref scratch_tables) | Sizes the fixed slab of the historical tables: `K_e`, `B_e`, `K_c`, `B_c`, `U`, `B_U`, `V`, `B_V`, `R` and the unused q pair. Exceeding a maximum fails the run with `scratch_capacity_exceeded` |
 | `strategy_set_scratch_live_order_ids_limit_v1` | active IDs, `uint64_t` | 0 (no separate limit) | Optional maximum on live cohort IDs in bounded scratch. The jailed runner accepts `--limit-live-order-ids` (`docker/run_json.py:6037`). The limit does not resize the historical slab |
 | `--limit-ta-lookback N` or `PINEFORGE_LIMIT_TA_LOOKBACK` | maximum bars back for series-length TA; captured at strategy creation (`pf_ta_lookback_limit_set_checked`, `include/pineforge/pineforge.h:2497`) | unlimited; `--tv-compat` selects 15,000 if neither is supplied | History grows with observations. A positive N allows a window of N + 1; a longer request fails with `pine_runtime_limit`. The flag overrides the environment, including when set to zero for unlimited history (`add_argument` at `docker/run_json.py:10323-10328`). This bounds the lookback, not process memory |
+| `--limit-array-elements N`, `--limit-matrix-elements N`, `--limit-map-pairs N`, or their variables | flags of `pineforge-run` and `run_json.py`, or environment | the ends that TradingView has | Where [each array, matrix and map of the script ends](#memory_script_ends) |
 | A report sink (`strategy_set_report_sink_v1`, `strategy_set_report_sink_fd_v1`) | setter | none | Streams the trades and the equity curve to the sink instead of keeping them in the report. See [Report schema](@ref report_schema) |
 | `--spill-dir DIR` | `docker/run_json.py` flag (`docker/run_json.py:5987`), available only when `run_json.py` is invoked directly: the release entrypoint forwards no command-line flags | the system temporary directory, then `/var/tmp` if disk backing is required | The writable directory for engine scratch and unlinked report temporaries when no arena is attached. The jailed profile refuses it |
 | `--profile jailed` or `PINEFORGE_RUN_JSON_PROFILE=jailed` | `docker/run_json.py` flag (`docker/run_json.py:6165`) or environment (`environment_profile` at `docker/run_json.py:6038`); the release entrypoint forwards the environment form only | `unjailed` | Selects the bounded-memory table backend and the inherited arena for the Python host. It is the scratch profile of the engine run, not a read-only container: the entrypoint itself still compiles in `${TMPDIR:-/tmp}`. Every executed success report carries `diagnostics.run_profile` (`"jailed"` or `"unjailed"`) and `diagnostics.scratch_arena_jailed` (true only when the jailed profile ran and the arena admission succeeded; `_add_scratch_arena_diagnostics` at `docker/run_json.py:6630-6635`); the marker records the checked profile and the admission, not an independent check of operating-system confinement |
@@ -2003,8 +2004,8 @@ reuse workspace. The eigenvalue export has its own optional window.
   other rows that the caller owns are not counted.
 
 `store_bytes` and the seven sizes below it add up to the engine's own memory.
-`list_bytes` counts the lists that the script keeps, each filled to its end of
-100,000 entries. It is 0 when the compiled strategy does not state its lists.
+`list_bytes` counts the arrays that the script keeps, each filled to [its end](#memory_script_ends),
+or to 100,000 elements without an end. It is 0 when the compiled strategy does not state its arrays.
 
 `chart_bar_text_bytes` and `chart_bar_row_bytes` are not a part of this memory.
 They are for a run on every history tick, else 0. The first is the longest text
@@ -2022,7 +2023,7 @@ a part that can:
 | 16 | `position_bytes` | `strategy.order` has more than 1,000 lots open |
 | 64 | `position_bytes`, `order_bytes` | an id or a comment is longer than 64 characters |
 | 128 | `position_bytes`, `order_bytes` | more than 1,000 orders under names made at run time wait |
-| 256 | `list_bytes` | objects of the script's own types, or texts in a list, take room that is not counted |
+| 256 | `list_bytes`, `script_bytes` | objects of the script's own types, or texts in a list, take room that is not counted, or a setting took [the end](#memory_script_ends) of the script's arrays or matrices away |
 
 ## What each store grows with {#memory_scaling}
 
@@ -2090,16 +2091,40 @@ each older row; this is not measured.
 
 ### Where a list, a matrix and a map end {#memory_script_ends}
 
-A list ends at 100,000 entries and a matrix at 100,000 cells, as on TradingView. A
-call that would go beyond its end stops the run in this call, with the words that
-TradingView uses.
+The arrays, matrices and maps of a converted script end where TradingView's end. You
+can set another end, or none.
 
-A map has no end unless `--limit-map-pairs` sets one. On TradingView it ends at
-50,000 pairs.
+| Kind | End | Option | Variable | C function | Error at the end |
+| --- | --- | --- | --- | --- | --- |
+| Array | 100,000 elements | `--limit-array-elements N` | `PINEFORGE_LIMIT_ARRAY_ELEMENTS` | `pf_array_elements_limit_set_checked` | `pine_runtime_limit` |
+| Matrix | 100,000 cells | `--limit-matrix-elements N` | `PINEFORGE_LIMIT_MATRIX_ELEMENTS` | `pf_matrix_elements_limit_set_checked` | `pine_runtime_limit` |
+| Map | 50,000 pairs | `--limit-map-pairs N` | `PINEFORGE_LIMIT_MAP_PAIRS` | `pf_map_pairs_limit_set_checked` | `pine_map_capacity_exceeded` |
 
-The end of a matrix is in the engine. The end of a list is in the compiled
-strategy: the converter writes it there. A strategy that an older version compiled
-doesn't have it. Convert and compile it again.
+`N` is the end of each single array, matrix or map. 0 takes the end away. If you give
+nothing, the end in the table holds. The call that would go beyond the end stops the
+run. Its message has TradingView's words and the end that this run has.
+
+* **`pineforge-run` and `run_json.py`** take the options and read the variables. An
+  option wins over its variable. In the container, set the variables.
+* **`pineforge-live`** has no option for these ends. A script has the ends of the table
+  there.
+* **A C host** calls the function before it makes the strategy, on the same thread.
+  Afterwards it calls the function with `NULL`, which means "not set". The strategy
+  keeps the end that it was made with.
+* **A native C++ program**, a host on `NativeStrategyHost`, has no end unless it sets
+  one. The end of an array is not for the containers of your own C++ code.
+
+A report names each end that is not the one in the table, with 0 for none:
+`list_limits` in `applied_runtime` and in `diagnostics`. Such a run has a state hash of
+its own too. A run with the ends of the table has the report and the hash of a run
+without any setting.
+
+Arrays stay in memory. Without an end, a script can take all the memory that it gets
+from the machine or from a [limit for the whole program](#memory_process).
+
+The ends of matrices and maps are in the engine. The end of an array is in the compiled
+strategy, whose code asks the run for the number. A strategy that an older version
+compiled does not do that. Convert and compile it again.
 
 ## When a bound is exceeded {#memory_failures}
 

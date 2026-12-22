@@ -41,7 +41,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                         $<TARGET_FILE:run_json_stdout_strategy>)
             endforeach()
             # That module has no memory limit setter either.
-            foreach(case minimum usage flag report paths missing unset entrypoint)
+            foreach(case minimum usage flag report paths missing unset entrypoint array_elements matrix_elements map_pairs)
                 add_test(NAME test_batch_memory_limit_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_memory_limit.py
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>

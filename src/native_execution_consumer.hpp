@@ -145,7 +145,7 @@ class NativeExecutionConsumer final : public NativeRunDispatch {
     bool run_warnings_unavailable_ = false;
     // Creation-time run policy, captured before the derived host constructs
     // script state. A run reset never adopts another host's thread default.
-    std::uint64_t map_pair_limit_ = detail::map_pair_limit();
+    const std::unique_ptr<detail::ListLimits> list_limits_{new detail::ListLimits(detail::list_limits().choices())};
 public:
     static int report_cache_stats(const BacktestEngine& engine,
                                   std::uint64_t* resident_bytes,
@@ -3215,6 +3215,17 @@ public:
 
     void set_scratch_live_order_ids_limit(std::uint64_t limit) noexcept {
         scratch_live_order_ids_limit_ = limit;
+    }
+
+    // How far this run's own lists may grow.
+    const detail::ListLimits& list_limits() const noexcept { return *list_limits_; }
+    // What this kind of host has where its caller chose nothing. The host's
+    // constructor states it; a host that states nothing has no bounds.
+    void set_usual_list_limits(std::uint64_t array, std::uint64_t matrix,
+                               std::uint64_t map) noexcept {
+        list_limits_->array.usual = array;
+        list_limits_->matrix.usual = matrix;
+        list_limits_->map.usual = map;
     }
 
 private:

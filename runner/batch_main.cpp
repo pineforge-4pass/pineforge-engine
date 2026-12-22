@@ -317,6 +317,8 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--report-shape" || key == "--curve-point-budget" || key == "--results-digest")
             o.window[key] = arg();
         else if (key == "--limit-output-series") o.series_limit = integer(key, arg());
+        else if (key == "--limit-array-elements") o.array_limit = integer(key, arg());
+        else if (key == "--limit-matrix-elements") o.matrix_limit = integer(key, arg());
         else if (key == "--limit-map-pairs") o.map_limit = integer(key, arg());
         else if (key == "--limit-ta-lookback") o.lookback = integer(key, arg());
         else if (key == "--memory-limit" || key == "--process-memory-limit" || key == "--work-file-limit" ||
@@ -467,6 +469,9 @@ Options options(int argc, char** argv, int output, bool supervised,
     }
     o.feed_limit = feed_limit.value_or(o.compat ? 256 : 0);
     if (!o.lookback) o.lookback = env_limit("PINEFORGE_LIMIT_TA_LOOKBACK");
+    if (!o.array_limit) o.array_limit = env_limit("PINEFORGE_LIMIT_ARRAY_ELEMENTS");
+    if (!o.matrix_limit) o.matrix_limit = env_limit("PINEFORGE_LIMIT_MATRIX_ELEMENTS");
+    if (!o.map_limit) o.map_limit = env_limit("PINEFORGE_LIMIT_MAP_PAIRS");
     if (!o.inventory_limit) o.inventory_limit = env_limit("PINEFORGE_MAX_INVENTORY_BYTES");
     if (!o.inventory_limit && o.compat) o.inventory_limit = 8 * 1024 * 1024;
     constexpr auto memory_name = "PINEFORGE_MEMORY_LIMIT_BYTES";

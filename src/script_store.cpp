@@ -1,4 +1,5 @@
 #include <pineforge/detail/script_store.hpp>
+#include <pineforge/detail/list_limits.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/map_capacity.hpp>
@@ -9,11 +10,12 @@
 #include <new>
 #include <optional>
 #include <unistd.h>
+#include <utility>
 
 namespace pineforge::detail {
 namespace {
 
-thread_local std::uint64_t map_pair_default = 0;
+thread_local ListLimits limits_in_force{};
 thread_local MapBarContext map_bar_context{};
 
 // Script pages are working state for one run. Leave disk I/O buffered so
@@ -83,20 +85,18 @@ std::unique_ptr<ScratchBacking> make_script_scratch_backing() {
     return std::make_unique<ScriptScratchBacking>();
 }
 
-std::uint64_t map_pair_limit() noexcept { return map_pair_default; }
+const ListLimits& list_limits() noexcept { return limits_in_force; }
 
-std::uint64_t exchange_map_pair_limit(std::uint64_t maximum) noexcept {
-    const auto previous = map_pair_default;
-    map_pair_default = maximum;
-    return previous;
+ListLimits exchange_list_limits(const ListLimits& limits) noexcept {
+    return std::exchange(limits_in_force, limits);
 }
 
-int set_map_pair_limit_checked(const std::int64_t* maximum,
-                               char* error, std::size_t capacity) noexcept {
+int set_list_limit_checked(ListLimit ListLimits::*kind, const char* refusal,
+                           const std::int64_t* maximum,
+                           char* error, std::size_t capacity) noexcept {
     return checked_settings::boundary(error, capacity, [&] {
-        checked_settings::require(!maximum || *maximum >= 0,
-                                  "max map pairs must not be negative");
-        map_pair_default = maximum ? static_cast<std::uint64_t>(*maximum) : 0;
+        checked_settings::require(!maximum || *maximum >= 0, refusal);
+        (limits_in_force.*kind).chosen = maximum ? *maximum : -1;
     });
 }
 

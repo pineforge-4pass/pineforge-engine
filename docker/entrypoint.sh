@@ -76,13 +76,13 @@
 #                        value is read. An index or feed the harness cannot install fails
 #                        the run (exit 4, one {"engine":"pineforge","error":...} line).
 #   PINEFORGE_MAX_SYMBOL_FEEDS  Maximum symbols and total feeds (--max-symbol-feeds).
-#   PINEFORGE_MAX_INVENTORY_BYTES  Maximum inventory bytes (--max-inventory-bytes),
-#                        forwarded to both the binder and runner. For both limits:
-#                        unset or 0 = unlimited; positive integer = limit; empty,
-#                        negative or non-integer = usage error in the receiving tool.
-#   PINEFORGE_TV_COMPAT  1/true/yes/on opts into --tv-compat: defaults of 256
-#                        symbols/feeds and 8 MiB inventory, from the runner's
-#                        compatibility set. Explicit limits, including 0, win.
+#   PINEFORGE_MAX_INVENTORY_BYTES  Maximum inventory bytes (--max-inventory-bytes), forwarded to both the binder and runner.
+#                        For both limits: unset or 0 = unlimited; positive integer = limit; other text = usage error in the tool.
+#   PINEFORGE_TV_COMPAT  1/true/yes/on opts into --tv-compat: defaults of 256 symbols/feeds and 8 MiB inventory, from the
+#                        runner's compatibility set. Explicit limits, including 0, win.
+#   PINEFORGE_LIMIT_ARRAY_ELEMENTS / PINEFORGE_LIMIT_MATRIX_ELEMENTS / PINEFORGE_LIMIT_MAP_PAIRS
+#                        Where the script's own lists end. The runner reads them from the environment. Unset: 100000 / 100000 /
+#                        50000, as on TradingView; 0 = no end; positive integer = that number; other text = usage error.
 #
 # Optional env vars (selected-window mode; unset PINEFORGE_REPORT_POLICY = the
 # unchanged path above, which reads no inventory):

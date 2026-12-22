@@ -16,7 +16,8 @@ fi
 set -x
 python3 -B "$source_root/tests/test_cr559_map_capacity_cli.py" prepare --out "$out"
 
-# Boundary and refusal are finite-policy controls, run before unlimited cases.
+# Boundary and refusal are finite-policy controls. Without the option the script's own end
+# of 50,000 pairs holds, and a zero takes it away.
 if python3 -B "$source_root/docker/run_json.py" --so "$module" --ohlcv "$out/feed.csv" --profile unjailed --input-tf 1 --script-tf 1 --inputs '{"Pairs":"50000","Salt":"7"}' --limit-map-pairs 50000 >"$out/finite_boundary.stdout" 2>"$out/finite_boundary.stderr"; then rc=0; else rc=$?; fi
 printf '%s\n' "$rc" >"$out/finite_boundary.exit"
 if python3 -B "$source_root/docker/run_json.py" --so "$module" --ohlcv "$out/feed.csv" --profile unjailed --input-tf 1 --script-tf 1 --inputs '{"Pairs":"50001","Salt":"7"}' --limit-map-pairs 50000 >"$out/finite_refusal.stdout" 2>"$out/finite_refusal.stderr"; then rc=0; else rc=$?; fi

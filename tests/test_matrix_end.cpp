@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-// A matrix holds at most 100,000 cells. The call that would make it larger
-// stops, takes no memory for the larger matrix and leaves the old one alone.
+// Under a script's bound a matrix holds at most 100,000 cells. The call that would
+// make it larger stops, takes no memory for that matrix and leaves the old one alone.
 #define PINEFORGE_TEST_ALLOCATION_BYTES
 #include "global_allocation_replacement.hpp"
 
 #include <pineforge/cache_policy.hpp>
+#include <pineforge/detail/list_limits.hpp>
 #include <pineforge/generic_matrix.hpp>
 #include <pineforge/matrix.hpp>
 #include <pineforge/run_failure.hpp>
@@ -194,6 +195,9 @@ void square() {
 
 int main(int argc, char** argv) try {
     const std::string part = argc == 2 ? argv[1] : "";
+    detail::ListLimits limits;
+    limits.matrix.chosen = kEnd;
+    const detail::ListLimitsScope in_force(limits);
     if (part == "recorded") {
         recorded<Numbers>("numbers", 7.0, 8.0);
         recorded<Texts>("texts", std::string("seven"), std::string("eight"));

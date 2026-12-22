@@ -228,8 +228,8 @@ both remained at 5.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The stable inventory contains 138 compiled-strategy `PF_API` declarations
-(118 implementations in `src/c_abi.cpp` plus twenty generated declarations)
+The stable inventory contains 140 compiled-strategy `PF_API` declarations
+(120 implementations in `src/c_abi.cpp` plus twenty generated declarations)
 and 43 native-host declarations. A module supplies the generated symbols it
 supports; a script that declares
 `use_bar_magnifier = true` also exports `strategy_declares_bar_magnifier`, and a
@@ -271,7 +271,7 @@ not the complete inventory:
 | `strategy_set_syminfo_metadata` | @ref pf_config |
 | `strategy_set_account_currency_fx_series` | @ref pf_config |
 | `strategy_set_account_currency_fx_scalar` | @ref pf_config |
-| `pf_ta_lookback_limit_set_checked` | Set the series-length TA lookback policy before creating a strategy |
+| `pf_ta_lookback_limit_set_checked`, `pf_array_elements_limit_set_checked`, `pf_matrix_elements_limit_set_checked`, `pf_map_pairs_limit_set_checked` | Set the series-length TA lookback policy, or where each array, matrix or map of a program ends, before creating a strategy |
 | `strategy_configure_native_fx_curve_v1` | @ref pf_lifecycle |
 | `strategy_get_last_error` | Diagnostics |
 | `strategy_get_last_error_code` | Diagnostics (@ref run_failure_codes) |
@@ -353,7 +353,7 @@ are unchanged. Uncertified hosts and Off requests do not call admission or
 preparation.
 
 Sixteen per-strategy exports include the five create/run/free lifecycle
-functions. The 118 runtime implementations, including the
+functions. The 120 runtime implementations, including the
 closed-trade incarnation accessor, are force-linked into each strategy library,
 so consumers resolve the same complete ABI from the strategy `.so`. All
 additions remain covered by the minor-version append-only guarantee.
@@ -660,7 +660,7 @@ Stream layout 25 also stores `session_kind` in `SymInfo` and `NativeRunSpec`.
 Rebuild C++ callers and the live runner with matching headers for
 `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` and layout 25. The C structures
 and setter signatures are unchanged.
-2.0.0 uses ABI 10 and stream layout 33, which adds the regular and extended hours of a symbol to `SymInfo` and `NativeRunSpec`. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset. Both `BacktestEngine::run` overloads with timeframes take the bar magnifier switch as `int`, and `NativeBeginArgs` ends with `bar_magnifier_not_given`; `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1` announces that a negative number means "not given".
+2.0.0 uses ABI 10 and stream layout 33, which adds the regular and extended hours of a symbol to `SymInfo` and `NativeRunSpec` and keeps the bounds on a program's own lists behind one pointer of `NativeExecutionConsumer`. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset. Both `BacktestEngine::run` overloads with timeframes take the bar magnifier switch as `int`, and `NativeBeginArgs` ends with `bar_magnifier_not_given`; `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1` announces that a negative number means "not given".
 
 Stream layout 26 also introduced the unfilled order cap.
 `NativeRunSpec` gains `max_unfilled_orders`, a 64-bit word after

@@ -2307,6 +2307,14 @@ public:
         return position_side_ == PositionSide::FLAT ? na<double>() : BacktestEngine::position_avg_price();
     }
 
+    // The most elements that an array of this script can have. The generated
+    // code compares with it before an array grows. Without a bound it is the
+    // largest number.
+    std::size_t array_elements_limit() const noexcept { return array_elements_limit_; }
+    // The bounds on the script's lists that aren't the default, as a JSON
+    // member with its comma: "list_limits":{"map_pairs":0}, -- empty when all are.
+    std::string list_limits_receipt() const;
+
 protected:
     double open_trade_profit(int idx) const;
     double open_trade_profit_percent(int idx) const;
@@ -2374,7 +2382,18 @@ private:
     }
     internal::EarlyOpenings* early_openings() const;
     internal::TradingCalendarScope scoped_trading_days() const;
+    // Puts kScriptListLimits in force where the caller chose nothing, and
+    // keeps the array's bound here, so that a push reads one plain number.
+    std::size_t adopt_list_limits();
+    std::size_t array_elements_limit_ = adopt_list_limits();
 };
+
+// Where a script's own lists end when its caller chose no bound: TradingView's
+// ends. A native host has none.
+struct ScriptListLimits {
+    std::uint64_t array_elements, matrix_elements, map_pairs;
+};
+inline constexpr ScriptListLimits kScriptListLimits{100000, 100000, 50000};
 
 class PineRequestCallerScope {
 public:

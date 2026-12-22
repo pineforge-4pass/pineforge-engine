@@ -113,6 +113,10 @@ the script declaration, independently of effective post-override configuration.
 Every declared input and every supported strategy override is listed, even
 when the host supplies none. The receipt reads existing state; it does not
 introduce a second durable configuration store.
+When an array, a matrix or a map of the strategy doesn't end at
+[its default](pages/memory-management.md#memory_script_ends), the receipt also has
+the object `list_limits`. It names each such end: `array_elements`,
+`matrix_elements` or `map_pairs`, with 0 for no end.
 For `input.source`, the receipt reports the stored selector, not a resolved
 series. Checked setters constrain it to the scheduler's supported source names.
 A legacy setter can store an unknown name while the scheduler falls back to

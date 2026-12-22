@@ -38,6 +38,22 @@ Value stats(const pf_equity_stats_t& s) {
 }
 #undef FIELD
 
+// The bounds on the run's own lists that aren't its defaults, 0 for none. Null when
+// all are. The settings receipt names them. A library without a receipt has no
+// defaults, so there it is each number given.
+Value list_limits(const Options& o, const Run& run) {
+    if (!run.settings.null()) return run.settings.get("list_limits");
+    const std::pair<const char*, std::optional<int64_t>> numbers[] = {
+        {"array_elements",o.array_limit},{"matrix_elements",o.matrix_limit},{"map_pairs",o.map_limit}};
+    Value given;
+    for (const auto& [kind, number] : numbers) {
+        if (!number.value_or(0)) continue;
+        if (given.null()) given = object();
+        given[kind] = *number;
+    }
+    return given;
+}
+
 Value runtime(const Options& o, const Inputs& in, const Run& run) {
     const auto& r = run.report;
     auto result = object({{"input_tf",o.input_tf},{"script_tf",o.script_tf},
@@ -46,6 +62,7 @@ Value runtime(const Options& o, const Inputs& in, const Run& run) {
         {"bar_magnifier",*o.magnify},{"magnifier_samples",o.samples},{"magnifier_dist",o.distribution},
         {"magnifier_volume_weighted",o.weighted},{"trade_start_ms",o.start ? Value(*o.start) : Value{}},
         {"chart_tz",o.zone}});
+    if (auto limits = list_limits(o, run); !limits.null()) result["list_limits"] = std::move(limits);
     if (!run.info.keys.empty()) result["syminfo"] = run.info;
     if (!in.feed_record.null()) result["symbol_feeds"] = in.feed_record;
     if (!in.own_feeds.empty()) result["own_feeds"] = in.own_feed_record;
@@ -193,6 +210,7 @@ Value diagnostics(const Options& o, const Run& run, const Rows& rows, const Valu
         {"script_bars_processed",r.script_bars_processed},{"magnifier_sub_bars_total",r.magnifier_sub_bars_total},
         {"magnifier_sample_ticks_total",r.magnifier_sample_ticks_total},
         {"bar_magnifier_enabled",bool(r.bar_magnifier_enabled)}});
+    if (auto limits = list_limits(o, run); !limits.null()) d["list_limits"] = std::move(limits);
     annualization(d, run, rows, o.selected);
     if (auto fn = PF_BATCH_OPTION(run.lib, pf_report_scratch_arena_stats); fn && o.metrics.empty()) {
         std::uint64_t high{}, capacity{};

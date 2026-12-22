@@ -2750,7 +2750,7 @@ bool NativeExecutionConsumer::prepare_public_begin(
     if (!host) return true;
     preparing_begin_ = true;
     try {
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         const int before_first_bar = -1;
         detail::MapBarContextScope map_bar(&before_first_bar);
         host->prepare_native_begin(args);
@@ -3058,8 +3058,8 @@ std::uint64_t NativeExecutionConsumer::continuation_prefix(std::size_t deferred)
         f.s("batch-script-tail/v1");
         f.b(batch_script_tail_);
     }
-    // Only explicit creation policies add fields to the continuation fold.
-    if (map_pair_limit_ != 0) { f.s("map-pair-limit/v1"); f.u(map_pair_limit_); }
+    // Only creation policies that aren't the default add fields to the continuation fold.
+    list_limits_->fold(f);
     if (ta_lookback_limit_ != 0) {
         f.s("ta-lookback-limit/v1");
         f.i(ta_lookback_limit_);
@@ -4382,7 +4382,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
         in_callback_ = true;
         in_run_begin_ = true;
         try {
-            detail::MapPairLimitScope map_policy(map_pair_limit_);
+            detail::ListLimitsScope list_policy(*list_limits_);
             const int before_first_bar = -1;
             detail::MapBarContextScope map_bar(&before_first_bar);
             host->on_native_run_begin();
@@ -9308,7 +9308,7 @@ void NativeExecutionConsumer::invoke_recalculation(
     MatchBookSpillScope candidate_free(*this, true);
     try {
         const NativeDecisionContext presented = callback_context_;
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         last_place_before_calculation_ = requests_.last_incarnation();
         host->on_native_recalculate(bar, presented, reason, cause);
@@ -9369,7 +9369,7 @@ void NativeExecutionConsumer::invoke_sub_bar_callback(
     const uint64_t ordinal = callback_context_.coordinate.ordinal;
     try {
         const NativeDecisionContext presented = callback_context_;
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         host->on_native_sub_bar(sub, presented);
     } catch (const std::bad_alloc& e) {
@@ -9722,7 +9722,7 @@ void NativeExecutionConsumer::invoke_applied_callback(
     CohortLotsWrite lots_write(*this); try {
         enter_point_frame(engine, notification.point, CallbackPhase::Applied);
         const auto presented = callback_context_;
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         action(presented);
         finish_callback(engine, notification.ordinal);
@@ -9924,7 +9924,7 @@ void NativeExecutionConsumer::invoke_print_end(NativeStrategyHost& engine) {
     enter_point_frame(engine, point, CallbackPhase::Applied);
     try {
         const auto presented = callback_context_;
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         host->on_native_print_end(presented);
     } catch (const std::bad_alloc& e) {
@@ -9996,7 +9996,7 @@ void NativeExecutionConsumer::invoke_bar_open_callback(
     callback_phase_ = CallbackPhase::PreOpen;
     try {
         const NativeDecisionContext presented = callback_context_;
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         host->on_native_bar_open(open_view, presented);
     } catch (const std::exception& e) {
@@ -10038,7 +10038,7 @@ bool NativeExecutionConsumer::invoke_input_callback(
     input_callback_bar_ = bar;
     in_callback_ = true;
     try {
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         host->on_native_input(bar, context);
     } catch (const std::exception& e) {
@@ -10082,7 +10082,7 @@ bool NativeExecutionConsumer::invoke_tick_callback(
     in_callback_ = true;
     callback_phase_ = CallbackPhase::Tick;
     try {
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         host->on_native_tick(bar, presented);
     } catch (const std::bad_alloc& e) {
@@ -10156,7 +10156,7 @@ void NativeExecutionConsumer::invoke_callback(NativeStrategyHost& engine, const 
         const NativeDecisionContext presented = callback_context_;
         // Every calculation routes here; the default recalculation hook
         // forwards to on_native_bar for hosts using the ordinary cadence.
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         last_place_before_calculation_ = requests_.last_incarnation();
         host->on_native_recalculate(bar, presented, NativeCalculationReason::BarClose,
@@ -12293,7 +12293,7 @@ bool NativeExecutionConsumer::invoke_timeframe_callback(
     if (host == nullptr) return true;
     in_callback_ = true;
     try {
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         host->on_native_timeframe_bar(bucket, context);
     } catch (const std::exception& e) {
