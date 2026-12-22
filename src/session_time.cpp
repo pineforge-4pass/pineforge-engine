@@ -2936,7 +2936,8 @@ std::optional<int64_t> named_date(int64_t ms, int64_t day, const std::string& tz
     return named;
 }
 
-// The stretch without a listed date that holds `ms`, or `date` where it is given.
+// A stretch with no correction for `ms`, or for `date` where it is given.
+// A date alone says nothing about which instants belong to it.
 const internal::KeptAnswers::Quiet* quiet_at(const internal::KeptAnswers& answers, int64_t ms,
                                              std::optional<int64_t> date = std::nullopt) {
     for (const auto& quiet : answers.quiet)
@@ -3147,17 +3148,20 @@ internal::TradingCalendarScope::corrected_day(
         std::optional<int64_t> trading_date) {
     if (!lists_days(tz, session)) return std::nullopt;
     auto* const answers = trading_calendar->kept_answers();
-    if (answers && quiet_at(*answers, ms, trading_date)) return std::nullopt;
-#ifndef NDEBUG
-    // A walk over the lists costs as much as a lookup.
-    ++tz_util::ZoneRestoreScope::calendar_lookups_for_test;
-#endif
+    if (answers && !trading_date && quiet_at(*answers, ms)) return std::nullopt;
     const auto* symbol = trading_calendar->symbol_;
     const auto& rows = symbol->session_corrections;
     const auto& holidays = symbol->session_holidays;
     const auto day = trading_date ? *trading_date : recurring_date(ms, tz, session);
-    const auto from = trading_date ? day : named_date(ms, day, tz, session, rows).value_or(day);
+    const auto from = trading_date || rows.empty() ? day : named_date(ms, day, tz, session, rows).value_or(day);
+    // A later date can name a window of this day. Only use the day's own
+    // answer once we know the search starts there.
+    if (answers && from == day && quiet_at(*answers, ms, day)) return std::nullopt;
 
+#ifndef NDEBUG
+    // A walk over the lists costs as much as a lookup.
+    ++tz_util::ZoneRestoreScope::calendar_lookups_for_test;
+#endif
     // An explicit session takes precedence over a holiday on the same date.
     // Only its own mask applies, even on a normally excluded weekday.
     // With no session within a year the recurring clock stays in force.
@@ -3214,6 +3218,12 @@ internal::TradingCalendarScope::corrected_day(
                 filed_at = std::max(filed_at, usual.open_ms);
         return CorrectedDay{carried ? symbol->session : text, *bounds, d, carried, filed_at, held, session_open};
     }
+    // No session in this date's search. The next date gets a longer reach,
+    // so keep just this one, with no stretch of time. A minute walk can
+    // then cross a holiday without searching the same year at every step.
+    if (answers && from == day && day >= native_calendar::native_civil_days(1, 1, 1)
+        && day < native_calendar::native_civil_days(10000, 1, 1))
+        answers->quiet[answers->next++ % std::size(answers->quiet)] = {{}, day - 1, day + 1};
     return std::nullopt;
 }
 

@@ -1,5 +1,6 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include "../src/native_calendar_memo.hpp"
 #include "../src/timezone.hpp"
 
 #include <cstddef>
@@ -126,12 +127,105 @@ std::optional<std::uint64_t> count_before(const char* chart_tf, int minutes, Dat
               << " bars and no error, got " << host.lookups.size() << " bars, '" << host.last_error() << "'\n";
     return std::nullopt;
 }
+
+// The last regular session is Friday, January 12. Looking back from the 22nd
+// crosses the closed days one minute at a time, outside the chart's history.
+class WeeklyReader final : public source::PineStrategyHost {
+public:
+    Stamp open = 0, close = 0;
+    std::uint64_t lookups = 0;
+    int seen = 0;
+
+private:
+    void on_source_bar(const Bar& bar) override {
+        // Bind the ordinary hours so reading them every minute does not count
+        // as a fresh calendar lookup. Searches of the date lists still count.
+        internal::CalendarBinding binding;
+        const native_calendar::CalendarUse use(binding, syminfo_.session, syminfo_.timezone);
+        const auto before = tz_util::ZoneRestoreScope::calendar_lookups_for_test;
+        open = pine_time_offset(bar.timestamp, 0, "W", "24x7", "UTC", 2, false);
+        close = pine_time_offset(bar.timestamp, 0, "W", "24x7", "UTC", 2, true);
+        lookups = tz_util::ZoneRestoreScope::calendar_lookups_for_test - before;
+        ++seen;
+    }
+};
+
+bool weeks_back(bool listed) {
+    constexpr Stamp first = native_calendar::native_civil_days(2024, 1, 1) * day_ms;
+    const Bar bar{100, 100, 100, 100, 1, first + 21 * day_ms + 12 * 60 * minute};
+    WeeklyReader host;
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("0930-1600:23456#20240113/x");
+    if (listed && (!host.add_session_holiday(20240115) || !host.add_session_holiday(20240117))) {
+        std::cerr << "NOT COMPARED weeks back: expected two accepted holidays, got a refusal\n";
+        return false;
+    }
+    host.run(&bar, 1, "1", "1");
+    const auto* which = listed ? "with holidays" : "without holidays";
+    if (host.seen != 1 || host.last_run_status() || !host.last_error().empty() || !host.lookups) {
+        std::cerr << "NOT COMPARED weeks back " << which << ": bars " << host.seen << "/1, status "
+                  << host.last_run_status() << "/0, error '" << host.last_error() << "'/empty, lookups "
+                  << host.lookups << "/at least one\n";
+        return false;
+    }
+    // The two preceding traded weeks end with January 12 and 5. On a minute
+    // chart the 24x7 week of the 5th runs from Monday midnight to the next.
+    if (host.open != first || host.close != first + 7 * day_ms) {
+        std::cerr << "FAIL weeks back " << which << ": expected " << first << " to " << first + 7 * day_ms
+                  << ", got " << host.open << " to " << host.close << '\n';
+        return false;
+    }
+    // Allow several lookups per date for each question, far fewer than one
+    // per minute of even a single holiday.
+    constexpr std::uint64_t most = 2 * 21 * 10;
+    if (host.lookups <= most) return true;
+    std::cerr << "FAIL weeks back " << which << ": expected at most " << most
+              << " calendar lookups, got " << host.lookups << '\n';
+    return false;
+}
+
+bool changed_dates() {
+    // The only date with hours is Tuesday the 16th, but its hours name only
+    // Mondays. The correction for Monday the 15th names only Tuesdays.
+    SymInfo symbol;
+    symbol.timezone = "UTC";
+    symbol.session = "x#20240116/0930-1600:2#20240117/x";
+    symbol.session_holidays = {20240115};
+    symbol.session_corrections.emplace_back(20240115, "0900-1200:3");
+    const auto hours = native_calendar::parse_session(symbol.session, symbol.timezone);
+    if (!hours) {
+        std::cerr << "NOT COMPARED closed calendar: expected readable hours, got '" << symbol.session << "'\n";
+        return false;
+    }
+    internal::EarlyOpenings owner;
+    owner.hours = &*hours;
+    const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol, &owner);
+    constexpr Stamp jan15 = native_calendar::native_civil_days(2024, 1, 15) * day_ms;
+    const auto check = [&](Stamp want_open, Stamp want_close) {
+        const tz_util::ZoneRestoreScope call;
+        const auto at = jan15 + 10 * 60 * minute;
+        const auto open = timeframe_time(at, "D", "", "", "1", symbol.timezone, symbol.session);
+        const auto close = timeframe_time_close(at, "D", "", "", "1", symbol.timezone, symbol.session);
+        if (open == want_open && close == want_close) return true;
+        std::cerr << "FAIL changed dates: expected " << want_open << " to " << want_close
+                  << ", got " << open << " to " << close << '\n';
+        return false;
+    };
+    // No trading day at all. In the next call the same list, in the same
+    // place, gives Monday its own hours, which take priority over a holiday.
+    if (!check(na<Stamp>(), na<Stamp>())) return false;
+    symbol.session_corrections.front().second = "0900-1200:2";
+    return check(jan15 + 9 * 60 * minute, jan15 + 12 * 60 * minute);
+}
 }  // namespace
 
 int main() {
     // A bar can ask nine questions of its day: one lookup for each of them at most.
     constexpr std::uint64_t most = 9;
     bool ok = true;
+    ok &= weeks_back(false);
+    ok &= weeks_back(true);
+    ok &= changed_dates();
     for (const auto shape : {Change, FinerInput, FinerFeed}) {
         const auto plain = count(shape, false), listed = count(shape, true);
         if (plain && listed && *plain <= most && *listed <= *plain) continue;
