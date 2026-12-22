@@ -40,7 +40,7 @@ public:
                         const Bar* input_bars, int n_input,
                         const std::string& input_tf,
                         const std::string& script_tf,
-                        bool bar_magnifier,
+                        int bar_magnifier,
                         int magnifier_samples,
                         MagnifierDistribution magnifier_dist) = 0;
     virtual void run_rich(BacktestEngine& engine,
@@ -51,7 +51,7 @@ public:
                           const SymInfo& syminfo,
                           // Opaque host-override handle, forwarded verbatim.
                           const void* overrides,
-                          bool bar_magnifier,
+                          int bar_magnifier,
                           int magnifier_samples,
                           MagnifierDistribution magnifier_dist) = 0;
 

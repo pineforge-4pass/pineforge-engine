@@ -23,10 +23,10 @@ class NativeRunDispatch : public IExecutionConsumer {
 public:
     void run_simple(BacktestEngine&, const Bar*, int) final;
     void run_tf(BacktestEngine&, const Bar*, int, const std::string&, const std::string&,
-                bool, int, MagnifierDistribution) final;
+                int, int, MagnifierDistribution) final;
     void run_rich(BacktestEngine&, const Bar*, int, const std::string&, const std::string&,
                   const std::unordered_map<std::string, std::string>&, const SymInfo&,
-                  const void*, bool, int, MagnifierDistribution) final;
+                  const void*, int, int, MagnifierDistribution) final;
     bool stream_begin(BacktestEngine&, const Bar*, int, const std::string&, const std::string&) final;
     bool stream_push_bar(BacktestEngine&, const Bar&) final;
     bool stream_push_tick(BacktestEngine&, const TradeTick&) final;
@@ -37,10 +37,10 @@ public:
 private:
     virtual void run_simple(NativeStrategyHost&, const Bar*, int) = 0;
     virtual void run_tf(NativeStrategyHost&, const Bar*, int, const std::string&, const std::string&,
-                        bool, int, MagnifierDistribution) = 0;
+                        int, int, MagnifierDistribution) = 0;
     virtual void run_rich(NativeStrategyHost&, const Bar*, int, const std::string&, const std::string&,
                           const std::unordered_map<std::string, std::string>&, const SymInfo&,
-                          const void*, bool, int, MagnifierDistribution) = 0;
+                          const void*, int, int, MagnifierDistribution) = 0;
     virtual bool stream_begin(NativeStrategyHost&, const Bar*, int, const std::string&, const std::string&) = 0;
     virtual bool stream_push_bar(NativeStrategyHost&, const Bar&) = 0;
     virtual bool stream_push_tick(NativeStrategyHost&, const TradeTick&) = 0;

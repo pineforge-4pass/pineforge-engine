@@ -5439,7 +5439,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     abi = swr.SelectedWindowAbi(lib)
     aux_feed = (_AuxSecurityFeed(lib, args.aux_security_feed, args.aux_security_input_tf)
                 if args.aux_security_feed else None)
-    vw_on = bool(args.magnifier_volume_weighted) and bar_magnifier == 1
+    bar_magnifier, vw_on = _magnifier_settings(lib, bar_magnifier, args.magnifier_volume_weighted)
     syminfo_applied: dict = {}
 
     def _make_state():
@@ -5823,7 +5823,7 @@ def _main(argv, binary_inputs) -> int:
                          "rejects finer values via strategy_get_last_error.")
     ap.add_argument("--bar-magnifier", default="",
                     help="Enable intra-bar price-path sampling for stop/limit fills "
-                         "(true/false, default false).")
+                         "(true/false; empty = as the script declares).")
     ap.add_argument("--magnifier-samples", type=int, default=4,
                     help="Sub-bar sample count when --bar-magnifier=true (default 4).")
     ap.add_argument("--magnifier-dist", default="endpoints",
@@ -5848,7 +5848,7 @@ def _main(argv, binary_inputs) -> int:
                          "Empty = engine UTC fast path.")
     ap.add_argument("--magnifier-volume-weighted", action="store_true",
                     help="Volume-weighted bar-magnifier sub-bar sampling; only effective "
-                         "with --bar-magnifier (strategy_set_magnifier_volume_weighted).")
+                         "when the magnifier runs (strategy_set_magnifier_volume_weighted).")
     ap.add_argument("--bench", action="store_true",
                     help="Timing mode: warm up, then time ONLY run_backtest_full over N "
                          "repeats; emit diagnostics.timing.samples_ns + diagnostics.throughput. "
@@ -6026,7 +6026,7 @@ def _main(argv, binary_inputs) -> int:
     input_tf  = _utf8_option(args.input_tf.strip(), "--input-tf")
     script_tf = _utf8_option(args.script_tf.strip(), "--script-tf")
     _utf8_option(args.chart_tz, "--chart-tz")  # the setter takes it as UTF-8
-    bar_magnifier = 1 if parse_bool(args.bar_magnifier) else 0
+    bar_magnifier = int(parse_bool(args.bar_magnifier)) if args.bar_magnifier.strip() else None
     magnifier_samples = max(2, int(args.magnifier_samples))
     magnifier_dist = parse_magnifier_dist(args.magnifier_dist)
 
@@ -6060,7 +6060,7 @@ def _main(argv, binary_inputs) -> int:
         require_outputs(lib)
 
     # Volume-weighted magnifier only meaningful when the magnifier is on.
-    vw_on = bool(args.magnifier_volume_weighted) and bar_magnifier == 1
+    bar_magnifier, vw_on = _magnifier_settings(lib, bar_magnifier, args.magnifier_volume_weighted)
 
     # The metadata the last _make_state() applied (the body run's), for
     # applied_runtime["syminfo"]; {} when none.
@@ -10168,6 +10168,16 @@ def _strategy_load_path(so_path: Path) -> str:
     if digest.hexdigest() != expected.lower():
         raise OSError("SHA-256 mismatch")
     return str(path)
+
+
+def _magnifier_settings(lib, given: int | None, weighted: bool) -> tuple[int, bool]:
+    """This run's magnifier switch and volume weighting.
+
+    The caller's 0 or 1 decides. Without one, the script's declaration does."""
+    if given is None:
+        declares = getattr(lib, "strategy_declares_bar_magnifier", None)
+        given = int(declares is not None and declares() == 1)
+    return given, bool(weighted) and given == 1
 
 
 if __name__ == "__main__":

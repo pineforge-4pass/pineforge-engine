@@ -515,7 +515,7 @@ header) are configured via separate env vars:
 | ----------------------------- | -------------- | --------------------------------------------------------------------- |
 | `PINEFORGE_INPUT_TF`          | auto-detect    | Chart bar timeframe: `'1'`, `'5'`, `'15'`, `'60'`, `'D'`, `'W'`, ...  |
 | `PINEFORGE_SCRIPT_TF`         | = input_tf     | Strategy timeframe; **must be ≥ input_tf** (engine throws otherwise)  |
-| `PINEFORGE_BAR_MAGNIFIER`     | `false`        | `true` enables intra-bar OHLC path sampling for stop/limit fills; a script that declares `use_bar_magnifier = true` runs with it in any case. In the report, `applied_runtime` shows the setting that was given, `diagnostics` what the run used |
+| `PINEFORGE_BAR_MAGNIFIER`     | as declared    | `true` enables intra-bar OHLC path sampling for stop/limit fills, `false` turns it off. Unset or empty follows the script's `use_bar_magnifier` declaration; without one it is off. In the report, `applied_runtime` and `diagnostics` show what the run used |
 | `PINEFORGE_MAGNIFIER_SAMPLES` | `4`            | Sub-bar sample count when magnifier is on (≥2)                        |
 | `PINEFORGE_MAGNIFIER_DIST`    | `endpoints`    | `uniform`, `cosine`, `triangle`, `endpoints`, `front_loaded`, `back_loaded` |
 | `PINEFORGE_REPORT_SINK_FD`    | unset          | Raw `--report-sink-fd` value; set-empty is forwarded                    |

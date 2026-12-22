@@ -170,7 +170,7 @@ void run(const Bar* bars, int n);
 void run(const Bar* input_bars, int n_input,
          const std::string& input_tf,
          const std::string& script_tf,
-         bool bar_magnifier = false,
+         int bar_magnifier = -1,            // 0: off, positive: on, negative: not given
          int magnifier_samples = 4,
          MagnifierDistribution magnifier_dist = MagnifierDistribution::ENDPOINTS);
 
@@ -180,7 +180,7 @@ void run(const Bar* input_bars, int n_input,
          const std::unordered_map<std::string, std::string>& inputs,
          const SymInfo& syminfo,
          const void* overrides = nullptr,   // opaque; a source::StrategyOverrides* here
-         bool bar_magnifier = false,
+         int bar_magnifier = -1,
          int magnifier_samples = 4,
          MagnifierDistribution magnifier_dist = MagnifierDistribution::ENDPOINTS);
 ```

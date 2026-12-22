@@ -112,7 +112,8 @@ struct Options {
     string so, chart, cpp, info, index, input_tf, script_tf, zone, distribution = "endpoints";
     string aux_feed, aux_input_tf;
     string sink, replay_path, identity, directory;
-    bool magnify = false, weighted = false, transpiled = false, replay = false;
+    std::optional<bool> magnify;  // empty: not given, so the script's declaration counts
+    bool weighted = false, transpiled = false, replay = false;
     bool binary = false, verify = true, compat = false, bench = false;
     int samples = 4, dist = 3, warmup = 3, repeats = 20;
     int64_t feed_limit = 0;

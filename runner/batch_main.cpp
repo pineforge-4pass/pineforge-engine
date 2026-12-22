@@ -249,7 +249,10 @@ Options options(int argc, char** argv, int output, bool supervised,
             if (value.empty()) invalid_request(aux_pair, 2);
         }
         else if (key == "--trade-start-ms") o.start = integer(key, arg(), false);
-        else if (key == "--bar-magnifier") o.magnify = truth(arg());
+        else if (key == "--bar-magnifier") {
+            const string given = trim(arg());
+            o.magnify = given.empty() ? std::nullopt : std::optional<bool>(truth(given));
+        }
         else if (key == "--magnifier-samples") o.samples = count(2);
         else if (key == "--magnifier-dist") {
             o.distribution = lowercase(trim(arg()));
@@ -391,7 +394,6 @@ Options options(int argc, char** argv, int output, bool supervised,
     o.chart = o.binary ? binary : chart;
     o.inputs = pairs(inputs, "inputs");
     o.overrides = pairs(overrides, "overrides");
-    o.weighted = o.weighted && o.magnify;
     if (o.directory.empty() && !o.jailed && !o.capabilities && o.sink_fd < 0) o.directory = scratch();
     return o;
 }

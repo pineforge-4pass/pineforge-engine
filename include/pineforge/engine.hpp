@@ -2626,7 +2626,7 @@ public:
     void run(const Bar* input_bars, int n_input,
              const std::string& input_tf,
              const std::string& script_tf,
-             bool bar_magnifier = false,
+             int bar_magnifier = -1,  // 0: off, positive: on, negative: not given
              int magnifier_samples = 4,
              MagnifierDistribution magnifier_dist = MagnifierDistribution::ENDPOINTS);
 
@@ -2752,7 +2752,7 @@ public:
              // and never dereferences it. A host layer that defines its own
              // override record passes its address and casts it back there.
              const void* overrides = nullptr,
-             bool bar_magnifier = false,
+             int bar_magnifier = -1,  // 0: off, positive: on, negative: not given
              int magnifier_samples = 4,
              MagnifierDistribution magnifier_dist = MagnifierDistribution::ENDPOINTS);
 

@@ -38,6 +38,10 @@ class InputTests(unittest.TestCase):
         options = self.options(runtime_overrides=[{"bar_magnifier": True}])
         self.assertFalse(options["bar_magnifier"])
 
+    def test_magnifier_switch_is_not_given_until_a_probe_sets_it(self):
+        self.assertIsNone(self.options()["bar_magnifier"])
+        self.assertIs(self.options(runtime_overrides={"bar_magnifier": False})["bar_magnifier"], False)
+
     def test_invalid_sample_count_uses_the_default(self):
         options = self.options(runtime_overrides={"bar_magnifier": True, "magnifier_samples": "many"})
         self.assertTrue(options["bar_magnifier"])
@@ -100,6 +104,22 @@ class RuntimeTests(unittest.TestCase):
     def test_weighting_request_without_setter_keeps_the_sampler_enabled(self):
         self.execute(bar_magnifier=True, magnifier_volume_weighted=True)
         self.assertEqual(self.lib.run_backtest_full.call_args.args[5], 1)
+
+    def test_declaration_counts_only_when_the_switch_is_not_given(self):
+        self.lib.strategy_declares_bar_magnifier = Mock(return_value=1)
+        for options, switch in (({}, 1), ({"bar_magnifier": False}, 0)):
+            with self.subTest(options=options):
+                self.execute(**options)
+                self.assertEqual(self.lib.run_backtest_full.call_args.args[5], switch)
+
+    def test_weighting_goes_with_the_magnifier_that_runs(self):
+        self.lib.strategy_declares_bar_magnifier = Mock(return_value=1)
+        self.lib.strategy_set_magnifier_volume_weighted = Mock()
+        self.execute(bar_magnifier=False, magnifier_volume_weighted=True)
+        self.lib.strategy_set_magnifier_volume_weighted.assert_not_called()
+        self.execute(magnifier_volume_weighted=True)
+        self.lib.strategy_set_magnifier_volume_weighted.assert_called_once_with(
+            self.lib.strategy_create.return_value, 1)
 
 
 class TapeTimeTests(unittest.TestCase):

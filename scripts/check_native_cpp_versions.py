@@ -1389,6 +1389,7 @@ def check_texts(files):
          'overrides_opaque'),
         (r'\bbool\s+is_stream\s*=\s*false\s*;', 'is_stream'),
         (r'\bint\s+warmup_n\s*=\s*0\s*;', 'warmup_n'),
+        (r'\bbool\s+bar_magnifier_not_given\s*=\s*false\s*;', 'bar_magnifier_not_given'),
     )
     positions = []
     for pattern, name in begin_fields:

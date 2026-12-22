@@ -376,11 +376,16 @@ Report execute(Options& o, Clock& clock, Phases& phases, Window& window) {
         if (o.selected) before_ms = window.end;
         inputs.aux_security = load_aux_security_bars(o.aux_feed, before_ms);
     }
+    if (!o.magnify) {
+        const auto declares = PF_BATCH_OPTION(lib, strategy_declares_bar_magnifier);
+        o.magnify = declares && declares() == 1;
+    }
+    o.weighted = o.weighted && *o.magnify;
     const auto batch = PF_BATCH_API(lib, run_backtest_full);
     auto invoke = [&](Run& r) {
         handoff(inputs.chart, false);
         batch(r.state, inputs.chart.data(), inputs.chart.count, o.input_tf.c_str(), o.script_tf.c_str(),
-              o.magnify, o.samples, static_cast<pf_magnifier_distribution_t>(o.dist), &r.report);
+              *o.magnify, o.samples, static_cast<pf_magnifier_distribution_t>(o.dist), &r.report);
     };
     auto samples = array();
     if (o.bench) {

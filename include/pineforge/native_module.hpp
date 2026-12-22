@@ -381,11 +381,11 @@ inline Bar copy_bar(const pf_bar_t& in) {
 }
 
 /// A native host owns its own intrabar path through `NativeRunSpec::intrabar`,
-/// so the C magnifier arguments have no meaning here. Only the defaults are
-/// accepted; anything else is refused before the run starts.
+/// so the C magnifier arguments have no meaning here. Only the defaults and a
+/// switch not given (negative) are accepted; the rest is refused before the run.
 inline bool magnifier_unsupported(int bar_magnifier, int magnifier_samples,
                                   pf_magnifier_distribution_t distribution) {
-    return bar_magnifier != 0 || magnifier_samples != 4
+    return bar_magnifier > 0 || magnifier_samples != 4
         || distribution != PF_MAGNIFIER_ENDPOINTS;
 }
 

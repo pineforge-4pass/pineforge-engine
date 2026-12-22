@@ -398,7 +398,7 @@ void BacktestEngine::run(const Bar* bars, int n) {
 void BacktestEngine::run(const Bar* input_bars, int n_input,
                          const std::string& input_tf,
                          const std::string& script_tf,
-                         bool bar_magnifier,
+                         int bar_magnifier,
                          int magnifier_samples,
                          MagnifierDistribution magnifier_dist) {
     NativeExecutionConsumer::bound(*this).with_run_scopes(*this, NativeFailureOperation::Begin, [&] {
@@ -413,7 +413,7 @@ void BacktestEngine::run(const Bar* input_bars, int n_input,
                          const std::unordered_map<std::string, std::string>& inputs,
                          const SymInfo& syminfo,
                          const void* overrides,
-                         bool bar_magnifier,
+                         int bar_magnifier,
                          int magnifier_samples,
                          MagnifierDistribution magnifier_dist) {
     struct QuantityStepScope {

@@ -94,7 +94,7 @@ def run_probe(module, artifacts):
             "--generated-cpp", str(generated_cpp),
             "--inputs", json.dumps(inputs), "--overrides", json.dumps(overrides),
             "--input-tf", input_tf, "--script-tf", script_tf,
-            "--bar-magnifier", str(bar_magnifier).lower(),
+            "--bar-magnifier", "" if bar_magnifier is None else str(bar_magnifier).lower(),
             "--magnifier-samples", str(magnifier_samples),
             "--magnifier-dist", magnifier_dist.lower(),
             "--chart-tz", chart_tz,

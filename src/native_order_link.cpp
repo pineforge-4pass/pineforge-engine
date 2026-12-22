@@ -20,14 +20,14 @@ void NativeRunDispatch::run_simple(BacktestEngine& owner, const Bar* bars, int c
     run_simple(dynamic_cast<NativeStrategyHost&>(owner), bars, count);
 }
 void NativeRunDispatch::run_tf(BacktestEngine& owner, const Bar* bars, int count,
-        const std::string& input, const std::string& script, bool enabled, int samples,
+        const std::string& input, const std::string& script, int enabled, int samples,
         MagnifierDistribution distribution) {
     run_tf(dynamic_cast<NativeStrategyHost&>(owner), bars, count, input, script, enabled, samples, distribution);
 }
 void NativeRunDispatch::run_rich(BacktestEngine& owner, const Bar* bars, int count,
         const std::string& input, const std::string& script,
         const std::unordered_map<std::string, std::string>& inputs, const SymInfo& symbol,
-        const void* overrides, bool enabled, int samples, MagnifierDistribution distribution) {
+        const void* overrides, int enabled, int samples, MagnifierDistribution distribution) {
     run_rich(dynamic_cast<NativeStrategyHost&>(owner), bars, count, input, script, inputs, symbol,
              overrides, enabled, samples, distribution);
 }

@@ -41,7 +41,7 @@ PF_API void run_backtest_full(void *s, pineforge::Bar *bars, int n, const char *
                               const char *script_tf, int magnifier, int samples, int distribution,
                               pineforge::ReportC *out) {
     auto *strategy = static_cast<NativeExample *>(s);
-    strategy->run(bars, n, input_tf ? input_tf : "", script_tf ? script_tf : "", magnifier != 0,
+    strategy->run(bars, n, input_tf ? input_tf : "", script_tf ? script_tf : "", magnifier,
                   samples, static_cast<pineforge::MagnifierDistribution>(distribution));
     strategy->fill_report(out);
 }

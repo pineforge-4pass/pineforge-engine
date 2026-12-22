@@ -189,7 +189,7 @@ is its compile-time probe; older modules can lack the symbol.
 site whose requested timeframe is indivisible by its evaluator feed under
 `native_calendar::compatibility`, with `input_tf`, `requested_tf` and integer
 `sec_id` arguments. Compatible pairings, lower-timeframe-array sites and sites
-with no loaded bars remain silent.
+with no loaded bars remain silent. `bar_magnifier_not_live` has no arguments and the site identity -1: a live stream runs a script that declares `use_bar_magnifier = true` without the bar magnifier. The bar magnifier works on history only. The bars given at the stream's start run without it, so trades in them can differ from a backtest of the same script; live prices are not affected.
 `PF-W1554` has no arguments: when overrides, a realtime or suppressed tail, a
 selected window, warmup, or timestamped account FX disables
 `calc_on_every_history_tick` for a historical run, the engine uses the ordinary

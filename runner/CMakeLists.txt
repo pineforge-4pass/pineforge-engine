@@ -46,7 +46,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>
                         $<TARGET_FILE:run_json_stdout_strategy>)
             endforeach()
-            foreach(case magnifier_samples warmup repeats)
+            foreach(case magnifier_samples warmup repeats magnifier_not_set magnifier_false)
                 add_test(NAME test_batch_count_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_memory_limit.py
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>

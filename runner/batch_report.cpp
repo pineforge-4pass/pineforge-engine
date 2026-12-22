@@ -41,7 +41,7 @@ Value runtime(const Options& o, const Inputs& in, const Run& run) {
     auto result = object({{"input_tf",o.input_tf},{"script_tf",o.script_tf},
         {"input_tf_seconds",r.input_tf_seconds},{"script_tf_seconds",r.script_tf_seconds},
         {"script_tf_ratio",r.script_tf_ratio},{"needs_aggregation",bool(r.needs_aggregation)},
-        {"bar_magnifier",o.magnify},{"magnifier_samples",o.samples},{"magnifier_dist",o.distribution},
+        {"bar_magnifier",*o.magnify},{"magnifier_samples",o.samples},{"magnifier_dist",o.distribution},
         {"magnifier_volume_weighted",o.weighted},{"trade_start_ms",o.start ? Value(*o.start) : Value{}},
         {"chart_tz",o.zone}});
     if (!run.info.keys.empty()) result["syminfo"] = run.info;
@@ -115,12 +115,12 @@ Value diagnostics(const Options& o, const Run& run, const Rows& rows, const Valu
         } catch (const std::runtime_error&) {} // The reference ignores malformed optional warnings.
     }
     if (o.bench) {
-        auto mag = object({{"enabled",o.magnify},{"samples",o.samples},{"dist",o.distribution},
+        auto mag = object({{"enabled",*o.magnify},{"samples",o.samples},{"dist",o.distribution},
                            {"volume_weighted",o.weighted}});
         d["timing"] = object({{"mode","run_backtest_full"},{"warmup",o.warmup},{"repeats",o.repeats},
                               {"samples_ns",samples},{"magnifier",mag}});
         d["throughput"] = object({{"items_processed",r.input_bars_processed},{"samples_ns",samples},
-                                  {"magnifier_mode",o.magnify ? "with_magnifier" : "no_magnifier"}});
+                                  {"magnifier_mode",*o.magnify ? "with_magnifier" : "no_magnifier"}});
     }
     return d;
 }

@@ -507,10 +507,10 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
             RunFailureCode::run_mode_unsupported, {{"feature", "stream_probe_overrides"}},
             "native stream cannot use historical probe/tail overrides");
     }
-    NativeBeginArgs projected = args;
-    const auto declares = ::pineforge::detail::strategy_module_symbol(
-        *this, "strategy_declares_bar_magnifier", strategy_declares_bar_magnifier);
-    projected.bar_magnifier = (declares && declares() == 1) || args.bar_magnifier;
+    NativeBeginArgs projected = args;  // The declaration counts only when no switch was given.
+    if (const auto declares = args.bar_magnifier_not_given ? ::pineforge::detail::strategy_module_symbol(
+            *this, "strategy_declares_bar_magnifier", strategy_declares_bar_magnifier) : nullptr)
+        projected.bar_magnifier = declares() == 1;
 
     // The supplied rate is account currency per unit of the chart quote.
     // Only an account already in that quote needs no conversion.
@@ -3831,13 +3831,16 @@ int multi_day_count(const std::string& tf) {
 
 template <typename SecurityStates, typename Sites>
 void capture_security_timeframe_warnings(
-        BacktestEngine& host, const std::string& input_tf,
-        const SecurityStates& states,
-        const Sites& pine_states) noexcept {
+        BacktestEngine& host, const std::string& input_tf, const SecurityStates& states,
+        const Sites& pine_states, bool live) noexcept {
     try {
         const auto input = native_calendar::parse_timeframe(input_tf);
         if (!input) return;
         auto& consumer = NativeExecutionConsumer::bound(host);
+        // The bar magnifier works on history only. Site -1 is below every request's.
+        const auto declares = live ? ::pineforge::detail::strategy_module_symbol(
+            host, "strategy_declares_bar_magnifier", strategy_declares_bar_magnifier) : nullptr;
+        if (declares && declares() == 1) consumer.record_run_warning(-1, "bar_magnifier_not_live", "{}");
         for (const auto& state : states) {
             if (state.tf.empty()) continue;
             const auto pine = pine_states.find(state.sec_id);
@@ -3856,11 +3859,8 @@ void capture_security_timeframe_warnings(
             internal::canonical_json::append_json_string(args, input_tf);
             args += ",\"requested_tf\":";
             internal::canonical_json::append_json_string(args, state.tf);
-            args += ",\"sec_id\":";
-            args += std::to_string(state.sec_id);
-            args.push_back('}');
-            consumer.record_run_warning(
-                state.sec_id, "request_timeframe_not_multiple", std::move(args));
+            args += ",\"sec_id\":" + std::to_string(state.sec_id) + '}';
+            consumer.record_run_warning(state.sec_id, "request_timeframe_not_multiple", std::move(args));
         }
         consumer.finish_run_warnings();
     } catch (...) {
@@ -3981,8 +3981,8 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     }
 #endif
     validate_security_timeframes(security_input_tf_);
-    capture_security_timeframe_warnings(
-        *this, security_input_tf_, security_eval_states_, pine_security_states_);
+    capture_security_timeframe_warnings(*this, security_input_tf_, security_eval_states_,
+                                        pine_security_states_, scheduler_.retains_stream());
     // An explicit request origin overrides the one set from the full feed.
     std::optional<int64_t> start;
     const double stated = get_syminfo_metadata("security_range_start_ms");

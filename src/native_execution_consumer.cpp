@@ -12836,7 +12836,7 @@ void NativeExecutionConsumer::run_simple(NativeStrategyHost& engine, const Bar* 
     if (!mint_attempt(engine, exit_scope.nested())) return;
     NativeBeginArgs args{bars, n, {}, {}, false, 4,
         MagnifierDistribution::ENDPOINTS, engine.magnifier_volume_weighted_, 2};
-    args.simple_run = true;
+    args.simple_run = args.bar_magnifier_not_given = true;
     if (!prepare_public_begin(engine, args)) return;
     if (!admit_public_begin(engine, "native run requires configure_native before each run")) return;
     clear_rendered(engine);
@@ -12872,7 +12872,7 @@ void NativeExecutionConsumer::run_tf(NativeStrategyHost& engine,
                                      const Bar* input_bars, int n_input,
                                      const std::string& input_tf,
                                      const std::string& script_tf,
-                                     bool bar_magnifier, int magnifier_samples,
+                                     int bar_magnifier, int magnifier_samples,
                                      MagnifierDistribution magnifier_dist) {
     const NativeStrategyHost::ReportSinkCallScope sink_call(engine);
     const EntryExitGuard exit_scope(*this, engine, false);
@@ -12881,8 +12881,9 @@ void NativeExecutionConsumer::run_tf(NativeStrategyHost& engine,
     const NativeStrategyHost::MetricsStreamingAttemptV1 metrics_attempt(engine);
     const AttemptScope attempt(*this);
     if (!mint_attempt(engine, exit_scope.nested())) return;
-    const NativeBeginArgs args{input_bars, n_input, input_tf, script_tf, bar_magnifier,
+    NativeBeginArgs args{input_bars, n_input, input_tf, script_tf, bar_magnifier > 0,
         magnifier_samples, magnifier_dist, engine.magnifier_volume_weighted_, 2};
+    args.bar_magnifier_not_given = bar_magnifier < 0;
     if (!prepare_public_begin(engine, args)) return;
     if (!admit_public_begin(engine, "native run requires configure_native before each run")) return;
     clear_rendered(engine);
@@ -12895,8 +12896,7 @@ void NativeExecutionConsumer::run_tf(NativeStrategyHost& engine,
             return;
         }
         const auto* configured = spec_ptr();
-        if ((bar_magnifier || magnifier_samples != 4
-             || magnifier_dist != MagnifierDistribution::ENDPOINTS)
+        if ((args.bar_magnifier || magnifier_samples != 4 || magnifier_dist != MagnifierDistribution::ENDPOINTS)
             && (!configured || configured->intrabar.is_none())) {
             present_refusal(engine, "native magnifier arguments require an intrabar path",
                             RunFailureCode::run_options_rejected, {{"option", "magnifier"}});
@@ -12934,7 +12934,7 @@ void NativeExecutionConsumer::run_rich(NativeStrategyHost& engine,
                                        const std::unordered_map<std::string, std::string>& inputs,
                                        const SymInfo& syminfo,
                                        const void* overrides,
-                                       bool bar_magnifier, int magnifier_samples,
+                                       int bar_magnifier, int magnifier_samples,
                                        MagnifierDistribution magnifier_dist) {
     const NativeStrategyHost::ReportSinkCallScope sink_call(engine);
     const EntryExitGuard exit_scope(*this, engine, false);
@@ -12943,8 +12943,9 @@ void NativeExecutionConsumer::run_rich(NativeStrategyHost& engine,
     const NativeStrategyHost::MetricsStreamingAttemptV1 metrics_attempt(engine);
     const AttemptScope attempt(*this);
     if (!mint_attempt(engine, exit_scope.nested())) return;
-    NativeBeginArgs args{input_bars, n_input, input_tf, script_tf, bar_magnifier,
+    NativeBeginArgs args{input_bars, n_input, input_tf, script_tf, bar_magnifier > 0,
         magnifier_samples, magnifier_dist, engine.magnifier_volume_weighted_, 2};
+    args.bar_magnifier_not_given = bar_magnifier < 0;
     args.inputs = &inputs;
     args.syminfo = &syminfo;
     args.overrides_opaque = overrides;
@@ -12959,8 +12960,7 @@ void NativeExecutionConsumer::run_rich(NativeStrategyHost& engine,
                             RunFailureCode::run_options_rejected, {{"option", "timeframes"}});
             return;
         }
-        if (!preflight_bars(engine, input_bars, n_input, false)
-            || !preflight_intrabar_path(engine)) return;
+        if (!preflight_bars(engine, input_bars, n_input, false) || !preflight_intrabar_path(engine)) return;
         engine.syminfo_.tick_table = syminfo.tick_table;
         const int64_t initial = n_input > 0 ? input_bars[0].timestamp
                                             : std::numeric_limits<int64_t>::min();

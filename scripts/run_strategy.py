@@ -1788,7 +1788,7 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         input_tf=str(params.get("input_tf") or "") or None,
         script_tf=str(params.get("script_tf") or "") or None,
         ohlcv_start_ms=ohlcv_start_ms,
-        bar_magnifier=bool(runtime_overrides.get("bar_magnifier", False)),
+        bar_magnifier=None if (mag := runtime_overrides.get("bar_magnifier")) is None else bool(mag),
         magnifier_samples=magnifier_samples,
         magnifier_distribution=str(runtime_overrides.get(
             "magnifier_distribution", "ENDPOINTS") or "ENDPOINTS"),
@@ -3180,7 +3180,7 @@ class Strategy:
             report_terminal_quote_source_sha256: str | None = None,
             ohlcv_start_ms: int | None = None,
             ohlcv_end_ms: int | None = None,
-            bar_magnifier: bool = False,
+            bar_magnifier: bool | None = None,  # None: as the script declares
             magnifier_samples: int = 4,
             magnifier_distribution: str = "ENDPOINTS",
             magnifier_volume_weighted: bool = False,
@@ -3507,7 +3507,7 @@ class Strategy:
             }
             mag_dist_int = _MAG_DIST_INT.get(
                 str(magnifier_distribution or "ENDPOINTS").upper(), 3)
-            mag_on = 1 if bar_magnifier else 0
+            mag_on = int(self.declares_bar_magnifier if bar_magnifier is None else bool(bar_magnifier))
             mag_samples_int = int(magnifier_samples) if magnifier_samples else 4
             # VOLUME_WEIGHTED toggles a separate runtime knob; flip it
             # whenever the caller asked for that distribution OR set the
@@ -5269,8 +5269,8 @@ def _declared_magnifier_plan(params: dict, chart_ohlcv: Path, run_kwargs: dict,
     that 1m feed, _corpus_parity_magnifier_feed), the run already reads an
     auxiliary request.security feed, the chart is not coarser than 1m, the
     chart is coarser than one day -- a weekly, monthly or multi-day chart,
-    whose bars no installed feed dates -- or the daily window has no
-    finer prices at all. A not-run plan leaves the run exactly as it was."""
+    whose bars no installed feed dates -- or the daily window has no finer
+    prices. A not-run plan changes nothing: off if the probe said so, else on."""
     env = os.environ if env is None else env
 
     def not_run(why: str) -> MagnifierPlan:
@@ -5466,7 +5466,7 @@ def _run_via_docker(strategy_dir: Path, ohlcv_path: Path, params: dict,
         overrides=overrides_for_image,
         input_tf=run_kwargs.get("input_tf") or "",
         script_tf=run_kwargs.get("script_tf") or "",
-        bar_magnifier=bool(run_kwargs.get("bar_magnifier")),
+        bar_magnifier=run_kwargs.get("bar_magnifier"),
         magnifier_samples=int(run_kwargs.get("magnifier_samples") or 4),
         magnifier_dist=dist,
         magnifier_volume_weighted=vw,
@@ -6273,6 +6273,8 @@ def _main_run(args, resources) -> int:
                 for k, v in (run_kwargs.get("strategy_overrides") or {}).items()
             }
             runtime_kwargs = dict(run_kwargs)
+            if runtime_kwargs.get("bar_magnifier") is None:
+                runtime_kwargs["bar_magnifier"] = strat.declares_bar_magnifier
             if report.get("aux_security_source_feed_sha256"):
                 runtime_kwargs["aux_security_source_feed_sha256"] = \
                     report["aux_security_source_feed_sha256"]
@@ -6280,10 +6282,8 @@ def _main_run(args, resources) -> int:
                 runtime_kwargs["aux_security_finer_source_feed_sha256"] = \
                     report["aux_security_finer_source_feed_sha256"]
             if report.get("native_security_feeds"):
-                runtime_kwargs["native_security_feeds"] = \
-                    report["native_security_feeds"]
-            runtime = build_runtime_provenance(
-                runtime_kwargs, trade_start_ms)
+                runtime_kwargs["native_security_feeds"] = report["native_security_feeds"]
+            runtime = build_runtime_provenance(runtime_kwargs, trade_start_ms)
             if report.get("probe_requests"):
                 runtime["requests"] = report["probe_requests"]
             provenance = build_provenance(

@@ -4,7 +4,7 @@
 
 A/B comparison of the same strategy run with and without the
 [bar magnifier](@ref magnifier). Quantifies the difference in trade
-count, fill prices, and net PnL. Use a script that does not declare `use_bar_magnifier = true`: one that does always runs with the magnifier.
+count, fill prices, and net PnL.
 
 ## When the magnifier actually changes anything
 

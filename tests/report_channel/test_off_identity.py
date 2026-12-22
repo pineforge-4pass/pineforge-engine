@@ -437,7 +437,8 @@ class OffIdentity(unittest.TestCase):
                 "--input-tf", knobs["input_tf"] or "",
                 "--script-tf", knobs["script_tf"] or "",
                 "--chart-tz", knobs["chart_timezone"],
-                "--bar-magnifier", str(knobs["bar_magnifier"]).lower(),
+                "--bar-magnifier",
+                "" if knobs["bar_magnifier"] is None else str(knobs["bar_magnifier"]).lower(),
                 "--magnifier-samples", str(knobs["magnifier_samples"]),
                 "--magnifier-dist", distribution.lower(),
             ]

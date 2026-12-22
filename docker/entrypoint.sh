@@ -52,7 +52,7 @@
 #                                Empty / unset = auto-detect from bar timestamps.
 #   PINEFORGE_SCRIPT_TF          Strategy timeframe; empty = same as input_tf.
 #                                Must be coarser than or equal to input_tf.
-#   PINEFORGE_BAR_MAGNIFIER      'true' / 'false' (default false).
+#   PINEFORGE_BAR_MAGNIFIER      'true' / 'false'; empty / unset = as the script declares.
 #   PINEFORGE_MAGNIFIER_SAMPLES  Sub-bar sample count when magnifier=true (>=2, default 4).
 #   PINEFORGE_MAGNIFIER_DIST     Sample distribution: uniform / cosine / triangle /
 #                                endpoints (default) / front_loaded / back_loaded.
@@ -885,7 +885,7 @@ fi
 # unset env never passes an empty/invalid flag; set limits are forwarded even empty.
 #   PINEFORGE_TRADE_START_MS            unix-ms; suppress orders before it
 #   PINEFORGE_CHART_TZ                  IANA tz for date builtins
-#   PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED 1/true → vw magnifier (needs BAR_MAGNIFIER)
+#   PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED 1/true → vw magnifier (when the magnifier runs)
 #   PINEFORGE_SYMINFO                   path to a syminfo.json (see the header)
 #   PINEFORGE_AUX_SECURITY_FEED         auxiliary OHLCV CSV for the chart symbol
 #   PINEFORGE_AUX_SECURITY_INPUT_TF     timeframe of the auxiliary bars
