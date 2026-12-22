@@ -222,7 +222,10 @@ the stream is realtime; the engine refuses an earlier release with an internal
 error, and a whole-report read puts the points back first).
 Report lines, ledger rows, checkpoint payload bytes
 and exports are the same as without them. The BLOB storage of a large
-checkpoint payload (below) applies only with `--native-event-retention window`.
+checkpoint payload or first report (below) applies only with `--native-event-retention window`.
+The first report carries every trade the warm-up closed. Its trade rows go to
+those files one at a time, and the ledger compares, hashes and stores the
+report from them.
 Cumulative stdout writes its line from those files instead of rebuilding it;
 legacy report verification and checkpoint equality still serialize the fold of
 the ledger's suffix patches, for one row. Selected, sink and whole-array
@@ -309,7 +312,9 @@ others, and `CAST(payload AS TEXT)` reads both; a payload of 2 GiB or more is be
 SQLite's blob I/O and fails as a checkpoint write failure, with the input
 durable), so its memory does not grow with T, the full report size. Without
 that option, or for a module without the stamp, the payload is built as one string and stored as TEXT, as in
-1.13.0, and a ledger of such a run has the 1.13.0 form. It still reads O(N) report rows at a boundary,
+1.13.0, and a ledger of such a run has the 1.13.0 form. The report row of cursor 0 follows the same rule:
+above 1 MiB it is a BLOB with the option, and one TEXT value without it, which SQLite takes only whole.
+A checkpoint still reads O(N) report rows at a boundary,
 which can delay the input loop, and it does not provide constant export time.
 With a ledger byte budget SQLite keeps a transaction's pages in memory until
 it commits, except for that streamed checkpoint write, which is admitted
@@ -602,8 +607,9 @@ pineforge-live probe --status-file status.json --max-age 3 --ready
   processed. Every event a narrower retention lets go unread is counted per
   kind by `native_events_dropped`. The choice changes no decision, report
   byte, run spec digest or state hash. `window` also writes a report
-  checkpoint payload above 1 MiB in pieces and stores it as a BLOB, with the
-  same bytes (above); `commands`, `full` and no option store it as TEXT.
+  checkpoint payload or first report above 1 MiB in pieces and stores it as a
+  BLOB, with the same bytes (above); `commands`, `full` and no option store it
+  as TEXT.
 
 Headroom is approximately twice the accounted SQLite page bytes, plus any
 earlier WAL pages still owed to the main file, at most one sector of frame

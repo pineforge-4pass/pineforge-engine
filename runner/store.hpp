@@ -24,8 +24,14 @@ struct LedgerOptions {
     // 512) is written into its row in pieces and stored as a BLOB, so the
     // payload is never one string in memory. When false it is built as one
     // string and stored as TEXT, as in 1.13.0. Same bytes and hash either way.
+    // The same holds for the report of cursor 0, which carries every trade the
+    // warm-up closed (verify_first_report).
     bool stream_large_checkpoints = false;
 };
+
+class ReportByteSink; // report_spool.hpp
+// Writes one report text to the sink in pieces: the same text at every call.
+using ReportPayloadSource = std::function<void(ReportByteSink&)>;
 
 enum class CheckpointFailureCode {
     missing_integrity,
@@ -150,6 +156,11 @@ public:
                       const std::string& report_json = {});
     void verify_report(std::uint64_t cursor, const std::string& report_json,
                        const std::function<std::string()>& legacy_report = {});
+    // verify_report(0, text) for a text that arrives in pieces: the same row
+    // bytes, digest and refusals. The text is compared and hashed in pieces,
+    // and stored as LedgerOptions::stream_large_checkpoints says.
+    void verify_first_report(const ReportPayloadSource& report,
+                             const std::function<std::string()>& legacy_report = {});
     std::optional<std::uint64_t> verified_report_checkpoint(std::uint64_t target) const;
     void verify_report_checkpoint(std::uint64_t cursor, const std::string& report_json) const;
     // Startup retry after replay has populated legacy reports or digests.

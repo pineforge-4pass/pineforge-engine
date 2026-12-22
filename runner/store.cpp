@@ -1508,6 +1508,140 @@ void Ledger::checkpoint_recovered_report(std::uint64_t cursor) noexcept {
     }
 }
 
+namespace {
+
+// The stored report of cursor 0, to be read or filled in pieces.
+std::unique_ptr<sqlite3_blob, int (*)(sqlite3_blob*)> open_first_report(sqlite3* database,
+                                                                       bool writable) {
+    sqlite3_blob* raw = nullptr;
+    const auto opened = sqlite3_blob_open(database, "main", "report_snapshots", "payload", 0,
+                                          writable ? 1 : 0, &raw);
+    std::unique_ptr<sqlite3_blob, int (*)(sqlite3_blob*)> blob(raw, sqlite3_blob_close);
+    if (opened != SQLITE_OK) database_error();
+    return blob;
+}
+
+// Tells whether the text it receives is the stored one.
+class StoredReportSink final : public ReportByteSink {
+public:
+    explicit StoredReportSink(sqlite3_blob* blob)
+        : blob_(blob), left_(static_cast<std::size_t>(sqlite3_blob_bytes(blob))) {}
+    void write(std::string_view bytes) override {
+        char stored[65536];
+        while (same_ && !bytes.empty()) {
+            const auto count = std::min<std::size_t>(bytes.size(), sizeof stored);
+            if (count > left_) {
+                same_ = false;
+                return;
+            }
+            if (sqlite3_blob_read(blob_, stored, static_cast<int>(count), offset_) != SQLITE_OK)
+                database_error();
+            same_ = bytes.substr(0, count) == std::string_view(stored, count);
+            offset_ += static_cast<int>(count);
+            left_ -= count;
+            bytes.remove_prefix(count);
+        }
+    }
+    bool same() const noexcept { return same_ && !left_; }
+private:
+    sqlite3_blob* blob_;
+    std::size_t left_;
+    int offset_ = 0;
+    bool same_ = true;
+};
+
+// Digests the text it receives as the inside of a JSON string.
+class QuotedDigestSink final : public ReportByteSink {
+public:
+    explicit QuotedDigestSink(Sha256& digest) : digest_(digest) {}
+    void write(std::string_view bytes) override {
+        while (!bytes.empty()) {
+            // Json::quote escapes every byte by itself, so the text may be cut anywhere.
+            const auto count = std::min<std::size_t>(bytes.size(), 65536);
+            const auto quoted = Json::quote(bytes.substr(0, count));
+            digest_.update(std::string_view(quoted).substr(1, quoted.size() - 2));
+            bytes.remove_prefix(count);
+        }
+    }
+private:
+    Sha256& digest_;
+};
+
+// report_integrity of cursor 0, which has no input and no previous digest.
+std::string first_report_integrity(sqlite3* database, const ReportPayloadSource& report) {
+    Statement metadata(database, "SELECT identity FROM metadata WHERE singleton=1");
+    if (!metadata.row()) database_error();
+    const auto before = Json::object({{"cursor", Json::number("0")},
+        {"deployment", Json::string(metadata.text(0))}, {"previous_hash", Json::string("")}}).dump();
+    Sha256 digest;
+    digest.update(std::string_view(before).substr(0, before.size() - 1));
+    digest.update(",\"report\":\"");
+    QuotedDigestSink quoted(digest);
+    report(quoted);
+    digest.update("\",\"schema_version\":\"pineforge-ledger-report-integrity/v1\"}");
+    return digest.hex();
+}
+
+}  // namespace
+
+void Ledger::verify_first_report(const ReportPayloadSource& report,
+                                 const std::function<std::string()>& legacy_report) {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    ReportCountingSink counted;
+    report(counted);
+    const auto whole = [&] {
+        ReportStringSink text;
+        text.text.reserve(static_cast<std::size_t>(counted.bytes));
+        report(text);
+        return std::move(text.text);
+    };
+    const bool stored =
+        scalar(impl_->db, "SELECT COUNT(*) FROM report_snapshots WHERE input_cursor=0") != 0;
+    if (stored) {
+        bool same = false;
+        {
+            const auto blob = open_first_report(impl_->db, false);
+            StoredReportSink sink(blob.get());
+            report(sink);
+            same = sink.same();
+        }
+        if (!same) {
+            // A row of an earlier form or a mismatch: verify_report tells which.
+            verify_report(0, whole(), legacy_report);
+            return;
+        }
+    }
+    std::function<void()> reservation;
+    if (!stored || !stored_report_digest(impl_->db, 0)) reservation = impl_->reserve();
+    Transaction transaction(impl_->db, std::move(reservation));
+    if (!stored) {
+        // SQLite takes a TEXT value only whole; a BLOB's bytes can be reserved
+        // in the row and then filled, as write_report_checkpoint does.
+        if (impl_->stream_large_checkpoints && counted.bytes > max_json_frame_bytes
+            && counted.bytes <= static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+            {
+                Statement insert(impl_->db, "INSERT INTO report_snapshots VALUES(0,zeroblob(?))");
+                insert.bind(1, counted.bytes); insert.done();
+            }
+            const auto blob = open_first_report(impl_->db, true);
+            CheckpointBlobSink sink(blob.get());
+            report(sink);
+            if (sink.written() != counted.bytes) database_error();
+        } else {
+            Statement insert(impl_->db, "INSERT INTO report_snapshots VALUES(0,?)");
+            insert.bind(1, whole()); insert.done();
+        }
+    }
+    const auto digest = first_report_integrity(impl_->db, report);
+    if (const auto known = stored_report_digest(impl_->db, 0)) {
+        if (*known != digest) throw std::runtime_error("native ledger report integrity mismatch");
+    } else {
+        Statement insert(impl_->db, "INSERT INTO report_integrity VALUES(0,?)");
+        insert.bind(1, digest); insert.done();
+    }
+    transaction.commit();
+}
+
 std::optional<CheckpointDiagnostic> Ledger::checkpoint_diagnostic() const {
     std::lock_guard<std::mutex> lock(impl_->checkpoint_diagnostic_mutex);
     const auto cursor = impl_->checkpoint_write_failure.load();

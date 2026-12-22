@@ -803,6 +803,13 @@ if(PINEFORGE_BUILD_TESTS)
         COMMAND test_live_report_accumulator growth)
     add_test(NAME test_live_ratio_export
         COMMAND test_live_report_accumulator export)
+    add_executable(test_live_report_first_read
+        ${PROJECT_SOURCE_DIR}/tests/test_live_report_first_read.cpp)
+    target_include_directories(test_live_report_first_read PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(test_live_report_first_read PRIVATE pineforge_live_support pineforge_live_report)
+    target_compile_options(test_live_report_first_read PRIVATE -UNDEBUG -ffp-contract=off)
+    add_test(NAME test_live_report_first_read COMMAND test_live_report_first_read)
+    set_tests_properties(test_live_report_first_read PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
     add_test(NAME test_native_live_report_exact_ratio_recovery COMMAND test_native_live_report_cli
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_market_example> exact-ratio-recovery)
     add_test(NAME test_native_live_report_interval_ratio_recovery COMMAND test_native_live_report_cli

@@ -1422,8 +1422,8 @@ int run(Config c) {
     ControlDirectory controls(c.control_dir);
     LedgerOptions ledger_options;
     ledger_options.report_checkpoint_interval = c.checkpoint_interval;
-    // Only the opt-in window streams a large checkpoint into a BLOB; every
-    // other run stores it as TEXT from one string, as 1.13.0 did.
+    // Only the opt-in window streams a large checkpoint or first report into a
+    // BLOB; every other run stores it as TEXT from one string, as 1.13.0 did.
     ledger_options.stream_large_checkpoints = window_retention;
     // A spool file that later cannot be created or written (a full disk, a
     // file-size limit) keeps its rows in memory, as 1.13.0 kept them all; the
@@ -1516,7 +1516,19 @@ int run(Config c) {
                         report_deltas.full_json());
             }, final_input);
     };
-    verify_report(0);
+    if (strategy.has_current_engine_layout) {
+        // The warm-up may have closed any number of trades: they pass through
+        // one at a time, and the ledger reads the text from the spooled rows.
+        report_deltas.begin([&](const pineforge::report::LiveReportVisitor& visitor) {
+            return report_accumulator.visit_update(
+                *static_cast<const pineforge::BacktestEngine*>(strategy.state), 0, visitor);
+        }, deployment, [&] { return strategy.hash(strategy.state); });
+        ledger.verify_first_report(
+            [&](pineforge::live::ReportByteSink& sink) { report_deltas.write_first(sink); },
+            [&] { return report_deltas.full_json(); });
+    } else {
+        verify_report(0);
+    }
     Cursor cursor;
     cursor.bar_timestamp = warmup.back().timestamp;
     auto recorded = ledger.input_count();

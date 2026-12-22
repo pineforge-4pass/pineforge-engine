@@ -136,7 +136,9 @@ inline Json native_report_json(const pf_report_t& report,
     return result;
 }
 
-inline Json native_report_json(const pineforge::report::LiveReportPatch& patch) {
+// Without `with_trades` the caller took the trade rows as they were handed over.
+inline Json native_report_json(const pineforge::report::LiveReportPatch& patch,
+                               bool with_trades = true) {
     // Reuse the scalar serializer with genuinely empty arrays. Only the
     // explicit patch views below ever index suffix storage.
     auto empty = patch.scalars;
@@ -158,7 +160,8 @@ inline Json native_report_json(const pineforge::report::LiveReportPatch& patch) 
     fields.members["security_diag_len"] = report_number(patch.scalars.security_diag_len);
     fields.members["broker_state_hash_len"] = report_number(patch.scalars.broker_state_hash_len);
     fields.members["trace_names_len"] = report_number(patch.scalars.trace_names_len);
-    fields.members["trades"] = array(patch.trades, report_trade);
+    if (with_trades) fields.members["trades"] = array(patch.trades, report_trade);
+    else fields.members.erase("trades");
     fields.members["equity_curve"] = array(patch.equity, [](const pf_equity_point_t& point) {
         return Json::object({{"time_ms", report_number(point.time_ms)},
             {"equity", report_number(point.equity)},
@@ -286,6 +289,71 @@ public:
                        const std::string& deployment, std::uint64_t cursor,
                        std::uint64_t state_hash,
                        const std::function<void(const std::string&)>& commit = {}) {
+        return carry(patch, deployment, cursor, state_hash, commit, false);
+    }
+    // The first read of a run, which hands over every trade its warm-up closed.
+    // `read` reads the report with the visitor it is given and returns the
+    // patch; `state_hash` is called after it. A closed row goes to the retained
+    // document as it arrives, and only the last one stays here with the open
+    // rows, as after any later read. The document then is the one update()
+    // leaves, and write_first() gives the bytes update() returns.
+    void begin(const std::function<pineforge::report::LiveReportPatch(
+                   const pineforge::report::LiveReportVisitor&)>& read,
+               const std::string& deployment,
+               const std::function<std::uint64_t()>& state_hash) {
+        if (!document_ || !array_sizes_.empty())
+            throw std::logic_error("a first live report needs an empty retained document");
+        std::size_t rows = 0, closed = 0;
+        std::vector<std::string> tail; // the last closed row, then the open rows
+        std::vector<pf_security_diag_t> security;
+        std::vector<std::string> names;
+        pineforge::report::LiveReportVisitor visitor;
+        visitor.trade = [&](std::size_t index, const pf_trade_t& row) {
+            if (index != rows++) throw std::runtime_error("invalid carried report array patch");
+            auto text = report_trade(row).dump();
+            if (!row.open_at_end) {
+                if (index != closed++)
+                    throw std::runtime_error("invalid carried report open-trade boundary");
+                document_->append("closed_trades", {text});
+                if (!tail.empty()) document_->append("trades", std::exchange(tail, {}));
+            }
+            tail.push_back(std::move(text));
+        };
+        visitor.security = [&](std::size_t, const pf_security_diag_t& row) { security.push_back(row); };
+        visitor.name = [&](std::size_t, std::string_view name) { names.emplace_back(name); };
+        document_->append("closed_trades", {}); // present even when no trade closed
+        auto patch = read(visitor);
+        if (rows != patch.trades.logical_length || closed != patch.closed_trades)
+            throw std::runtime_error("invalid carried report array patch");
+        document_->append("trades", std::move(tail));
+        patch.security.rows = std::move(security);
+        patch.trace_names.rows = std::move(names);
+        carry(patch, deployment, 0, state_hash(), {}, true);
+        closed_trade_visits_ += closed + (rows > closed);
+    }
+    // The delta of the read begin() took, until the next update: its arrays
+    // are the document's own, each from its first row.
+    void write_first(ReportByteSink& sink) const {
+        if (first_delta_.empty()) throw std::logic_error("the first live report was not taken or has passed");
+        sink.write("{\"arrays\":{");
+        bool first = true;
+        document_->visit_arrays([&](const std::string& name, const SpooledReportArray& array) {
+            if (!first) sink.write(",");
+            first = false;
+            sink.write(Json::quote(name));
+            sink.write(":{\"items\":");
+            array.write(sink);
+            sink.write(",\"offset\":0}");
+        });
+        sink.write("},");
+        sink.write(std::string_view(first_delta_).substr(1));
+    }
+private:
+    // `rows_taken`: begin() has already put the trade rows into the document.
+    std::string carry(const pineforge::report::LiveReportPatch& patch,
+                      const std::string& deployment, std::uint64_t cursor,
+                      std::uint64_t state_hash,
+                      const std::function<void(const std::string&)>& commit, bool rows_taken) {
         const auto expected_start = [&](const char* name) {
             const auto found = array_sizes_.find(name);
             return found == array_sizes_.end() || !found->second ? 0 : found->second - 1;
@@ -308,14 +376,14 @@ public:
             || patch.scalars.trace_names_len < 0
             || static_cast<std::size_t>(patch.scalars.trace_names_len) != patch.trace_names.logical_length)
             throw std::runtime_error("cumulative carried report prefix or length regressed");
-        auto fields = native_report_json(patch);
+        auto fields = native_report_json(patch, !rows_taken);
         Json arrays = Json::object({});
         const auto put = [&](const char* name, std::size_t offset) {
             arrays.members[name] = Json::object({
                 {"offset", report_number(offset)}, {"items", std::move(fields.members[name])}});
             fields.members.erase(name);
         };
-        put("trades", patch.trades.offset);
+        if (!rows_taken) put("trades", patch.trades.offset);
         put("equity_curve", patch.equity.offset);
         put("security_diag", patch.security.offset);
         put("broker_state_hash", patch.hashes.offset);
@@ -336,7 +404,7 @@ public:
                 throw std::runtime_error("cumulative report closed-trade prefix regressed");
             closed.items.push_back(report_trade(patch.trades.rows[i]));
         }
-        arrays.members["closed_trades"] = Json::object({
+        if (!rows_taken) arrays.members["closed_trades"] = Json::object({
             {"offset", report_number(std::min(patch.trades.offset, patch.closed_trades))},
             {"items", std::move(closed)}});
         auto next = report_fields(std::move(fields), deployment, cursor, state_hash,
@@ -353,7 +421,8 @@ public:
             delta.members["ratio_context"] = Json::object({
                 {"chart_timezone", Json::string(patch.chart_timezone)}});
         }
-        auto payload = delta.dump();
+        // begin() asks for no payload: write_first() gives it in pieces.
+        auto payload = rows_taken ? std::string{} : delta.dump();
         // The engine may have advanced a refused input. Publish every report
         // member only after the callback makes its payload durable.
         if (commit) commit(payload);
@@ -368,8 +437,14 @@ public:
         closed_trade_visits_ += closed_trade_visits;
         scalars_ = std::move(next);
         if (document_) document_->apply(delta);
+        first_delta_.clear();
+        if (rows_taken) {
+            delta.members.erase("arrays");
+            first_delta_ = delta.dump();
+        }
         return payload;
     }
+public:
     std::string final_ratio_refresh() {
         if (!document_)
             throw std::runtime_error("cumulative report document was not retained");
@@ -478,6 +553,7 @@ private:
     std::unique_ptr<SpooledReportDocument> document_;
     Json scalars_ = Json::object({});
     std::map<std::string, std::size_t> array_sizes_;
+    std::string first_delta_; // the delta begin() took, without its arrays
     std::size_t closed_trade_high_water_ = 0;
     std::size_t closed_trade_visits_ = 0;
     bool delta_v2_ = false;

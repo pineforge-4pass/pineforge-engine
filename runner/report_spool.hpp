@@ -429,6 +429,23 @@ public:
         return found == arrays.end() ? nullptr : &found->second;
     }
 
+    // Adds serialized items to an array that arrives in pieces, before the
+    // delta that carries the rest. Every item below the new ones is settled.
+    void append(const std::string& name, std::vector<std::string> items) {
+        auto& arrays = name == "closed_trades" ? root_arrays_ : report_arrays_;
+        auto& array = arrays.try_emplace(name, directory_).first->second;
+        array.patch(array.size(), std::move(items));
+    }
+
+    // Every spooled array in name order, as the arrays of a delta are written.
+    template<class Visitor>
+    void visit_arrays(Visitor&& visitor) const {
+        std::map<std::string, const SpooledReportArray*> arrays;
+        for (const auto& [name, array] : root_arrays_) arrays.emplace(name, &array);
+        for (const auto& [name, array] : report_arrays_) arrays.emplace(name, &array);
+        for (const auto& [name, array] : arrays) visitor(name, *array);
+    }
+
     // A stored row that is a whole document replaces everything.
     void assign(Json document) {
         scalars_ = std::move(document);
