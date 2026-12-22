@@ -326,7 +326,7 @@ int main() try {
     };
     state(kOrder + "," + kClose);
     const auto most_adds = adds(999, 0);
-    ok &= counted_up_to(most_adds, adds(5000, 16));
+    ok &= counted_up_to(most_adds, adds(1000, 16));
 
     {
         state(kEntry, "null", R"({"feed":"chart","function":"request.security","gaps":"barmerge.gaps_off",)"
