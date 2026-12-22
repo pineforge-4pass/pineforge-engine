@@ -247,6 +247,30 @@ def invoke(runner, request, route, directory, environment):
         sink_path.read_bytes() if sink_path.is_file() else None)
 
 
+def added_usage_options(main, tree):
+    """Options the tree's usage block adds to main's; the rest of stderr must match."""
+    outside, options = [], []
+    for stderr in (main, tree):
+        block = re.search(rb"^usage:.*\n(?:[ \t].*\n)*", stderr, re.MULTILINE)
+        require(block is not None, f"stderr has no usage block: {stderr[:4096]!r}")
+        outside.append((stderr[:block.start()], stderr[block.end():]))
+        # One entry per option, with its brackets, metavar and choices. A new
+        # option moves line breaks and indentation, so those don't count.
+        options.append(re.split(rb" (?=[\[(]?-)", b" ".join(block[0].split())))
+    require(outside[0] == outside[1], "stderr outside the usage block differs: "
+            f"main={outside[0]!r}; tree={outside[1]!r}")
+    added, remaining = [], iter(options[1])
+    for option in options[0]:
+        for candidate in remaining:
+            if candidate == option:
+                break
+            added.append(candidate)
+        else:
+            raise AssertionError(f"usage of main is gone, moved or changed at {option!r}: "
+                                 f"tree={options[1]!r}")
+    return [option.decode("utf-8") for option in (*added, *remaining)]
+
+
 class OffIdentity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -455,19 +479,23 @@ class OffIdentity(unittest.TestCase):
             f"main={reference[offset:offset + 96]!r}; "
             f"tree={actual[offset:offset + 96]!r}")
 
-    def assert_identical(self, reference, actual):
+    def assert_identical(self, reference, actual, *, usage_may_grow=False):
         detail = f"main: {reference.detail()}\ntree: {actual.detail()}"
         self.assertEqual(reference.argv, actual.argv, "requests differ\n" + detail)
         self.assertEqual(reference.exit_status, actual.exit_status, detail)
         self.assert_bytes_equal("stdout", reference.stdout, actual.stdout)
-        self.assert_bytes_equal("stderr", reference.stderr, actual.stderr)
+        if usage_may_grow:
+            added = added_usage_options(reference.stderr, actual.stderr)
+            print("off_usage_added: " + json.dumps(added), flush=True)
+        else:
+            self.assert_bytes_equal("stderr", reference.stderr, actual.stderr)
         self.assert_bytes_equal("sink", reference.sink, actual.sink)
 
-    def compare(self, request, route, name):
+    def compare(self, request, route, name, *, usage_may_grow=False):
         directory = self.work / name
         reference = invoke(self.reference, request, route, directory / "main", self.environment)
         actual = invoke(self.runner, request, route, directory / "tree", self.environment)
-        self.assert_identical(reference, actual)
+        self.assert_identical(reference, actual, usage_may_grow=usage_may_grow)
         return reference, actual
 
     def assert_success(self, result, route):
@@ -620,7 +648,9 @@ class OffIdentity(unittest.TestCase):
         )
         for name, request, status, code in cases:
             with self.subTest(scenario=name):
-                reference, actual = self.compare(request, "full", name)
+                # A rejected argument prints the usage block, so a new option can change it.
+                reference, actual = self.compare(
+                    request, "full", name, usage_may_grow=name == "parse-failure")
                 for result in (reference, actual):
                     self.assertEqual(result.exit_status, status, result.detail())
                     report = json.loads(result.stdout)

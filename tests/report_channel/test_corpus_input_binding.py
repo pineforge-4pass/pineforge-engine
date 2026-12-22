@@ -21,9 +21,9 @@ import run_strategy as binding
 import pf_release_run as release
 
 if __package__:
-    from .test_off_identity import load_module_bytes, load_pinned_module
+    from .test_off_identity import added_usage_options, load_module_bytes, load_pinned_module
 else:
-    from test_off_identity import load_module_bytes, load_pinned_module
+    from test_off_identity import added_usage_options, load_module_bytes, load_pinned_module
 
 
 def receipt_library(rows):
@@ -216,6 +216,23 @@ class CorpusInputBinding(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "NEEDS.*input"):
             strategy.corpus_inputs(params)
         self.assertEqual(library.strategy_free.call_count, 2)
+
+    def test_parse_failure_usage_may_only_gain_options(self):
+        def stderr(options, message=b"run_json.py: error: bad value\n"):
+            return b"usage: run_json.py [-h]\n                   " + options + b"\n" + message
+
+        main = stderr(b"[--so SO] [--mode {A,B}]")
+        grown = stderr(b"[--new N]\n                   [--so SO] [--mode {A,B}]\n"
+                       b"                   [--last]")
+        self.assertEqual(added_usage_options(main, grown), ["[--new N]", "[--last]"])
+        for tree, reason in (
+                (stderr(b"[--mode {A,B}]"), "usage of main"),  # one option missing
+                (stderr(b"[--mode {A,B}] [--so SO]"), "usage of main"),  # another order
+                (stderr(b"[--so PATH] [--mode {A,B}]"), "usage of main"),  # another metavar
+                (stderr(b"[--so SO] [--mode {A,B}]", b"run_json.py: error: other\n"),
+                 "outside the usage block")):
+            with self.subTest(tree=tree), self.assertRaisesRegex(AssertionError, reason):
+                added_usage_options(main, tree)
 
     def test_pinned_helper_guard_covers_bytes_executed(self):
         original = b"identity = 'immutable reference helper'\n"
