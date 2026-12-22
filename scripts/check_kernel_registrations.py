@@ -34,7 +34,7 @@ MAIN_CMAKE = 'tests/CMakeLists.txt'
 LANE_GLOB = 'tests/lanes.d/*.cmake'
 OPTION = 'PINEFORGE_BUILD_SOURCE_LAYER'
 # Builds that a developer asks for by name; no profile of scripts/ci_verify.py sets them.
-OPT_IN = ('PINEFORGE_LAB_ONLY_TESTS', 'PINEFORGE_VALUE_INVALID_FIXTURES')
+OPT_IN = ('PINEFORGE_LAB_ONLY_TESTS',)
 ABSENT_ROWS = '_PF_KERNEL_ABSENT_ROWS'
 # Tests that include a header of the layer, need nothing of its library and run in the kernel
 # profile. A name here has to reach the layer still; the tests of this script ask for it.

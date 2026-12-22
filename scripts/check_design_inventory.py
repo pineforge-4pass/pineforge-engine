@@ -188,7 +188,7 @@ def _condition(body, root, lists, targets, unit=None):
         elif term in {'FALSE', 'OFF', '0', 'PINEFORGE_BUILD_SOURCE_LAYER',
                       'PINEFORGE_BUILD_CORPUS_STRATEGIES', 'PINEFORGE_ENABLE_COVERAGE',
                       'PINEFORGE_ENABLE_SANITIZERS', 'PINEFORGE_BUILD_TUTORIAL',
-                      'PINEFORGE_LAB_ONLY_TESTS', 'PINEFORGE_VALUE_INVALID_FIXTURES',
+                      'PINEFORGE_LAB_ONLY_TESTS',
                       'CMAKE_BUILD_TYPE STREQUAL "Debug"'}:
             value = False
         elif term == 'UNIX':

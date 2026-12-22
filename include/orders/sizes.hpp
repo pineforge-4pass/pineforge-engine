@@ -14,11 +14,6 @@ namespace pine::orders {
 
 inline constexpr double maximum_units = 1'000'000'000'000;
 
-namespace detail {
-double checked_size_price(double price);
-double checked_grossed_unit(double unit);
-}
-
 inline double size_price(const Settings& settings, const Moment& moment, om::Side side,
                          const om::Price& price, const om::PriceSteps* grid = nullptr) {
     const auto levels = om::on_tick(price, side, settings.tick,
@@ -33,7 +28,7 @@ inline double size_price(const Settings& settings, const Moment& moment, om::Sid
     }
     const auto quote = pineforge::order_action::nearest_tick(
         mark, settings.tick, buy ? settings.slippage : -settings.slippage);
-    return detail::checked_size_price(quote.slipped);
+    return quote.slipped;
 }
 
 namespace detail {
@@ -57,10 +52,8 @@ inline bool unfunded(const Settings& settings, const Moment& moment, double qty)
         && moment.equity <= 0;
 }
 
-// The units cash buys. A percent fee checks the unit cost it has raised first.
-inline double purchase(const Settings& settings, double cash,
-                       pineforge::order_action::UnitCost cost) {
-    if (std::isfinite(settings.digits)) cost.total = detail::checked_grossed_unit(cost.total);
+// The units cash buys.
+inline double purchase(double cash, pineforge::order_action::UnitCost cost) {
     return cost.units(cash);
 }
 
@@ -92,10 +85,7 @@ inline bool negative_share(const Settings& settings, const Moment& moment, doubl
     if (settings.margin_long > 0 || settings.margin_short > 0) return true;
     const double bare = pineforge::order_action::sizing_unit_value(
         unit_price(), settings.point_value, moment.rate);
-    const double share = std::abs(declared_quotient(settings, bare, moment.equity,
-        [&settings](double cash, pineforge::order_action::UnitCost cost) {
-            return purchase(settings, cash, cost);
-        }));
+    const double share = std::abs(declared_quotient(settings, bare, moment.equity, purchase));
     if (detail::whole_step_units(share, settings.step) == 0) return true;
     throw pineforge::coded<std::runtime_error>(
         pineforge::RunFailureCode::pine_invalid_argument,
@@ -210,11 +200,7 @@ inline SizedOrder order_size(const Settings& settings, const Moment& moment,
 
     const double quantity = std::isfinite(qty) ? qty
         : settings.size_kind == SizeKind::Units ? settings.size
-        : money_quotient(settings, unit_price(),
-                         moment.equity, moment.rate,
-                         [&settings](double cash, pineforge::order_action::UnitCost cost) {
-                             return purchase(settings, cash, cost);
-                         });
+        : money_quotient(settings, unit_price(), moment.equity, moment.rate, purchase);
     // Without a step count the book refuses the order.
     if (std::isfinite(quantity) && quantity >= dropped_units) return {{quantity, std::nullopt}, basis};
     const auto size = cut_size(quantity, settings.step);

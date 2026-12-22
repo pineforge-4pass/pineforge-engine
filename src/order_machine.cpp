@@ -2783,9 +2783,6 @@ bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
     double price = raw;
     if (kind != Price::Limit) {
         price = mark(price + sign(order.side) * market_.slippage);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        price = internal::fixture_execution_value("slippage.fill", price);
-#endif
     }
     const auto first = [&](const Lot& lot) {
         if (due.owner) return lot.number == due.owner;

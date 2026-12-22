@@ -7308,20 +7308,7 @@ void NativeExecutionConsumer::mark_fill(FillStage& stage, const NativeStrategyHo
     const auto* flow = std::get_if<order_action::Transact>(&plan);
     const double units = flow ? std::abs(flow->signed_units)
         : row.fill.opened ? orders_->units(row.fill.steps) : stage.closed;
-    double charged_units = units;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    const bool fused = FillStage::OneLot::fixture_fused(stage);
-    charged_units = internal::fixture_execution_value(fused ? "fee.one_lot.units" : "fee.staged.units", units);
-#endif
-    double amount = host.execution_ticket(fill, charged_units, stage.fx);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    // A single whole fill owns the full ticket, its only share and the
-    // sum of its shares. Inject the charge without changing booked units.
-    amount = internal::fixture_execution_value(fused ? "fee.one_lot.ticket" : "fee.staged.ticket", amount);
-    amount = internal::fixture_execution_value(fused ? "fee.one_lot.cost" : "fee.staged.cost", amount);
-    amount = internal::fixture_execution_value(fused ? "fee.one_lot.sum" : "fee.staged.sum", amount);
-#endif
-    stage.ticket = order_action::commission_basis(amount, units);
+    stage.ticket = order_action::commission_basis(host.execution_ticket(fill, units, stage.fx), units);
     auto balance = stage.prefix.balance;
     const auto& unit = orders_->book_unit();
     for (const auto& lot : stage.survivors) balance.add(lot.qty, unit);

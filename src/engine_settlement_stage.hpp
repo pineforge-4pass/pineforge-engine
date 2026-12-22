@@ -322,9 +322,6 @@ struct BacktestEngine::NativeSettlementStage::OneLot {
                const execution::ReverseTo& reversal, const execution::Fill& fill,
                const execution::LifecycleEffects* lifecycle, double quote_fx);
     static std::optional<OneLot> read(const NativeSettlementStage&, internal::SettlementEntry);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    static bool fixture_fused(const NativeSettlementStage&);
-#endif
 
     bool stage(const BacktestEngine& engine, const execution::Action& action,
                const execution::Fill& fill, const execution::CloseScope& book_or_opening,

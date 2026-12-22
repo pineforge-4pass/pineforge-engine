@@ -323,11 +323,7 @@ Allowed Account::asked(const Asked& call, Steps available) {
     }
     const double level = quote.reached(call.side, at, market_.tick) ? at : quote.level;
     const double slip = quote.kind == Price::Limit ? 0 : market_.slippage;
-    double price = mark(level + direction * slip, market_);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    if (quote.kind != Price::Limit)
-        price = internal::fixture_execution_value("slippage.admission", price);
-#endif
+    const double price = mark(level + direction * slip, market_);
     // The ceiling is already rounded. Compare the actual tick price (derived for the tie).
     if (price > ceiling) return {0, true};
     return {units, false, ceiling};

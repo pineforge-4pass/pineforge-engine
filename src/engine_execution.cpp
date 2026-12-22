@@ -1,6 +1,5 @@
 #include "engine_internal.hpp"
 #include "engine_settlement_stage.hpp"
-#include "engine_value_invalid.hpp"
 #include "native_execution_consumer.hpp"
 #include <pineforge/order_machine.hpp>
 
@@ -27,24 +26,6 @@ double closing_charge(order_action::CommissionBasis order, double units,
 std::optional<order_machine::Terms> independent_exit_terms(
     const native_order::WorkingRequestCore&, const NativeRunSpec&, order_machine::Ticket);
 
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-namespace internal {
-namespace {
-thread_local double (*execution_value_fixture)(const char*, double) = nullptr;
-thread_local std::int64_t (*execution_counter_fixture)(const char*, std::int64_t) = nullptr;
-}
-void fixture_execution_values(double (*fixture)(const char*, double)) noexcept {
-    execution_value_fixture = fixture;
-}
-double fixture_execution_value(const char* site, double value) {
-    return execution_value_fixture ? execution_value_fixture(site, value) : value;
-}
-void fixture_execution_counters(
-        std::int64_t (*fixture)(const char*, std::int64_t)) noexcept {
-    execution_counter_fixture = fixture;
-}
-}
-#endif
 namespace {
 // The fused settlement's test switch and probe (internal::set_fused_settlement,
 // internal::count_settlement_paths; the compact context reads). A run only reads the
@@ -70,15 +51,6 @@ double signed_opening(PositionSide incoming, double opening) noexcept {
 double projected_entry_cost(double carried, order_action::CommissionBasis ticket, double opening) noexcept {
     return carried + order_action::commission_share(ticket, opening);
 }
-
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-using internal::fixture_execution_value;
-
-std::int64_t fixture_execution_counter(const char* site, std::int64_t value) {
-    return internal::execution_counter_fixture
-        ? internal::execution_counter_fixture(site, value) : value;
-}
-#endif
 
 template<class T>
 void reserve_effects(std::vector<T>& values, size_t extra) {
@@ -387,8 +359,7 @@ bool BacktestEngine::NativeSettlementStage::OneLot::finish(
 
 void BacktestEngine::NativeSettlementStage::OneLot::quote(
         const BacktestEngine& engine, const execution::Fill& fill) {
-    ticket = engine.quote_execution_commissions(fill, fx, &closing, closes ? 1 : 0, opening,
-        "fee.one_lot.units", "fee.one_lot.ticket");
+    ticket = engine.quote_execution_commissions(fill, fx, &closing, closes ? 1 : 0, opening);
 }
 
 // build_native_settlement_close_rows' one row, before its exit id, comment
@@ -421,12 +392,9 @@ execution::SettlementInspection BacktestEngine::NativeSettlementStage::OneLot::i
 execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot::project(
         const BacktestEngine& engine, const execution::Fill& fill, const Trade* row) const {
     using execution::Status;
-    std::int64_t next_cycle = engine.next_position_cycle_seq_;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    next_cycle = fixture_execution_counter("counter.one_lot.project", next_cycle);
-#endif
     if (opening > 0.0
-        && (next_cycle <= 0 || next_cycle == std::numeric_limits<int64_t>::max()))
+        && (engine.next_position_cycle_seq_ <= 0
+            || engine.next_position_cycle_seq_ == std::numeric_limits<int64_t>::max()))
         throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
                                          "position cycle sequence exhausted");
 
@@ -477,12 +445,9 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
 execution::Status BacktestEngine::NativeSettlementStage::OneLot::prepare(
         const BacktestEngine& engine, const Trade*) const {
     using execution::Status;
-    std::int64_t next_cycle = engine.next_position_cycle_seq_;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    next_cycle = fixture_execution_counter("counter.one_lot.prepare", next_cycle);
-#endif
     if (opening > 0.0
-        && (next_cycle <= 0 || next_cycle == std::numeric_limits<int64_t>::max()))
+        && (engine.next_position_cycle_seq_ <= 0
+            || engine.next_position_cycle_seq_ == std::numeric_limits<int64_t>::max()))
         throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
                                          "position cycle sequence exhausted");
     return std::isfinite(after_qty) ? Status::Applied : Status::InvalidAccounting;
@@ -792,8 +757,7 @@ void BacktestEngine::finish_native_settlement_stage(
         stage.status = status;
     };
     stage.ticket = quote_execution_commissions(fill, stage.fx, stage.closing_quantities.data(),
-        stage.closing_quantities.size(), stage.opening,
-        "fee.staged.units", "fee.staged.ticket");
+        stage.closing_quantities.size(), stage.opening);
     auto book = stage.prefix.count ? stage.prefix.steps
         : order_action::BookSteps{declared_step(execution_consumer_slot_.ptr.get())};
     const auto* orders = NativeExecutionConsumer::settlement_book(*this);
@@ -1104,13 +1068,6 @@ execution::Status BacktestEngine::preview_native_settlement_commit(
         *this, reversal, fill, context, account, row_pnl, nullptr);
 }
 
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-bool BacktestEngine::NativeSettlementStage::OneLot::fixture_fused(const NativeSettlementStage& stage) {
-    return !(settlement_path_mode.load(std::memory_order_relaxed) & kSettlementStagedOnly)
-        && !stage.survivor_count() && stage.closing_indices.size() <= 1;
-}
-#endif
-
 auto BacktestEngine::NativeSettlementStage::OneLot::read(
         const NativeSettlementStage& stage, internal::SettlementEntry entry) -> std::optional<OneLot> {
     const unsigned mode = settlement_path_mode.load(std::memory_order_relaxed);
@@ -1224,12 +1181,8 @@ execution::Status BacktestEngine::preflight_native_settlement_effects(
     if (win_trades_count_ + rows.wins > maximum || loss_trades_count_ + rows.losses > maximum
         || eventrades_count_ + rows.evens > maximum)
         throw std::overflow_error("closed trade counter exhausted");
-    std::int64_t entry_count = position_entry_count_;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    entry_count = fixture_execution_counter("counter.staged.entry", entry_count);
-#endif
     if (stage.opens() && stage.survivor_count()
-        && entry_count == std::numeric_limits<int>::max())
+        && position_entry_count_ == std::numeric_limits<int>::max())
         throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
                                          "position entry counter exhausted");
 
@@ -1508,13 +1461,10 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
         return unchanged_account();
     }
 
-    std::int64_t next_cycle = next_position_cycle_seq_;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    next_cycle = fixture_execution_counter("counter.staged.project", next_cycle);
-#endif
     if (stage.opening > 0.0
         && (position_side_ == PositionSide::FLAT || !stage.survivor_count())
-        && (next_cycle <= 0 || next_cycle == std::numeric_limits<int64_t>::max()))
+        && (next_position_cycle_seq_ <= 0
+            || next_position_cycle_seq_ == std::numeric_limits<int64_t>::max()))
         throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
                                          "position cycle sequence exhausted");
 
@@ -1582,19 +1532,12 @@ double BacktestEngine::execution_ticket(const execution::Fill& fill, double unit
     terms.point_value = syminfo_.pointvalue;
     terms.fee_kind = static_cast<order_machine::Terms::Fee>(commission_type_);
     terms.fee = commission_value_;
-    const double ticket = order_machine::order_ticket(terms, fx, fill.price, units).amount;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    return commission_type_ == CommissionType::CASH_PER_ORDER
-        ? ticket : internal::fixture_execution_value("fee.modeled", ticket);
-#else
-    return ticket;
-#endif
+    return order_machine::order_ticket(terms, fx, fill.price, units).amount;
 }
 
 order_action::CommissionBasis BacktestEngine::quote_execution_commissions(
         const execution::Fill& fill, double fx,
-        const double* closed_units, size_t count, double opening_units,
-        [[maybe_unused]] const char* units_site, [[maybe_unused]] const char* ticket_site) const {
+        const double* closed_units, size_t count, double opening_units) const {
     order_action::BookSteps book{declared_step(execution_consumer_slot_.ptr.get())};
     double units = opening_units;
     if (opening_units > 0.0) book.add(opening_units);
@@ -1603,15 +1546,8 @@ order_action::CommissionBasis BacktestEngine::quote_execution_commissions(
         book.add(closed_units[i]);
     }
     units = book.units(units);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    units = fixture_execution_value(units_site, units);
-#endif
     if (units == 0.0) return {};
-    double ticket = execution_ticket(fill, units, fx);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    ticket = fixture_execution_value(ticket_site, ticket);
-#endif
-    return order_action::commission_basis(ticket, units);
+    return order_action::commission_basis(execution_ticket(fill, units, fx), units);
 }
 
 double BacktestEngine::marked_equity(double price) const {

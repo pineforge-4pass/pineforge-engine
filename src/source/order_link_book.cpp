@@ -618,10 +618,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     }
     const Steps total = opened + sum.steps;
     stage.after_qty = total == opened ? stage.opening : book_units(total, market.step);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    if (opened)
-        stage.ticket.amount = internal::fixture_execution_value("fee.opening", stage.ticket.amount);
-#endif
     stage.after_price = order_machine::booked_average(sum.value, stage.after_qty, 0, {}, part.price, stage.opening);
 
     stage.phase = PineStrategyHost::NativeSettlementStage::Phase::Ready;

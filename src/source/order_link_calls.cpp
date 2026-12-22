@@ -4,7 +4,6 @@
 #include "pine_value_admission.hpp"
 #include "pine_value_admit_doors.hpp"
 #include "pine_value_admit_risk.hpp"
-#include "../engine_value_invalid.hpp"
 #include "../native_execution_consumer.hpp"
 
 #include <orders/closes.hpp>
@@ -22,20 +21,6 @@
 #include <string_view>
 #include <unordered_set>
 #include <utility>
-
-double pine::orders::detail::checked_size_price(double price) {
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    price = pineforge::internal::fixture_execution_value("slippage.sizing", price);
-#endif
-    return price;
-}
-
-double pine::orders::detail::checked_grossed_unit(double unit) {
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    unit = pineforge::internal::fixture_execution_value("fee.grossed_unit", unit);
-#endif
-    return unit;
-}
 
 double pine::orders::LossLimit::threshold(double basis) const {
     const auto [cash, percent] = amounts;

@@ -2468,7 +2468,7 @@ protected:
     // Quote the ticket and retain the count of all booked units.
     order_action::CommissionBasis quote_execution_commissions(
         const execution::Fill& fill, double fx, const double* closed_units, size_t count,
-        double opening_units, const char* units_site, const char* ticket_site) const;
+        double opening_units) const;
     // The Trade row a close of ``close_qty`` of ``pe`` at ``fill_price`` on
     // the current bar would record (pnl, pnl_pct, commission, excursions, bar
     // indexes), without its bookkeeping: the settlement builds it here and
