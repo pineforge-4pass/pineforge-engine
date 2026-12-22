@@ -1058,8 +1058,7 @@ void Machine::update(Due due, Steps direction) {
     check_due(due);
     if (!due.steps) return;
     auto& orders = state_.orders;
-    // Rule 21 :716-:718: a fresh shortfall replaces the waiting size.
-    // Cap an issued order at the holding.
+    // A fresh shortage throws away a call that has its number and makes a new one.
     for (auto& order : orders) {
         if (!order.margin) continue;
         ++book_revision_;
@@ -1069,6 +1068,7 @@ void Machine::update(Due due, Steps direction) {
             if (due.sent) order.steps = due.steps;
             order.terms.highest = due.highest;
         } else if (due.sent) {
+            if (!order.close) { withdraw_call(); break; }
             order.steps = std::min(due.steps, std::abs(held()));
         }
         return;

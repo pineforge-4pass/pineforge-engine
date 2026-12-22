@@ -1,5 +1,6 @@
 // Under ANY a margin call has an exit on every lot. Each exit trades with its
-// own units, like any other exit, and not with the count of the call.
+// own units, like any other exit, and not with the count of the call. A call
+// that is counted anew is a new call, under both close rules.
 #include <pineforge/order_money.hpp>
 
 #include "order_words.hpp"
@@ -64,10 +65,18 @@ struct Desk {
         return -1;
     }
 
-    // The one call of the test trades `steps`, and `opened` of them open a lot.
-    void check_call(const Fill& fill, Steps steps, Steps opened) const {
+    // The script's exit on the first lot.
+    const Exit& script_exit() const {
+        for (const auto& x : machine.lots().front().exits)
+            if (x.terms.key == "X") return x;
+        throw std::runtime_error("the script's exit is gone");
+    }
+
+    // The last call of the test trades `steps`, and `opened` of them open a lot.
+    void check_call(const Fill& fill, Steps steps, Steps opened, Ticket number = 0) const {
         CHECK(fill.margin && !fill.refused && fill.side == against);
-        CHECK(fill.terms.lot_id == "Margin call 0" && machine.state().margin_calls == 1);
+        CHECK(fill.terms.lot_id == "Margin call " + std::to_string(number));
+        CHECK(machine.state().margin_calls == number + 1);
         CHECK(fill.steps == steps && fill.opened == opened);
         CHECK(fill.taken.size() == 1 && fill.taken.front().steps == steps - opened);
     }
@@ -119,6 +128,67 @@ void collected_before_the_cut(Side side) {
     CHECK(d.held() == -5 && m.lots().size() == 1 && m.lots().front().id == "Margin call 0");
 }
 
+// The call for 4 waits when a stop of the script takes 2 of the 20 and more
+// money is missing. That takes the call away, its exits with it. The next one
+// has the new count, a new place and the next number.
+void counted_anew(Side side, bool fifo) {
+    Desk d(side, 20, fifo);
+    auto& m = d.machine;
+    const double first = d.is_long ? 94 : 102, second = d.is_long ? 78 : 108;
+    m.start();
+    m.order({"K", "K"}, d.against, 2, {Price::Stop, second});
+    // Long: 940 needed at 94 against 880, 4 * floor(60 / 47) = 4.
+    // Short: 1020 needed at 102 against 960, 4 * floor(60 / 51) = 4.
+    CHECK(m.point(first).empty());
+    m.look(first);
+    CHECK(m.orders().size() == 2 && m.orders().back().steps == 4);
+    CHECK(m.orders().back().terms.lot_id == "Margin call 0");
+    const auto place = m.orders().back().place;
+
+    // Long: the 18 left need 702 at 78 against 604, 4 * floor(98 / 39) = 8.
+    // Short: they need 972 at 108 against 856, 4 * floor(116 / 54) = 8.
+    const auto cut = m.point(second);
+    CHECK(cut.size() == 1 && cut.front().terms.key == "K" && cut.front().steps == 2);
+    CHECK(m.orders().size() == 1 && m.orders().front().steps == 8);
+    CHECK(m.orders().front().terms.lot_id.empty() && m.orders().front().place > place);
+    CHECK(d.exit_units() == -1);
+
+    const auto call = m.margin_call(second);
+    CHECK(call.size() == 1);
+    d.check_call(call.front(), 8, 0, 1);
+    CHECK(d.held() == 10);
+}
+
+// The same two calls, with an exit of the script. Making a call puts the exit
+// to sleep. The next calculation wakes it, and the second call puts it to sleep
+// again. Under ANY the call's own exits wake it at once, with what they leave.
+void exits_sleep_again(Side side, bool fifo) {
+    Desk d(side, 20, fifo);
+    auto& m = d.machine;
+    const double first = d.is_long ? 94 : 102, second = d.is_long ? 78 : 108;
+    const auto send_exit = [&] {
+        m.start();
+        m.exit({"X", "X"}, {"L"}, QuantityIntent::all(), {{Price::Limit, d.is_long ? 120.0 : 80.0}});
+    };
+    send_exit();
+    m.order({"K", "K"}, d.against, 2, {Price::Stop, second});
+    CHECK(m.point(first).empty());
+    m.look(first);
+    CHECK(d.script_exit().asleep == fifo);
+    send_exit();
+    CHECK(!d.script_exit().asleep);
+
+    CHECK(m.point(second).size() == 1 && d.held() == 18 && !d.script_exit().asleep);
+    // At 100 the 18 need 900. The long has 1000 - 2 * 22 = 956 and the short
+    // 1000 - 2 * 8 = 984, so nothing is missing. The waiting call is made all
+    // the same.
+    CHECK(m.point(100).empty());
+    m.look(100);
+    CHECK(m.orders().size() == 1 && m.orders().front().steps == 8);
+    CHECK(m.orders().front().terms.lot_id == "Margin call 1" && m.state().margin_calls == 2);
+    CHECK(d.script_exit().asleep == fifo);
+    if (!fifo) CHECK(d.exit_units() == 8 && d.script_exit().work.front().steps == 10);
+}
 } // namespace
 
 int main() {
@@ -126,6 +196,10 @@ int main() {
         {"made anew by the script, ANY", [](Side side) { script_makes_it_anew(side, false); }},
         {"made anew by the script, FIFO", [](Side side) { script_makes_it_anew(side, true); }},
         {"collected before the cut, ANY", collected_before_the_cut},
+        {"counted anew before its turn, ANY", [](Side side) { counted_anew(side, false); }},
+        {"counted anew before its turn, FIFO", [](Side side) { counted_anew(side, true); }},
+        {"the exits sleep again, ANY", [](Side side) { exits_sleep_again(side, false); }},
+        {"the exits sleep again, FIFO", [](Side side) { exits_sleep_again(side, true); }},
     };
     bool good = true;
     for (const auto& test : cases) {

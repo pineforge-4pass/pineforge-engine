@@ -1648,7 +1648,7 @@ struct Due {
     // As for Allowed, an order with no stated price cap is unbounded.
     // An absent value requests market exits on individual lots.
     std::optional<double> highest = std::numeric_limits<double>::infinity();
-    bool sent = false; // a fresh shortfall recounts the same waiting call
+    bool sent = false; // money is missing at this look
     std::optional<Instruction> close = {}; // take the balance in place of any margin call
 };
 

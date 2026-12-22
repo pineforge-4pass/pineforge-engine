@@ -720,13 +720,13 @@ Multiply and divide in the order written. The rules do not fix how the margin re
 For a short at full margin, a call at the high requires equity there to fall below the rounded requirement.
 Equality gives no call. Use the unrounded equity from the account, not its printed value.
 
-A fresh shortfall counts the request anew. Recovery alone leaves a waiting call intact.
+A fresh shortfall counts the request anew. If the waiting call already has its number, a new call replaces it, and its exits go with it. Recovery alone leaves a waiting call intact.
 Make the order at a pause's look, or at its turn if the shortfall was found after a lot.
 Only then limit it to what is held, give it a number and put all exits to sleep.
 Making it resets the book. Under FIFO the call is one order.
 Under ANY it is a close of its size on every lot, sent by the account, and works like any other close:
 
-- Each lot's exit of the call trades with its own units, as every exit does (rule 13). If a call of the script makes it anew, it gets its claim, at most what the script's own orders leave of the position (rule 10). The count of the call isn't asked again. A new count makes the exits anew. They are made in name order. Each claims its units ahead of the priced exits, which are made anew with the rest.
+- Each lot's exit of the call trades with its own units, as every exit does (rule 13). If a call of the script makes it anew, it gets its claim, at most what the script's own orders leave of the position (rule 10). The count of the call isn't asked again. A new count is a new call and makes new exits. They are made in name order. Each claims its units ahead of the priced exits, which are made anew with the rest.
 - The exits wait for the call's turn. A market order that takes a lot's units in the book puts the exit there to sleep, so it misses that turn.
 - A later call on the lot, or a cancel by id, makes the exit anew. It goes behind the orders already queued but keeps its claim ahead of a younger close.
 - Once the turn has come, an exit that is awake trades in the next round, like an immediate close. It keeps the name of its call.
