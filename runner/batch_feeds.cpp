@@ -62,7 +62,7 @@ void resolve_chart(Options& o, Inputs& in) {
     }
     // pathlib drops redundant separators and '.' components, but preserves '..'.
     fs::path path;
-    for (auto& part : fs::path(o.chart)) if (part != "." && !part.empty()) path /= part;
+    for (const auto& part : fs::path(o.chart)) if (part != "." && !part.empty()) path /= part;
     o.chart = path.string();
 }
 

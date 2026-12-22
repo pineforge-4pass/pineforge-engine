@@ -3267,7 +3267,12 @@ std::pair<bool, std::size_t> Machine::rounds(Round& round, Fills& fills, const A
             if (book_revision_ != revision) first_exit = 0;
             collect_exits(first_exit, true);
             if (later.empty()) return {traded, book_revision_ == revision ? first_exit : 0};
-            turn.push_back(*std::min_element(later.begin(), later.end(), earlier));
+            // The rows have an input iterator, which std::min_element does not
+            // take in every C++ library.
+            auto least = later.begin();
+            for (auto row = least; ++row != later.end();)
+                if (earlier(*row, *least)) least = row;
+            turn.push_back(*least);
             later.clear();
             const auto& due = turn.front();
             if (due.exit) round.collected.insert(due.exit, true);

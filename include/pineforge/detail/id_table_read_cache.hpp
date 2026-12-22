@@ -240,7 +240,7 @@ private:
         if (cache_) return cache_->acquire(cache_->mapped(key));
         // Own the first piece until any mandatory wide workspace is ready.
         // The core consumes it once; subsequent pieces are independent.
-        const auto first = key.page_number % slots_;
+        const std::size_t first = key.page_number % slots_;
         const auto count = std::min(ReadThroughCache::step, slots_ - (first - first % ReadThroughCache::step));
         prepared_.reset(::operator new(count * ReadThroughCache::line_bytes(line_bytes_), std::nothrow));
         if (!prepared_) return false;
