@@ -4447,6 +4447,25 @@ std::optional<bool> exchange_break(const native_calendar::SessionCalendar& calen
     return starts_session(calendar, left, right);
 }
 
+// The default week dates periods without a bar. A bar at hand that only this
+// default leaves out trades on a day of its own, between its neighbours.
+template<class Next>
+void hold_bar_at_hand(NativeDecisionContext& facts, const std::string& session, const std::string& tz,
+                      const native_calendar::SessionCalendar& calendar, int seconds,
+                      std::optional<std::int64_t> before, Next next) {
+    const auto at = facts.script_bar_open_ms;
+    const auto& hours = native_calendar::schedule_at(calendar, at);
+    if (hours.declared_days() || !passes_session_filter(session, tz, at)) return;
+    const auto day = native_calendar::session_day_at(hours.without_day_mask(), at);
+    if (!day || !day->in_session_at(at)) return;
+    const std::optional<std::int64_t> after = next();
+    facts.in_session = true;
+    facts.opens_session_day = !before || !day->in_session_at(*before);
+    facts.closes_session_day_open_ended = after ? !day->in_session_at(*after)
+        : at + static_cast<std::int64_t>(seconds) * 1000 >= day->spans.back().second;
+    facts.closes_session_day = !after || facts.closes_session_day_open_ended;
+}
+
 }  // namespace
 
 void source::PineStrategyHost::scheduler_update_session_state() {
@@ -4511,6 +4530,8 @@ void source::PineStrategyHost::SessionFlags::update(
     const bool chart = !host.foreign_context_ && clock.period.has_value();
     const bool fixed = (chart ? *clock.period : calendar_period_for(host.session_timeframe()))
         == CalendarPeriod::NONE;
+    if (fixed && calendar && !facts.in_session)
+        hold_bar_at_hand(facts, host.syminfo_.session, host.syminfo_.timezone, *calendar, seconds, before, next);
     // The market flag reads the recurring regular hours, never a dated entry.
     market = facts.in_session;
     // Chart flags are published before the script callback opens its clock.

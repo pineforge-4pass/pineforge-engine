@@ -2259,13 +2259,16 @@ bool internal::TradingCalendarScope::holds_chart_open(
     const auto* clock = trading_calendar;
     if (!clock || !clock->matches(tz, session) || clock->symbol_->session_kind == "extended")
         return true;
-    if (const auto day = corrected_day(ms, tz, session)) {
-        // Holiday prints are a contributing piece of the following day.
-        if (day->at == ms) return passes_session_filter(day->hours, tz, ms);
-    }
+    const auto filed = corrected_day(ms, tz, session);
+    // Holiday prints are a contributing piece of the following day.
+    if (filed && filed->at == ms) return passes_session_filter(filed->hours, tz, ms);
     if (clock->days_ && dated_session(*clock->days_, ms)) return true;
     const auto* calendar = session_at(session, tz, ms);
-    return !calendar || native_calendar::in_session(*calendar, ms);
+    if (!calendar || native_calendar::in_session(*calendar, ms, native_calendar::window_calendar_memo(*calendar))) return true;
+    // The default week dates periods without a bar. This is a bar's own
+    // opening, so a window that names no days holds it on any day. A listed
+    // holiday moves a bar to the next trading date: that bar stays out.
+    return !filed && !calendar->declared_days() && passes_session_filter(session, tz, ms);
 }
 
 std::optional<SessionPeriod> internal::TradingCalendarScope::input_day(

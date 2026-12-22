@@ -96,6 +96,14 @@ std::string clock_name(const cal::Timeframe& tf) {
     return std::to_string(tf.count()) + unit;
 }
 
+// The default week dates periods without a bar. A bar at hand that it leaves
+// out still trades when the hours, on any day, hold it. Named days exclude it.
+std::optional<cal::SessionCalendar> any_day_hours(const std::optional<cal::SessionCalendar>& usual) {
+    if (!usual || !usual->every_schedule([](const auto& hours) { return !hours.declared_days(); }))
+        return std::nullopt;
+    return usual->without_day_mask();
+}
+
 }  // namespace
 
 std::string tradingview_intrabar_timeframe(std::string_view chart_tf) {
@@ -151,7 +159,8 @@ std::vector<HistoryTickCoverage> history_tick_window(
     HistoryTickCoverage prototype;
     prototype.session = session;
     prototype.timezone = timezone;
-    const auto calendar = cal::parse_session(session, timezone);
+    const auto usual = cal::parse_session(session, timezone);
+    const auto any_day = any_day_hours(usual);
     const auto chart = cal::parse_timeframe(script_tf), source = cal::parse_timeframe(input_tf);
     const auto lower = cal::parse_timeframe(tradingview_intrabar_timeframe(script_tf));
     const auto source_ms = source ? fixed_ms(*source) : 0;
@@ -169,7 +178,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
         ? clock_name(*piece) : clock_name(grid_ms);
     prototype.actual_input_clock = source ? clock_name(*source) : "unavailable";
     prototype.lower_clock = magnified && lower ? clock_name(*lower) : "none";
-    if (!calendar || !chart || !source || (source_ms <= 0 && !supplied)
+    if (!usual || !chart || !source || (source_ms <= 0 && !supplied)
         || (magnified && !lower)) {
         prototype.reason = "history tick input or calendar interval unavailable";
         return {prototype};
@@ -194,7 +203,15 @@ std::vector<HistoryTickCoverage> history_tick_window(
         else if (row.missing_to_ms == begin) row.missing_to_ms = end;
     };
     std::vector<HistoryTickCoverage> result;
-    cal::SessionDayMemo memo;
+    cal::SessionDayMemo usual_memo, any_day_memo;
+    const auto outside = [&](const cal::SessionCalendar& hours, std::int64_t t, cal::SessionDayMemo& days) {
+        const auto b = cal::chart_for_input(hours, *chart, *source, t, days);
+        return !b || b->last_traded_close_ms <= t || b->next_period_open_ms <= t;
+    };
+    // Whether only the default week leaves out the bar that opens at t.
+    const auto off_week = [&](std::int64_t t) {
+        return any_day && outside(*usual, t, usual_memo) && !outside(*any_day, t, any_day_memo);
+    };
     // The weekday mask controls which bars trade, not where the declared
     // legs open. Include the other leg even at a masked week's edge.
     std::optional<cal::NativeSessionDay> day;
@@ -202,9 +219,13 @@ std::vector<HistoryTickCoverage> history_tick_window(
     const Bar* first = input;
     auto next_chart = chart_only.begin();
     while (first != input + n || next_chart != chart_only.end()) {
+        const bool uncovered = next_chart != chart_only.end()
+            && (first == input + n || next_chart->timestamp < first->timestamp);
+        const bool extra = off_week(uncovered ? next_chart->timestamp : first->timestamp);
+        const auto* calendar = extra ? &*any_day : &*usual;
+        auto& memo = extra ? any_day_memo : usual_memo;
         // Count the same four halts the driver visits on an uncovered bar.
-        if (next_chart != chart_only.end()
-            && (first == input + n || next_chart->timestamp < first->timestamp)) {
+        if (uncovered) {
             const auto open = next_chart++->timestamp;
             const auto span = cal::interval_containing(*calendar, *chart, open, memo);
             auto& row = result.emplace_back(prototype);
@@ -466,7 +487,7 @@ class MagnifierPathSource final : public NativeLowerPathSource {
     int n_;
     ChartLookup lookup_;
     std::optional<cal::Timeframe> input_tf_, chart_tf_, slot_tf_;
-    std::optional<cal::SessionCalendar> calendar_;
+    std::optional<cal::SessionCalendar> calendar_, any_day_;
     bool fallback_ = true;
     std::size_t count_ = 0;
 
@@ -478,23 +499,32 @@ class MagnifierPathSource final : public NativeLowerPathSource {
         const MagnifierPathSource* source;
         int at = 0;
         bool failed = false;
-        cal::SessionDayMemo memo;
-        InputOwners owners;
+        cal::SessionDayMemo memo, any_day_memo;
+        InputOwners owners, any_day_owners;
 
         explicit Rows(const MagnifierPathSource* value) : source(value) {}
         // Calendar memos are disposable caches, not part of cursor position.
         Rows(const Rows& other)
-            : source(other.source), at(other.at), failed(other.failed), owners(other.owners) {}
+            : source(other.source), at(other.at), failed(other.failed), owners(other.owners),
+              any_day_owners(other.any_day_owners) {}
+        void take_memos(Rows& other) {
+            memo = std::move(other.memo);
+            any_day_memo = std::move(other.any_day_memo);
+        }
         bool next(Row& row) {
             while (at < source->n_) {
                 const int index = at++;
                 const auto t = source->input_[index].timestamp;
-                if (owners.locate(*source->calendar_, *source->input_tf_, *source->slot_tf_,
-                                  *source->chart_tf_, t, memo)) {
-                    row = {owners.chart->open_ms, owners.slot_key(*source->input_tf_, *source->slot_tf_, t),
-                           owners.owner->open_ms, index};
+                const auto place = [&](const std::optional<cal::SessionCalendar>& hours,
+                                       InputOwners& found, cal::SessionDayMemo& days) {
+                    if (!hours || !found.locate(*hours, *source->input_tf_, *source->slot_tf_,
+                                                *source->chart_tf_, t, days)) return false;
+                    row = {found.chart->open_ms, found.slot_key(*source->input_tf_, *source->slot_tf_, t),
+                           found.owner->open_ms, index};
                     return true;
-                }
+                };
+                if (place(source->calendar_, owners, memo)
+                    || place(source->any_day_, any_day_owners, any_day_memo)) return true;
                 // Skip a known session break. An unresolved calendar still needs the raw feed.
                 const auto day = cal::session_day_at(*source->calendar_, t, memo);
                 if (day && !day->in_session_at(t)) continue;
@@ -597,6 +627,7 @@ public:
             if (input_[i].timestamp <= input_[i - 1].timestamp) return;
         calendar_ = cal::parse_session(session, timezone);
         if (!calendar_) return;
+        any_day_ = any_day_hours(calendar_);
         // Decide whole-feed fallback before counting or publishing any groups.
         Rows rows(this);
         Row row{};
@@ -655,8 +686,8 @@ public:
             // that fails takes them with it: the published cursor keeps its
             // position, and the next candidate starts from empty memos.
             if (cursor_) {
-                candidate->charts.rows.memo = std::move(cursor_->charts.rows.memo);
-                candidate->slots.rows.memo = std::move(cursor_->slots.rows.memo);
+                candidate->charts.rows.take_memos(cursor_->charts.rows);
+                candidate->slots.rows.take_memos(cursor_->slots.rows);
             }
             auto next = next_;
             scratch_.clear();

@@ -70,8 +70,14 @@ public:
         if (const auto bounds = scheduled(last)) return bounds->close - last <= input_ms;
         if (last > std::numeric_limits<std::int64_t>::max() - input_ms) return false;
         if (calendar_ && requested_) {
-            const auto interval = native_calendar::interval_containing(*calendar_, *requested_,
-                session_covered_instant_ms(last, tz_, session_));
+            // The default week dates periods without a bar. When only this default
+            // leaves out the last bar, its period ends by the same hours on any day.
+            const auto& hours = native_calendar::schedule_at(*calendar_, last);
+            std::optional<native_calendar::SessionCalendar> any_day;
+            if (!hours.declared_days() && !native_calendar::in_session(*calendar_, last)
+                && passes_session_filter(session_, tz_, last)) any_day = hours.without_day_mask();
+            const auto interval = native_calendar::interval_containing(any_day ? *any_day : *calendar_,
+                *requested_, session_covered_instant_ms(last, tz_, session_));
             if (interval) return last + input_ms >= interval->last_traded_close_ms;
         }
         return changes(last, last + input_ms);
