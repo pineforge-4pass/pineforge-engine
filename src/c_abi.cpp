@@ -48,7 +48,7 @@
  *     strategy_report_sink_summary_v1, strategy_set_cache_policy_v1, strategy_set_scratch_io_policy_v1,
  *     pf_report_scratch_arena_stats, pf_report_cache_stats,
  *     strategy_require_report_scratch_arena_v1,
- *     strategy_report_sink_diagnostics_v1, strategy_memory_plan_v1,
+ *     strategy_report_sink_diagnostics_v1, strategy_memory_plan_v1, pf_bar_csv_read_v1,
  *     pf_run_abort_install_sigterm_v1, pf_run_abort_requested_v1,
  *     pf_run_abort_restore_sigterm_v1 — the
  *     authoritative list is EXPECTED_RUNTIME in scripts/check_c_abi_runtime.py (CI). Other
@@ -1847,5 +1847,15 @@ PF_API int strategy_memory_plan_v1(pf_strategy_t strategy, const pf_memory_plan_
                                    pf_memory_plan_v1* plan) {
     return pineforge::native_memory_plan_v1(
         static_cast<pineforge::BacktestEngine*>(strategy), input, plan);
+}
+} // extern "C"
+
+// Bars out of CSV text. bar_csv.cpp owns the reader.
+#include "bar_csv.hpp"
+
+extern "C" {
+PF_API int pf_bar_csv_read_v1(pf_bar_csv_v1* piece) {
+    if (!piece || piece->struct_size != sizeof *piece || piece->version != 1) return PF_BAR_CSV_INVALID;
+    return pineforge::read_bar_csv(*piece);
 }
 } // extern "C"

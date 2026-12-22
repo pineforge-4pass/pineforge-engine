@@ -3384,7 +3384,7 @@ class Strategy:
         else:
             bars, n, source_feed_sha256 = _load_bars(
                 bars_csv, ohlcv_start_ms=ohlcv_start_ms,
-                ohlcv_end_ms=ohlcv_end_ms)
+                ohlcv_end_ms=ohlcv_end_ms, library=self.lib)
         if ohlcv_tail_bar is not None:
             bars, n = _with_tail_bar(bars, n, ohlcv_tail_bar)
         if account_currency_fx_day_begins is not None:
@@ -3408,7 +3408,7 @@ class Strategy:
             (aux_bars, aux_n, aux_source_feed_sha256,
              aux_source_file_sha256) = _checked_aux_bars(
                  Path(aux_security_ohlcv_csv), request_feed_before_ms,
-                 aux_security_source_file_sha256)
+                 aux_security_source_file_sha256, library=self.lib)
         # The second, finer auxiliary feed: the same checks on its own pair,
         # and it is read only beside the first feed.
         finer_requested = (aux_security_finer_ohlcv_csv is not None
@@ -3434,7 +3434,7 @@ class Strategy:
             (finer_bars, finer_n, finer_source_feed_sha256,
              finer_source_file_sha256, finer_has_source_rows) = _load_aux_bars_snapshot(
                  Path(aux_security_finer_ohlcv_csv),
-                 before_ms=request_feed_before_ms)
+                 before_ms=request_feed_before_ms, library=self.lib)
             if (aux_security_finer_source_file_sha256 is not None
                     and aux_security_finer_source_file_sha256
                     != finer_source_file_sha256):
@@ -3456,7 +3456,7 @@ class Strategy:
                 feed_path = Path(entry["path"])
                 (feed_bars, feed_n, feed_values_sha256,
                  feed_file_sha256, _) = _load_aux_bars_snapshot(
-                     feed_path, before_ms=request_feed_before_ms)
+                     feed_path, before_ms=request_feed_before_ms, library=self.lib)
                 expected_sha = entry.get("source_file_sha256")
                 if expected_sha is not None and expected_sha != feed_file_sha256:
                     raise RuntimeError(
@@ -4020,29 +4020,29 @@ def _read_ohlcv(stream, path: Path, room: int, start_ms, end_ms, *,
 
 
 def _load_bars(csv_path: Path, *, ohlcv_start_ms: int | None = None,
-               ohlcv_end_ms: int | None = None) -> tuple[ctypes.Array, int, str]:
+               ohlcv_end_ms: int | None = None, library=None) -> tuple[ctypes.Array, int, str]:
     """Read OHLCV CSV (timestamp, open, high, low, close, volume) into BarC[].
 
     When ``ohlcv_start_ms`` is given, drop bars whose timestamp is below
     that bound. Used by probes that pin warmup depth to the user's TV
     chart history (per-probe ``inputs.json::ohlcv_start_ms`` metadata).
     ``ohlcv_end_ms`` symmetrically drops bars whose timestamp is above
-    that bound (inclusive keep).
+    that bound (inclusive keep). The reader in ``library`` is tried first.
 
     Returns ``(effective_bars, effective_count, source_feed_sha256)``. The hash
     covers every parsed source row before either bound is applied.
     """
     with csv_path.open(newline="", encoding="utf-8") as f:
-        bars, count, values_sha256, _ = _read_ohlcv(
+        read = _read_by_library(library, f, ohlcv_start_ms, ohlcv_end_ms) or _read_ohlcv(
             f, csv_path, _count_csv_rows(f.buffer), ohlcv_start_ms, ohlcv_end_ms,
             warn_empty=True)
-    return bars, count, values_sha256
+    return read[:3]
 
 
 def _load_aux_bars_snapshot(
         csv_path: Path, *,
         before_ms: int | None = None,
-        snapshot: bytes | None = None) -> tuple[ctypes.Array, int, str, str, bool]:
+        snapshot: bytes | None = None, library=None) -> tuple[ctypes.Array, int, str, str, bool]:
     """Load auxiliary bars and both identities from one open file.
 
     The raw SHA and parsed ``BarC`` values must attest the same bytes. Opening
@@ -4060,21 +4060,21 @@ def _load_aux_bars_snapshot(
     with (csv_path.open(newline="", encoding="utf-8-sig") if snapshot is None
           else io.TextIOWrapper(io.BytesIO(snapshot), newline="", encoding="utf-8-sig")) as f:
         if not f.buffer.read(1):
-            raise ValueError(
-                f"auxiliary request.security OHLCV export is empty: {csv_path}")
+            raise ValueError(f"auxiliary request.security OHLCV export is empty: {csv_path}")
         f.buffer.seek(0)
-        room = _count_csv_rows(f.buffer, file_hasher)
         # ts < before as the inclusive ts <= before - 1, through the mask that
         # keeps an out-of-int64 bound exact.
         last_ms = None if before_ms is None else int(before_ms) - 1
-        bars, count, values_sha256, has_source_rows = _read_ohlcv(
-            f, csv_path, room, None, last_ms)
-    return bars, count, values_sha256, file_hasher.hexdigest(), has_source_rows
+        read = _read_by_library(library, f, None, last_ms, whole=file_hasher)
+        if read is None:
+            file_hasher = hashlib.sha256()
+            read = _read_ohlcv(f, csv_path, _count_csv_rows(f.buffer, file_hasher), None, last_ms)
+    return (*read[:3], file_hasher.hexdigest(), read[3])
 
 
-def _checked_aux_bars(path: Path, before_ms, expected_sha256, *, snapshot=None):
+def _checked_aux_bars(path: Path, before_ms, expected_sha256, *, snapshot=None, library=None):
     bars, count, feed_sha256, file_sha256, _ = _load_aux_bars_snapshot(
-        path, before_ms=before_ms, snapshot=snapshot)
+        path, before_ms=before_ms, snapshot=snapshot, library=library)
     if expected_sha256 is not None and expected_sha256 != file_sha256:
         raise RuntimeError(
             "auxiliary request.security OHLCV export changed after metadata resolution")
@@ -6530,6 +6530,27 @@ def _dump_harness_sink_json(document, destination):
         else:
             json.dump(value, destination)
     destination.write("}")
+
+
+def _read_by_library(library, stream, start_ms, end_ms, *, whole=None):
+    """What _read_ohlcv returns, in one pass by the reader in the strategy library (read_csv_bars
+    in the harness folder's pf_bars.py). None when there is no such reader, or this file is one for
+    _read_ohlcv; the stream stands at its start then. An auxiliary file comes with ``whole``, which
+    gets its bytes."""
+    if library is None or HARNESS_DIR is None:
+        return None
+    if str(HARNESS_DIR) not in sys.path:
+        sys.path.insert(0, str(HARNESS_DIR))
+    try:
+        from pf_bars import read_csv_bars
+    except ImportError:
+        return None
+    read = read_csv_bars(library, stream.buffer, _parse_ohlcv_timestamp, marked=whole is not None,
+                         whole=whole, first_ms=start_ms, last_ms=end_ms)
+    if read is None:
+        return None
+    count = len(read[0]) // ctypes.sizeof(BarC)
+    return (BarC * count).from_buffer(read[0]), count, read[1], True
 
 
 if __name__ == "__main__":

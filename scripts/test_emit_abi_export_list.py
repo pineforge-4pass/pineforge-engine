@@ -104,7 +104,7 @@ class ExportListTests(unittest.TestCase):
         expected_runtime = []
         for header in (
             "pineforge.h", "execution_observer.h", "selected_window.h", "report_sink.h",
-            "memory_plan.h",
+            "memory_plan.h", "bar_csv.h",
         ):
             expected_runtime.extend(
                 [symbol, header, "yes" if symbol in implemented else "no"]
@@ -139,8 +139,11 @@ class ExportListTests(unittest.TestCase):
         # expectation corrected: 140 -> 141 and 120 -> 121, because pineforge.h
         # declares strategy_set_aux_security_feed_borrowed_v1: "Install the feed of
         # #strategy_set_aux_security_feed without copying it."
-        self.assertEqual(len(runtime), 141)
-        self.assertEqual(len(implemented_names), 121)
+        # expectation corrected: 141 -> 142 and 121 -> 122, because bar_csv.h
+        # declares pf_bar_csv_read_v1: "The runtime supplies the definition."
+        self.assertEqual(len(runtime), 142)
+        self.assertEqual(len(implemented_names), 122)
+        self.assertIn(["pf_bar_csv_read_v1", "bar_csv.h", "yes"], runtime)
         self.assertIn(["pf_array_elements_limit_set_checked", "pineforge.h", "yes"], runtime)
         self.assertIn(["pf_matrix_elements_limit_set_checked", "pineforge.h", "yes"], runtime)
         self.assertIn(["strategy_memory_plan_v1", "memory_plan.h", "yes"], runtime)
@@ -181,8 +184,10 @@ class ExportListTests(unittest.TestCase):
         # setters of the bounds of arrays and matrices.
         # expectation corrected: 120 -> 121, because the runtime also defines
         # strategy_set_aux_security_feed_borrowed_v1, declared in pineforge.h.
+        # expectation corrected: 121 -> 122, because the runtime also defines
+        # pf_bar_csv_read_v1 (bar_csv.h: "The runtime supplies the definition.").
         # Each runtime definition gets one yes row.
-        self.assertEqual(yes_count, 121)
+        self.assertEqual(yes_count, 122)
         self.assertEqual(yes_count, len(implemented_names))
         for symbol, header, _ in runtime + native:
             with self.subTest(symbol=symbol, header=header):

@@ -11,6 +11,7 @@ struct BarFiles {
     enum Count { chart_bars, feed_bars, own_feed_bars, aux_bars, symbols, feeds, area_bytes, count_kinds };
     std::array<std::uint64_t, count_kinds> counts{};
     vector<std::uint64_t> symbol_bars; // for each other symbol, all its feeds together
+    std::map<string, std::uint64_t> csv_rows; // of each CSV file
     std::uint64_t file_bytes = 0;
     // The run's warnings can hold a list with a row for each bar of the chart: the most that
     // such a row takes in work files, and its text in the report.

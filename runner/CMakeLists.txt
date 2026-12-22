@@ -1433,3 +1433,20 @@ if(PINEFORGE_BUILD_BATCH_RUNNER AND PINEFORGE_BUILD_TESTS AND TARGET replay_rq_s
                 $<TARGET_FILE:pineforge_window_plan> $<TARGET_FILE:batch_window_planner>)
     endforeach()
 endif()
+
+# A CSV of bars is read one time, by the runner and by both Python programs with a strategy library.
+# The system counts the bytes and the memory.
+if(TARGET batch_aux_security_strategy AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME test_batch_csv_read_once
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_csv_read.py
+            once $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>)
+    add_test(NAME test_library_csv_bars
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_library_csv_bars.py
+            $<TARGET_FILE:batch_aux_security_strategy>)
+    foreach(road run_json_library_chart run_strategy_library_chart)
+        add_test(NAME test_csv_read_memory_${road}
+            COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_csv_read_memory.py
+                ${road} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>)
+        set_tests_properties(test_csv_read_memory_${road} PROPERTIES LABELS "mem")
+    endforeach()
+endif()

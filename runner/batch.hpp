@@ -18,6 +18,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -199,9 +200,16 @@ struct Inputs {
     vector<Feed> own_feeds;
     Value window;
     Value price_step; // for the report: what note_price_step has said, else null
+    std::map<string, std::uint64_t> csv_rows; // of each CSV file, once they are counted
+    std::size_t rows_of(const string& path) const {
+        const auto at = csv_rows.find(path);
+        return at == csv_rows.end() ? 0 : static_cast<std::size_t>(at->second);
+    }
 };
-Bars load_bars(const string& path, bool binary, bool verify, const string& frame = {}, bool raw_hash = false);
-Bars load_aux_security_bars(const string& path, std::optional<int64_t> before_ms);
+// expected: the rows of a CSV file if they are counted, else 0. The array for the bars gets that much room.
+Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected,
+               const string& frame = {}, bool raw_hash = false);
+Bars load_aux_security_bars(const string& path, std::size_t expected, std::optional<int64_t> before_ms);
 string bar_digest(const Bars& bars, bool auxiliary);
 string timeframe(string frame);
 int convert(int argc, char** argv);

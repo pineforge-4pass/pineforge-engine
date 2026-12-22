@@ -168,6 +168,7 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/native_calendar.cpp
     src/report_sink_writer.cpp
     src/sha256.cpp
+    src/bar_csv.cpp
     src/native_run_spec.cpp
     src/native_fx_curve.cpp
     src/native_bar_views.cpp

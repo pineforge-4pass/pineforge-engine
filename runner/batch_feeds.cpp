@@ -160,9 +160,9 @@ void load_info(const Options& o, Inputs& in) {
     in.info = si;
 }
 
-static void load_feed(const Options& o, const string& frame, const fs::path& file,
+static void load_feed(const Options& o, const Inputs& in, const string& frame, const fs::path& file,
                       vector<Feed>& feeds, Value& records) {
-    auto b = load_bars(file.string(), file.extension() == ".bin", o.verify, frame);
+    auto b = load_bars(file.string(), file.extension() == ".bin", o.verify, in.rows_of(file.string()), frame);
     auto record = object({{"bars",b.count},{"source_values_sha256",b.digest}});
     if (b.count) {
         record["first_ts"] = b.data()[0].timestamp;
@@ -185,7 +185,7 @@ static void load_own_feeds(const Options& o, const Value& table, Inputs& in) {
             files.emplace_back(frame, relative_to_index(o, table.at(name)));
         }
         for (const auto& [frame, file] : files)
-            load_feed(o, frame, file, in.own_feeds, records);
+            load_feed(o, in, frame, file, in.own_feeds, records);
     } catch (const FeedInputError& error) {
         throw feed_error("own_feeds: " + string(error.what()), error.reason);
     }
@@ -229,7 +229,7 @@ void load_feeds(const Options& o, Inputs& in) {
             for (const auto& name : feeds.keys) {
                 auto frame = timeframe(name);
                 check(!rows.has(frame), "duplicate timeframe");
-                load_feed(o, frame, relative_to_index(o, feeds.at(name)), instrument.feeds, rows);
+                load_feed(o, in, frame, relative_to_index(o, feeds.at(name)), instrument.feeds, rows);
             }
         } catch (const FeedInputError& error) {
             throw feed_error(key + ": " + error.what(), error.reason);

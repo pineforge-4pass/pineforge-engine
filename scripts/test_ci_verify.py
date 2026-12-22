@@ -3686,12 +3686,12 @@ class CAbiRuntimeInventory(unittest.TestCase):
             _pf_api_names,
         )
         # The public count is read the way the script reads it: pineforge.h
-        # plus the four additive v1 headers.
+        # plus the five additive v1 headers.
         header = [name for relative in RUNTIME_HEADERS
                   for name in _pf_api_names(ROOT / 'include/pineforge' / relative)]
         runtime = _pf_api_names(ROOT / 'src/c_abi.cpp')
-        # Source rows: pineforge.h 129 + observer 3 + window 3 + sink 5 + plan 1;
-        # 121 c_abi.cpp definitions and twenty generated declarations.
+        # Source rows: pineforge.h 129 + observer 3 + window 3 + sink 5 + plan 1 + bars from CSV 1;
+        # 122 c_abi.cpp definitions and twenty generated declarations.
         # expectation corrected: 127 -> 128 and 107 -> 108, because the runtime
         # adds the export strategy_set_scratch_live_order_ids_limit_v1.
         # expectation corrected: 128 -> 129 and 108 -> 109, because the runtime
@@ -3717,8 +3717,10 @@ class CAbiRuntimeInventory(unittest.TestCase):
         # expectation corrected: 140 -> 141 and 120 -> 121, because pineforge.h
         # declares strategy_set_aux_security_feed_borrowed_v1: "Install the feed of
         # #strategy_set_aux_security_feed without copying it."
-        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 141)
-        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 121)
+        # expectation corrected: 141 -> 142 and 121 -> 122, because bar_csv.h
+        # declares pf_bar_csv_read_v1: "The runtime supplies the definition."
+        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 142)
+        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 122)
         self.assertEqual(len(EXPECTED_RUNTIME), EXPECTED_RUNTIME_IMPLEMENTATIONS)
         self.assertEqual(len(header), EXPECTED_PUBLIC_DECLARATIONS)
         self.assertEqual(len(header), len(set(header)))
@@ -3739,7 +3741,7 @@ class CAbiRuntimeInventory(unittest.TestCase):
                      'strategy_release_run_results_v1', 'strategy_write_run_warnings_v1',
                      'strategy_set_scratch_tables_v1',
                      'strategy_set_scratch_live_order_ids_limit_v1',
-                     'strategy_set_cache_policy_v1', 'strategy_memory_plan_v1',
+                     'strategy_set_cache_policy_v1', 'strategy_memory_plan_v1', 'pf_bar_csv_read_v1',
                      'strategy_stream_engine_layout_version',
                      'pf_output_series_limit_set_checked',
                      'pf_output_series_limit_failure',

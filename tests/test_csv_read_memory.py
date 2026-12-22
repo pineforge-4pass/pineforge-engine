@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """The most memory a reader of a CSV of bars holds, in bytes a row.
 
-usage: test_csv_read_memory.py ROAD [pineforge-run]
+usage: test_csv_read_memory.py ROAD [pineforge-run] [strategy library]
 """
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -28,10 +29,12 @@ ROADS = {
     "run_json_chart": CHART,
     "run_json_quoted_chart": CHART,
     "run_json_chart_pipe": CHART,
+    "run_json_library_chart": CHART,
     "run_json_request_bars": CHART,
     "run_json_symbol": SYMBOL,
     "run_strategy_chart": CHART,
     "run_strategy_chart_without_numpy": CHART,
+    "run_strategy_library_chart": CHART,
     "run_strategy_request_bars": CHART,
     "run_strategy_pinned_symbol": SYMBOL,
 }
@@ -88,7 +91,7 @@ def peak(pid):
     raise AssertionError("NOT COMPARED: the system names no peak")
 
 
-def native_peak(road, path, runner, work):
+def native_peak(road, path, runner, work, look=peak):
     """The runner reads the bars in its load-only mode, then waits for this pipe."""
     chart, options = path, []
     if road == "native_symbol":
@@ -107,14 +110,14 @@ def native_peak(road, path, runner, work):
     try:
         said = os.read(reader, 10)
         assert said in (b"chart bar ", b"feed bar 0"), f"NOT COMPARED: the runner said {said!r}"
-        return peak(child.pid)
+        return look(child.pid)
     finally:
         child.kill()
         child.wait()
         os.close(reader)
 
 
-def python_reader(road, path):
+def python_reader(road, path, library):
     """The reader of one road, loaded but not yet called."""
     if road.startswith("run_json"):
         sys.path.insert(0, str(ROOT / "docker"))
@@ -124,10 +127,10 @@ def python_reader(road, path):
         if road == "run_json_request_bars":
             library = SimpleNamespace(strategy_set_aux_security_feed=None)
             return lambda: run_json._AuxSecurityFeed(library, path, "1")
-        return lambda: run_json.load_bars(path)
+        return lambda: run_json.load_bars(path, library)
     if road == "run_strategy_chart_without_numpy":
         sys.modules["numpy"] = None
-    elif road != "run_strategy_pinned_symbol":
+    elif road not in ("run_strategy_library_chart", "run_strategy_pinned_symbol"):
         import numpy  # its own memory is no part of the reader
     sys.path.insert(0, str(ROOT / "scripts"))
     import run_strategy
@@ -136,18 +139,19 @@ def python_reader(road, path):
         return lambda: run_strategy.load_probe_requests(path, root)
     if road == "run_strategy_request_bars":
         return lambda: run_strategy._load_aux_bars_snapshot(path)
-    return lambda: run_strategy._load_bars(path)
+    loaded = ctypes.CDLL(str(library)) if library else None
+    return lambda: run_strategy._load_bars(path, library=loaded)
 
 
-def read(road, path):
-    reader = python_reader(road, path)
+def read(road, path, library=None):
+    reader = python_reader(road, path, library)
     Path("/proc/self/clear_refs").write_text("5")  # the peak starts again from here
     kept = reader()
     assert kept
     print(peak("self"))
 
 
-def measure(road, rows, runner, work):
+def measure(road, rows, runner, library, work):
     work.mkdir()
     if road == "run_strategy_pinned_symbol":
         path = pinned(work, rows)
@@ -157,16 +161,16 @@ def measure(road, rows, runner, work):
     with (piped(path) if road.endswith("_pipe") else contextlib.nullcontext(path)) as source:
         if road.startswith("native"):
             return native_peak(road, source, runner, work)
-        said = subprocess.run([sys.executable, "-B", __file__, "--read", road, source],
+        said = subprocess.run([sys.executable, "-B", __file__, "--read", road, source, *library],
                               stdout=subprocess.PIPE, check=True).stdout
         return int(said.split()[-1])
 
 
-def main(road, runner=None):
+def main(road, runner=None, *library):
     row = ROADS[road]
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
-        few = measure(road, 100, runner, Path(directory) / "few")
-        many = measure(road, ROWS, runner, Path(directory) / "many")
+        few = measure(road, 100, runner, library, Path(directory) / "few")
+        many = measure(road, ROWS, runner, library, Path(directory) / "many")
     held = (many - few) / ROWS
     print(f"{road}: {held:.2f} bytes a row at the peak; the row that stays has {row}")
     assert held > row - 1, "NOT COMPARED: the reader did not keep the rows"
@@ -175,6 +179,6 @@ def main(road, runner=None):
 
 if __name__ == "__main__":
     if sys.argv[1] == "--read":
-        read(sys.argv[2], Path(sys.argv[3]))
+        read(sys.argv[2], *map(Path, sys.argv[3:]))
     else:
         main(*sys.argv[1:])

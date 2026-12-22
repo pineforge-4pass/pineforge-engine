@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 from test_batch_aux_security import FEED, FRAME, HEADER, MINUTE, START, invoke
-from test_csv_read_memory import piped
+from test_csv_read_memory import native_peak, piped, write
 
 KEY = "TEST:OTHER"
 PIECE = 65536
@@ -274,6 +274,20 @@ def sums(runner, work, module):
         "first_ts": bars[0][5], "last_ts": bars[-1][5]}
 
 
+def once(runner, work):
+    """A run without a memory limit gets every byte of a file of bars one time."""
+    def bytes_read(pid):
+        name, count = Path(f"/proc/{pid}/io").read_text().split()[:2]
+        assert name == "rchar:", "NOT COMPARED: the system doesn't count the bytes"
+        return int(count)
+
+    path = work / "bars.csv"
+    write(path, 100_000)
+    for road in ("native_chart", "native_symbol"):
+        passes = native_peak(road, path, runner, work, bytes_read) / path.stat().st_size
+        assert 1 <= passes < 1.1, f"{road}: the file is read {passes:.2f} times"
+
+
 if __name__ == "__main__":
     case, runner, module = sys.argv[1], *map(Path, sys.argv[2:])
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
@@ -281,4 +295,5 @@ if __name__ == "__main__":
         if case == "sums":
             sums(runner, work, module)
         else:
-            {"rows": rows, "border": border, "refusals": refusals, "pipe": pipe}[case](runner, work)
+            {"rows": rows, "border": border, "refusals": refusals, "pipe": pipe,
+             "once": once}[case](runner, work)

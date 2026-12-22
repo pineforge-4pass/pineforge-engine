@@ -3066,15 +3066,15 @@ def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
     return rows.array(), rows.count, feed_hasher.hexdigest()
 
 
-def load_bars(csv_path: Path) -> tuple[ctypes.Array, int, str]:
-    """Load the source tape and return bars, count, and canonical hash.
-    Canonical ASCII tapes use the bounded packed path; every other tape is
-    replayed through the unchanged DictReader/conversion contract."""
+def load_bars(csv_path: Path, so_path: Path | None = None) -> tuple[ctypes.Array, int, str]:
+    """Load the source tape and return bars, count, and canonical hash. The library
+    at so_path reads it. What it leaves goes the bounded packed path if it is canonical
+    ASCII, else it is replayed through the unchanged DictReader/conversion contract."""
     try:
         with csv_path.open("rb", buffering=0) as file:
-            source = _CsvFile(file)
-            source.count()
-            return _load_bars_bulk(source) or _load_bars_legacy(csv_path, source)
+            # The library is only asked for its reader here. What is wrong with it is
+            # said when the run loads it.
+            return _read_csv_file(csv_path, file, _reading_library(so_path))[1]
     except OSError as error:
         raise _bars_unreadable(
             f"--ohlcv: {csv_path}: {error.strerror or error}", "io") from None
@@ -4095,10 +4095,10 @@ class _AuxSecurityFeed:
         self.input_tf = _utf8_option(input_tf, "--aux-security-input-tf")
         try:
             with path.open("rb", buffering=0) as file:
-                source = _CsvFile(file, hashlib.sha256())
-                source.count()
-                parsed = (_load_bars_bulk(source)
-                          or _load_bars_legacy(path, source, auxiliary=True))
+                # One pass gives the bars, the digest of their values and that of the
+                # file. A file that the library's reader leaves to this program is read
+                # again from its start.
+                source, parsed = _read_csv_file(path, file, lib, auxiliary=True)
         except OSError as error:
             raise _request_invalid(f"--aux-security-feed: {path}: {error.strerror or error}",
                                    "arguments") from None
@@ -6429,7 +6429,7 @@ def _main(argv, binary_inputs) -> int:
         chart = binary_inputs.enter_context(load_bars_bin(args.ohlcv_bin, verify_bin=args.verify_bin))
         n, source_feed_sha256 = chart["n"], chart["source_values_sha256"]
     else:
-        csv_bars, n, source_feed_sha256 = load_bars(args.ohlcv)
+        csv_bars, n, source_feed_sha256 = load_bars(args.ohlcv, args.so)
         chart = {"bars": csv_bars}
     if n == 0:
         raise _bars_unreadable(f"--ohlcv: {args.ohlcv}: no bars", "empty")
@@ -10724,6 +10724,36 @@ def _strategy_load_path(so_path: Path) -> str:
     return str(path)
 
 
+def _reading_library(so_path):
+    """The strategy library ahead of its turn, for its reader of CSV bars, or None."""
+    if so_path is None:
+        return None
+    try:
+        return ctypes.CDLL(_strategy_load_path(so_path))
+    except (OSError, RunFailure):
+        return None
+
+
+def _read_csv_file(csv_path, file, library, *, auxiliary=False):
+    """An open CSV file of bars: its source, and (bars, count, digest of the values). The
+    library's own reader comes first, and this program's when that one leaves the file."""
+    import pf_bars
+
+    memory = _PROCESS_MEMORY
+    source = _CsvFile(file, hashlib.sha256() if auxiliary else None)
+    found = pf_bars.read_csv_bars(
+        library, file, _aux_timestamp if auxiliary else int, marked=auxiliary, whole=source.sha256,
+        room=memory.csv_rows.get(os.fspath(csv_path), 0) if memory is not None else 0)
+    if found is not None:
+        records, digest = found
+        count, source.size = len(records) // ctypes.sizeof(BarC), file.tell()
+        return source, ((BarC * count).from_buffer(records), count, digest)
+    source = _CsvFile(file, hashlib.sha256() if auxiliary else None)
+    source.count()
+    return source, (_load_bars_bulk(source)
+                    or _load_bars_legacy(csv_path, source, auxiliary=auxiliary))
+
+
 # --- The memory of the whole program ------------------------------------------
 #
 # --memory-plan prints the most memory a run can need, part by part, and runs nothing.
@@ -10852,6 +10882,7 @@ class _ProcessMemory:
         self.record = self.code = self.trades = None
         self.chart_rows = self.aux_rows = self.own_rows = self.feeds = 0
         self.symbol_rows = []
+        self.csv_rows = {}  # of each CSV file, by its path
         self.bar_files = self.series = 0
         self.program = self.outside = self.engine = self.places = 0
         self.store_minimum = self.store_most = self.store_bytes = 0
@@ -10933,6 +10964,7 @@ class _ProcessMemory:
             with open(path, "rb", buffering=0) as file:
                 source = _CountedLines(file)
                 source.count()
+                self.csv_rows[os.fspath(path)] = source.rows
                 return source.rows
         except OSError:
             load(path)

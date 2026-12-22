@@ -351,7 +351,7 @@ static void admit_request(Options& o, Inputs& inputs, const Window& window) {
 static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& phases, Window& window) {
     phases.advance(0);
     try {
-        inputs.chart = load_bars(o.chart, o.binary, o.verify, {}, o.selected);
+        inputs.chart = load_bars(o.chart, o.binary, o.verify, inputs.rows_of(o.chart), {}, o.selected);
     } catch (const FeedInputError& error) {
         const string reason = error.reason;
         throw Failure("--ohlcv: " + string(error.what()), "chart_bars_unreadable",
@@ -393,7 +393,10 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     std::optional<BarFiles> files;
     if (!o.capabilities) {
         admit_request(o, inputs, window);
-        if (counted || o.work_limit_auto) files.emplace(o, inputs);
+        if (counted || o.work_limit_auto) {
+            files.emplace(o, inputs);
+            inputs.csv_rows = files->csv_rows;
+        }
         if (!counted) {
             auto early = prepare_inputs(o,inputs,phases,window);
             if (early) return std::move(*early);
@@ -513,7 +516,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
                           "strategy_library_incompatible", object({{"reason","setter_missing"}}));
         std::optional<int64_t> before_ms;
         if (o.selected) before_ms = window.end;
-        inputs.aux_security = load_aux_security_bars(o.aux_feed, before_ms);
+        inputs.aux_security = load_aux_security_bars(o.aux_feed, inputs.rows_of(o.aux_feed), before_ms);
     }
     const auto batch = PF_BATCH_API(lib, run_backtest_full);
     auto invoke = [&](Run& r) {

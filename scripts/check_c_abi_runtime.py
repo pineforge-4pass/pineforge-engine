@@ -152,7 +152,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_set_scratch_io_policy_v1",
     "strategy_report_sink_summary_v1",
     "strategy_stream_engine_layout_version", "pf_output_series_limit_set_checked", "pf_output_series_limit_failure",
-    "pf_map_pairs_limit_set_checked", "strategy_memory_plan_v1",
+    "pf_map_pairs_limit_set_checked", "strategy_memory_plan_v1", "pf_bar_csv_read_v1",
     "pf_array_elements_limit_set_checked", "pf_matrix_elements_limit_set_checked",
     "pf_ta_lookback_limit_set_checked",
     # The host's scalar account-currency rate, beside the curve setter above.
@@ -160,17 +160,17 @@ EXPECTED_RUNTIME = frozenset({
 })
 
 # The headers under include/pineforge/ whose PF_API declarations are read as one
-# set for the two counts below: pineforge.h plus the four additive v1 headers,
+# set for the two counts below: pineforge.h plus the five additive v1 headers,
 # every symbol of which is defined in src/c_abi.cpp. native_c_api.h is not one
 # of them: it is the independent inventory pinned by EXPECTED_NATIVE_C_API.
 RUNTIME_HEADERS = (
     "pineforge.h",
     "execution_observer.h",
     "selected_window.h",
-    "report_sink.h", "memory_plan.h",
+    "report_sink.h", "memory_plan.h", "bar_csv.h",
 )
 
-# Source inventory: pineforge.h 129 + observer 3 + window 3 + sink 5 + memory plan 1.
+# Source inventory: pineforge.h 129 + observer 3 + window 3 + sink 5 + memory plan 1 + bars from CSV 1.
 # strategy_set_account_currency_fx_scalar brought the counts to 126/106.
 # strategy_release_run_results_v1 brought the counts to 127/107.
 # expectation corrected: 127 -> 128 and 107 -> 108, because pineforge.h declares
@@ -194,9 +194,11 @@ RUNTIME_HEADERS = (
 # pf_matrix_elements_limit_set_checked.
 # expectation corrected: 140 -> 141 and 120 -> 121, because pineforge.h
 # declares and c_abi.cpp implements strategy_set_aux_security_feed_borrowed_v1.
-EXPECTED_PUBLIC_DECLARATIONS = 141
+# expectation corrected: 141 -> 142 and 121 -> 122, because bar_csv.h
+# declares and c_abi.cpp implements pf_bar_csv_read_v1.
+EXPECTED_PUBLIC_DECLARATIONS = 142
 # Twenty declarations remain generated.
-EXPECTED_RUNTIME_IMPLEMENTATIONS = 121
+EXPECTED_RUNTIME_IMPLEMENTATIONS = 122
 
 # Per-module implementations, never static-runtime implementations. The
 # capability has its own declaration in native_module.hpp; the other eight

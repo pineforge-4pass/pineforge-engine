@@ -370,13 +370,18 @@ BarFiles::BarFiles(const Options& o, const Inputs& in) : makes_no_file(o.jailed 
         file_bytes += file.bytes;
         return file.rows;
     };
+    const auto count = [&](const FileKind& kind, const fs::path& path, bool binary) {
+        const auto file = count_file(kind, path, binary);
+        if (!binary) csv_rows[path.string()] = file.rows;
+        return file;
+    };
     if (o.chart_bars) add(chart_bars, bars_alone(*o.chart_bars));
-    else if (!o.chart.empty()) add(chart_bars, count_file(chart_file, o.chart, o.binary));
+    else if (!o.chart.empty()) add(chart_bars, count(chart_file, o.chart, o.binary));
     // An auxiliary feed counts at least as many bars as the chart.
     const auto raised = [&](std::uint64_t rows) { return rows ? std::max(rows, counts[chart_bars]) : 0; };
     if (o.aux_bars) add(aux_bars, bars_alone(raised(*o.aux_bars)));
     else if (!o.aux_feed.empty()) {
-        auto file = count_file(finer_file, o.aux_feed, false);
+        auto file = count(finer_file, o.aux_feed, false);
         file.rows = raised(file.rows);
         add(aux_bars, file);
     }
@@ -387,7 +392,7 @@ BarFiles::BarFiles(const Options& o, const Inputs& in) : makes_no_file(o.jailed 
             ++counts[feeds];
             if (name.kind == Value::Kind::String && !name.value.empty()) {
                 const auto path = fs::path(o.index).parent_path() / name.value;
-                rows += add(kind, count_file(index_file, path, path.extension() == ".bin"));
+                rows += add(kind, count(index_file, path, path.extension() == ".bin"));
             } else if (o.memory_plan) {
                 // A plan takes a number of bars in place of a file. In a run the loader refuses it.
                 if (!name.integral() || name.value.size() > 10 || name.integer() < 0 || name.integer() > INT32_MAX)
