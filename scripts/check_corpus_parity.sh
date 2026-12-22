@@ -159,12 +159,12 @@ fi
 # The sweep's INPUTS must be the pinned ones: generated.cpp, strategy.pine,
 # tv_trades.csv, inputs.json. engine_trades.csv is the sweep's OUTPUT and is
 # expected to be modified after any previous run, so it is excluded here and
-# judged in step 3. engine_trades_full.csv is written beside it and is excluded
-# too. data/ is excluded too: the Git-LFS chart feed is routinely
-# stat-dirty in a working checkout.
+# judged in step 3. engine_trades_full.csv and engine_trades_tv_digits.csv are
+# written beside it and are excluded too. data/ is excluded too: the Git-LFS
+# chart feed is routinely stat-dirty in a working checkout.
 if [[ "${SKIP_RUN:-0}" != "1" ]]; then
     DIRTY_INPUTS="$(git -C corpus status --porcelain -- validation \
-                      | grep -v -E "/engine_trades(_full)?\.csv$" || true)"
+                      | grep -v -E "/engine_trades(_full|_tv_digits)?\.csv$" || true)"
     if [[ -n "$DIRTY_INPUTS" ]]; then
         warn "pinned corpus inputs are modified; the sweep would not measure the pin:"
         printf '%s\n' "$DIRTY_INPUTS" | head -n "$DIFF_LINES" >&2
