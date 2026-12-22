@@ -132,7 +132,8 @@ void one_part_apart() {
         question("D", hours, zone),    question("60", hours, zone),        question("6", hours, zone),
         question("2W", hours, zone),   question("3W", hours, zone),        question("D", "0930-1630", zone),
         question("D", hours, "Asia/Kolkata"), question("D", hours, ""),    question("D", "regular", ""),
-        question("D", "regular", zone), question("W", hours, zone),        question("", hours, zone)};
+        question("D", "regular", zone), question("W", hours, zone),        question("", hours, zone),
+        question("1440", hours, zone)};
     // On a chart of days a week ends with its last session.
     questions.push_back(question("W", hours, zone));
     questions.back().chart = "1D";

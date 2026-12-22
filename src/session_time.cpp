@@ -534,7 +534,7 @@ static int64_t compute_tf_open_ms(int64_t bar_ms,
         return calendar_month_open_local_ms(bar_ms, tz);
 
     int sec = internal::tf_to_clock_seconds(tf);
-    if (sec > 0 && sec < kSecPerDay)
+    if (sec > 0 && sec <= kSecPerDay)
         return session_intraday_bucket_open_ms(bar_ms, sec, sym_tz, sym_session);
     return bar_ms;
 }
@@ -547,7 +547,7 @@ static int64_t compute_tf_close_ms(int64_t bar_ms,
     CalendarPeriod cp = calendar_period_for(tf);
     int sec = internal::tf_to_clock_seconds(tf);
 
-    if (sec > 0 && sec < kSecPerDay) {
+    if (cp == CalendarPeriod::NONE && sec > 0 && sec <= kSecPerDay) {
         // Intraday time_close is the EXACT exclusive bar-close boundary,
         // capped at the symbol's session-day end, NOT its last millisecond. TV's
         // time_close for a 15:15 15m bar is 15:30:00.000, so minute(time_close)
@@ -2036,7 +2036,7 @@ static bool session_argument_time(int64_t bar_ms, const SessionQuestion& asked, 
                || session_argument_bar(bar_ms, asked.session(), asked.zone(), CalendarPeriod::DAY,
                                        daily_chart, open_ms, close_ms, 1, asked.symbol, &steady)) {
         const int sec = internal::tf_to_clock_seconds(tf);
-        if (sec <= 0 || sec >= kSecPerDay)
+        if (sec <= 0 || sec > kSecPerDay)
             return false;
         held = session_argument_intraday_bar(bar_ms, asked.session(), asked.zone(),
                                              static_cast<int64_t>(sec) * 1000, open_ms, close_ms,

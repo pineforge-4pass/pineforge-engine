@@ -62,6 +62,11 @@ struct FixedPeriodClock {
 // ─── TF string helpers ─────────────────────────────────────────────────────────
 namespace internal {
 int tf_to_clock_seconds(const std::string& tf);
+// A day holds several bars of `tf`. "1440" is intraday, too, but a day holds one.
+inline bool tf_is_shorter_than_day(const std::string& tf) {
+    const int seconds = tf_to_clock_seconds(tf);
+    return seconds > 0 && seconds < kSecPerDay;
+}
 std::size_t calendar_key_bytes() noexcept;
 // The holder owns the spellings. Borrow their parsed calendars only
 // while the run that supplied them still holds its calendar store.
@@ -111,14 +116,14 @@ inline int tf_multiplier(const std::string& tf) {
     return val > 0 ? val : 1;
 }
 
-inline bool tf_is_intraday(const std::string& tf) {
-    int s = internal::tf_to_clock_seconds(tf);
-    return s > 0 && s < kSecPerDay;
-}
-
 inline bool tf_is_daily(const std::string& tf) {
     for (char c : tf) if (detail::input_code(c) == DiagnosticCode::daily) return true;
-    return internal::tf_to_clock_seconds(tf) == kSecPerDay;
+    return false;
+}
+
+inline bool tf_is_intraday(const std::string& tf) {
+    const int s = internal::tf_to_clock_seconds(tf);  // "1440" is a day written in minutes
+    return s > 0 && s <= kSecPerDay && !tf_is_daily(tf);
 }
 
 inline bool tf_is_weekly(const std::string& tf) {

@@ -38,7 +38,7 @@ public:
     }
 
     bool holds(std::int64_t at, const std::string& chart) const {
-        return period_ != CalendarPeriod::DAY || !tf_is_intraday(chart)
+        return period_ != CalendarPeriod::DAY || !internal::tf_is_shorter_than_day(chart)
             || internal::TradingCalendarScope::holds_chart_open(at, tz_, session_);
     }
 

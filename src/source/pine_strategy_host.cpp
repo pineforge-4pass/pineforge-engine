@@ -3772,7 +3772,7 @@ void source::PineRuntimeSecurityCursor::feed(
     const auto* dates = owner ? owner->trading_dates() : nullptr;
     const auto aggregate = [&] {
         if (!dates || dates->empty()) {
-            if (owner && period_ == CalendarPeriod::DAY && tf_is_intraday(chart_timeframe)) {
+            if (owner && period_ == CalendarPeriod::DAY && internal::tf_is_shorter_than_day(chart_timeframe)) {
                 const auto days = owner->scoped_trading_days();
                 if (!days.holds_chart_open(chart_open, timezone, session))
                     return AggregatedBar{aggregator.current(), false, 0};
@@ -5745,7 +5745,7 @@ internal::EarlyOpenings* source::PineStrategyHost::early_openings(bool keep) con
         auto& openings = kept->emplace();
         openings.hours = hours ? &*hours : nullptr;
         openings.evenings = hours && native_calendar::opens_both_evenings(*hours)
-            && tf_is_intraday(foreign_context_ ? foreign_context_->tf : input_tf_);
+            && internal::tf_is_shorter_than_day(foreign_context_ ? foreign_context_->tf : input_tf_);
         internal::TradingCalendarScope::find_early_openings(syminfo_, bars.data(), bars.size(), openings);
     }
     return &**kept;

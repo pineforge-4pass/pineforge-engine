@@ -363,6 +363,59 @@ static void test_run_rejects_script_tf_finer_than_input_tf() {
     CHECK(strat.last_error().empty());
 }
 
+// ─── a day asked for in minutes ───────────────────────────────────────────────
+
+class ChartBar : public NoopStrategy {
+public:
+    int64_t close_of(int64_t open, const std::string& tf, const std::string& session,
+                     const std::string& zone) {
+        script_tf_ = tf;
+        syminfo_.session = session;
+        syminfo_.timezone = zone;
+        current_bar_.timestamp = open;
+        return time_close();
+    }
+};
+
+// TradingView calls "1440" intraday and gives its bar the times of the daily bar, on a chart of
+// its own and on a finer one. Recorded on a market that never closes, with stock hours and with
+// an evening joined to its day. In a session argument the bar is cut to those hours, and na
+// outside.
+static void test_day_in_minutes() {
+    std::printf("test_day_in_minutes\n");
+    CHECK(tf_is_intraday("1440"));
+    CHECK(!tf_is_daily("1440"));
+    CHECK(!tf_is_intraday("1D"));
+    CHECK(tf_is_daily("1D"));
+    CHECK(internal::tf_is_shorter_than_day("720"));
+    CHECK(!internal::tf_is_shorter_than_day("1440"));
+    struct Day {
+        std::string session;
+        std::string timezone;
+        int64_t open;
+        int64_t close;
+    };
+    const Day days[] = {
+        {"24x7", "UTC", 1765152000000LL, 1765238400000LL},
+        {"0930-1600", "America/New_York", 1765204200000LL, 1765227600000LL},
+        {"1900-0745U0830-1320", "America/Chicago", 1765155600000LL, 1765221600000LL},
+    };
+    constexpr int64_t hour = 3600000;
+    for (const Day& day : days) {
+        ChartBar chart;
+        CHECK(chart.close_of(day.open, "1440", day.session, day.timezone) == day.close);
+        const int64_t bar = day.open + 2 * hour;  // on a chart of 60 minutes
+        CHECK(pine_time(bar, "1440", "", "", "60", day.timezone, day.session) == day.open);
+        CHECK(pine_time_close(bar, "1440", "", "", "60", day.timezone, day.session) == day.close);
+    }
+    const std::string hours = "1000-1200", zone = days[2].timezone, session = days[2].session;
+    const int64_t ten = 1765209600000LL;  // 10:00 in Chicago
+    CHECK(pine_time(ten + hour, "1440", hours, "", "60", zone, session) == ten);
+    CHECK(pine_time_close(ten + hour, "1440", hours, "", "60", zone, session) == ten + 2 * hour);
+    CHECK(is_na(pine_time(ten - hour, "1440", hours, "", "60", zone, session)));
+    CHECK(is_na(pine_time_close(ten - hour, "1440", hours, "", "60", zone, session)));
+}
+
 // ─── main ─────────────────────────────────────────────────────────────────────
 
 int main() {
@@ -379,6 +432,7 @@ int main() {
     test_calendar_daily_aggregation();
     test_calendar_weekly_aggregation();
     test_run_rejects_script_tf_finer_than_input_tf();
+    test_day_in_minutes();
 
     std::printf("\n=== Results: %d passed, %d failed ===\n",
                 tests_passed, tests_failed);
