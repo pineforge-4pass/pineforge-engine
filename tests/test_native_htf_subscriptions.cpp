@@ -1529,17 +1529,96 @@ void test_fixed_period_exchange_early_close() {
     check_exchange_day_series({30, 30, 0, 13 * 60, "futures", true});
 }
 
-// The same undated short session ends on its last accepted input for each type.
+// The same early day of an instrument whose type knows no short days: the
+// period stays open, and the first input of the next day hands it out.
 void test_fixed_period_early_close_gate() {
-    // derived from the rule (TradingView readings W2 + W3, 2026-12-11); the old value had no TradingView reading
+    // expectation corrected: true -> false, because a program's own series goes
+    // by the instrument's type again, as 1.16.0's page says (native-engine.md,
+    // "One more rule holds with or without authoritative bars") and as this
+    // test asked in 1.16.0. A script's request keeps the recorded readings.
     for (const char* type : {"crypto", "forex", "cfd"}) {
         for (int early_close : {13 * 60, 12 * 60 + 30}) {
-            check_exchange_day_series({30, 30, 0, early_close, type, true});
-            check_exchange_day_series({30, 5, 0, early_close, type, true});
-            check_exchange_day_series({60, 5, 0, early_close, type, true});
-            check_exchange_day_series({30, 30, 5, early_close, type, true});
+            check_exchange_day_series({30, 30, 0, early_close, type, false});
+            check_exchange_day_series({30, 5, 0, early_close, type, false});
+            check_exchange_day_series({60, 5, 0, early_close, type, false});
+            check_exchange_day_series({30, 30, 5, early_close, type, false});
         }
     }
+}
+
+struct ShortPeriod {
+    Bar bar{};
+    int input = 0;      // the input the bar is handed out with
+    bool late = false;  // that input is the first one of the next period
+};
+
+void check_short_periods(const char* type, const char* hours, const char* input,
+                         const std::vector<NativeTimeframeSubscription>& series,
+                         const std::vector<Bar>& bars, const std::vector<ShortPeriod>& wants) {
+    static std::string label;
+    label = std::string("a period that stops short, hours ") + hours + ", type '" + type + "'";
+    scenario = label.c_str();
+    auto spec = base_spec(input, input, "native-short-period");
+    spec.type = type;
+    spec.session = hours;
+    spec.subscriptions = series;
+    SeriesHost host;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    host.run(bars.data(), static_cast<int>(bars.size()), input, input, false, 4,
+             MagnifierDistribution::ENDPOINTS);
+    CHECK(host.last_error().empty());
+    CHECK(host.deliveries.size() == wants.size());
+    for (std::size_t i = 0; i < wants.size() && i < host.deliveries.size(); ++i) {
+        const Delivery& delivery = host.deliveries[i];
+        check_bucket(delivery.bar, wants[i].bar, "short period");
+        CHECK(delivery.bars_before == wants[i].input);
+        CHECK(delivery.context.completion == (wants[i].late ? NativeCompletionKind::LazyComplete
+                                                            : NativeCompletionKind::Confirmed));
+    }
+}
+
+// A period whose last slots stay empty ends by the instrument's type: with the
+// last input it has for a listed type and for none, with the first input of the
+// next period for forex, cfd and crypto. Source: 1.16.0's page
+// (native-engine.md, "One more rule holds with or without authoritative bars").
+// Bars of four hours inside trading hours, then days with bars of their own and
+// a month round the clock, whose own days end in its middle.
+void test_short_period_by_type() {
+    const auto monday = utc_ms(2024, 1, 8);
+    const auto at_hours = [&](const std::vector<int>& hours) {
+        auto bars = quarter_hour_bars(static_cast<int>(hours.size()));
+        for (std::size_t i = 0; i < bars.size(); ++i) bars[i].timestamp = monday + hours[i] * kHour;
+        return bars;
+    };
+    // Tuesday has no input after 14:00.
+    const auto listed = at_hours({9, 10, 11, 12, 13, 14, 15, 16, 33, 34, 35, 36, 37, 38, 57, 58, 59});
+    // Tuesday has no input after 6:00.
+    const auto nights = at_hours({0, 6, 12, 18, 24, 30, 48, 54, 60, 66, 72});
+    NativeTimeframeSubscription four_hours;
+    four_hours.tf = "240";
+    NativeTimeframeSubscription daily;
+    daily.tf = "D";
+    for (int i = 0; i < 3; ++i) {
+        const double open = 1000.0 + 10.0 * i;
+        daily.authoritative_bars.push_back({open, open + 5.0, open - 5.0, open + 3.0, 100.0, monday + i * kDay});
+    }
+    NativeTimeframeSubscription monthly;
+    monthly.tf = "M";
+    const auto& days = daily.authoritative_bars;
+    const auto play = [&](const char* type, bool late) {
+        check_short_periods(type, "0900-1700", "60", {four_hours}, listed, {
+            {hand_aggregate(listed, 0, 4, listed[0].timestamp), 3, false},
+            {hand_aggregate(listed, 4, 4, listed[4].timestamp), 7, false},
+            {hand_aggregate(listed, 8, 4, listed[8].timestamp), 11, false},
+            {hand_aggregate(listed, 12, 2, listed[12].timestamp), late ? 14 : 13, late}});
+        check_short_periods(type, "24x7", "360", {daily, monthly}, nights, {
+            {days[0], 3, false},
+            {days[1], late ? 6 : 5, late},
+            {days[2], 9, false},
+            {hand_aggregate(days, 0, 3, days[0].timestamp), late ? 10 : 9, late}});
+    };
+    for (const char* type : {"", "stock", "futures", "index", "fund"}) play(type, false);
+    for (const char* type : {"forex", "cfd", "crypto", "Crypto"}) play(type, true);
 }
 
 // A hole inside one session-day is not a close: the input before it leaves its
@@ -2525,6 +2604,7 @@ int main(int argc, char** argv) {
     test_fixed_period_exchange_early_close();
     test_fixed_period_session_end_sliver();
     test_fixed_period_early_close_gate();
+    test_short_period_by_type();
     test_fixed_period_session_hole_is_not_a_close();
     test_fixed_period_late_completion_case(true);
     test_fixed_period_late_completion_case(false);

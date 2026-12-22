@@ -207,10 +207,13 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         }
         aggregator.set_early_close_completes(!ahead);
     }
-    auto result = aggregator.calendar_period() == CalendarPeriod::NONE
-        ? aggregator.feed(bar, next, caller_close, NativeCloseConfirmation{confirmed})
-        : aggregator.feed(bar, next, caller_close, input, target,
-                          aggregator.native_period_confirmation(target, input, confirmed));
+    const bool within_day = aggregator.calendar_period() == CalendarPeriod::NONE;
+    auto confirmation = within_day ? NativeCloseConfirmation{confirmed}
+        : aggregator.native_period_confirmation(target, input, confirmed);
+    confirmation.waits_round_the_clock =
+        !NativeExecutionConsumer::bound(*this).type_ends_short_periods();
+    auto result = within_day ? aggregator.feed(bar, next, caller_close, confirmation)
+        : aggregator.feed(bar, next, caller_close, input, target, confirmation);
     // Between the listed days the next input can lie on one of them, and is asked for there.
     if (!dates.empty()) result.merges = {};
     return result;

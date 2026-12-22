@@ -664,6 +664,9 @@ private:
 struct NativeCloseConfirmation {
     bool confirm = false;
     bool daily_input = false;
+    // Round the clock, a period under stamps of its own waits for its scheduled
+    // close, also where early closes complete.
+    bool waits_round_the_clock = false;
 };
 
 class TimeframeAggregator {

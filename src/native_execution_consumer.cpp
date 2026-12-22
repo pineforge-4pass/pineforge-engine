@@ -4371,6 +4371,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     cache_running_policy();
     if (!check_abort_or_projection(engine, NativeFailureOperation::Begin)) return false;
     if (phase == NativeRunPhase::Batch && !check_sigterm_abort(engine, false)) return false;
+    type_ends_short_periods_ = true; // The host can say otherwise in on_native_run_begin.
     // The host's opaque state is dropped here: after the final pre-host check has
     // passed and before the run-begin callback, so state the host adopts from
     // on_native_run_begin or later survives this run. A begin that returns before

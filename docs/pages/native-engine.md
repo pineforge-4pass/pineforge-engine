@@ -2358,6 +2358,9 @@ One more rule holds with or without authoritative bars and is keyed by the instr
 `spec.type`: an early close (a session-day that ends before its template's end) completes a calendar
 period for the exchange classes (`"stock"`, `"futures"`, `"index"`, `"fund"`), and does **not** for
 `"forex"`, `"cfd"` and `"crypto"`, whose period completes on the next session's first bar instead.
+A series within the day goes by the same rule: the bar that a short day leaves open comes with the
+day's last input for the exchange classes and for no class at all, and with the next session's first
+bar for the others.
 The C ABI's `strategy_set_syminfo_type` fixes these words. A compiled strategy whose run lists trading
 days (`session_holidays`, `session_corrections`) goes by the timetable: the list gives the end of the
 days it names, the usual hours that of the others. A day that stops earlier waits for the next session.

@@ -2372,7 +2372,8 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     // not the period's last; its own period key decides, the same key the
     // boundary branch above splits on.
     if (complete && has_later_input) {
-        if (native_periods && !last_print_closes
+        if (native_periods && !(s.agg->early_close_completes()
+                                && (trading_session() || !s.confirmation.waits_round_the_clock))
             && s.agg->requires_native_period_close(s.confirmation)) {
             // The stamps establish membership. On a quote stream they
             // do not shorten the scheduled session.

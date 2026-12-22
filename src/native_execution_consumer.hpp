@@ -719,6 +719,10 @@ public:
         }
         return 0;
     }
+    // For the run that begins, from inside on_native_run_begin. A host that says
+    // nothing gets the default, in every run.
+    void set_type_ends_short_periods(bool ends) noexcept { type_ends_short_periods_ = ends; }
+    bool type_ends_short_periods() const noexcept { return type_ends_short_periods_; }
     // Which hooks the host implements. A capability of the host, kept
     // across runs and folded into nothing: the kernel skips only work whose
     // one reader is the missing hook, and the run is the one the host would
@@ -2327,6 +2331,14 @@ private:
     uint64_t last_place_before_calculation_ = 0;
     std::optional<bool> running_calculations_; // absent for a host without a schedule
     bool has_stream_marks_ = false;
+    // How a period of a series ends whose last slots stay empty. True: as the
+    // instrument's type says, with the last input it has for a listed type and
+    // for none, and with the first input of the next period for forex, cfd and
+    // crypto. False: a period within the day ends with its last input for every
+    // type, and a longer one that has bars of its own waits for its scheduled
+    // close where the hours run round the clock. It stands before the run's
+    // first input, so no hash folds it.
+    bool type_ends_short_periods_ = true;
     std::vector<NativeDriverPoint> driver_log_;
     std::vector<NativeAccountObservation> account_log_;
     // V19-B: the newest driver point and account observation the run

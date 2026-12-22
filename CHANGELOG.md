@@ -242,7 +242,7 @@ version number follows semantic versioning over the surfaces the
 - With `process_orders_on_close`, a live bar built from single trades fills its closing orders at the bar's close, like a bar delivered whole. Before, orders could wait for the next bar's first trade.
 - A trade's run-up and drawdown take in every price printed while it was open, the bar's open included, and every fill it stayed open through. A Pine run counts prints on the nearest whole tick and fills with their slippage.
 - A `strategy.exit` with an `oca_name` still works after an entry of a cancel group of the same name fills, also when the exit was waiting for its entry.
-- API removal: `BacktestEngine::session_template_knows_early_close()` is removed. No engine code calls it; the early-close rule that used it no longer keys on the instrument class.
+- API removal: `BacktestEngine::session_template_knows_early_close()` is removed. No engine code calls it. On a day that ends early a native program's own series still go by the instrument's class, as in 1.16.0.
 - Changed: an ordinary order is checked against the account, in Pine scripts and native programs. An order that adds to a position is refused when the margin left doesn't cover it. So is an order that makes a position smaller when what is left can't be funded; 1.16.0 let both through. Use a reduce-only order when a reduction must always go through. A stop that turns a position is checked against the equity of the bar that sent it.
 - Native C hosts on ABI 10: rebuild modules with the current full
   `pf_native_callbacks_v1` table. Check `pf_native_validate_callbacks_v1`
