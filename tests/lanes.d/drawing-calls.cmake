@@ -1,0 +1,8 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
+    list(APPEND TEST_SOURCES test_drawing_against_map)
+    pineforge_add_unit_test(test_drawing_against_map)
+    set_tests_properties(test_drawing_against_map PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
+    list(APPEND TEST_SOURCES test_drawing_call_cost)
+    pineforge_add_unit_test(test_drawing_call_cost)
+    set_tests_properties(test_drawing_call_cost PROPERTIES LABELS "mem")
+endif()
