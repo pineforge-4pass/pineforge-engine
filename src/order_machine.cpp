@@ -85,6 +85,13 @@ bool erase_if(Items& items, Predicate remove) {
     return true;
 }
 
+// Builds with assertions count their work for the tests that bound it.
+void count_work([[maybe_unused]] std::uint64_t order_action::TradeWork::* field) {
+#ifndef NDEBUG
+    if (auto* work = order_action::TradeWork::active) ++(work->*field);
+#endif
+}
+
 struct Spent {
     Steps rest;        // units of the order, on its side
     std::size_t clean; // leading nonempty lots on that side
@@ -1238,6 +1245,7 @@ void Machine::admit_working_order(bool exit) const {
 
 void Machine::index_orders() {
     while (standing_.counted < orders().size()) {
+        count_work(&order_action::TradeWork::indexed);
         const auto& order = orders()[standing_.counted++];
         standing_.margin |= order.margin;
         standing_.unnumbered |= !order.place;
@@ -1252,6 +1260,28 @@ void Machine::index_orders() {
         const double tick = order_action::tick_index(due.level, market_.tick);
         standing_.ticks.add(due.reached_above(order.side), tick);
     }
+}
+
+// An order that leaves takes only itself out of the index. After one that
+// may have set a bound, the next question reads the whole queue again.
+void Machine::removing(const Order& order) {
+    removing_order(order);
+    auto kept = standing_;
+    changed_orders();
+    if (!kept.counted || kept.unnumbered || order.margin) return;
+    const auto due = order.working_price();
+    if (due.kind == Price::Market || !std::isfinite(due.level)
+        || order.terms.from == From::ThisPoint) return;
+    // A group disarms a stop-limit before taking it out. Which of its two
+    // prices the index holds can no longer be told.
+    if (order.team && order.price.kind == Price::StopLimit) return;
+    count_work(&order_action::TradeWork::indexed);
+    // The distance a limit asks for can only take its tick further away.
+    const double tick = order_action::tick_index(due.level, market_.tick);
+    if (due.reached_above(order.side) ? tick <= kept.ticks.above : tick >= kept.ticks.below) return;
+    --kept.counted;
+    kept.rested = 0;
+    standing_ = kept;
 }
 
 bool Machine::may_reach(double price) const {
@@ -2031,14 +2061,23 @@ Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets
             groups.push_back({item.terms.group.kind, match_->save(item.terms.group.name), item.team});
         return true;
     };
+    // One ticket is known by its number. Several are looked up only for
+    // what lies within their range.
+    const auto range = tickets.span();
+    const auto listed = [&](Ticket number) {
+        if (number < range.first || number > range.second) return false;
+        if (range.first == range.second) return true;
+        count_work(&order_action::TradeWork::lookups);
+        return tickets.count(number);
+    };
     bool removed = erase_if(state_.orders, [&](const Order& o) {
-        if (o.margin || !matches(o, tickets.count(o.place))) return false;
+        if (o.margin || !matches(o, listed(o.place))) return false;
         withdrawals.order(o);
         removing(o);
         return true;
     });
     removed |= erase_if(state_.cover, [&](const Cover& c) {
-        if (!tickets.count(c.number) || queued(c)) return false;
+        if (!listed(c.number) || queued(c)) return false;
         withdrawn(c, result);
         return true;
     });
@@ -2049,7 +2088,7 @@ Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets
         Ticket replaced_team = 0;
         const Ticket target = targets ? targets->find(lot.number).value_or(0) : 0;
         erase_exits(lot, [&](const Exit& x) {
-            const bool take = matches(x, targets ? target == x.number : tickets.count(x.number));
+            const bool take = matches(x, targets ? target == x.number : listed(x.number));
             if (take && x.team && successor && successor->terms.group.kind == Group::Cancel
                 && successor->terms.group == x.terms.group && successor->scope.includes(lot.id)
                 && std::equal(x.legs.begin(), x.legs.end(), successor->legs.begin(), successor->legs.end(),

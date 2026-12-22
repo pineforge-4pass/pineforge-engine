@@ -24,6 +24,7 @@ namespace pineforge::order_action {
 // A borrowed counter for one thread. No order or book owns a sample.
 struct TradeWork {
     std::uint64_t quotients = 0, replacements = 0, label_walks = 0, texts = 0;
+    std::uint64_t lookups = 0, indexed = 0; // tickets a cancel looked up, orders put on their tick
     inline static thread_local TradeWork* active = nullptr;
 };
 

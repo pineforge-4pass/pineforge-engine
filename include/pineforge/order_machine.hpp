@@ -719,6 +719,17 @@ public:
             if (slot.status == Slot::Used && matches(slot.value)) return true;
         return false;
     }
+    // The smallest and the largest number among the keys. Without a key
+    // no number lies between the two.
+    std::pair<Ticket, Ticket> span() const {
+        std::pair<Ticket, Ticket> range{std::numeric_limits<Ticket>::max(), 0};
+        for (const auto& slot : slots_) {
+            if (slot.status != Slot::Used) continue;
+            range.first = std::min(range.first, slot.number);
+            range.second = std::max(range.second, slot.number);
+        }
+        return range;
+    }
     bool insert(Key key, const T& value = T{}) { return put(key, value, false); }
     void set(Key key, const T& value) { put(key, value, true); }
     // Editing an existing value needs neither a vacant slot nor a rehash.
@@ -2102,10 +2113,7 @@ private:
         changed_prices();
         ++order_revision_;
     }
-    void removing(const Order& order) {
-        removing_order(order);
-        changed_orders();
-    }
+    void removing(const Order& order);
     void index_orders();
     bool index_band(double opening);
     bool may_reach(double price) const;
