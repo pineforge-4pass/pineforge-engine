@@ -80,6 +80,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: a label made from a `chart.point` with only a time and no `xloc` has `na` as its x; 1.16.0 switched to bar time.
 - Changed: in C++, a `DrawingArena` with a limit of 0 keeps up to five drawings, and creating a sixth deletes those five; 1.16.0 read the limit as 1 and kept only the newest.
 - Changed: `max_lines_count`, `max_labels_count` and `max_boxes_count` let up to five more drawings stay than they name; the next one then deletes the oldest six. 1.16.0 kept exactly the number.
+- Fixed: a `linefill` goes when one of its two lines goes, deleted by the script or taken by the limit on lines; `na()` of it is then true and `linefill.all` no longer holds it. In 1.16.0 it stayed. Scripts converted anew ask for this; a C++ program that has both arenas calls `pf_linefills_follow(fills, lines)` whenever lines have gone.
 - Rebuild C++ graph users for native handle pins. Nested `ElementSerialization<T>` fields and shared elements can use one spilling graph across histories and collections.
 - C++ hosts can specialize `ElementSerialization<T>` before using `Series<T>` to spill opaque values; without a specialization the host still owns the memory bound.
 - Desk snapshots and live receipts share a 64 MiB owning budget. Rebuild C++ desks; use `set_desk_cache_policy` to size the budget and reserve nested receipt storage on the first borrow.

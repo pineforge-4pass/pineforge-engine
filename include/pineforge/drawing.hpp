@@ -2458,6 +2458,21 @@ inline Line pf_linefill_get_line2(DrawingArena<LinefillRec>& a, Linefill h) {
 }
 inline void pf_linefill_delete(DrawingArena<LinefillRec>& a, Linefill h) { a.erase(h.id); }
 
+// A linefill goes with either of its lines. An arena of lines knows no
+// linefills, so a program that has both calls this whenever lines have gone,
+// deleted or collected. A linefill made over na lines has none to lose. One
+// made over a line that has already gone stays until the next line goes.
+#define PINEFORGE_HAS_LINEFILLS_FOLLOW_V1 1
+inline void pf_linefills_follow(DrawingArena<LinefillRec>& fills, const DrawingArena<LineRec>& lines) {
+    const auto gone = [&](std::int32_t line) { return line >= 0 && !lines.alive(line); };
+    std::vector<std::int32_t> without;
+    for (const auto id : fills.order()) {
+        const auto fill = detail::DrawingBuiltinAccess::read(fills, Linefill{id});
+        if (gone(fill->line1) || gone(fill->line2)) without.push_back(id);
+    }
+    for (const auto id : without) fills.erase(id);
+}
+
 // ============================ visual no-op sink (spec §3.6) ==================
 // Evaluates + discards args (so side effects/typechecking still happen), returns void.
 // Backs every VISUAL setter/ctor-kwarg: line/box/label set_color/set_style/...
