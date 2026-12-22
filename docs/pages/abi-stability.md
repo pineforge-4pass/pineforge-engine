@@ -202,7 +202,8 @@ with `currency_conversion_rate_unavailable`, as does a required
 `request.currency_rate` ([run-failure codes](@ref run_failure_codes)). A request with
 `ignore_invalid_currency` returns `na` and warns instead. Generated
 `strategy.convert_to_account` and `strategy.convert_to_symbol` calls that use
-`strategy_convert_identity_or_warn` return the input value; the helper warns
+`strategy_convert_identity_or_warn` return the input value, or `na` on a bar
+before the first point of a supplied curve; the helper warns
 once per call site when it cannot read a required rate. The same currency on
 both sides needs no rate.
 

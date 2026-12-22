@@ -3587,7 +3587,7 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     }
     // Direct input and subdivided rows already have the requested resolution.
     if (!cursor.subdivision && (input_seconds <= 0 || requested_seconds != input_seconds))
-        cursor.aggregator = TimeframeAggregator(timeframe, input_tf_, cursor.timezone, cursor.session);
+        cursor.aggregator = {timeframe, runtime_request_rows(timeframe, lookahead), cursor.timezone, cursor.session};
     apply_request_calendar(cursor.aggregator, timeframe);
     install_trading_periods(cursor.aggregator, timeframe);
     cursor.request_selection_enabled = lookahead && !gaps && !lower_array
@@ -5578,8 +5578,8 @@ double source::PineStrategyHost::strategy_convert_to_symbol(
 double source::PineStrategyHost::strategy_convert_identity_or_warn(
         double value, CurrencyConversionDirection direction, int call_site,
         const std::string& account_currency, std::int64_t at_ms) {
-    // The value comes back as it came in on every path. Only the decision of
-    // the rule above is read, to say whether this executed call lacked a rate.
+    // Only the decision of the rule above is read, to say whether this executed
+    // call lacked a rate. No path converts the value.
     const bool to_account = direction == CurrencyConversionDirection::to_account;
     const CurrencyConversion conversion =
         to_account ? currency_conversion("convert_to_account", "strategy.convert_to_account",
@@ -5596,6 +5596,9 @@ double source::PineStrategyHost::strategy_convert_identity_or_warn(
             : std::min(call_site, std::numeric_limits<int>::max() + kConvertIdentityWarningSiteBase);
         const int site = kConvertIdentityWarningSiteBase - ordinal;
         conversion.warn(*this, site);
+        // The supplied rate series begins after this bar: the amount is unknown.
+        if (conversion.reason == kCurrencyRateUnavailable.reason
+            && !account_currency_fx_timestamps_.empty()) return na<double>();
     }
     return value;
 }

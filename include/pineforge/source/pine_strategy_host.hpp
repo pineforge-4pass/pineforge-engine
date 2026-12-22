@@ -107,6 +107,9 @@ struct PineRuntimeSecurityCursor {
     std::int64_t slot_open = std::numeric_limits<std::int64_t>::min();
     std::int64_t chart_open = std::numeric_limits<std::int64_t>::min();
     std::int64_t prior_input = std::numeric_limits<std::int64_t>::min();
+    // The first of the run's rows that this request has not read yet
+    // (PineStrategyHost::read_request_periods).
+    std::size_t next_row = 0;
     // Runtime caller identity is source-owned and deterministic within a run.
     // It is separate from RuntimeContextEvent::index/frontier and from the
     // requested slot, which are validation and aggregation coordinates.
@@ -251,6 +254,9 @@ struct PineSecurityEvalState {
     // Native fixed-period publication clears once per observable chart,
     // independently of how many finer evaluator inputs that chart contains.
     std::optional<std::int64_t> native_gap_chart_open;
+    // The first of the run's rows that this site has not read yet
+    // (PineStrategyHost::read_request_periods).
+    std::size_t next_row = 0;
     // Plain ``request.security`` (not ``_lower_tf``) with a requested TF
     // STRICTLY FINER than script_tf (e.g. so2TF="5" read from a 15m
     // chart) under ``lookahead=barmerge.lookahead_ON``: the security's
@@ -1745,6 +1751,23 @@ private:
                                        bool calling_bar_complete, std::optional<int64_t> next_ms,
                                        std::optional<int64_t> close_ms = std::nullopt);
     void dispatch_partial_request(SecurityEvalState&, Bar, bool publish, const Bar* chart_bar);
+    // A fixed request longer than the chart's timeframe and no multiple of it:
+    // one of its periods can end inside a chart bar.
+    bool straddles_chart_bars(const std::string& timeframe) const;
+    // Whether such a request, registered or known only during the run, takes
+    // its periods from the run's finer rows through read_request_periods.
+    bool reads_request_periods(const std::string& timeframe, bool lookahead) const;
+    // The timeframe of the rows that a request known only during the run groups.
+    const std::string& runtime_request_rows(const std::string& timeframe, bool lookahead) const;
+    // One chart bar's step. Without lookahead it publishes the periods that
+    // have ended by the chart bar's end. With lookahead it goes on to the
+    // period that holds the chart bar's start, up to that period's last row.
+    // `stamp` is the time of the chart bar's first input. For a chart bar that
+    // has no finer rows of its own it reads only those left from before it.
+    void read_request_periods(TimeframeAggregator&, const std::string& timeframe, bool lookahead,
+                              std::size_t& next_row, std::int64_t stamp, bool has_rows,
+                              const native_calendar::NativeInterval& chart,
+                              const std::function<void(const AggregatedBar&)>& publish);
     bool pine_native_fixed_security_clock(const SecurityEvalState&) const;
     void pine_begin_native_fixed_chart(SecurityEvalState&, std::int64_t chart_open);
     void pine_drain_native_fixed_security(SecurityEvalState&, std::int64_t horizon_ms,
@@ -2264,9 +2287,9 @@ public:
                                  const std::string& account_currency, std::int64_t at_ms,
                                  bool ignore_invalid_currency = false);
 
-    // strategy.convert_to_account / strategy.convert_to_symbol as the generated
-    // code lowers them today (#376): the already evaluated `value` comes back
-    // unchanged on every path; no rate is read and nothing is multiplied. When
+    // strategy.convert_to_account / strategy.convert_to_symbol where generated
+    // code finds no rate. Nothing is multiplied: `value` comes back as it is,
+    // or NaN on a bar before the first point of a supplied rate series. When
     // the rule above has no answer for the call (no supplied rate in effect at
     // `at_ms`, a pair the rate does not join, an invalid code) the run records
     // currency_conversion_rate_unavailable with the refusal's arguments as a

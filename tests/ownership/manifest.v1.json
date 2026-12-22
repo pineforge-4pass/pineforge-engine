@@ -327,7 +327,7 @@
     {"id": "src/source/pine_strategy_host.cpp:set_pine_risk_max_position_size/1", "calls": ["admit_pine_risk_max_position_size", "link.most_units"]},
     {"id": "src/source/pine_strategy_host.cpp:strategy_convert_to_account/3", "calls": []},
     {"id": "src/source/pine_strategy_host.cpp:strategy_convert_to_symbol/3", "calls": []},
-    {"id": "src/source/pine_strategy_host.cpp:strategy_convert_identity_or_warn/5", "calls": [], "reason": "The source helper checks currency-rate availability, may record a run warning, and returns the input without admitting an order."},
+    {"id": "src/source/pine_strategy_host.cpp:strategy_convert_identity_or_warn/5", "calls": [], "reason": "The source helper checks currency-rate availability, may record a run warning, and returns the input or na without admitting an order."},
     {"id": "src/source/pine_value_admit_risk.hpp:assert_admitted_pine_replay_risk_config/1", "calls": ["admit_pine_risk_max_drawdown", "admit_pine_risk_max_intraday_loss", "admit_pine_risk_max_position_size"]}
   ],
   "descriptors": [

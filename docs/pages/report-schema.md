@@ -449,8 +449,9 @@ call using `ignore_invalid_currency` returns `na` because it could not read a
 rate. A run reports this once, for the first such request. The 1.14.0
 `strategy_convert_identity_or_warn` helper uses the same
 code once per generated `strategy.convert_to_account` or
-`strategy.convert_to_symbol` call site when it returns the input value because
-no rate is available. In both cases `args` are those of the run failure of the
+`strategy.convert_to_symbol` call site when no rate is available: it returns
+`na` on a bar before the first point of a supplied rate curve, and the input
+value otherwise. In both cases `args` are those of the run failure of the
 same name: `function`, `reason`, `from`, `to`, `account_currency`,
 `symbol_currency` (strings) and `time_ms` (integer, in Unix milliseconds).
 

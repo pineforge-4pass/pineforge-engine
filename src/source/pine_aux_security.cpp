@@ -308,13 +308,11 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             const auto& site = pine_security_state(state.sec_id);
             if (site.no_loaded_bars || site.uses_native_intrabar_feed()
                 || site.finer_feed_served || site.lower_tf_array_requested) continue;
-            if (pine_native_fixed_security_clock(state)) {
-                // Lookahead selects at the chart open. Confirmed rows drain at the close.
-                if (site.lookahead_on)
-                    pine_feed_security_eval_state(state, *calling_bar, true, std::nullopt);
-            } else if (site.gaps_on) {
-                clear_security(state.sec_id);
-            }
+            const bool native_clock = pine_native_fixed_security_clock(state);
+            // Lookahead selects at the chart open. Confirmed rows drain at the close.
+            if (site.lookahead_on && (native_clock || reads_request_periods(state.tf, true)))
+                pine_feed_security_eval_state(state, *calling_bar, true, std::nullopt);
+            if (site.gaps_on && !native_clock) clear_security(state.sec_id);
             continue;
         }
         if (request_input_excluded(state, calling_bar->timestamp)) continue;
@@ -361,7 +359,7 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
 
     // Keep the native chart slice intact across session and date boundaries.
     for (std::size_t i = begin; i < end; ++i) {
-        const Bar& aux_bar = aux_security_bars_[i];
+        const Bar aux_bar = aux_security_bars_[i];  // a copy: a request can read other rows meanwhile
         const bool calling_bar_complete = (i + 1 == end);
         // The next input can belong to the next chart bar.
         std::optional<int64_t> next;

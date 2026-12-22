@@ -8,7 +8,7 @@ paths, and they have different rules:
 
 | Surface | Pine call | Direction | Bars source |
 | --- | --- | --- | --- |
-| **Upward (HTF)** | `request.security(sym, "60", expr)` | target TF **coarser** than input | aggregated from input bars |
+| **Upward (HTF)** | `request.security(sym, "60", expr)` | target TF **coarser** than input | aggregated from input or auxiliary feed bars |
 | **Downward (LTF)** | `request.security_lower_tf(sym, "1", expr)` | target TF **finer** than the chart | chart symbol: input or auxiliary feed bars, **synthesized** from each bar's OHLC path when the target is finer than the source; another symbol: its **installed feed bars** inside each chart bar, in order (empty array if none) |
 | **Another symbol** | `request.security("TVC:DXY", "15", expr)` | any TF | **the other symbol's own bars**, installed before the run |
 
@@ -30,6 +30,19 @@ multiple of its own timeframe. A request finer than every attached feed has no l
 
 For the upward path and the chart-aggregation rules, see also
 @ref timeframes.
+
+A request can be longer than the chart's timeframe and no multiple of it, such
+as `"90"` on a 60-minute chart. Its periods can end inside a chart bar, so they
+are built from rows that are finer than the chart and divide the request (the
+run's input or an auxiliary feed), or read from a feed installed for that
+timeframe. With lookahead off, a chart bar sees the last period that has ended by
+the chart bar's end. With lookahead on, it sees the period that holds the chart
+bar's start. With trading hours, the periods begin anew at each day's first bar,
+and the short last one ends with the day. Without such rows the values stay those
+of whole bars, and a request with a fixed timeframe adds the run warning
+`request_timeframe_not_multiple`. Where an auxiliary feed covers only part of the
+chart, a chart bar outside it counts whole; with lookahead on, a request with a
+fixed timeframe keeps its last value there.
 
 ## Another symbol's bars
 

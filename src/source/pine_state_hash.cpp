@@ -152,6 +152,10 @@ void source::PineRuntimeSecurityCursor::hash_request_state(BrokerStateHashSink& 
     }
     // Folded only when set: an unmarked cursor keeps the digest it had.
     if (series_selected_timeframe) f.s("series-selected-timeframe/v1");
+    if (next_row != 0) {
+        f.s("runtime-request-row/v1");
+        f.u(next_row);
+    }
     hash_request_delivery(f, last_request_delivery, "runtime-last-request/v1");
     hash_request_delivery(f, selected_request_delivery, "runtime-selected-request/v1");
     // request_owner_ and request_run_ only reject foreign/stale bindings.
@@ -1423,6 +1427,10 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
                 f.s("native-gap-chart/v1");
                 f.b(pine.native_gap_chart_open.has_value());
                 f.i(*pine.native_gap_chart_open);
+            }
+            if (pine.next_row != 0) {
+                f.s("security-request-row/v1");
+                f.u(pine.next_row);
             }
             f.i(pine.publish_gate_tf_seconds);
             f.b(pine.calling_close_completes_partial);

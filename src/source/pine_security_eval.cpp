@@ -816,17 +816,42 @@ int64_t source::PineStrategyHost::requested_open_ms(
     return open;
 }
 
+bool source::PineStrategyHost::straddles_chart_bars(const std::string& timeframe) const {
+    const int requested = request_clock_seconds(timeframe);
+    return script_tf_seconds_ > 0 && requested > script_tf_seconds_
+        && requested % script_tf_seconds_ != 0
+        && calendar_period_for(timeframe) == CalendarPeriod::NONE
+        && calendar_period_for(script_tf_) == CalendarPeriod::NONE;
+}
+
+// Rows that divide the request each lie in one of its periods, and a feed of
+// the requested timeframe holds the periods. Without either the values stay
+// those of whole chart bars. A batch run holds all its rows. A stream has only
+// those received so far and keeps its step for each input, as does a run told
+// not to read ahead.
+bool source::PineStrategyHost::reads_request_periods(
+        const std::string& timeframe, bool lookahead) const {
+    if (scheduler_.retains_stream() || !straddles_chart_bars(timeframe)
+        || (lookahead && !historical_security_lookahead_projection_)) return false;
+    const int row = request_clock_seconds(security_input_tf_);
+    return (row > 0 && request_clock_seconds(timeframe) % row == 0)
+        || requested_feed_index(native_security_feeds_, timeframe) >= 0;
+}
+
+// A request inside another one, or on another symbol, keeps its own bars.
+const std::string& source::PineStrategyHost::runtime_request_rows(
+        const std::string& timeframe, bool lookahead) const {
+    return !foreign_context_ && !PineRuntimeSecurityScope::current(*this)
+        && reads_request_periods(timeframe, lookahead) ? security_input_tf_ : input_tf_;
+}
+
 bool source::PineStrategyHost::pine_native_fixed_security_clock(
         const SecurityEvalState& state) const {
     // A finer evaluator cadence may divide the request even though the
     // observable chart does not. The merge class is a property of the chart.
-    if (!native_fixed_security_clock(state) || script_tf_seconds_ <= 0
-        || calendar_period_for(script_tf_) != CalendarPeriod::NONE) return false;
-    const auto& pine = pine_security_state(state.sec_id);
-    if (pine.lookahead_on
-        && (stream_warmup_mode_ || realtime_tail_ || probe_suppress_tail_logic_)) return false;
-    const int requested = internal::tf_to_clock_seconds(state.tf);
-    return requested > script_tf_seconds_ && requested % script_tf_seconds_ != 0;
+    if (!native_fixed_security_clock(state) || !straddles_chart_bars(state.tf)) return false;
+    return !pine_security_state(state.sec_id).lookahead_on
+        || !(stream_warmup_mode_ || realtime_tail_ || probe_suppress_tail_logic_);
 }
 
 void source::PineStrategyHost::pine_begin_native_fixed_chart(
@@ -1364,6 +1389,43 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         pine_drain_native_fixed_security(
             state, horizon, seat.timestamp, next_ms);
         return;
+    }
+
+    if (reads_request_periods(state.tf, pine.lookahead_on)) {
+        auto stamp = input_bar.timestamp;
+        bool has_rows = true;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        if (aux_security_feed_enabled()) {
+            // The first chart bar also reads the rows before it.
+            const Bar* calling = scheduler_.current_script_bar();
+            if (!calling || stamp < calling->timestamp) return;
+            stamp = calling->timestamp;
+            has_rows = &input_bar != calling;
+        }
+#endif
+        const auto chart = NativeExecutionConsumer::bound(*this).script_calendar_interval(stamp);
+        if (chart && pine.native_gap_chart_open != chart->open_ms) {
+            pine_begin_native_fixed_chart(state, chart->open_ms);
+            const auto first = pine.next_row;
+            read_request_periods(state.aggregator, state.tf, pine.lookahead_on, pine.next_row, stamp,
+                                 has_rows, *chart, [&](const AggregatedBar& period) {
+                Bar bar = period.bar;
+                state.current_sub_bar_count = period.sub_bar_count;
+                if (!period.is_complete) {
+                    dispatch_partial_request(state, bar, false, nullptr);
+                    return;
+                }
+                substitute_native_security_bar(state, bar);
+                pine.apply_heikin_ashi(bar, true);
+                ++state.eval_complete_count;
+                pine.last_published_label = bar.timestamp;
+                dispatch_pine_request(state, bar, true, state.eval_complete_count - 1, true);
+            });
+            state.feed_count += static_cast<std::int64_t>(pine.next_row - first);
+        }
+        // A chart bar without finer rows stands in for them below. With
+        // lookahead only a projection of whole chart bars does so.
+        if (has_rows || (pine.lookahead_on && pine.historical_projections.empty())) return;
     }
 
     // History before the first projected child runs on the request's own clock.
