@@ -125,8 +125,11 @@ void visit_str_split(std::string_view source, std::string_view separator,
 //   "volume"   up to three fraction digits of the value in thousands,
 //              millions, billions or trillions with a "K", "M", "B" or "T",
 //              none below a thousand (1005 -> "1.005K", 12.34 -> "12")
-//   "mintick"  nearest tick, ties away from zero, with all the tick's places
-//              (1.5 at 0.25 -> "1.50"); a non-positive tick is the default
+//   "mintick"  Round to price units (halves away from zero), then to ticks
+//              (halves up), keeping whole numbers as they are at scale 1.
+//              The scale sets the number of decimal places (64 gives one,
+//              100 gives two), with ties to even; omit it or pass zero to
+//              infer it from the tick. A non-positive tick uses the default.
 //   otherwise  a pattern as Java's DecimalFormat reads it: a text, the places
 //              for the digits and a text again (0.5 at "0.00 USD" -> "0.50
 //              USD"), and behind a ';' the two texts of a number below zero
@@ -138,13 +141,14 @@ void visit_str_split(std::string_view source, std::string_view separator,
 //              negative number that rounds to zero keeps its sign ("-0.00%")
 std::string str_tostring(double value,
                          const std::string& format_mode = "",
-                         double mintick = 0.0);
+                         double mintick = 0.0, double pricescale = 0.0);
 
 ScriptString script_str_format_values(const ScriptString&,
                                       const std::vector<ScriptStrFormatValue>&);
 ScriptString script_str_format(const ScriptString&, const std::vector<ScriptString>&);
 ScriptString str_tostring(detail::o1::Store&, double value,
-                          const ScriptString& format_mode = {}, double mintick = 0.0);
+                          const ScriptString& format_mode = {}, double mintick = 0.0,
+                          double pricescale = 0.0);
 
 // Constrain the source argument so existing calls with C string literals still
 // resolve to their std::string ABI. A ScriptString source selects this path
@@ -201,8 +205,8 @@ inline std::vector<std::string> pine_str_split(const std::string& source,
 
 inline std::string pine_str_tostring(double value,
                                      const std::string& format_mode = "",
-                                     double mintick = 0.0) {
-    return str_tostring(value, format_mode, mintick);
+                                     double mintick = 0.0, double pricescale = 0.0) {
+    return str_tostring(value, format_mode, mintick, pricescale);
 }
 
 template <class Text, std::enable_if_t<std::is_same_v<std::decay_t<Text>, ScriptString>, int> = 0>
@@ -215,8 +219,9 @@ inline ScriptStringParts pine_str_split(Text&& source, Separator&& separator) {
     return str_split(std::forward<Text>(source), std::forward<Separator>(separator));
 }
 inline ScriptString pine_str_tostring(detail::o1::Store& store, double value,
-                                      const ScriptString& format = {}, double mintick = 0.0) {
-    return str_tostring(store, value, format, mintick);
+                                      const ScriptString& format = {}, double mintick = 0.0,
+                                      double pricescale = 0.0) {
+    return str_tostring(store, value, format, mintick, pricescale);
 }
 
 } // namespace pineforge

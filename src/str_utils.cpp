@@ -1,18 +1,20 @@
 #include <pineforge/str_utils.hpp>
 #include <pineforge/detail/diagnostic_input.hpp>
-#include <pineforge/order_action.hpp>
+#include <pineforge/price_grid.hpp>
 #include <pineforge/run_failure.hpp>
 #include "str_utils_internal.hpp"
 #include "timezone.hpp"
 #include "timezone_names.hpp"
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <ctime>
 #include <new>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <iomanip>
+#include <locale>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -545,22 +547,61 @@ ScriptString script_str_format(const ScriptString& fmt, const std::vector<Script
     return result;
 }
 
-static std::string tick_text(double value, double mintick) {
-    // Round to the nearest tick, with ties away from zero. Keep every
-    // decimal place of the tick, even when the price ends in zeros. A zero
-    // has no sign: -0.0 + 0.0 is 0.0.
-    const double rounded = std::round(value / mintick) * mintick + 0.0;
-    const int decimals = std::isfinite(mintick)
-        ? order_action::SizeDecimal(mintick).decimal_places() : 0;
+static std::string tick_text(double value, double mintick, double pricescale) {
+    const auto grid = pricescale > 0 && std::isfinite(pricescale)
+        ? internal::PriceGrid::Counts{pricescale, std::round(mintick * pricescale)}
+        : internal::PriceGrid{mintick}.counts();
+    // At scale one, write whole numbers as they are, even between ticks.
+    double amount = value;
+    if (grid.scale != 1 || value != std::trunc(value)) {
+        // Dividing by the unit can land on a different side of a half
+        // than multiplying by the scale. Unit ties go away from zero;
+        // tick ties go to the higher tick.
+        const double unit = 1.0 / grid.scale;
+        const double units = std::round(value / unit);
+        const double ticks = std::floor(units / grid.move + 0.5);
+        amount = ticks * grid.move;
+    }
     std::ostringstream oss;
     oss.exceptions(std::ios_base::badbit); // else a failed allocation cuts the text short
-    oss << std::fixed << std::setprecision(decimals) << rounded;
+    oss.imbue(std::locale::classic()); // Plain digits and a decimal point in every locale.
+    // Leave room for another digit of the remainder. Keep larger values
+    // in floating point rather than narrowing the price or the scale.
+    if (!(std::abs(amount) < 0x1p64 && grid.scale >= 1 && grid.scale < 0x1p60)) {
+        const int places = static_cast<int>(number_digits(grid.scale).point) - 1;
+        oss << std::fixed << std::setprecision(places) << (amount == 0 ? 0.0 : amount / grid.scale);
+        return oss.str();
+    }
+
+    // Divide the whole count one decimal place at a time. The written
+    // count never exceeds the original, since the power of ten is at
+    // most the scale. The remainder decides an exact half without first
+    // turning a fraction such as 3/20 into a double.
+    const auto scale = static_cast<std::uint64_t>(grid.scale);
+    const auto count = static_cast<std::uint64_t>(std::abs(amount));
+    auto digits = count / scale;
+    auto remainder = count % scale;
+    std::uint64_t power = 1;
+    int places = 0;
+    for (auto n = scale; n >= 10; n /= 10) {
+        remainder *= 10;
+        digits = digits * 10 + remainder / scale;
+        remainder %= scale;
+        power *= 10;
+        ++places;
+    }
+    if (2 * remainder > scale || (2 * remainder == scale && digits % 2)) ++digits;
+    // A negative tick keeps its sign even when its displayed digits are zero.
+    if (amount < 0) oss << '-';
+    oss << digits / power;
+    if (places) oss << '.' << std::setfill('0') << std::setw(places) << digits % power;
     return oss.str();
 }
 
 // str.tostring into an empty `output`.
 template <class Text, class Output>
-static Output number_text(double value, const Text& mode, double mintick, Output output) {
+static Output number_text(double value, const Text& mode, double mintick, double pricescale,
+                          Output output) {
     const auto code = format_code(mode);
     TextPieces<Output> out(output);
     if (code == DiagnosticCode::percentage) {
@@ -569,9 +610,7 @@ static Output number_text(double value, const Text& mode, double mintick, Output
     } else if (is_na(value)) {
         out += "NaN";
     } else if (code == DiagnosticCode::price_grid && mintick > 0) {
-        // Keep the legacy stream's locale and binary tick-rounding behavior
-        // at this explicit bounded numeric boundary.
-        out += tick_text(value, mintick);
+        out += tick_text(value, mintick, pricescale);
     } else if (code == DiagnosticCode::scaled) {
         const double magnitude = std::fabs(value);
         double scale = 1;
@@ -598,8 +637,8 @@ static Output number_text(double value, const Text& mode, double mintick, Output
 }
 
 ScriptString str_tostring(detail::o1::Store& store, double value,
-                          const ScriptString& mode, double mintick) {
-    return number_text(value, mode, mintick, ScriptString(store));
+                          const ScriptString& mode, double mintick, double pricescale) {
+    return number_text(value, mode, mintick, pricescale, ScriptString(store));
 }
 
 // ---------- str.format_time ----------
@@ -862,10 +901,9 @@ std::vector<std::string> str_split(const std::string& source,
 
 // ---------- str.tostring ----------
 
-std::string str_tostring(double value,
-                              const std::string& format_mode,
-                              double mintick) {
-    return number_text(value, std::string_view(format_mode), mintick, std::string());
+std::string str_tostring(double value, const std::string& format_mode,
+                         double mintick, double pricescale) {
+    return number_text(value, std::string_view(format_mode), mintick, pricescale, std::string());
 }
 
 } // namespace pineforge

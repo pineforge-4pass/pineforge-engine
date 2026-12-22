@@ -31,9 +31,11 @@
 // registers the row.
 #include "str_format_failure.hpp"
 #include <pineforge/na.hpp>
+#include <pineforge/native_host.hpp>
 #include <pineforge/str_utils.hpp>
 
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <fstream>
 #include <limits>
@@ -488,7 +490,54 @@ void text_rows() {
 }
 
 void mintick_rows() {
-    // Measured: prices on the quarter grid and ties on either side of zero.
+    // A price exactly between two ticks can move off the half when rounded
+    // to a whole number of price units first.
+    struct Price {
+        const char* name;
+        int scale;
+        int move;
+        double value;
+        const char* text;
+    };
+    // These scales also follow from the decimal spelling of the tick.
+    const Price decimal[] = {
+        // The double 1.005 divided by 0.01 is just below 100.5.
+        {"below_half", 100, 1, 1.005, "1.00"},
+        // 37.5 units become 38, so the tick count is 2. Likewise -37.5
+        // becomes -38 and -12.5 becomes -13, past the half in both cases.
+        {"quarter_positive", 100, 25, 0.375, "0.50"},
+        {"quarter_negative", 100, 25, -0.375, "-0.50"},
+        {"quarter_below_zero", 100, 25, -0.125, "-0.25"},
+        // With a move of two, -3 and -1 units are exact half ticks.
+        // The upper ticks are -1 and 0, and zero has no sign.
+        {"upper_negative", 100, 2, -0.03, "-0.02"},
+        {"upper_zero", 100, 2, -0.01, "0.00"},
+        {"unit_half", 1, 1, 2.5, "3"},
+        {"whole_five", 1, 5, 3, "3"},
+        {"fraction_five", 1, 5, 3.2, "5"},
+        {"whole_ten", 1, 10, 5, "5"},
+        {"negative_whole_ten", 1, 10, -7, "-7"},
+        // 4.6 first becomes 5 units, then the upper of two ticks.
+        {"two_rounds", 1, 10, 4.6, "10"},
+        {"fraction_ten", 1, 10, 5.156, "10"},
+        // The very next double after 3 is not whole. It becomes 3 units,
+        // which is closer to 0 than to 10.
+        {"next_after_three", 1, 10, above(3), "0"},
+        {"whole_hundred", 1, 100, 150, "150"},
+        {"fraction_hundred", 1, 100, 150.5, "200"},
+        // Adjacent doubles are 128 apart here, so the 3 is lost.
+        {"large_whole", 1, 10, 1e18 + 3, "1000000000000000000"},
+        {"plain_whole", 1, 10, 1e21, "1000000000000000000000"},
+        // Dividing by 0.0000001 gives 1.5 units, rounded to 2.
+        {"seven_places", 10000000, 1, 0.00000015, "0.0000002"},
+    };
+    for (const auto& p : decimal) {
+        const double tick = double(p.move) / p.scale;
+        rows.push_back({std::string("mintick_inferred_") + p.name,
+                        str_tostring(p.value, "mintick", tick), p.text});
+    }
+
+    // Prices on the quarter grid and ties on either side of zero.
     row("mintick_on_quarter", str_tostring(1.5, "mintick", 0.25), "1.50");
     row("mintick_tie_even", str_tostring(1.375, "mintick", 0.25), "1.50");
     row("mintick_tie_even_negative", str_tostring(-1.375, "mintick", 0.25), "-1.50");
@@ -499,13 +548,71 @@ void mintick_rows() {
     row("mintick_above_one", str_tostring(5, "mintick", 2.5), "5.0");
     row("mintick_small_step", str_tostring(1e-16, "mintick", 1e-16), "0.0000000000000001");
 
-    // Derived: keep every place of the tick, even for zero and large prices.
-    // Half a tick rounds to a whole tick, away from zero in either direction.
+    // A tick alone cannot distinguish 1/64 from 15625/1000000.
+    const Price named[] = {
+        // One place: both exact halves go to the even digit.
+        {"even_down", 64, 1, 0.25, "0.2"},
+        {"even_up", 64, 1, 0.75, "0.8"},
+        // Three units are exactly 3/20. At one place this is a half,
+        // even though the double nearest to 0.15 lies below it.
+        {"exact_fraction", 20, 1, 0.15, "0.2"},
+        // A negative tick keeps its sign even when no digit survives.
+        {"negative_one_tick", 64, 1, -0.015625, "-0.0"},
+        {"thirty_seconds", 32, 1, 1.03125, "1.0"},
+        {"eighths", 8, 1, 2.625, "3"},
+        // The scale, not the reduced fraction 1/4, supplies three places.
+        {"trailing_zero", 1000, 250, 0.375, "0.500"},
+        // At this scale -375 and -125 are whole units, so these really
+        // are tick ties. Both go to the higher tick.
+        {"quarter_upper", 1000, 250, -0.375, "-0.250"},
+        {"quarter_zero", 1000, 250, -0.125, "0.000"},
+        // A half of a unit at scale 128 rounds away from zero. The price
+        // is now -1/128, which needs the second place to show a nonzero digit.
+        {"half_unit", 128, 1, -1.0 / 256, "-0.01"},
+    };
+    const detail::o1::Shape shape{};
+    std::vector<std::byte> storage(256 * shape.page_bytes);
+    detail::FixedMemoryScratchBacking backing({storage.data(), storage.size()}, shape.page_bytes);
+    auto store = detail::o1::Store::open(shape, backing);
+    const ScriptString mode(*store, "mintick");
+    const auto check_price = [&](const Price& p) {
+        const double tick = double(p.move) / p.scale;
+        rows.push_back({std::string("mintick_named_") + p.name,
+                        str_tostring(p.value, "mintick", tick, p.scale), p.text});
+        rows.push_back({std::string("mintick_stored_") + p.name,
+                        pine_str_tostring(*store, p.value, mode, tick, p.scale).to_std_string(),
+                        p.text});
+    };
+    for (const auto& p : decimal) check_price(p);
+    for (const auto& p : named) check_price(p);
+
+    // Text preserves a whole number at scale 1. Numeric rounding moves
+    // that same number to the nearest tick.
+    struct Host final : NativeStrategyHost {
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+        std::string compare(double value) const {
+            return pine_str_tostring(value, "mintick", price_tick_at(value),
+                                     get_syminfo_metadata("pricescale"))
+                + " / " + str_tostring(round_to_mintick(value));
+        }
+    } host;
+    host.set_syminfo_mintick(1.0 / 64);
+    // Missing metadata leaves the decimal spelling of 0.015625 in charge.
+    row("mintick_missing_scale", host.compare(0.25), "0.250000 / 0.25");
+    host.set_syminfo_metadata("pricescale", 64);
+    row("mintick_symbol_scale", host.compare(0.25), "0.2 / 0.25");
+    host.set_syminfo_mintick(10);
+    host.set_syminfo_metadata("pricescale", 1);
+    row("mintick_text_and_math", host.compare(5), "5 / 10");
+
+    // With an inferred decimal scale, keep every place of the tick.
     struct Tick {
         double step;
         const char* one;
         const char* zero;
         const char* large;
+        const char* tie = one;
+        std::string negative_tie = std::string("-") + one;
     };
     const Tick ticks[] = {
         {0.25,   "0.25",       "0.00",       "1000100.25"},
@@ -519,7 +626,10 @@ void mintick_rows() {
         {1,      "1",          "0",          "1000101"},
         {5,      "5",          "0",          "1000105"},
         {25,     "25",         "0",          "1000125"},
-        {1.0/32, "0.03125",    "0.00000",    "1000100.03125"},
+        // expectation corrected: ±0.03125 -> 0.00000, because 0.015625
+        // divided by 0.00001 is just below 1562.5. The nearest 1562
+        // units fall short of half a tick of 3125 units in either direction.
+        {1.0/32, "0.03125",    "0.00000",    "1000100.03125", "0.00000", "0.00000"},
         {1.0/64, "0.015625",   "0.000000",   "1000100.015625"},
         {1e-8,   "0.00000001", "0.00000000", "1000100.00000001"},
     };
@@ -529,8 +639,8 @@ void mintick_rows() {
                             str_tostring(price, "mintick", tick.step), want});
         };
         check("on", tick.step, tick.one);
-        check("tie", tick.step / 2, tick.one);
-        check("negative_tie", -tick.step / 2, std::string("-") + tick.one);
+        check("tie", tick.step / 2, tick.tie);
+        check("negative_tie", -tick.step / 2, tick.negative_tie);
         check("zero", 0.0, tick.zero);
         // expectation corrected: "-0.00" -> "0.00", because TradingView writes no sign
         // there. Recorded (2026-12-23) for -0.004 at a tick of 0.01.
@@ -551,6 +661,8 @@ void mintick_rows() {
     row("mintick_fine", str_tostring(0.000123456, "mintick", 0.00001), "0.00012");
     row("mintick_large", str_tostring(123456789.126, "mintick", 0.01), "123456789.13");
     row("mintick_nan", str_tostring(na<double>(), "mintick", 0.01), "NaN");
+    row("mintick_infinite", str_tostring(std::numeric_limits<double>::infinity(),
+                                         "mintick", 0.01), "NaN");
 }
 
 }  // namespace
