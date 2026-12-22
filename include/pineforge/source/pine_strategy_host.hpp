@@ -2438,6 +2438,10 @@ private:
     // Resolve an index before choosing any field. Closed reads must still
     // observe the ledger's release and history-retirement rules.
     const PyramidEntry* open_sample(int idx) const;
+    // The fee of an order that would close this lot alone at the current price.
+    double lot_closing_fee(const PyramidEntry* lot) const {
+        return lot ? calc_commission(chart_close_mark(), lot->qty) : na<double>();
+    }
     std::optional<std::size_t> closed_sample(int idx) const;
     ClosedLotExcursion open_excursion_percent(int idx) const;
     ClosedLotExcursion closed_excursion_percent(int idx) const;

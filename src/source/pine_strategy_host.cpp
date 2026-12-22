@@ -1496,7 +1496,7 @@ double source::PineStrategyHost::avg_losing_trade_percent() const {
 }
 
 double source::PineStrategyHost::open_trade_profit(int idx) const {
-    return BacktestEngine::open_trade_profit(sample_index(idx));
+    return BacktestEngine::open_trade_profit(sample_index(idx)) - lot_closing_fee(open_sample(idx));
 }
 
 double source::PineStrategyHost::closed_trade_profit(int idx) const {

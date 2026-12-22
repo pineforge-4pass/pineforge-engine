@@ -91,7 +91,10 @@ void split_with_fee() {
     // Per unit: entry fee 1% of 100*2*2 = 4. At rate 1 the ratios
     // (20*2-4)/204 and (10*2+4)/204 beat 76/804 and 44/804 at rate 4.
     const double up = 36.0 / 204 * 100, down = 24.0 / 204 * 100;
-    h.live((5*2*4 - 4) / 804.0 * 100, up, down);
+    // The open return also pays for a close at this price and rate, 1% of 105*2*4, as recorded on
+    // TradingView. The rise and the fall don't.
+    // expectation corrected: 36/804 -> 27.6/804, because the closing fee is taken off too.
+    h.live((5*2*4 - 4 - 8.40) / 804.0 * 100, up, down);
     h.step(flat_at(4, 105));
     h.counts(1, 1);
     near("later cash rise", h.get_trade(0).max_runup, 10*2*4 - 4);
@@ -102,7 +105,9 @@ void split_with_fee() {
     Host next(true, 1, rates);
     source::OrderLinkTest::resume(h.link_, next.link_);
     next.counts(1, 1);
-    next.live((5*2*3 - 4) / 604.0 * 100, up, down);
+    // The rest shows what the sold unit got, for the price and the rate are the same.
+    // expectation corrected: 26/604 -> 19.7/604, because the closing fee is taken off too.
+    next.live(first, up, down);
     next.step(flat_at(5, 105));
     next.counts(0, 2);
     next.sold(0, first, up, down);
@@ -119,7 +124,9 @@ void exit_at_a_new_rate(double last, double cash_rise, double rise) {
     h.counts(1, 0);
     // One unit is worth 10000*2 and paid 1.5% of it. The high earned 305*2.
     const double before = (305*2 - 300) / 20300.0 * 100, down = 300 / 20300.0 * 100;
-    h.live(((last - 10000)*2 - 300) / 20300 * 100, before, down);
+    // expectation corrected: 280/20300 -> -28.7/20300 at 10290 and 300/20300 -> -9/20300 at 10300,
+    // because the open return also pays 1.5% for a close, as recorded on TradingView.
+    h.live(((last - 10000)*2 - 300 - last*2*0.015) / 20300 * 100, before, down);
     h.step(flat_at(4, 10300));
     h.counts(1, 1);
     // The return always takes the exit's rate. The exit is a look of its

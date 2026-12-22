@@ -194,12 +194,14 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(s.entry_comment_0 == "first");
         CHECK(s.entry_time_0 == 180'000);       // bar 2 timestamp
 
-        // open profit: (close - entry_price) * qty - commission.
-        // close=108, entry=105, qty=1, commission = 105 * 1 * 0.1 / 100 = 0.105
-        CHECK(near(s.profit_0, (108.0 - 105.0) * 1.0 - 0.105));
+        // open profit: (close - entry_price) * qty, less the fee paid at the entry and the fee of
+        // closing at this price, as recorded on TradingView.
+        // close=108, entry=105, qty=1, fees 105 * 0.1 / 100 = 0.105 and 108 * 0.1 / 100 = 0.108
+        // expectation corrected: 2.895 -> 2.787, because the closing fee is taken off too.
+        CHECK(near(s.profit_0, (108.0 - 105.0) * 1.0 - 0.105 - 0.108));
         // The return uses the share price plus its opening commission as the cost.
-        // Here the gain is 2.895 on 105.105.
-        CHECK(near(s.profit_pct_0, (3.0 - 0.105) / (105.0 + 0.105) * 100.0));
+        // Here the gain is 2.787 on 105.105.
+        CHECK(near(s.profit_pct_0, (3.0 - 0.105 - 0.108) / (105.0 + 0.105) * 100.0));
         CHECK(near(s.commission_0, 0.105));
     }
 
