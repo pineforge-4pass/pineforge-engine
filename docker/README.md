@@ -614,6 +614,10 @@ for both runners to agree.
   Raw metadata calls are recorded under `applied_runtime.syminfo.syminfo_metadata`
   as `[name, value]` pairs so that the fingerprint retains their order. Nonfinite
   doubles are recorded as `"nan"`, `"inf"` or `"-inf"`.
+- Without a `mintick` (or a `variable_tick_size`) a run counts prices in steps of
+  0.01. When one of the first 1,000 chart bars has a price between two of those
+  steps, the screen (stderr) says once which price and which `mintick` to give,
+  and the report has `/diagnostics/price_step_not_given`.
 
 - `series_origin_ms` declares the open time in epoch
   milliseconds of the **first bar of the series the reference ran on**,

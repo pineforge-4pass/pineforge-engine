@@ -198,6 +198,7 @@ struct Inputs {
     vector<Instrument> instruments;
     vector<Feed> own_feeds;
     Value window;
+    Value price_step; // for the report: what note_price_step has said, else null
 };
 Bars load_bars(const string& path, bool binary, bool verify, const string& frame = {}, bool raw_hash = false);
 Bars load_aux_security_bars(const string& path, std::optional<int64_t> before_ms);
@@ -210,6 +211,7 @@ void resolve_chart(Options&, Inputs&);
 void load_feeds(const Options&, Inputs&);
 void load_info(const Options&, Inputs&);
 Value install_feeds(const Library&, pf_strategy_t, const Inputs&);
+void note_price_step(const Library&, Inputs&);
 
 // Disk-backed columns allow validation, replay joins and native cleanup before
 // the first report byte is committed, without retaining the curve in a DOM.

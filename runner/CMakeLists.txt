@@ -157,6 +157,25 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_csv_read.py
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>)
             endforeach()
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                # The cash fee strategy with the whole engine, as a released module has it, so
+                # that it takes a price step from a symbol file.
+                add_library(batch_price_step_strategy MODULE
+                    ${PROJECT_SOURCE_DIR}/tests/batch_cash_fee_strategy.cpp)
+                target_link_libraries(batch_price_step_strategy PRIVATE PineForge::pineforge)
+                target_link_options(batch_price_step_strategy PRIVATE
+                    "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+                target_compile_options(batch_price_step_strategy PRIVATE -ffp-contract=off)
+                foreach(case odd small later named two default)
+                    add_test(NAME test_batch_price_step_${case}
+                        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_price_step.py
+                            ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_price_step_strategy>)
+                endforeach()
+                # A native module sets its own step.
+                add_test(NAME test_batch_price_step_native
+                    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_price_step.py
+                        native $<TARGET_FILE:pineforge-run> $<TARGET_FILE:report_rows_strategy>)
+            endif()
         endif()
         # The peak is that of the plain program, so not under a checker that adds its own:
         # ThreadSanitizer keeps several bytes for each byte the program holds.

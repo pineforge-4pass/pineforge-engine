@@ -599,6 +599,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         run.check_status();
         check(!phases.enabled || phases.entered == 3, "missing result assembly boundary");
         if (o.selected) window.verify(run);
+        note_price_step(run.lib, inputs);
         Report result = assemble(o,inputs,run,elapsed,samples,phases);
         if (registration.observe) {
             auto fn = std::exchange(registration.observe,nullptr);

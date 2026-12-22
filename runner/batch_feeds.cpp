@@ -497,6 +497,35 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     return applied;
 }
 
+// Without a step from the symbol file the engine counts in steps of 0.01 (SymInfo::mintick). When
+// one of the first 1,000 chart bars has a price between two of those, the screen and the report say
+// so, with the first such price. A native module sets its own step and is told nothing; only such a
+// module has the export asked for here.
+void note_price_step(const Library& lib, Inputs& in) {
+    if (lib.optional<std::int32_t (*)()>("strategy_metrics_only_capability_v1")) return;
+    if (in.info.has("mintick") || !in.info.get("variable_tick_size").null()) return;
+    const auto* bars = in.chart.data();
+    for (int i = 0; i < std::min(in.chart.count, 1000); ++i) {
+        for (const double price : {bars[i].open, bars[i].high, bars[i].low, bars[i].close}) {
+            char spelled[400];
+            double two = 0; // the price rounded to two decimals
+            auto end = std::to_chars(spelled, spelled + sizeof spelled, price, std::chars_format::fixed, 2).ptr;
+            std::from_chars(spelled, end, two);
+            if (!std::isfinite(price) || two == price) continue;
+            end = std::to_chars(spelled, spelled + sizeof spelled, price, std::chars_format::fixed).ptr;
+            const string shown(spelled, end);
+            const auto decimals = shown.size() - shown.find('.') - 1;
+            try {
+                write_all(2, "No price step was given, so this run counts in steps of 0.01. The price " + shown +
+                             " lies between two steps, and fills are rounded. Name the step in the file for "
+                             "PINEFORGE_SYMINFO, for example {\"mintick\": 0." + string(decimals - 1, '0') + "1}.\n");
+            } catch (const std::runtime_error&) {} // a closed screen does not end the run
+            in.price_step = object({{"price_step",0.01},{"price",price},{"time_ms",bars[i].timestamp}});
+            return;
+        }
+    }
+}
+
 Value install_feeds(const Library& lib, pf_strategy_t state, const Inputs& in) {
     auto applied = metadata(lib, state, in);
     for (const auto& entry : in.instruments) {

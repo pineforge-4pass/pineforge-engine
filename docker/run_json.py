@@ -3796,6 +3796,12 @@ def _parse_variable_tick_size(raw):
     return thresholds, ticks, " ".join(tokens)
 
 
+class _SyminfoRecord(dict):
+    """apply_syminfo's record of what it set, which also remembers whether the file names the
+    price step (a mintick or a tick table)."""
+    names_price_step = False
+
+
 # This file is vendored: pineforge-release copies it from the pineforge-engine
 # tag at every release. Keep the lot-grid handling (qty_step/mincontract) identical in
 # both repos, or a sync drops it.
@@ -3856,7 +3862,8 @@ def apply_syminfo(lib, strat, syminfo_path):
     if not isinstance(si, dict):
         raise unreadable(f"--syminfo: {syminfo_path}: the syminfo is not a JSON object",
                          "not_object")
-    applied = {}
+    applied = _SyminfoRecord()
+    applied.names_price_step = "mintick" in si or si.get("variable_tick_size") is not None
     calls = []
     lot_values = {}
     for key in ("qty_step", "mincontract"):
@@ -4037,6 +4044,43 @@ def series_origin_echo(applied, first_bar_ms):
     if applied["series_origin_ms"] > first_bar_ms:
         echo["series_origin_warning"] = "origin_after_first_bar"
     return echo
+
+
+def _price_step_note(lib, named, bars, count):
+    """The report's price_step_not_given object, or None. Without a step from the symbol file the
+    engine counts in steps of 0.01 (SymInfo::mintick). When one of the first 1,000 chart bars has a
+    price between two of those, the screen says so once, with the first such price. A native module
+    sets its own step and is told nothing; only such a module has the export asked for here."""
+    if named or hasattr(lib, "strategy_metrics_only_capability_v1"):
+        return None
+    for index in range(min(count, 1000)):
+        bar = bars[index]
+        for price in (bar.open, bar.high, bar.low, bar.close):
+            if not math.isfinite(price) or round(price, 2) == price:
+                continue
+            shown, _, exponent = repr(price).partition("e")
+            if exponent:  # repr writes a number under 0.0001 with an exponent
+                sign, digits = ("-", shown[1:]) if shown.startswith("-") else ("", shown)
+                shown = sign + "0." + "0" * (-int(exponent) - 1) + digits.replace(".", "")
+            example = "0." + "0" * (len(shown.partition(".")[2]) - 1) + "1"
+            with suppress(OSError, ValueError):  # a closed screen does not end the run
+                sys.stderr.write(
+                    "No price step was given, so this run counts in steps of 0.01. The price "
+                    f"{shown} lies between two steps, and fills are rounded. Name the step in the "
+                    f'file for PINEFORGE_SYMINFO, for example {{"mintick": {example}}}.\n')
+                sys.stderr.flush()
+            return {"price_step": 0.01, "price": price, "time_ms": int(bar.timestamp)}
+    return None
+
+
+def _add_price_step_note(diagnostics, note):
+    """Behind list_limits and before annualization, where pineforge-run writes it."""
+    if note is None:
+        return
+    annualization = diagnostics.pop("annualization", None)
+    diagnostics["price_step_not_given"] = note
+    if annualization is not None:
+        diagnostics["annualization"] = annualization
 
 
 class _AuxSecurityFeed:
@@ -5774,11 +5818,12 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
                 if args.aux_security_feed else None)
     bar_magnifier, vw_on = _magnifier_settings(lib, bar_magnifier, args.magnifier_volume_weighted)
     syminfo_applied: dict = {}
+    price_step_named = False  # by the --syminfo file
 
     def _make_state():
         """A fresh, fully configured strategy state (the ordinary run's setup without the
         legacy trade-start gate, which selected mode refuses); freed again if it fails."""
-        nonlocal syminfo_applied
+        nonlocal syminfo_applied, price_step_named
         st = _create_strategy_with_ta_lookback(lib, checked, args)
         sink = None
         try:
@@ -5786,8 +5831,9 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             apply_settings(lib, st, inputs, overrides, checked)
             if args.syminfo:
                 r = apply_syminfo(lib, st, args.syminfo)
+                price_step_named = getattr(r, "names_price_step", False)
                 syminfo_applied = series_origin_echo(
-                    r if isinstance(r, dict) else {},
+                    dict(r) if isinstance(r, dict) else {},
                     retained[0].timestamp if fed_count else None)
             if symbol_feeds:
                 install_symbol_feeds(lib, st, symbol_feeds)
@@ -5874,6 +5920,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
                 raise _bars_unreadable(
                     f"--ohlcv: {args.ohlcv}: timestamp {ts} is out of the calendar's range",
                     "value") from None
+        price_step = _price_step_note(lib, price_step_named, retained, fed_count)
         window = swr.build_report_window(request, plan, applied=True, feed=feed,
                                          calendar=calendar)
         applied_runtime = {
@@ -5924,6 +5971,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             window_anchor=True, initial_capital=engine_initial_capital, **replay_options)
         if sink is None:
             _validate_report_result(out)
+        _add_price_step_note(out["diagnostics"], price_step)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
@@ -6401,6 +6449,7 @@ def _main(argv, binary_inputs) -> int:
     # The metadata the last _make_state() applied (the body run's), for
     # applied_runtime["syminfo"]; {} when none.
     syminfo_applied: dict = {}
+    price_step_named = False  # by the --syminfo file
     # Request feeds, read once before the first state (None without
     # --symbol-feeds).
     symbol_feeds = None
@@ -6411,7 +6460,7 @@ def _main(argv, binary_inputs) -> int:
         """Fully configure a fresh handle outside the timed run_backtest_full call.
         Match the validation harness's setup and free a state whose
         configuration fails before propagating its failure."""
-        nonlocal syminfo_applied
+        nonlocal syminfo_applied, price_step_named
         st = _create_strategy_with_ta_lookback(lib, checked, args)
         sink = None
         try:
@@ -6420,8 +6469,9 @@ def _main(argv, binary_inputs) -> int:
             if args.syminfo:
                 r = (metrics.apply_syminfo(st) if metrics is not None
                      else apply_syminfo(lib, st, args.syminfo))
+                price_step_named = getattr(r, "names_price_step", False)
                 syminfo_applied = series_origin_echo(
-                    r if isinstance(r, dict) else {}, first_ts)
+                    dict(r) if isinstance(r, dict) else {}, first_ts)
             if symbol_feeds:
                 install_symbol_feeds(lib, st, symbol_feeds)
             if args.trade_start_ms is not None and hasattr(lib, "strategy_set_trade_start_time"):
@@ -6538,6 +6588,7 @@ def _main(argv, binary_inputs) -> int:
                 raise _bars_unreadable(
                     f"--ohlcv: {args.ohlcv}: timestamp {ts} is out of the calendar's range",
                     "value") from None
+        price_step = _price_step_note(lib, price_step_named, chart["bars"], n)
         applied_runtime = {
             "input_tf":           input_tf.decode() if input_tf else "",
             "script_tf":          script_tf.decode() if script_tf else "",
@@ -6587,6 +6638,7 @@ def _main(argv, binary_inputs) -> int:
             metrics.add_annualization(out)
         if sink is None:
             _validate_report_result(out)
+        _add_price_step_note(out["diagnostics"], price_step)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)

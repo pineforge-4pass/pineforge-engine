@@ -228,13 +228,14 @@ Value run_warnings(const Run& run, const string& directory, vector<Column>& list
     return result;
 }
 Value diagnostics(const Options& o, const Run& run, const Rows& rows, const Value& samples,
-                  const string& directory) {
+                  const string& directory, const Value& price_step) {
     const auto& r = run.report;
     auto d = object({{"input_bars_processed",r.input_bars_processed},
         {"script_bars_processed",r.script_bars_processed},{"magnifier_sub_bars_total",r.magnifier_sub_bars_total},
         {"magnifier_sample_ticks_total",r.magnifier_sample_ticks_total},
         {"bar_magnifier_enabled",bool(r.bar_magnifier_enabled)}});
     if (auto limits = list_limits(o, run); !limits.null()) d["list_limits"] = std::move(limits);
+    if (!price_step.null()) d["price_step_not_given"] = price_step;
     annualization(d, run, rows, o.selected);
     if (auto fn = PF_BATCH_OPTION(run.lib, pf_report_scratch_arena_stats); fn && o.metrics.empty()) {
         std::uint64_t high{}, capacity{};
@@ -495,7 +496,7 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
         {"applied_overrides",o.overrides},{"applied_runtime",applied}});
     if (o.metrics.empty()) doc["elapsed_seconds"] = round4(elapsed);
     doc["summary"] = rows.summary(run.report);
-    doc["diagnostics"] = diagnostics(o,run,rows,samples,directory);
+    doc["diagnostics"] = diagnostics(o,run,rows,samples,directory,inputs.price_step);
     // The window's own block already counts the chart rows cut before it.
     if (const int dropped = inputs.aux_security.dropped) {
         doc["diagnostics"]["dropped_input_rows"] = dropped;

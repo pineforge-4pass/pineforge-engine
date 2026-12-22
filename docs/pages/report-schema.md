@@ -430,6 +430,15 @@ It has an integer for each such end, with 0 for no end: `array_elements`,
 `matrix_elements` or `map_pairs`. `applied_runtime` has the same object, so it is
 also in `fingerprint.provenance.runtime`.
 
+`/diagnostics/price_step_not_given` is an object. It is present only when the
+file for the symbol names no price step (neither `mintick` nor
+`variable_tick_size`) and one of the first 1,000 chart bars has a price that lies
+between two steps of 0.01, so that fills are rounded. `price_step` is that 0.01,
+a number; `price` is the first such price, a number, and `time_ms` the open time
+of its bar, an integer. The screen (stderr) says the same once. The object is not
+part of the fingerprint. A native module (`PINEFORGE_EXPORT_NATIVE_STRATEGY`)
+sets its own step and never has it.
+
 The host queries optional per-run diagnostics after report assembly and before
 strategy release for ordinary and selected runs. Cache counters require
 `pf_report_cache_stats`; warnings require `strategy_get_run_warnings`:
