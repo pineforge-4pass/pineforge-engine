@@ -42,7 +42,10 @@ typedef struct pf_memory_plan_v1 {
     uint32_t open_places;               /* bit set: in one place this run can go above what is counted */
     uint32_t reserved0;
     uint64_t list_bytes;                /* the lists that the script keeps, each filled to its end */
-    uint64_t reserved[5];
+    /* For each of the chart_bars of a run with calc_on_every_history_tick, else 0. No memory: */
+    uint64_t chart_bar_text_bytes;      /* the longest text that one chart bar adds to the run's warnings */
+    uint64_t chart_bar_row_bytes;       /* what the engine keeps in work files for it, its text included */
+    uint64_t reserved[3];
 } pf_memory_plan_v1;
 PF_API int strategy_memory_plan_v1(pf_strategy_t strategy, const pf_memory_plan_input_v1 *input, pf_memory_plan_v1 *plan);
 

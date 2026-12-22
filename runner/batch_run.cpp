@@ -230,6 +230,19 @@ void hand_over_work_limit(const Options& o, const std::optional<BarFiles>& files
     const auto bytes = std::to_string(o.work_limit_auto ? files->file_limit(series) : *o.work_limit);
     check(!::setenv(work_limit_variable, bytes.c_str(), 1), "cannot hand over the limit for work files");
 }
+
+// What the list in the run's warnings takes for each bar. The question reads only.
+void count_warnings(const Library& lib, pf_strategy_t state, BarFiles& files) {
+    const auto ask = PF_BATCH_OPTION(lib, strategy_memory_plan_v1);
+    pf_memory_plan_input_v1 input{};
+    input.struct_size = sizeof input;
+    input.version = 1;
+    input.input_tf = input.script_tf = "";
+    pf_memory_plan_v1 answer{};
+    answer.struct_size = sizeof answer;
+    answer.version = 1;
+    if (ask && !ask(state, &input, &answer)) files.add_warnings(answer);
+}
 } // namespace
 
 Run::~Run() { release(); }
@@ -499,9 +512,12 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     }
     Run run(lib);
     configure(run, o, inputs, checked, true);
-    // Only the loaded library knows how many series it records.
-    if (o.outputs)
-        hand_over_work_limit(o, files, std::max(0, PF_BATCH_API(lib, strategy_outputs_series_count)(run.state)));
+    // Only the loaded library knows how many series it records and what its warnings take.
+    if (o.work_limit_auto) {
+        count_warnings(lib, run.state, *files);
+        hand_over_work_limit(o, files,
+            o.outputs ? std::max(0, PF_BATCH_API(lib, strategy_outputs_series_count)(run.state)) : 0);
+    }
     const bool streaming = !o.metrics.empty() && prefer_streaming(lib,run.state,o.metrics == "auto");
     const double started = clock.wall();
     run.settings = receipt(run);

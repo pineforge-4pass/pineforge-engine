@@ -10584,7 +10584,8 @@ class MemoryPlanC(ctypes.Structure):
         ("store_minimum_bytes", "store_bytes", "fixed_bytes", "feed_bytes", "request_bytes",
          "position_bytes", "order_bytes", "script_bytes")] + [
         ("open_places", ctypes.c_uint32), ("reserved0", ctypes.c_uint32),
-        ("list_bytes", ctypes.c_uint64), ("reserved", ctypes.c_uint64 * 5)]
+        ("list_bytes", ctypes.c_uint64), ("chart_bar_text_bytes", ctypes.c_uint64),
+        ("chart_bar_row_bytes", ctypes.c_uint64), ("reserved", ctypes.c_uint64 * 3)]
 
 
 class _MemoryPlanned(Exception):
@@ -10607,6 +10608,7 @@ class _ProcessMemory:
         self.program = self.outside = self.engine = self.places = 0
         self.store_minimum = self.store_most = self.store_bytes = 0
         self.arena = self.report = self.windows = self.outputs = 0
+        self.warning_text = self.warning_rows = self.held_text = 0
         self.host_limits, self.host_files = [], os.environ.get(_WORK_FILE_VARIABLE)
         return self
 
@@ -10736,6 +10738,8 @@ class _ProcessMemory:
                        + _AUX_WINDOW_BYTES)
         self.store_minimum, self.store_most = plan.store_minimum_bytes, plan.store_bytes
         self.places = plan.open_places
+        # The run's warnings can hold a list with a row for each bar of the chart.
+        self.warning_text, self.warning_rows = plan.chart_bar_text_bytes, plan.chart_bar_row_bytes
 
     def count_report(self, lib, state, args):
         """The runner's own part of the result: files, text and recorded outputs."""
@@ -10754,10 +10758,14 @@ class _ProcessMemory:
             self.report = 4 * _MEBIBYTE
         else:
             budget = _ArtifactWindowBudget()
-            budget.declare_series(self.series)
+            budget.declare_series(self.series + bool(self.warning_text))
             self.windows = budget.worst_case_bytes
             # One 1 MiB piece on its way out exists as bytes, as text and encoded.
             self.report = self.windows + 3 * _MEBIBYTE
+        # Where the run makes no file that list waits as text, with up to an eighth of free room.
+        # Beside a row descriptor the finished report is held once more as a whole.
+        copies = 2 if args.report_sink_fd is not None else 1 if self.closed else 0
+        self.held_text = copies * (self.warning_text + self.warning_text // 8)
         if args.report_sink_fd is not None or args.profile != "jailed" and args.metrics_only is None:
             self.report += _REPORT_WRITER_BYTES
         if args.generated_cpp is not None:
@@ -10792,7 +10800,7 @@ class _ProcessMemory:
     def counts(self):
         """(bytes for each one, how many) of everything that the number grows with."""
         tables = _TABLE_BAR_BYTES if self.closed else 0
-        return {"chart_bar_bytes": (_BAR_BYTES + tables, self.chart_rows),
+        return {"chart_bar_bytes": (_BAR_BYTES + tables + self.held_text, self.chart_rows),
                 "feed_bar_bytes": (_FEED_BAR_BYTES, sum(self.symbol_rows)),
                 "own_feed_bar_bytes": (_OWN_FEED_BAR_BYTES, self.own_rows),
                 "aux_bar_bytes": (_AUX_BAR_BYTES, self.aux_rows),
@@ -10829,11 +10837,17 @@ class _ProcessMemory:
             return self.minimum() + _FREE_BYTES
         return self.minimum() - self.store_minimum + self.store_limit + _SCRIPT_BYTES
 
+    def work_bar(self):
+        """What a bar of the chart leaves in the run's own files. The list of the warnings lies
+        there as the engine's rows and text, in a list file and in the finished report."""
+        return (_CHART_BAR_WORK_BYTES + _SERIES_WORK_BYTES * self.series + self.warning_rows
+                + (0 if self.held_text else 2 * self.warning_text))
+
     def work_files(self):
         """What the run's own files may hold while it goes on."""
         return (_FEED_BAR_ROOM_BYTES * (sum(self.symbol_rows) + self.own_rows)
                 + _AUX_BAR_ROOM_BYTES * self.aux_rows
-                + (_CHART_BAR_WORK_BYTES + _SERIES_WORK_BYTES * self.series) * self.chart_rows)
+                + self.work_bar() * self.chart_rows)
 
     def file_limit(self):
         """All room for the run's own files. The report is written when the engine's files are
@@ -10847,7 +10861,8 @@ class _ProcessMemory:
     def report_bar(self):
         """What a bar of the chart adds to the text of the report. The closed profile never holds
         that text as a whole: it writes the report from the run's rows, in pieces."""
-        return 0 if self.closed else _CHART_BAR_REPORT_BYTES + _SERIES_REPORT_BYTES * self.series
+        return 0 if self.closed else (_CHART_BAR_REPORT_BYTES + _SERIES_REPORT_BYTES * self.series
+                                      + self.warning_text)
 
     def files(self):
         """All files of the run: the bars, its own files and the report. In the closed profile
@@ -10940,7 +10955,7 @@ class _ProcessMemory:
             "version": 1, "fixed_bytes": fixed, "container_fixed_bytes": fixed + around,
             "bar_file_bytes": _BAR_BYTES, "work_file_fixed_bytes": _SMALL_FILES_BYTES,
             **({"scratch_area_least_bytes": _LEAST_AREA_BYTES} if self.closed else {}),
-            "chart_bar_work_bytes": _CHART_BAR_WORK_BYTES + _SERIES_WORK_BYTES * self.series,
+            "chart_bar_work_bytes": self.work_bar(),
             "chart_bar_report_bytes": self.report_bar(),
             "feed_bar_room_bytes": _FEED_BAR_ROOM_BYTES, "aux_bar_room_bytes": _AUX_BAR_ROOM_BYTES,
             **{name: each for name, (each, _) in self.counts().items()}, "spare_divisor": 50}

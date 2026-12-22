@@ -12,7 +12,15 @@ struct BarFiles {
     std::array<std::uint64_t, count_kinds> counts{};
     vector<std::uint64_t> symbol_bars; // for each other symbol, all its feeds together
     std::uint64_t file_bytes = 0;
+    // The run's warnings can hold a list with a row for each bar of the chart: the most that
+    // such a row takes in work files, and its text in the report.
+    std::uint64_t warning_work = 0, warning_text = 0;
+    bool lists_in_memory; // the lists of the report, for a run that makes no file for them
     BarFiles(const Options& o, const Inputs& in);
+    void add_warnings(const pf_memory_plan_v1& plan);
+    // For each bar of the chart, with so many recorded series.
+    std::uint64_t chart_work(std::uint64_t series) const;
+    std::uint64_t chart_report(std::uint64_t series) const;
     // The most that the work files of the run take, with so many recorded series.
     std::uint64_t work_bytes(std::uint64_t series) const;
     // The same with the small files.

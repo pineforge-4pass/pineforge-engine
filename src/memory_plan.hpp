@@ -40,6 +40,9 @@ struct MemoryParts {
     std::uint64_t made_exits = 0;  // exits in all beside those cuts
     std::uint64_t label_bytes = 0; // the longest id or comment
     std::optional<std::uint64_t> pattern_bytes; // the longest pattern of a search
+    // In work files only: the text that one chart bar adds to the run's warnings,
+    // and all that the run keeps there for the bar, the text included.
+    std::uint64_t bar_text = 0, bar_rows = 0;
 };
 
 // A sum or a product that no longer fits stays at the largest number.

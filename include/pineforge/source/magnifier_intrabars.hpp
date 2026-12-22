@@ -140,6 +140,11 @@ public:
     void release() noexcept { state_.reset(); }
     void clear() noexcept { release(); count_ = 0; }
 
+    /// The most that one bar of the run's input adds: `text` to the text of all
+    /// rows and `rows` to the store, for a session and a time zone of this length.
+    struct BarBytes { std::size_t text, rows; };
+    static BarBytes most_for_a_bar(std::size_t session_chars, std::size_t timezone_chars);
+
 private:
     struct State;
     std::shared_ptr<State> state_;

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Calculates at every tick of history. Each calculation takes back its last entry and
 // exit and places both again, with a new name and a new comment. None of them is ever
-// reached, so the run holds one position and closes no trade.
+// reached, so the run holds one position and closes no trade. With TEST_TRADES set it
+// closes a trade on every bar instead, always under the same name.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/run_failure.hpp>
 
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <string>
 
@@ -16,6 +18,7 @@ namespace settings = pineforge::checked_settings;
 class EveryTick final : public pineforge::source::PineStrategyHost {
     static constexpr double tick = 0.00000001, far_above = 1000000;
     std::int64_t calculations_ = 0;
+    bool trades_ = std::getenv("TEST_TRADES") != nullptr;
 
 public:
     EveryTick() {
@@ -41,6 +44,13 @@ public:
             // No such currency: the run's warnings keep the name, a letter outside ASCII.
             request_currency_rate("\xc3\xa9", "USD", "USD", bar.timestamp, true);
             strategy_entry("hold", true, unset, unset, 1);
+        }
+        if (trades_) {
+            // A bar has four prices. A trade opens at the first and closes at the third.
+            const auto price = calculations_++ % 4;
+            if (price == 0 && calculations_ > 1) strategy_entry("hold", true, unset, unset, 1);
+            if (price == 2) strategy_close("hold");
+            return;
         }
         const std::string last = std::to_string(calculations_), next = std::to_string(++calculations_);
         strategy_cancel("in " + last);

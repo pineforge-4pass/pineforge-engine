@@ -580,6 +580,32 @@ HistoryTickCoverage& HistoryTickRows::open(std::size_t index) {
     return state_->open_row;
 }
 
+HistoryTickRows::BarBytes HistoryTickRows::most_for_a_bar(std::size_t session_chars,
+                                                          std::size_t timezone_chars) {
+    // An input bar that is a whole chart bar, with the longest words and numbers
+    // of a run that was admitted: no row of it has a reason or a missing time.
+    // The script calculates at the bar's four prices, and once more at a chart
+    // open and at a chart close of their own. A second input bar in the same
+    // chart bar adds four prices and no row, so it takes less.
+    constexpr int points = 6;
+    // The ordinal goes on through the whole run, whose bars have an int number.
+    constexpr HistoryTickCoverage::Observation widest{
+        std::uint64_t{points} * std::numeric_limits<int>::max(), -std::numeric_limits<double>::min()};
+    HistoryTickCoverage row;
+    row.chart_open_ms = row.chart_end_ms = row.available_from_ms = row.available_to_ms =
+        std::numeric_limits<std::int64_t>::min();
+    row.required_input_clock = row.actual_input_clock = row.lower_clock = "unavailable";
+    row.path_kind = "chart OHLC only";
+    row.phase = "starts with straddler";
+    row.required_slots = row.actual_slots = 1;
+    row.required_points = row.actual_points = points;
+    row.bodies = points;
+    row.observations = {widest, widest, widest, widest, widest, widest};
+    // The comma before the next row takes the place of one of the brackets.
+    return {history_tick_coverage_json({row}).size() - 1 + session_chars + timezone_chars,
+            sizeof(State::Row) + points * sizeof(widest)};
+}
+
 std::vector<Bar> tradingview_magnifier_bars(const Bar* bars, int n,
                                             const std::string& input_tf,
                                             const std::string& script_tf,

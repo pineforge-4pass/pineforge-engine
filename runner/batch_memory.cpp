@@ -90,9 +90,6 @@ std::uint64_t size_of(const string& path) {
     const std::uint64_t size = path.empty() ? 0 : fs::file_size(path, error);
     return error ? 0 : size;
 }
-// For each bar of the chart, with so many recorded series.
-std::uint64_t chart_work(std::uint64_t series) { return chart_work_bytes + series * series_work_bytes; }
-std::uint64_t chart_report(std::uint64_t series) { return chart_report_bytes + series * series_report_bytes; }
 
 // The mappings of this process now. The system counts writable private memory
 // as data. Every other readable mapping counts whole, also where no page of it
@@ -306,7 +303,7 @@ void ProcessMemory::note() const {
     memory_record.open = ",\"open_places\":" + known(open_) + ",\"code\":";
 }
 
-BarFiles::BarFiles(const Options& o, const Inputs& in) {
+BarFiles::BarFiles(const Options& o, const Inputs& in) : lists_in_memory(o.jailed || o.rows_out) {
     const auto add = [&](Count kind, const FileSize& file) {
         counts[kind] += file.rows;
         file_bytes += file.bytes;
@@ -345,6 +342,17 @@ BarFiles::BarFiles(const Options& o, const Inputs& in) {
     for (const auto& symbol : index) symbol_bars.push_back(table(feed_bars, symbol.get("feeds")));
     counts[symbols] = index.size();
     table(own_feed_bars, in.index.get("own_feeds"));
+}
+void BarFiles::add_warnings(const pf_memory_plan_v1& plan) {
+    warning_text = plan.chart_bar_text_bytes;
+    // The engine keeps the row and its text, and the list for the report is the text once more.
+    warning_work = plan.chart_bar_row_bytes + (lists_in_memory ? 0 : warning_text);
+}
+std::uint64_t BarFiles::chart_work(std::uint64_t series) const {
+    return chart_work_bytes + series * series_work_bytes + warning_work;
+}
+std::uint64_t BarFiles::chart_report(std::uint64_t series) const {
+    return chart_report_bytes + series * series_report_bytes + warning_text;
 }
 std::uint64_t BarFiles::work_bytes(std::uint64_t series) const {
     return sum({product(chart_work(series), counts[chart_bars]),
@@ -410,12 +418,17 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
 void ProcessMemory::add(const EngineMemory& asked) {
     parts_[report].fixed += json_copies * asked.text;
     series_ = asked.series;
+    if (!asked.plans.empty()) add_warnings(asked.plans.back());
     if (recorded_) parts_[outputs].fixed = recorded_lists(series_, keeps_text_);
     if (keeps_text_) {
         // The rows of the bars and of the trades, with the last piece of both texts.
         parts_[report].fixed += 2 * Column::piece_bytes;
         parts_[report].each[chart_bars] = chart_report(series_);
+    } else if (lists_in_memory) {
+        // Those rows go out at once, so only the list of the warnings waits.
+        parts_[report].each[chart_bars] = warning_text;
     }
+    if (lists_in_memory && warning_text) parts_[report].fixed += Column::piece_bytes; // its last piece
     // An area that the caller has made counts with its own size.
     if (made_area_ || jailed_) counts[area_bytes] = made_area_.value_or(area(series_));
     if (asked.plans.empty()) return;

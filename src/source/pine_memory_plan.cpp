@@ -62,6 +62,8 @@ constexpr std::uint64_t kMostPlaces = 64;
 constexpr std::uint64_t kMostPeriods = 3;
 // A usual session text is no longer than this.
 constexpr std::size_t kSessionChars = 64;
+// The longest name of a time zone.
+constexpr std::size_t kZoneChars = 32;
 // A list of the script ends here.
 constexpr std::uint64_t kListRows = 100000;
 
@@ -234,6 +236,14 @@ void PineMemoryPlan::count(const void* owner, const MemoryRun& run, MemoryParts&
     positions_and_orders(host, run, sites.longest_label, parts);
     feeds(host, parts);
     requests(host, run, parts);
+    if (host.config_.calc_on_every_history_tick) {
+        // The symbol need not be set yet, so a shorter text counts as a usual one.
+        const auto bar = HistoryTickRows::most_for_a_bar(
+            std::max(host.syminfo_.session.size(), kSessionChars),
+            std::max(host.syminfo_.timezone.size(), kZoneChars));
+        parts.bar_text = bar.text;
+        parts.bar_rows = plus(bar.rows, bar.text);
+    }
     parts.fixed = plus(parts.fixed, PineStrategyHost::RequestCallerIds::bytes_beside_window(request_places(host)));
 }
 

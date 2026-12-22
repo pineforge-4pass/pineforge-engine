@@ -205,6 +205,8 @@ int native_memory_plan_v1(const BacktestEngine* engine, const pf_memory_plan_inp
         next.script_bytes = parts.script;
         next.open_places = parts.open;
         next.list_bytes = parts.list;
+        next.chart_bar_text_bytes = parts.bar_text;
+        next.chart_bar_row_bytes = parts.bar_rows;
         *plan = next;
         return 0;
     } catch (...) {
