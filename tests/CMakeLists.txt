@@ -9401,9 +9401,11 @@ endif()
 
 # --- lane calendar-resolution-count begin ---
 # Count calls inside the translation unit without changing the linked library.
+# timezone.cpp has the counters that timeframe.cpp raises where asserts are on.
 target_sources(test_calendar_resolution_count PRIVATE
     "${PROJECT_SOURCE_DIR}/src/timeframe.cpp"
-    "${PROJECT_SOURCE_DIR}/src/engine_aux_security.cpp")
+    "${PROJECT_SOURCE_DIR}/src/engine_aux_security.cpp"
+    "${PROJECT_SOURCE_DIR}/src/timezone.cpp")
 target_compile_options(test_calendar_resolution_count PRIVATE -finstrument-functions)
 add_test(NAME test_late_native_feed_work COMMAND test_calendar_resolution_count late-feed)
 if(TARGET test_symbol_feed_copies)
