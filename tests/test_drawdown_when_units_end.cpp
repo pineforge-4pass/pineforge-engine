@@ -54,6 +54,7 @@ struct Case {
     int margin_calls = 0;
     int fills_per_day = 0;
     double loss_per_day = 0;
+    int only = 0;  // 1 or -1 plays the case on that side alone
 };
 
 struct Book final : source::PineStrategyHost {
@@ -117,9 +118,14 @@ bool check(const Case& test, int side) {
                   << test.orders.size() << "; trades NOT COMPARED\n";
         return false;
     }
-    // Each fill opens a lot or ends units of one lot.
-    std::uint64_t fills = test.trades.size();
+    // An order fills once, even if it ends units of several lots.
+    std::uint64_t fills = 0;
     for (const auto& order : test.orders) fills += order.opens ? 1 : 0;
+    const Expected* before = nullptr;
+    for (const auto& want : test.trades) {
+        if (!before || std::string(before->exit) != want.exit || before->bar != want.bar) ++fills;
+        before = &want;
+    }
     if (book.closed_trade_count() != test.trades.size() || book.fills() != fills
         || book.live_position_size() != side * test.held
         || book.margin_calls != test.margin_calls) {
@@ -189,7 +195,7 @@ const Case cases[] = {
       {4, "less", false, 1}},
      {{"cut", 1, 3, 5}, {"less", 1, 5, 5}}, 9},
 
-    // The cut is the day's second fill and is down 10 * 10 = 100. The count is noted first.
+    // The cut is the day's second fill and is down 10 * 10 = 100. The count is noted last.
     {"filled orders and drawdown at one fill", 100, {flat(0), flat(0), flat(-10), flat(-10)},
      {{0, "held", true, 10}, {1, "cut", false, 2}},
      {{"cut", 2, 2, -10}, {fill_count, 8, 2, -10}}, 0, 0, 0, 2},
@@ -199,6 +205,34 @@ const Case cases[] = {
     {"daily loss beside a drawdown limit", 1'000, {flat(0), flat(0), flat(-10), flat(-11)},
      {{0, "held", true, 10}, {1, "cut", false, 2}},
      {{"cut", 2, 2, -10}, {loss, 8, 3, -11}}, 0, 0, 0, 0, 100},
+
+    // Two limits reached in one round share a close, and the one reached last signs it. Recorded
+    // on TradingView. After a cut the daily loss sees what is still held and the cuts before it:
+    // 8 * 11 = 88 at the first cut here, and the second is the day's third fill.
+    {"the daily loss, then the count", 1'000, {flat(0), flat(0), flat(-11), flat(-11)},
+     {{0, "held", true, 10}, {1, "cut", false, 2}, {1, "next", false, 2}},
+     {{"cut", 2, 2, -11}, {"next", 2, 2, -11}, {fill_count, 6, 2, -11}}, 0, 0, 0, 3, 80},
+    // The first cut leaves 2 * 11 = 22. The second finds 11 + 8 * 11 = 99.
+    {"the count, then the daily loss", 1'000, {flat(0), flat(0), flat(-11), flat(-11)},
+     {{0, "held", true, 10}, {1, "cut", false, 8}, {1, "next", false, 1}},
+     {{"cut", 8, 2, -11}, {"next", 1, 2, -11}, {loss, 1, 2, -11}}, 0, 0, 0, 2, 80},
+    // By one fill the daily loss is noted first, then the drawdown, then the count.
+    {"the daily loss and the count at one fill", 1'000, {flat(0), flat(0), flat(-11), flat(-11)},
+     {{0, "held", true, 10}, {1, "cut", false, 8}, {1, "next", false, 1}},
+     {{"cut", 8, 2, -11}, {"next", 1, 2, -11}, {fill_count, 1, 2, -11}}, 0, 0, 0, 3, 80},
+    // The first cut is down 10 * 11 = 110, and the second is the day's third fill.
+    {"the drawdown, then the count", 100, {flat(0), flat(0), flat(-11), flat(-11)},
+     {{0, "held", true, 10}, {1, "cut", false, 2}, {1, "next", false, 2}},
+     {{"cut", 2, 2, -11}, {"next", 2, 2, -11}, {fill_count, 6, 2, -11}}, 0, 0, 0, 3},
+    // The added unit is the day's second fill. The cut after it is down 10 * 11 = 110.
+    {"the count, then the drawdown", 100, {flat(0), flat(0), flat(-11), flat(-11)},
+     {{0, "held", true, 10}, {1, "added", true, 1}, {1, "cut", false, 2}},
+     {{"cut", 2, 2, -11}, {drawdown, 8, 2, -11}, {drawdown, 1, 2, -11}}, 0, 0, 0, 2, 0, 1},
+    // The same calls for a short. Buys fill first, so the cut is the day's second fill and
+    // reaches both limits.
+    {"the count and the drawdown, then a sale", 100, {flat(0), flat(0), flat(-11), flat(-11)},
+     {{0, "held", true, 10}, {1, "added", true, 1}, {1, "cut", false, 2}},
+     {{"cut", 2, 2, -11}, {fill_count, 8, 2, -11}, {fill_count, 1, 2, -11}}, 0, 0, 0, 2, 0, -1},
 };
 } // namespace
 
@@ -206,6 +240,7 @@ int main() {
     bool ok = true;
     for (const auto& test : cases) {
         for (int side : {1, -1}) {
+            if (test.only == -side) continue;
             try {
                 if (!check(test, side)) ok = false;
             } catch (const std::exception& error) {

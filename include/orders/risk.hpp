@@ -80,21 +80,18 @@ public:
         return streak_.end_day(equity, limits.losing_days);
     }
 
-    // One filled order, even if it closes several lots or reverses. The day's
-    // count is noted first. Then the drawdown, but only if the order took
-    // units: equity is the whole book at this fill's price, with every result
-    // and fee booked up to it and none of a later fill.
+    // One filled order, even if it closes several lots or reverses. The
+    // drawdown is noted first, but only if the order took units: equity is the
+    // whole book at this fill's price, with every result and fee booked up to
+    // it and none of a later fill. Then the day's count: the next look takes it
+    // as reached, so a margin call already in this round still trades.
     void count_fill(std::size_t cuts, double equity) {
+        const bool counting = !at_cap();
         ++fills_;
         const auto loss = om::mark_drawdown(cuts, peak_, equity);
-        if (loss && limits.drawdown.active()) {
-            const double limit = limits.drawdown.threshold(peak_);
-            if (*loss >= limit) {
-                // If the count's order is still to come, that one closes for both.
-                if (count_due()) drawdown_reached_ = true;
-                else reach(Reason::Drawdown, drawdown_reached_, pending_);
-            }
-        }
+        if (loss && limits.drawdown.active() && *loss >= limits.drawdown.threshold(peak_))
+            reach(Reason::Drawdown, drawdown_reached_);
+        if (counting && at_cap()) pending_ = Reason::FillsPerDay;
     }
 
     bool watching_loss() const {
@@ -106,7 +103,7 @@ public:
     }
 
     void look_loss(double equity) {
-        if (loss_at(equity)) reach(Reason::LossPerDay, loss_reached_, pending_);
+        if (loss_at(equity)) reach(Reason::LossPerDay, loss_reached_);
     }
 
     // Check the same changes of price as at the halts, from the account's
@@ -142,7 +139,11 @@ public:
         // After closing fills only the fill cap can send at once. A close
         // sent now also satisfies any loss or drawdown waiting for the open.
         Reason due = after_close ? Reason::None : pending_;
-        if (at_cap()) reach(Reason::FillsPerDay, fills_reached_, due);
+        if (count_due()) {
+            fills_reached_ = true;
+            // A cap lowered by a call is reached without a fill.
+            due = pending_ == Reason::None ? Reason::FillsPerDay : pending_;
+        }
         if (due != Reason::None) pending_ = Reason::None;
         // While the limit holds, even a lot opened later by a waiting
         // order cannot trigger a margin call that is one order, with a price
@@ -195,11 +196,10 @@ private:
     // The count has reached its limit, and the next look sends its order.
     bool count_due() const { return at_cap() && !fills_reached_; }
 
-    // Finish the whole round before closing. Simultaneous limits share a close.
-    static void reach(Reason reason, bool& reached, Reason& slot) {
-        if (reached) return;
-        reached = true;
-        if (slot == Reason::None) slot = reason;
+    // Finish the whole round before closing. Limits reached in it share one
+    // close, and the last one signs it (recorded on TradingView 2026-12-22).
+    void reach(Reason reason, bool& reached) {
+        if (!std::exchange(reached, true)) pending_ = reason;
     }
 
     double peak_;
