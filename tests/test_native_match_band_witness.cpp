@@ -134,7 +134,8 @@ std::uint64_t trace_digest(const Outcome& outcome) {
 // The state hash now folds the account's highest and lowest equity.
 const Pin kPins[kScenarios] = {
     {0x6ddc92e826ce995full, 0xf8e3042fdb315462ull, 0x56ea8f6f7a2f55e4ull, 313, 0x37038e09708142c0ull, 3081, 0x7e9bacfb3d799278ull, 659, 148, 439},
-    {0x8f0d9a213cb91c41ull, 0x4b7d799e53baa2d8ull, 0x15cad7c41e74b6b7ull, 242, 0x13953f74221f7a86ull, 3157, 0x2d5eb7bc433541b4ull, 698, 264, 339},
+    // expectation corrected (all ten, trades 242 -> 245): a close of everything has units, so replacing it with another of its kind keeps its cancel group. docs/order-machine.md: "Its cancel group goes too unless the new order has units and the same function, kind and group."
+    {0x594d7fc3ccaf29a5ull, 0x81b6db7f524c7d8eull, 0x88ee9b4f4438ca6cull, 245, 0x3bb36f55d84cbdbbull, 3064, 0x1e8a9fb69237d44cull, 705, 241, 338},
     {0x24b1820256561f9dull, 0x4bde2e6bdcdafe72ull, 0xfc7e9d843466580full, 359, 0x2affd00a9c3911c2ull, 2990, 0xaa1c614bdd510509ull, 713, 105, 461},
     {0xc2e2ae5c1eed7f75ull, 0x65604be02e9910a4ull, 0x35225b48ca5cf6c5ull, 348, 0x86b851e70ad9fbefull, 3473, 0xebce7d93f68d26a4ull, 920, 144, 463},
     {0xc7f9e9495e413d8cull, 0x4ec63182356f2c9eull, 0x676f9daf9204e444ull, 293, 0x95ce8653b693a722ull, 2891, 0x7da82d5a473696baull, 640, 122, 408},

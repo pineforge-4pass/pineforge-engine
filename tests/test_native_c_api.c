@@ -1063,6 +1063,86 @@ static void check_lifecycle_round_trips(void) {
     strategy_native_host_free(state.host);
 }
 
+/* A stop and a limit close everything in one cancel group. Moving the stop
+ * keeps the limit in the book, as 1.16.0 did. Bar i opens at 100 + i and
+ * reaches 2 above, so by bar 10 the limit at 110 has closed both units and
+ * ended the stop, which waits far below. */
+typedef struct moved_close_state {
+    pf_strategy_t host;
+    int           calculations;
+    int           failures;
+    uint64_t      stop;
+} moved_close_state;
+
+static int moved_close_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at) {
+    moved_close_state* state = (moved_close_state*)user;
+    pf_native_request_v1 request = blank_request();
+    double units = -1.0;
+    (void)bar;
+    (void)at;
+    ++state->calculations;
+    if (state->calculations == 1) {
+        request.intent = PF_NATIVE_INTENT_TRANSACT;
+        request.intent_value = 2.0;
+        LCHECK(state, strategy_native_submit_v1(state->host, &request, NULL, NULL) == PF_NATIVE_OK,
+               "the entry was refused");
+        return 0;
+    }
+    request.intent = PF_NATIVE_INTENT_FLATTEN;
+    request.trigger = PF_NATIVE_TRIGGER_STOP;
+    request.group_kind = PF_NATIVE_GROUP_MEMBER;
+    request.group_effect = PF_NATIVE_GROUP_CANCEL;
+    request.group_id = 1u;
+    request.group_cohort = 1;
+    if (state->calculations == 2) {
+        request.p1 = 50.0;
+        LCHECK(state, strategy_native_submit_v1(state->host, &request, &state->stop, NULL)
+                      == PF_NATIVE_OK,
+               "the stop was refused");
+        request.trigger = PF_NATIVE_TRIGGER_LIMIT;
+        request.p1 = 110.0;
+        request.group_cohort = 2;
+        LCHECK(state, strategy_native_submit_v1(state->host, &request, NULL, NULL) == PF_NATIVE_OK,
+               "the limit was refused");
+    } else if (state->calculations == 3) {
+        request.p1 = 60.0;
+        LCHECK(state, strategy_native_replace_v1(state->host, state->stop, &request, NULL)
+                      == PF_NATIVE_OK,
+               "the stop was not moved");
+        LCHECK(state, strategy_native_working_len_v1(state->host) == 2,
+               "moving the stop ended the limit");
+    } else if (state->calculations == 11) {
+        LCHECK(state, strategy_native_position_v1(state->host, &units, NULL, NULL) == PF_NATIVE_OK
+                      && units == 0.0,
+               "the limit did not close both units");
+        LCHECK(state, strategy_native_working_len_v1(state->host) == 0,
+               "the limit's fill left the stop in the book");
+    }
+    return 0;
+}
+
+static void check_moved_full_close(void) {
+    moved_close_state state;
+    pf_native_callbacks_v1 table;
+    pf_native_run_spec_v1 spec = twin_spec();
+    const pf_bar_t* bars;
+    int n = 0;
+
+    memset(&state, 0, sizeof(state));
+    table = blank_callbacks(&state);
+    table.on_bar = moved_close_on_bar;
+    state.host = strategy_native_host_create_v1(&table);
+    CHECK(state.host != NULL, "moved close host create failed");
+    if (!state.host) return;
+    CHECK_EQ_INT(strategy_configure_native_v1(state.host, &spec), 0, "moved close configure");
+    bars = pf_twin_bars(&n);
+    CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, n, NULL), PF_NATIVE_OK,
+                 "moved close run did not complete");
+    CHECK_EQ_INT(state.failures, 0, "a moved full close lost its group");
+    CHECK_EQ_INT(state.calculations, n, "moved close calculations");
+    strategy_native_host_free(state.host);
+}
+
 /* A callback that returns non-zero latches CallbackException and ends the run
  * Failed with the documented code. */
 static int refusing_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at) {
@@ -10231,6 +10311,7 @@ int pf_native_c_api_checks(void) {
     check_struct_and_tag_refusals();
     check_spec_extension();
     check_lifecycle_round_trips();
+    check_moved_full_close();
     check_callback_failure_latch();
     check_started_then_failed_report();
     check_nested_run_report_ownership();

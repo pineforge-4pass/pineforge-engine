@@ -126,15 +126,15 @@ std::uint64_t cancel_group(const no::Request& request) {
     return member && member->effect == no::GroupEffect::Cancel ? member->group : 0;
 }
 
-// A size that binds at the arm or match still asks for units. Only a
-// quantity-free close or a size that grants no steps has none.
+// A close of everything has units, and a size that binds at the arm or
+// match still asks for some. Only a size that grants no steps has none.
 bool continues_member(const no::Request& before, const no::LiveRequest& live,
                       const NativeOrderLink& link, const std::optional<NativeOrderLink::Quote>& quoted) {
     const auto& next = live.request();
     return before.intent.index() == next.intent.index() && opening(before) == opening(next)
         && before.trigger.index() == next.trigger.index() && cancel_group(before) == cancel_group(next)
         && (quoted ? quoted->order.steps > 0
-                   : !std::holds_alternative<no::RemainingFlattenAll>(live.remaining) && link.bookable(live));
+                   : link.bookable(live));
 }
 
 // An armed request may cover the whole book even though it names a parent.

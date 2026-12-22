@@ -328,6 +328,112 @@ void cancel_all_with_waiting_call(bool direct) {
     CHECK(host.physical_position().signed_units == 24);
 }
 
+// A stop and a limit close everything, and each ends the other. Moving one of
+// them ends neither: docs/order-machine.md keeps the group while the new order
+// has units and the same function, kind and group, and 1.16.0 kept it too.
+// The pair is sent for two lots already held, before their entries fill, or
+// bound to one entry of two units.
+enum class Pair { Held, Early, Bound };
+
+void move_full_close(bool direct, double side, bool keep, bool stop_moves, int moves, Pair pair) {
+    Host host;
+    NativeExecutionConsumer::bound(host).set_direct_mutation(direct);
+    const double entry = pair == Pair::Held ? 100 : 100 + side * 2;
+    // The stop waits 5 behind 100 and the limit 5 ahead. Each move is one
+    // point towards the gain. The last bar stands at the peer's price.
+    const double end = 100 + (stop_moves ? side : -side) * 5;
+    const auto level = [&](int move) -> no::Trigger {
+        if (stop_moves) return no::Stop{100 - side * (5 - move)};
+        return no::Limit{100 + side * (5 + move)};
+    };
+    const int sent = pair == Pair::Held ? 2 : 1;
+    auto close = flat("moved");
+    close.group = no::Member{1, 1, no::GroupEffect::Cancel};
+    no::RequestHandle moved, peer;
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) {
+            auto open = tx(pair == Pair::Bound ? 2 * side : side);
+            if (pair != Pair::Held) open.trigger = no::Stop{entry};
+            const auto first = put(h, open);
+            if (pair == Pair::Bound) close.owner = no::WaitForApplied{first};
+            else put(h, open);
+        }
+        if (h.calculations == sent) {
+            close.trigger = level(0);
+            moved = put(h, close);
+            auto other = close;
+            other.label = "peer";
+            other.trigger = stop_moves ? no::Trigger{no::Limit{end}} : no::Trigger{no::Stop{end}};
+            other.group = no::Member{1, 2, no::GroupEffect::Cancel};
+            peer = put(h, other);
+        } else if (h.calculations > sent && h.calculations <= sent + moves) {
+            close.trigger = level(h.calculations - sent);
+            no::ReplaceOptions options;
+            options.keep_handle = keep;
+            const auto result = h.replace(moved, close, options);
+            REQUIRE(result.status == no::ReplaceStatus::Replaced && result.successor);
+            CHECK((*result.successor == moved) == keep);
+            moved = *result.successor;
+            CHECK(h.native_working_request(moved) && h.native_working_request(peer));
+            CHECK(events<no::CancelledEvent>(h).empty());
+        } else if (h.calculations == 5) {
+            const auto fills = events<no::ExecutionAppliedEvent>(h);
+            REQUIRE(fills.size() == (pair == Pair::Bound ? 2u : 3u)); // the entries and one close
+            const auto& last = fills.back();
+            CHECK(last.handle() == peer && last.resolved_price == end);
+            CHECK(last.closed_units == 2 && last.opened_units == 0);
+            CHECK(h.physical_position().signed_units == 0);
+            CHECK(events<no::CancelledEvent>(h).size() == 1);
+            check_peer(h, moved, last.ordinal);
+        }
+    };
+    auto setup = spec("group-full-close");
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    run(host, setup, {100, 100, 100, entry, end});
+    completed(host);
+    CHECK(host.calculations == 5);
+}
+
+// The same page ends the peer when the group or the kind of trigger changes, or
+// when a number of units becomes everything.
+enum class Leave { Group, Trigger, Size };
+
+void full_close_leaves(bool direct, double side, Leave leave) {
+    Host host;
+    NativeExecutionConsumer::bound(host).set_direct_mutation(direct);
+    no::RequestHandle moved, peer;
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) {
+            put(h, tx(2 * side));
+        } else if (h.calculations == 2) {
+            auto close = leave == Leave::Size ? reduce(2) : flat();
+            close.trigger = no::Stop{100 - side * 5};
+            close.group = no::Member{1, 1, no::GroupEffect::Cancel};
+            moved = put(h, close);
+            auto other = flat("peer");
+            other.trigger = no::Limit{100 + side * 5};
+            other.group = no::Member{1, 2, no::GroupEffect::Cancel};
+            peer = put(h, other);
+        } else if (h.calculations == 3) {
+            auto next = flat();
+            next.trigger = no::Stop{100 - side * 4};
+            if (leave == Leave::Trigger) next.trigger = no::Limit{100 + side * 6};
+            if (leave != Leave::Group) next.group = no::Member{1, 1, no::GroupEffect::Cancel};
+            no::ReplaceOptions options;
+            options.keep_handle = direct;
+            const auto result = h.replace(moved, next, options);
+            REQUIRE(result.status == no::ReplaceStatus::Replaced && result.successor);
+            CHECK(h.native_working_request(*result.successor));
+            check_peer(h, peer, result.event_ordinal);
+        }
+    };
+    auto setup = spec("group-full-close-leaves");
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    run(host, setup, {100, 100, 100});
+    completed(host);
+    CHECK(host.calculations == 3);
+}
+
 } // namespace
 
 int main() {
@@ -345,6 +451,23 @@ int main() {
             test((label + "reprice waiting member").c_str(), [&] { replace_waiting_member(direct, side, true); });
             test("only a refusal at the fill ends the peer", [&] { funds_at_call_and_fill(direct, side); });
             test("the money answers before the hook", [&] { funds_answer_before_the_hook(direct, side); });
+            for (bool keep : {false, true}) {
+                const auto row = [&](const char* name, bool stop_moves, int moves, Pair pair) {
+                    test((label + (keep ? "kept handle " : "new handle ") + name).c_str(),
+                         [&] { move_full_close(direct, side, keep, stop_moves, moves, pair); });
+                };
+                row("full stop moves", true, 1, Pair::Held);
+                row("full limit moves", false, 1, Pair::Held);
+                row("full stop moves twice", true, 2, Pair::Held);
+                row("full stop moves before the entries fill", true, 1, Pair::Early);
+                row("full stop bound to its entry moves", true, 1, Pair::Bound);
+            }
+            const auto leaves = [&](const char* name, Leave leave) {
+                test((label + name).c_str(), [&] { full_close_leaves(direct, side, leave); });
+            };
+            leaves("full close leaves its group", Leave::Group);
+            leaves("full close changes its trigger", Leave::Trigger);
+            leaves("sized close becomes full", Leave::Size);
         }
     }
     return failures == 0 ? 0 : 1;
