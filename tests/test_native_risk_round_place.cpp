@@ -259,9 +259,82 @@ void drive_crossing() {
     CHECK(close.definition->origin == no::RequestOrigin::KernelRisk && close.first_trade_index == 1);
     CHECK(close.closed_units == 3 && close.closed_trade_count == 1);
 }
+
+// Every fill costs 10, so the three entries leave a loss of 30. The cuts of
+// the closing calculation bring it past the drawdown limit of 35 with 2 units
+// held, while the older order waits for the next open.
+struct DrawdownBook final : source::PineStrategyHost {
+    bool buy, older;
+
+    DrawdownBook(bool is_long, bool with_older) : buy(is_long), older(with_older) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 100'000;
+        config.margin_long = config.margin_short = 0;
+        config.process_orders_on_close = false;
+        config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+        config.commission_value = 10;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(1);
+        set_syminfo_pointvalue(1);
+        set_syminfo_timezone("UTC");
+        set_pine_risk_max_drawdown(35, false);
+    }
+
+    void on_source_bar(const Bar&) override {
+        constexpr double none = std::numeric_limits<double>::quiet_NaN();
+        if (pine_bar_index() == 0) {
+            strategy_order("first", buy, 1);
+            strategy_order("second", buy, 1);
+            strategy_order("lot", buy, 2);
+        }
+        if (pine_bar_index() != 1) return;
+        if (older) strategy_order("older", !buy, 3);
+        strategy_close("first", "", none, none, true);
+        strategy_close("second", "", none, none, true);
+    }
+};
+
+// The older order trades 3 first at the next open. It takes the lot of 2 and
+// opens 1 on the other side. The account's close still trades its own 2, so
+// 3 are left there, in lots of 1 and 2. With no older order nothing is left.
+// Next open in a new day, recorded on TradingView on daily bars, where each
+// open starts a day: an older order shuts the lot at the open, and the
+// account's order still trades its full size and opens the other side; without
+// the older order it shuts the position.
+// Next open in the same day, recorded on TradingView on hourly bars, with the
+// limit reached and the next open in one session: the account's order still
+// trades its full size. docs/order-machine.md, Drawdown, says the same: the size
+// is set once, with the units held at the look that detects the breach, and the
+// order trades at the next open after a closing fill.
+void drawdown_at_next_open(bool new_day, bool buy, bool older) {
+    const Bar bars[] = {
+        {100, 100, 100, 100, 1, T},
+        {100, 100, 100, 100, 1, T + 60'000},
+        {100, 100, 100, 100, 1, T + (new_day ? 86'400'000 : 120'000)},
+    };
+    DrawdownBook book(buy, older);
+    book.run(bars, static_cast<int>(std::size(bars)), "1", "1");
+    CHECK(book.last_run_status() == 0 && book.last_error().empty());
+    const auto got = book.physical_position();
+    const double units = older ? (buy ? -3 : 3) : 0;
+    const std::size_t lots = older ? 2 : 0;
+    if (got.signed_units == units && got.lot_count == lots) return;
+    ++failures;
+    std::cerr << "FAIL drawdown " << (buy ? "long" : "short")
+              << (new_day ? ", next open in a new day" : ", next open in the same day")
+              << ": expected " << units << " in " << lots << " lots, got "
+              << got.signed_units << " in " << got.lot_count << '\n';
+}
 } // namespace
 
 int main() {
+    for (const bool new_day : {false, true}) {
+        for (const bool buy : {true, false})
+            r4_test::test("drawdown close after an older market order",
+                          [=] { drawdown_at_next_open(new_day, buy, true); });
+        r4_test::test("drawdown close with no older order",
+                      [=] { drawdown_at_next_open(new_day, true, false); });
+    }
     r4_test::test("risk close at the opening halt", drive_opening);
     r4_test::test("risk close after a limit fills on the way to the high", drive_crossing);
     return r4_test::failures ? 1 : 0;

@@ -56,14 +56,14 @@ public:
 
     enum class Reason { None, FillsPerDay, LossPerDay, Drawdown, LosingDays };
 
-    // A daily close left by the closing fills joins the next opening
-    // round. Only a new session resets the count and defers the base.
+    // A close left by the closing fills joins the next opening round.
+    // Only a new session resets the count and defers the base.
     Reason opening(bool new_day) {
         if (new_day) {
             fills_ = 0;
             fills_reached_ = false;
             day_equity_.reset();
-        } else if (!daily_blocked()) return Reason::None;
+        }
         return std::exchange(pending_, Reason::None);
     }
 

@@ -2578,8 +2578,8 @@ void limit_at_seal(int d, Limit limit, bool all) {
            "wrong cut at seal");
     expect(s.waiting() == (limit == Limit::Fills && !all ? 1 : 0), "wrong queue at seal");
     s.trade(4, 102);
-    // The same day's opening look sends the drawdown order. Without
-    // a calculation its turn comes with the next print at that price.
+    // The drawdown order left by the closing fills trades at the first print
+    // of the next open. The second print finds nothing left to do.
     if (limit == Limit::Drawdown && !all) s.trade(4, 102);
     expect_count("fills at open", 3, s.actions());
     expect_count("trades at open", 2, static_cast<int>(s.closed_trade_count()));
