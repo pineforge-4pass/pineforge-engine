@@ -101,6 +101,46 @@ void check_turn(double side, Price price, Size size, Market market,
         CHECK(events<no::ActivatedEvent>(host).empty());
 }
 
+// Derived from the page, not measured: named lots stay the same lots. The
+// turn closes both (1 + 2 - 4 = -1) and ends their stop, whether its level
+// is passed at that very open or one bar later. The new lot stays.
+void check_named_lots(double side, bool gap) {
+    const double past = 100 - 4 * side;
+    Host host;
+    no::RequestHandle first, second, stop, turn;
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) {
+            first = put(h, tx(side, "first"));
+            second = put(h, tx(2 * side, "second"));
+        } else if (h.calculations == 2) {
+            auto request = flat("stop");
+            request.trigger = no::Stop{100 - 3 * side};
+            request.owner = no::BindOpenings{{first, second}, h.cycle(), {}};
+            stop = put(h, request);
+        } else if (h.calculations == 3) {
+            turn = put(h, tx(-4 * side, "turn"));
+        }
+    };
+    auto setup = spec("named-lots-after-turn");
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    run(host, setup, {100, 100, 100, gap ? past : 100, past});
+    completed(host);
+    REQUIRE(host.calculations == 5);
+
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 3);
+    CHECK(fills[2].handle() == turn && fills[2].resolved_price == (gap ? past : 100));
+    CHECK(fills[2].closed_units == 3 && fills[2].opened_units == -side);
+    const auto cancelled = events<no::CancelledEvent>(host);
+    REQUIRE(cancelled.size() == 1);
+    CHECK(cancelled[0].handle() == stop && cancelled[0].reason == no::CancelReason::OwnerGone);
+    CHECK(cancelled[0].cause && cancelled[0].cause->ordinal == fills[2].ordinal);
+    CHECK(events<no::NoEffectEvent>(host).empty() && host.native_working_requests().empty());
+    REQUIRE(host.lots().size() == 1);
+    CHECK(host.lots()[0].entry_incarnation == turn.incarnation);
+    CHECK(host.physical_position().signed_units == -side);
+}
+
 // A trail or stop-limit arms before the first fill. Give it both openings
 // so the loss of the first owner cannot cancel it before its turn.
 struct TurnHost : Host {
@@ -228,6 +268,12 @@ int main() {
                 check_open(side, size, no::StopLimit{next, next});
             });
             test((label + "market close").c_str(), [=] { check_open(side, size, no::Market{}); });
+        }
+    for (double side : {1., -1.})
+        for (bool gap : {false, true}) {
+            const std::string label = std::string(side > 0 ? "long" : "short")
+                + " stop for named lots, passed " + (gap ? "at" : "after") + " the turn";
+            test(label.c_str(), [=] { check_named_lots(side, gap); });
         }
     return failures != 0;
 }
