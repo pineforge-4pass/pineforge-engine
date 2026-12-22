@@ -265,10 +265,7 @@ Json json_real(double value) {
         throw std::runtime_error("nonfinite native identity number");
     if (value == 0.0)
         value = 0.0;
-    std::ostringstream s;
-    s.imbue(std::locale::classic());
-    s << std::setprecision(17) << value;
-    return Json::number(s.str());
+    return Json::number(number_text(value));
 }
 
 Json json_u64(std::uint64_t value) { return Json::number(std::to_string(value)); }
@@ -598,13 +595,16 @@ std::size_t most_rows(const std::string& path, std::size_t limit) {
 
 }  // namespace
 
-WarmupFile read_warmup(const std::string& path, std::size_t limit, bool native) {
+WarmupFile read_warmup(const std::string& path, std::size_t limit, bool native,
+                       std::optional<std::size_t> counted) {
     WarmupFile file;
     WarmupRows rows(native);
     // Room for every row at once: an array that grows holds the rows twice for
     // a moment. A pipe can be read only once, so there it has to grow.
     std::error_code none;
-    if (std::filesystem::is_regular_file(path, none))
+    if (counted)
+        rows.reserve(*counted);
+    else if (std::filesystem::is_regular_file(path, none))
         rows.reserve(most_rows(path, limit));
     const auto keep_refusal = [&](const auto& step) {
         if (file.refused)

@@ -3,6 +3,8 @@
 #include "capabilities.hpp"
 #include "deployment_identity.hpp"
 #include "native_startup.hpp"
+#include "live_memory.hpp"
+#include "out_of_memory.hpp"
 #include "strategy_library.hpp"
 #include "store.hpp"
 #include "transport.hpp"
@@ -152,6 +154,10 @@ struct Config {
     ReportJsonlMode report_jsonl = ReportJsonlMode::Off;
     std::optional<std::int64_t> max_output_series;
     std::optional<std::uint64_t> memory_limit;
+    // The whole process. Auto: the number that the run names for itself.
+    std::optional<std::uint64_t> process_limit;
+    bool process_limit_auto = false, memory_plan = false;
+    bool counts_memory() const { return process_limit || process_limit_auto || memory_plan; }
 };
 
 void help() {
@@ -165,6 +171,8 @@ void help() {
                  "         --syminfo KEY=VALUE --chart-timezone UTC\n"
                  "         --limit-output-series N (N >= 0; 0 or absent = unlimited)\n"
                  "         --memory-limit BYTES (overrides PINEFORGE_MEMORY_LIMIT_BYTES)\n"
+                 "         --memory-plan (print the memory this run needs as JSON; start nothing)\n"
+                 "         --process-memory-limit BYTES|auto (whole process; overrides PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES)\n"
                  "         --subscribe subscription.json (WebSocket only)\n"
                  "         --webhook-secret-env NAME --allow-insecure-http\n"
                  "         --webhook-routes FILE (strict per-action routing; optional webhooks)\n"
@@ -234,13 +242,31 @@ std::pair<std::string, std::string> pair_arg(const std::string &s) {
         throw std::runtime_error("expected KEY=VALUE");
     return {s.substr(0, n), s.substr(n + 1)};
 }
-std::uint64_t memory_bytes(std::string_view value) {
+std::uint64_t memory_bytes(std::string_view value,
+                           const char* refusal = "expected a whole number of bytes for --memory-limit") {
     std::uint64_t bytes = 0;
     const auto last = value.data() + value.size();
     const auto result = std::from_chars(value.data(), last, bytes);
     if (result.ec != std::errc{} || result.ptr != last)
-        throw std::runtime_error("expected a whole number of bytes for --memory-limit");
+        throw std::runtime_error(refusal);
     return bytes;
+}
+void set_process_limit(Config& c, const std::string& option, std::string_view value) {
+    c.process_limit_auto = value == "auto";
+    if (!c.process_limit_auto)
+        c.process_limit = memory_bytes(value,
+            (option + " requires auto or a whole number of bytes up to 18446744073709551615").c_str());
+}
+// Refuses by name what has no largest number in a run without an end.
+void require_countable(const Config& c) {
+    const std::string option = c.memory_plan ? "--memory-plan" : "the process memory limit";
+    if (c.native_event_retention && *c.native_event_retention != pineforge::NativeEventRetention::Window)
+        throw std::runtime_error(option + " cannot be combined with --native-event-retention " +
+            (*c.native_event_retention == pineforge::NativeEventRetention::Full ? "full" : "commands") +
+            ": the events that it keeps grow with the inputs");
+    if (c.order_events && c.native_config.empty())
+        throw std::runtime_error(option + " cannot be combined with --order-events without --native-config: "
+                                          "the events that it keeps grow with the inputs");
 }
 Config args(int argc, char **argv) {
     Config c;
@@ -288,11 +314,17 @@ Config args(int argc, char **argv) {
             c.feed_complete = true;
             continue;
         }
+        if (a == "--memory-plan") {
+            c.memory_plan = true;
+            continue;
+        }
         if (i + 1 == argc)
             throw std::runtime_error("missing option value: " + a);
         std::string v = argv[++i];
         if (a == "--memory-limit")
             c.memory_limit = memory_bytes(v);
+        else if (a == "--process-memory-limit")
+            set_process_limit(c, a, v);
         else if (a == "--strategy")
             c.strategy = v;
         else if (a == "--warmup")
@@ -497,6 +529,11 @@ Config args(int argc, char **argv) {
         if (const char* value = std::getenv("PINEFORGE_MEMORY_LIMIT_BYTES"))
             c.memory_limit = memory_bytes(value);
     }
+    if (!seen.count("--process-memory-limit")) {
+        if (const char* value = std::getenv("PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES"))
+            set_process_limit(c, "PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES", value);
+    }
+    if (c.counts_memory()) require_countable(c);
     return c;
 }
 std::string read_file(const std::string &path, std::size_t limit) {
@@ -558,6 +595,7 @@ class Strategy {
     decltype(&strategy_get_effective_settings) settings_receipt_ = nullptr;
     decltype(&strategy_capabilities_receipt) capabilities_receipt_ = nullptr;
     decltype(&strategy_capabilities_receipt) confirmed_bar_receipt_ = nullptr;
+    decltype(&strategy_get_last_error_code) error_code_ = nullptr;
     template <class T> T symbol(const char *name) {
         auto p = pineforge::runner::lookup<T>(library_, name);
         if (!p)
@@ -569,12 +607,14 @@ class Strategy {
         return pineforge::runner::lookup<T>(library_, name);
     }
     void release() {
-        if (state && free)
-            free(state);
-        state = nullptr;
+        free_engine();
         if (library_)
             dlclose(library_);
         library_ = nullptr;
+    }
+    bool out_of_memory() const {
+        const char* code = error_code_ ? error_code_(state) : nullptr;
+        return code && std::strcmp(code, "out_of_memory") == 0;
     }
 
   public:
@@ -600,12 +640,59 @@ class Strategy {
     ~Strategy() { release(); }
     Strategy(const Strategy &) = delete;
     Strategy &operator=(const Strategy &) = delete;
+    // The library stays: a failure on its way can still need its code.
+    void free_engine() {
+        if (state && free)
+            free(state);
+        state = nullptr;
+    }
     void check(int rc) {
         if (rc != 0) {
             const char *e = error ? error(state) : nullptr;
-            throw std::runtime_error(std::string("native stream refused: ") +
-                                     (e ? e : "unknown error"));
+            const auto text = std::string("native stream refused: ") + (e ? e : "unknown error");
+            if (memory_limited && out_of_memory()) throw OutOfMemory(text);
+            throw std::runtime_error(text);
         }
+    }
+    // The engine answers 0 when it could not read its state. Where memory ran
+    // out that is no hash, and it must not reach the ledger.
+    std::uint64_t state_hash() {
+        const auto value = hash(state);
+        if (!value && memory_limited && out_of_memory())
+            throw OutOfMemory("native state hash could not be read");
+        return value;
+    }
+    // Divides these bytes among the engine's stores.
+    void limit_stores(std::uint64_t bytes) {
+        const auto set = symbol<decltype(&strategy_set_cache_policy_v1)>(
+            "strategy_set_cache_policy_v1");
+        const pf_cache_policy_entry_v1 entry{PF_CACHE_KIND_TOTAL_MEMORY, 0, bytes};
+        const pf_cache_policy_v1 policy{sizeof(policy), 1, 1, &entry, {}};
+        if (set(state, &policy) != 0) {
+            const auto args = optional_symbol<decltype(&strategy_get_last_error_args)>(
+                "strategy_get_last_error_args");
+            const char* reason = args ? args(state) : error(state);
+            throw std::runtime_error(std::string("memory limit rejected: ") +
+                                     (reason ? reason : "unsupported"));
+        }
+    }
+    // What the engine needs for a stream that starts from so many bars. Ask
+    // with the settings of the run and before it begins.
+    std::optional<pf_memory_plan_v1> memory_plan(const Config& c, std::int64_t bars) {
+        const auto ask = optional_symbol<decltype(&strategy_memory_plan_v1)>("strategy_memory_plan_v1");
+        if (!ask) return std::nullopt;
+        pf_memory_plan_input_v1 input{};
+        input.struct_size = sizeof(input);
+        input.version = 1;
+        input.chart_bars = bars;
+        input.input_tf = c.input_tf.c_str();
+        input.script_tf = c.script_tf.c_str();
+        pf_memory_plan_v1 plan{};
+        plan.struct_size = sizeof(plan);
+        plan.version = 1;
+        if (ask(state, &input, &plan) != 0)
+            throw std::runtime_error("the engine could not count its memory");
+        return plan;
     }
     void load(const std::string &path, const std::optional<std::int64_t>& maximum,
               const std::optional<std::uint64_t>& memory_limit) {
@@ -632,6 +719,7 @@ class Strategy {
             has_current_engine_layout = declared_layout == PF_STREAM_ENGINE_LAYOUT_VERSION;
             free = symbol<decltype(&strategy_free)>("strategy_free");
             error = symbol<decltype(error)>("strategy_get_last_error");
+            error_code_ = optional_symbol<decltype(error_code_)>("strategy_get_last_error_code");
             tick = symbol<decltype(tick)>("strategy_stream_push_tick");
             bar = symbol<decltype(bar)>("strategy_stream_push_bar");
             advance = symbol<decltype(advance)>("strategy_stream_advance_time");
@@ -688,19 +776,7 @@ class Strategy {
             }
             if (!state)
                 throw std::runtime_error(series_limit.creation_failure("strategy creation failed"));
-            if (memory_limit) {
-                const auto set = symbol<decltype(&strategy_set_cache_policy_v1)>(
-                    "strategy_set_cache_policy_v1");
-                const pf_cache_policy_entry_v1 entry{PF_CACHE_KIND_TOTAL_MEMORY, 0, *memory_limit};
-                const pf_cache_policy_v1 policy{sizeof(policy), 1, 1, &entry, {}};
-                if (set(state, &policy) != 0) {
-                    const auto args = optional_symbol<decltype(&strategy_get_last_error_args)>(
-                        "strategy_get_last_error_args");
-                    const char* reason = args ? args(state) : error(state);
-                    throw std::runtime_error(std::string("memory limit rejected: ") +
-                                             (reason ? reason : "unsupported"));
-                }
-            }
+            if (memory_limit) limit_stores(*memory_limit);
             auto contract_fn = optional_symbol<decltype(&strategy_execution_contract)>(
                 "strategy_execution_contract");
             contract = 1;
@@ -1001,10 +1077,7 @@ Json num(std::uint64_t value) { return Json::number(std::to_string(value)); }
 Json real(double value) {
     if (!std::isfinite(value))
         throw std::runtime_error("nonfinite native action");
-    std::ostringstream s;
-    s.imbue(std::locale::classic());
-    s << std::setprecision(17) << value;
-    return Json::number(s.str());
+    return Json::number(number_text(value));
 }
 Json checkpoint_diagnostic_json(const std::optional<CheckpointDiagnostic>& diagnostic) {
     if (!diagnostic) return Json{};
@@ -1032,7 +1105,7 @@ std::string cumulative_report(Strategy& strategy, const std::string& deployment,
     if (strategy.has_current_engine_layout) {
         const auto patch = accumulator.update(
             *static_cast<const pineforge::BacktestEngine*>(strategy.state), cursor, final_input);
-        const auto state_hash = strategy.hash(strategy.state);
+        const auto state_hash = strategy.state_hash();
         result = deltas.update(patch, deployment, cursor, state_hash, commit);
     } else {
         pf_report_t report{};
@@ -1045,7 +1118,7 @@ std::string cumulative_report(Strategy& strategy, const std::string& deployment,
         std::optional<double> equity;
         if (strategy.initial_capital && report.equity_curve_len > 0)
             equity = strategy.initial_capital(strategy.state) + report.net_profit + report.metrics.equity.open_pl;
-        result = deltas.update(report, deployment, cursor, strategy.hash(strategy.state), equity, commit);
+        result = deltas.update(report, deployment, cursor, strategy.state_hash(), equity, commit);
     }
     if (verify) verify(result);
     return result;
@@ -1222,6 +1295,7 @@ Json feed_record(const std::string &message) {
             require_feed_event(record);
         return record;
     } catch (const std::exception &error) {
+        if (ran_out_of_memory()) throw;
         throw std::runtime_error(
             std::string("invalid feed message: ") + error.what() +
             "; PineForge feed events required; use an external feed adapter (runner/README.md#feed-format)");
@@ -1231,8 +1305,81 @@ LegacyIdentityFields legacy_fields(const Config &c) {
     return {c.mode,     c.input_tf, c.script_tf, c.session, c.timezone, c.chart_timezone,
             c.symbol,   c.name,     c.webhook,   c.inputs,  c.overrides, c.syminfo};
 }
+bool is_websocket(const std::string& url) {
+    return url.rfind("ws://", 0) == 0 || url.rfind("wss://", 0) == 0;
+}
+// The settled rows of the report go to files beside the ledger.
+std::string report_directory(const Config& c) {
+    return fs::weakly_canonical(fs::absolute(c.ledger)).parent_path().string();
+}
+// The name of the memory filesystem that this directory is on, or null.
+const char* memory_filesystem(const std::string& directory) {
+#if defined(__linux__)
+    struct statfs backing{};
+    if (::statfs(directory.c_str(), &backing) == 0)
+        return pineforge::detail::scratch_memory_filesystem_name(static_cast<std::uint64_t>(backing.f_type));
+#else
+    (void)directory;
+#endif
+    return nullptr;
+}
+// Without files the settled rows would stay in memory, and those have no
+// largest number.
+void require_report_files(const Config& c) {
+    const std::string needed = "the process memory limit needs files beside the ledger for the report's settled rows: ";
+    const auto directory = report_directory(c);
+    try {
+        ReportSpool probe(directory);
+    } catch (const std::exception& error) {
+        throw std::runtime_error(needed + error.what());
+    }
+    if (const char* memory = memory_filesystem(directory))
+        throw std::runtime_error(needed + "the ledger's directory is on " + memory);
+}
+// Counts what this run needs, with the library loaded, the settings made and
+// no bar read, and holds the process to its limit. False: only the numbers
+// were asked for, and they are printed.
+bool admit_memory(const Config& c, Strategy& strategy, std::size_t receivers,
+                  std::optional<LiveMemory>& memory) {
+    LiveRun run;
+    run.history = c.warmup;
+    run.native = c.native.present;
+    run.status_file = !c.status_file.empty();
+    run.sender = receivers || !c.control_dir.empty();
+    run.receivers = receivers;
+    run.at_once = c.routing.delivery.max_in_flight;
+    run.feed_url = !c.feed_url.empty();
+    run.feed_snapshots = run.feed_url && !is_websocket(c.feed_url);
+    memory.emplace(run, c.process_limit, c.memory_limit);
+    const auto ask = [&] {
+        const auto plan = strategy.memory_plan(c, memory->bars());
+        const auto next_bar = strategy.memory_plan(c, memory->bars() + 1);
+        if (plan && next_bar) memory->add(*plan, *next_bar);
+        return plan.has_value();
+    };
+    if (ask()) {
+        // Smaller stores can need more beside them, so both answers count.
+        strategy.limit_stores(memory->smallest_stores());
+        ask();
+        if (c.process_limit_auto) memory->set_limit(memory->number());
+    } else if (!c.memory_plan) {
+        throw std::runtime_error("the process memory limit requires strategy_memory_plan_v1");
+    }
+    if (c.memory_plan) {
+        std::cout << memory->document() << '\n' << std::flush;
+        if (!std::cout) throw std::runtime_error("memory plan stdout write failed");
+        return false;
+    }
+    if (!strategy.has_current_engine_layout)
+        throw std::runtime_error("the process memory limit requires the current engine layout; rebuild strategy");
+    memory->admit();
+    require_report_files(c);
+    memory->hold();
+    strategy.limit_stores(memory->stores());
+    return true;
+}
 
-int run(Config c) {
+int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) {
     c.routing = c.routes_path.empty()
         ? single_target(c.webhook, c.secret_env, c.allow_http)
         : parse_routes(read_file(c.routes_path, MAX_FRAME), c.allow_http, c.webhook, c.secret_env);
@@ -1266,9 +1413,10 @@ int run(Config c) {
         if (c.input_tf != "1")
             throw std::runtime_error("native runner input-tf currently must be 1 minute");
     }
-    auto original = read_warmup(c.warmup, MAX_ARTIFACT, !pine_minute_input(c));
-    const ArtifactDigests artifacts{original.sha256, file_sha256(c.strategy, MAX_ARTIFACT)};
-    Strategy strategy;
+    const bool counted = c.counts_memory();
+    WarmupFile original;
+    if (!counted) original = read_warmup(c.warmup, MAX_ARTIFACT, !pine_minute_input(c));
+    ArtifactDigests artifacts{original.sha256, file_sha256(c.strategy, MAX_ARTIFACT)};
     strategy.load(c.strategy, c.max_output_series, c.memory_limit);
     if (file_sha256(c.strategy, MAX_ARTIFACT) != artifacts.library)
         throw std::runtime_error("strategy library changed during initialization");
@@ -1278,6 +1426,14 @@ int run(Config c) {
     if (c.order_events && !strategy.has_current_engine_layout)
         throw std::runtime_error("order-events requires the current engine layout; rebuild strategy");
     strategy.require_contract(c);
+    if (counted) {
+        // The number stands before the first bar is read.
+        strategy.configure(c);
+        if (!admit_memory(c, strategy, targets.size(), memory)) return 0;
+        original = read_warmup(c.warmup, MAX_ARTIFACT, !pine_minute_input(c),
+                               static_cast<std::size_t>(memory->bars()));
+        artifacts.warmup = original.sha256;
+    }
     if (original.refused) std::rethrow_exception(original.refused);
     auto& warmup = original.bars;
     if (chart_delivery(c)) {
@@ -1286,7 +1442,9 @@ int run(Config c) {
         if (!c.input_clock || !c.input_calendar)
             throw std::runtime_error("input timeframe or session calendar is invalid");
     }
-    strategy.configure(c);
+    if (!counted) strategy.configure(c);
+    // The events of a limited run may not grow with its inputs.
+    if (counted && c.native.present) c.native_event_retention = pineforge::NativeEventRetention::Window;
     // The v1 native configuration keeps the kernel's whole event record: a row
     // per driver point for the life of the stream. This runner reads none of
     // it, but a native host may poll it, so only a stream that asks
@@ -1417,9 +1575,10 @@ int run(Config c) {
     ControlDirectory controls(c.control_dir);
     LedgerOptions ledger_options;
     ledger_options.report_checkpoint_interval = c.checkpoint_interval;
-    // Only the opt-in window streams a large checkpoint into a BLOB; every other
-    // run stores it as TEXT from one string, as 1.13.0 did.
-    ledger_options.stream_large_checkpoints = window_retention;
+    // Only the opt-in window and the memory limit stream a large checkpoint into
+    // a BLOB; every other run stores it as TEXT from one string, as 1.13.0 did.
+    const bool report_in_files = window_retention || counted;
+    ledger_options.stream_large_checkpoints = report_in_files;
     // A spool file that later cannot be created or written (a full disk, a
     // file-size limit) keeps its rows in memory, as 1.13.0 kept them all; the
     // run goes on with the same bytes and says so once.
@@ -1440,37 +1599,32 @@ int run(Config c) {
     // All modes fold the same carried patches. Only cumulative output, legacy
     // verification and checkpoint equality need to serialize the document.
     // Rows the report has settled leave the process in every mode: they go to
-    // anonymous spool files beside the ledger. Only the opt-in window also
-    // moves the curve to a scratch file there; a default run keeps it in
-    // memory, as 1.13.0 did.
-    auto report_scratch = fs::weakly_canonical(fs::absolute(c.ledger)).parent_path().string();
+    // anonymous spool files beside the ledger. Only the opt-in window and the
+    // memory limit also move the curve to a scratch file there; a default run
+    // keeps it in memory, as 1.13.0 did.
+    auto report_scratch = report_directory(c);
     try {
         ReportSpool probe(report_scratch); // Can this directory hold an unnamed file?
     } catch (const std::exception& error) {
+        if (counted) throw;
         // The recovery fold can already have warned about the same refusal.
         if (!pineforge::live::report_spool_failure_reported().exchange(true))
             std::cerr << "pineforge-live: warning: the live report's settled rows stay in memory: "
                       << error.what() << '\n';
         report_scratch.clear();
     }
-#if defined(__linux__)
     // O_TMPFILE and mkstemp both work on a memory filesystem, so the probe
     // above admits it; the spooled rows then sit in RAM as page cache. Say so,
     // as the curve's warning below does (the curve scratch refuses it).
     if (!report_scratch.empty()) {
-        struct statfs backing{};
-        if (::statfs(report_scratch.c_str(), &backing) == 0) {
-            if (const char* memory = pineforge::detail::scratch_memory_filesystem_name(
-                    static_cast<std::uint64_t>(backing.f_type)))
-                std::cerr << "pineforge-live: warning: the live report's settled rows stay in memory: "
-                          << "the ledger's directory is on " << memory << '\n';
-        }
+        if (const char* backing = memory_filesystem(report_scratch))
+            std::cerr << "pineforge-live: warning: the live report's settled rows stay in memory: "
+                      << "the ledger's directory is on " << backing << '\n';
     }
-#endif
     ReportDeltas report_deltas(true, c.report_jsonl == ReportJsonlMode::DeltaV2, c.chart_timezone,
                                report_scratch);
     std::unique_ptr<pineforge::LiveReportAccumulator> accumulator;
-    if (window_retention) {
+    if (report_in_files) {
         if (report_scratch.empty()) {
             std::cerr << "pineforge-live: warning: the live report's equity curve stays in memory: "
                       << "the ledger's directory cannot hold scratch files\n";
@@ -1479,6 +1633,7 @@ int run(Config c) {
                 accumulator = std::make_unique<pineforge::LiveReportAccumulator>(c.ratio_interval,
                     report_scratch, static_cast<pineforge::BacktestEngine*>(strategy.state));
             } catch (const std::exception& error) {
+                if (counted) throw;
                 // The engine's scratch needs a disk-backed directory. A ledger on a
                 // memory filesystem keeps the curve where it always was.
                 std::cerr << "pineforge-live: warning: the live report's equity curve stays in memory: "
@@ -1517,7 +1672,7 @@ int run(Config c) {
         report_deltas.begin([&](const pineforge::report::LiveReportVisitor& visitor) {
             return report_accumulator.visit_update(
                 *static_cast<const pineforge::BacktestEngine*>(strategy.state), 0, visitor);
-        }, deployment, [&] { return strategy.hash(strategy.state); });
+        }, deployment, [&] { return strategy.state_hash(); });
         ledger.verify_first_report(
             [&](pineforge::live::ReportByteSink& sink) { report_deltas.write_first(sink); },
             [&] { return report_deltas.full_json(); });
@@ -1576,7 +1731,7 @@ int run(Config c) {
             apply_record(strategy, c, cursor, parsed_input);
             events = actions(strategy, c, deployment);
         }
-        if (row->state_hash != std::to_string(strategy.hash(strategy.state)) ||
+        if (row->state_hash != std::to_string(strategy.state_hash()) ||
             events.size() != row->events.size())
             throw std::runtime_error("native replay state/action count mismatch");
         for (std::size_t k = 0; k < events.size(); ++k)
@@ -1695,7 +1850,7 @@ int run(Config c) {
             const bool last = final_input || (c.max_events && processed + 1 >= c.max_events);
             auto report = cumulative_report(strategy, deployment, index + 1, report_deltas,
                 report_accumulator, {}, last, [&](const std::string& payload) {
-                    ledger.commit_input(index, canonical, strategy.hash(strategy.state), events, payload);
+                    ledger.commit_input(index, canonical, strategy.state_hash(), events, payload);
                 });
             strategy.clear(strategy.state);
             ++processed;
@@ -1888,7 +2043,7 @@ int run(Config c) {
             }
             auto report = cumulative_report(strategy, deployment, end_index + 1, report_deltas,
                 report_accumulator, {}, true, [&](const std::string& payload) {
-                    ledger.commit_input(end_index, end_canonical, strategy.hash(strategy.state),
+                    ledger.commit_input(end_index, end_canonical, strategy.state_hash(),
                                         events, payload);
                 });
             strategy.clear(strategy.state);
@@ -1925,6 +2080,10 @@ int run(Config c) {
         try { delivery.finish(false); } catch (...) {}
         throw;
     } catch (const std::exception& error) {
+        // At the limit the engine goes first: what is left to do needs memory.
+        const bool at_limit = ran_out_of_memory();
+        if (at_limit) strategy.free_engine();
+        const std::string reason = at_limit ? memory->failure() : error.what();
         try { service.stop("failed"); } catch (...) {}
         delivery.limit_drain();
         try { delivery.finish(false); } catch (...) {}
@@ -1935,8 +2094,7 @@ int run(Config c) {
             if (value.at("unsent").integer<std::uint64_t>())
                 guidance += "; run `pineforge-live redeliver --ledger " + c.ledger +
                     " --deployment " + deployment + " --target " + target + "`";
-        throw std::runtime_error(std::string(error.what()) + "; " + std::to_string(pending) +
-                                 " actions not sent" + guidance);
+        throw std::runtime_error(reason + "; " + std::to_string(pending) + " actions not sent" + guidance);
     }
     auto pending = ledger.unsent_count();
     pulse(true);
@@ -1957,6 +2115,23 @@ int run(Config c) {
                      .dump()
               << '\n';
     return storage_stop ? 3 : 0;
+}
+
+int run(Config c) {
+    // Both outlive a failure: its code can lie in the strategy library, and
+    // the last sentence names the parts.
+    std::optional<LiveMemory> memory;
+    Strategy strategy;
+    if (c.counts_memory()) {
+        pineforge::runner::steady_allocator();
+        steady_threads();
+    }
+    try {
+        return run_stream(std::move(c), strategy, memory);
+    } catch (...) {
+        if (!ran_out_of_memory()) throw;
+        throw std::runtime_error(memory->failure());
+    }
 }
 
 int probe_command(int argc, char** argv) {

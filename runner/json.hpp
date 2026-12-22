@@ -4,8 +4,11 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <iomanip>
 #include <limits>
+#include <locale>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -122,6 +125,17 @@ struct Json {
         return out + (kind == Kind::Array ? ']' : '}');
     }
 };
+
+// A finite number with 17 digits, the same in every locale. A stream hides an
+// allocation that fails and gives back a text that is cut short, so it is told
+// to let the failure through.
+inline std::string number_text(double value) {
+    std::ostringstream text;
+    text.exceptions(std::ios_base::badbit);
+    text.imbue(std::locale::classic());
+    text << std::setprecision(17) << value;
+    return text.str();
+}
 
 template<class Json>
 class BasicJsonParser {

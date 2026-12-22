@@ -31,12 +31,13 @@ public:
     void stop(const std::string& reason);
 private:
     void write_locked();
+    void check_writer(const char* failure) const;
     std::string path_;
     std::uint64_t interval_ms_;
     Json document_;
     std::mutex mutex_;
     std::condition_variable changed_;
-    bool stopping_ = false, failed_ = false;
+    bool stopping_ = false, failed_ = false, out_of_memory_ = false;
     std::chrono::steady_clock::time_point last_write_;
     std::thread writer_;
 };

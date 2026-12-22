@@ -23,10 +23,7 @@ template<class Value> inline Json report_number(Value value) {
         return Json::number(std::to_string(value));
     } else {
         if (std::isnan(pineforge::report::number(value))) return Json::string("NaN");
-        std::ostringstream text;
-        text.imbue(std::locale::classic());
-        text << std::setprecision(17) << value;
-        return Json::number(text.str());
+        return Json::number(number_text(value));
     }
 }
 

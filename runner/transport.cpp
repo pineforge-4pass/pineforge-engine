@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "out_of_memory.hpp"
 #include "transport.hpp"
 
 #include <curl/curl.h>
@@ -18,6 +19,7 @@
 #include <utility>
 
 #include <poll.h>
+#include <sys/mman.h>
 
 namespace pineforge::live {
 namespace {
@@ -35,6 +37,14 @@ std::string hex(const unsigned char* data, std::size_t length) {
     }
     return result;
 }
+
+[[noreturn]] void fail(bool out_of_memory, const char* text) {
+    if (out_of_memory) throw OutOfMemory(text);
+    throw std::runtime_error(text);
+}
+
+// A digest of bytes in memory fails only for want of memory.
+[[noreturn]] void digest_failed() { fail(true, "native SHA256 computation failed"); }
 
 struct CurlGlobal {
     CurlGlobal() {
@@ -54,8 +64,8 @@ using UrlHandle = std::unique_ptr<CURLU, decltype(&curl_url_cleanup)>;
 
 template<class T>
 void option(CURL* curl, CURLoption name, T value) {
-    if (curl_easy_setopt(curl, name, value) != CURLE_OK)
-        throw std::runtime_error("native HTTP option setup failed");
+    const auto code = curl_easy_setopt(curl, name, value);
+    if (code != CURLE_OK) fail(code == CURLE_OUT_OF_MEMORY, "native HTTP option setup failed");
 }
 
 struct Headers {
@@ -63,7 +73,7 @@ struct Headers {
     ~Headers() { curl_slist_free_all(value); }
     void add(const std::string& line) {
         auto* next = curl_slist_append(value, line.c_str());
-        if (!next) throw std::runtime_error("native HTTP header allocation failed");
+        if (!next) throw OutOfMemory("native HTTP header allocation failed");
         value = next;
     }
 };
@@ -109,7 +119,7 @@ CurlHandle make_handle(const HttpOptions& options, bool websocket = false, bool 
     if (websocket) validate_websocket(options);
     else check_url(options, false, feed);
     CurlHandle curl(curl_easy_init(), &curl_easy_cleanup);
-    if (!curl) throw std::runtime_error("native HTTP handle allocation failed");
+    if (!curl) throw OutOfMemory("native HTTP handle allocation failed");
     option(curl.get(), CURLOPT_URL, options.url.c_str());
     const auto& proxy = (options.url.rfind("https:", 0) == 0 || options.url.rfind("wss:", 0) == 0)
         ? https_proxy : http_proxy;
@@ -201,6 +211,18 @@ std::size_t receive(char* data, std::size_t size, std::size_t nmemb, void* userd
     return count;
 }
 
+// The library can hide a failed allocation behind another cause, as a
+// connection that was not made. At the limit the system refuses the room of
+// one connection's buffers.
+bool at_memory_limit() {
+    if (!memory_limited) return false;
+    constexpr std::size_t size = 256 * 1024;
+    void* room = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (room == MAP_FAILED) return true;
+    ::munmap(room, size);
+    return false;
+}
+
 DeliveryResult response_result(CURL* curl, const Response& response, CURLcode code) {
     DeliveryResult result;
     if (curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &result.status) != CURLE_OK)
@@ -210,6 +232,10 @@ DeliveryResult response_result(CURL* curl, const Response& response, CURLcode co
         return result;
     }
     if (code != CURLE_OK) {
+        if ((memory_limited && (code == CURLE_OUT_OF_MEMORY || response.allocation_failed)) || at_memory_limit()) {
+            result.error = "out_of_memory";
+            return result;
+        }
         if (response.too_large) result.error = "response_too_large";
         else if (response.allocation_failed) result.error = "response_allocation_failed";
         else if (code == CURLE_OPERATION_TIMEDOUT) result.error = "timeout";
@@ -348,14 +374,14 @@ std::string sha256_hex(std::string_view bytes) {
     unsigned int length = 0;
     if (EVP_Digest(bytes.data(), bytes.size(), digest.data(), &length, EVP_sha256(), nullptr) != 1 ||
         length != 32)
-        throw std::runtime_error("native SHA256 computation failed");
+        digest_failed();
     return hex(digest.data(), length);
 }
 
 Sha256::Sha256() : context_(EVP_MD_CTX_new()) {
     if (!context_ || EVP_DigestInit_ex(static_cast<EVP_MD_CTX*>(context_), EVP_sha256(), nullptr) != 1) {
         EVP_MD_CTX_free(static_cast<EVP_MD_CTX*>(context_));
-        throw std::runtime_error("native SHA256 computation failed");
+        digest_failed();
     }
 }
 
@@ -363,7 +389,7 @@ Sha256::~Sha256() { EVP_MD_CTX_free(static_cast<EVP_MD_CTX*>(context_)); }
 
 void Sha256::update(std::string_view bytes) {
     if (EVP_DigestUpdate(static_cast<EVP_MD_CTX*>(context_), bytes.data(), bytes.size()) != 1)
-        throw std::runtime_error("native SHA256 computation failed");
+        digest_failed();
 }
 
 std::string Sha256::hex() {
@@ -371,7 +397,7 @@ std::string Sha256::hex() {
     unsigned int length = 0;
     if (EVP_DigestFinal_ex(static_cast<EVP_MD_CTX*>(context_), digest.data(), &length) != 1 ||
         length != 32)
-        throw std::runtime_error("native SHA256 computation failed");
+        digest_failed();
     return pineforge::live::hex(digest.data(), length);
 }
 
@@ -383,7 +409,7 @@ std::string hmac_sha256_hex(std::string_view secret, std::string_view bytes) {
     if (!HMAC(EVP_sha256(), secret.data(), static_cast<int>(secret.size()),
               reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), digest.data(), &length) ||
         length != 32)
-        throw std::runtime_error("native HMAC computation failed");
+        fail(true, "native HMAC computation failed");
     return hex(digest.data(), length);
 }
 
@@ -425,6 +451,7 @@ std::string get_feed_snapshot(const HttpOptions& options, const std::function<bo
     const auto result = perform(curl.get(), response);
     check_progress(progress);
     if (progress.cancelled) return {};
+    if (result.error == "out_of_memory") throw OutOfMemory("native HTTP feed request failed: out_of_memory");
     if (!result.success)
         throw std::runtime_error("native HTTP feed request failed: " + result.error);
     return std::move(response.body);
@@ -480,7 +507,7 @@ struct WebhookMulti::Impl {
 WebhookMulti::WebhookMulti() : impl_(std::make_unique<Impl>()) {
     initialize_curl();
     impl_->multi = curl_multi_init();
-    if (!impl_->multi) throw std::runtime_error("native HTTP multi allocation failed");
+    if (!impl_->multi) throw OutOfMemory("native HTTP multi allocation failed");
 }
 
 WebhookMulti::~WebhookMulti() = default;
@@ -489,21 +516,21 @@ void WebhookMulti::add(std::uint64_t key, const HttpOptions& options, const Stor
     auto request = std::make_unique<Impl::Request>(key, options, event);
     auto* handle = request->curl.get();
     impl_->requests.emplace(handle, std::move(request));
-    if (curl_multi_add_handle(impl_->multi, handle) != CURLM_OK) {
+    if (const auto code = curl_multi_add_handle(impl_->multi, handle); code != CURLM_OK) {
         impl_->requests.erase(handle);
-        throw std::runtime_error("native HTTP multi add failed");
+        fail(code == CURLM_OUT_OF_MEMORY, "native HTTP multi add failed");
     }
     int running = 0;
-    if (curl_multi_perform(impl_->multi, &running) != CURLM_OK)
-        throw std::runtime_error("native HTTP multi perform failed");
+    if (const auto code = curl_multi_perform(impl_->multi, &running); code != CURLM_OK)
+        fail(code == CURLM_OUT_OF_MEMORY, "native HTTP multi perform failed");
 }
 
 std::vector<CompletedWebhook> WebhookMulti::poll(int timeout_ms) {
     int running = 0;
-    if (curl_multi_perform(impl_->multi, &running) != CURLM_OK ||
-        curl_multi_poll(impl_->multi, nullptr, 0, timeout_ms, nullptr) != CURLM_OK ||
-        curl_multi_perform(impl_->multi, &running) != CURLM_OK)
-        throw std::runtime_error("native HTTP multi polling failed");
+    auto code = curl_multi_perform(impl_->multi, &running);
+    if (code == CURLM_OK) code = curl_multi_poll(impl_->multi, nullptr, 0, timeout_ms, nullptr);
+    if (code == CURLM_OK) code = curl_multi_perform(impl_->multi, &running);
+    if (code != CURLM_OK) fail(code == CURLM_OUT_OF_MEMORY, "native HTTP multi polling failed");
     std::vector<CompletedWebhook> completed;
     int remaining = 0;
     while (auto* message = curl_multi_info_read(impl_->multi, &remaining)) {
@@ -566,7 +593,7 @@ void receive_websocket(const HttpOptions& options, std::string_view subscription
     check_progress(progress);
     if (progress.cancelled) return;
     if (handshake.status != 101 || (!handshake.error.empty() && handshake.error != "http_status"))
-        throw std::runtime_error("native WebSocket handshake failed");
+        fail(handshake.error == "out_of_memory", "native WebSocket handshake failed");
     if (!send_subscription(curl.get(), subscription, options.total_timeout_ms, stopped)) return;
     auto idle_deadline = Deadline(options.idle_timeout_ms);
     auto message_deadline = idle_deadline;
@@ -589,8 +616,8 @@ void receive_websocket(const HttpOptions& options, std::string_view subscription
             continue;
         }
         if (code != CURLE_OK || !meta)
-            throw std::runtime_error(assembling ? "native WebSocket truncated text message" :
-                                                 "native WebSocket receive failed or connection closed");
+            fail(code == CURLE_OUT_OF_MEMORY, assembling ? "native WebSocket truncated text message" :
+                                                           "native WebSocket receive failed or connection closed");
         if (on_input) on_input();
         if (meta->flags & CURLWS_CLOSE)
             throw std::runtime_error(assembling ? "native WebSocket closed during text message" :

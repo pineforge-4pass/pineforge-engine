@@ -2,6 +2,7 @@
 #pragma once
 
 #include "json.hpp"
+#include "out_of_memory.hpp"
 #include "report_delta.hpp"
 
 #include <algorithm>
@@ -120,6 +121,8 @@ inline void report_spool_failed(const std::string& cause) {
 // bytes from the first one that did not land stay in memory from then on,
 // behind the file's bytes at the same offsets, and report_spool_failed is
 // called. Bytes [0, written_) are in the file, [written_, size_) in pending_.
+// While a memory limit holds the process such a write fails the caller: rows in
+// memory have no largest number.
 class ReportSpool {
 public:
     explicit ReportSpool(const std::string& directory) {
@@ -247,9 +250,11 @@ private:
         return landed;
     }
     std::size_t fail(std::size_t landed, int error_number) const {
+        const auto cause = std::string("cumulative report spool write failed: ") +
+                           (error_number ? std::strerror(error_number) : "no progress");
+        if (memory_limited) throw std::runtime_error(cause);
         in_memory_ = true;
-        report_spool_failed(std::string("cumulative report spool write failed: ") +
-                            (error_number ? std::strerror(error_number) : "no progress"));
+        report_spool_failed(cause);
         return landed;
     }
 
@@ -270,6 +275,7 @@ inline std::unique_ptr<ReportSpool> make_report_spool(const std::string& directo
     try {
         return std::make_unique<ReportSpool>(directory);
     } catch (const std::runtime_error& error) {
+        if (memory_limited) throw;
         report_spool_failed(error.what());
         return std::make_unique<ReportSpool>(std::string{});
     }
