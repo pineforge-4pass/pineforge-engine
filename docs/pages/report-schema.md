@@ -603,6 +603,30 @@ In ordinary mode without `--run-phase-fd`, a non-finite double elsewhere in the
 report document fails with `report_result_invalid`, `field` equal to
 `report.document` and `reason` equal to `nonfinite`.
 
+### Numbers as TradingView shows them
+
+The report keeps a trade's numbers as 64-bit floats with all their digits.
+TradingView shows fewer. In its trade list the entry and exit price, the profit,
+the run-up, the drawdown and the cumulative profit, as amounts and as
+percentages, are the nearest 32-bit float in its shortest form. The size, the
+value of the position and the commission keep all 64 bits. The largest winning
+and the largest losing trade in percent are rounded to 12 decimals. A CSV file
+exported from TradingView can round its percentages to two decimals instead.
+
+`scripts/run_strategy.py` writes the trade list three times, with the same rows
+and columns:
+
+| File | How it prints numbers |
+| --- | --- |
+| `engine_trades.csv` | Fixed decimals: six for prices and amounts, four for the percentage, at most eight for the quantity. |
+| `engine_trades_full.csv` | All digits of the report's numbers; the percentage has four decimals. |
+| `engine_trades_tv_digits.csv` | TradingView's digits: the quantity as a 64-bit float; prices, profits, percentages and excursions as 32-bit floats. |
+
+Use the third list to compare digit by digit. It writes no exponent, no decimal
+point after a whole number, and an empty cell for a missing number. Profits are
+added with all their digits and only the printed sum is rounded: profits that
+were rounded first can add up to another number.
+
 ## Bar processing
 
 | Field | Meaning |

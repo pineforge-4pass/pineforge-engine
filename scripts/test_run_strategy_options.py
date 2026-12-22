@@ -377,5 +377,84 @@ class TradeCsvTests(unittest.TestCase):
                                  ["16777218.000000", "16777217.000000"])
 
 
+class TradingViewDigitsTests(unittest.TestCase):
+    """TradingView's trade list shows prices and profits as 32-bit floats.
+
+    From 2^n to 2^(n+1) those lie 2^(n-23) apart. A cell shows the nearest one,
+    in the fewest digits that read back as the same float.
+    """
+
+    def export(self, *trades):
+        """The rows of the list, newest trade first. Both writers must agree."""
+        usual = dict(is_long=True, entry_time=0, exit_time=60000, entry_price=1.0,
+                     exit_price=1.0, qty=1.0, pnl=0.0, pnl_pct=0.0, max_runup=0.0,
+                     max_drawdown=0.0)
+        trades = [{**usual, **trade} for trade in trades]
+        source = Mock(counts={"T": len(trades)})
+        source.records.return_value = trades
+        lists = []
+        for given in (trades, runner._SinkRows(source, "T", dict)):
+            with tempfile.TemporaryDirectory() as tmp:
+                runner.write_engine_trades_csv(given, Path(tmp) / "trades.csv")
+                with (Path(tmp) / "trades_tv_digits.csv").open(newline="") as stream:
+                    lists.append(list(csv.DictReader(stream)))
+        self.assertEqual(lists[0], lists[1])
+        return lists[0]
+
+    def test_only_the_size_keeps_all_its_digits(self):
+        exit_row, entry_row = self.export(dict(
+            entry_price=1234567.89, exit_price=123456.789, qty=0.30000000000000004,
+            pnl=992.662865, pnl_pct=12.3456789, max_runup=4321.98765,
+            max_drawdown=250.123456, _engine_total=123456789.0))
+        expected = {
+            "Price": "123456.79",  # 1/128 apart: 123456.7890625
+            "Qty": "0.30000000000000004",
+            "Net PnL": "992.66284",  # 1/16384 apart: 992.662841796875
+            "Net PnL %": "12.345679",  # 1/1048576 apart: 12.3456792831...
+            "Favorable excursion USD": "4321.988",  # 1/2048 apart: 4321.98779296875
+            "Adverse excursion USD": "-250.12346",  # 1/65536 apart: 250.1234588623...
+            "Cumulative PnL": "123456790",  # 8 apart: 123456792
+        }
+        self.assertEqual({column: exit_row[column] for column in expected}, expected)
+        self.assertEqual(entry_row["Price"], "1234567.9")  # 1/8 apart: 1234567.875
+
+    def test_profits_are_added_in_full_and_rounded_once(self):
+        # The float nearest to 0.53 is 8891924/2^24 = 0.52999997138977. A hundred
+        # of those make 52.99999713897705, which would show as 52.999996.
+        rows = self.export(*[dict(pnl=0.53)] * 100)
+        self.assertEqual({row["Net PnL"] for row in rows}, {"0.53"})
+        self.assertEqual((rows[-1]["Cumulative PnL"], rows[0]["Cumulative PnL"]), ("0.53", "53"))
+
+    def test_a_loss_is_rounded_like_a_gain(self):
+        exit_row, _ = self.export(dict(pnl=-992.662865))
+        self.assertEqual((exit_row["Net PnL"], exit_row["Cumulative PnL"]),
+                         ("-992.66284", "-992.66284"))
+
+    def test_zero_has_no_sign_and_a_whole_number_no_point(self):
+        # As in the recorded list tests/fixtures/time_tradingday_tv/tv_trades.csv,
+        # where a size is 1 and a trade that never lost has an adverse excursion of 0.
+        exit_row, _ = self.export(dict(exit_price=20000.0, pnl=-0.0))
+        self.assertEqual(
+            (exit_row["Price"], exit_row["Qty"], exit_row["Net PnL"],
+             exit_row["Adverse excursion USD"]),
+            ("20000", "1", "0", "0"))
+
+    def test_a_missing_number_is_an_empty_cell(self):
+        # docs/pages/report-schema.md: a sum that meets a missing number is missing too.
+        missing = float("nan")
+        rows = self.export(dict(pnl=1.0), dict(pnl=missing, pnl_pct=missing), dict(pnl=2.0))
+        self.assertEqual([row["Net PnL"] for row in rows[::2]], ["2", "", "1"])
+        self.assertEqual([row["Cumulative PnL"] for row in rows[::2]], ["", "", "1"])
+        self.assertEqual([row["Net PnL %"] for row in rows[::2]], ["0", "", "0"])
+
+    def test_no_other_output_may_take_the_name_of_a_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("engine_trades_full.csv", "engine_trades_tv_digits.csv"):
+                arguments = ["run_strategy.py", tmp, "--trace-json", str(Path(tmp) / name)]
+                with self.subTest(name=name), patch("sys.argv", arguments), \
+                        self.assertRaisesRegex(SystemExit, "names a trade list"):
+                    runner.main()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -96,6 +96,7 @@ import time
 import warnings
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import NamedTuple
 
@@ -4621,6 +4622,16 @@ _ENGINE_TRADES_HEADER = [
     "Cumulative PnL", "Engine entry incarnation",
     ENGINE_RANGE_END_COLUMN,
 ]
+# How many bits TradingView's own trade list keeps of each number.
+_TV_NUMBER_BITS = {
+    "Price": 32,
+    "Qty": 64,
+    "Net PnL": 32,
+    "Net PnL %": 32,
+    "Favorable excursion USD": 32,
+    "Adverse excursion USD": 32,
+    "Cumulative PnL": 32,
+}
 _TRADE_REASONS_HEADER = [
     "Trade #", "entry_id", "exit_id", "exit_comment", "close_cause",
 ]
@@ -4649,12 +4660,41 @@ def write_trade_reasons_csv(trades, path: Path) -> None:
             w.writerow([n] + [trade[field] for field in _TRADE_REASON_FIELDS])
 
 
+def _tv_number(value: float, bits: int) -> str:
+    """Write a number the way TradingView's trade list does.
+
+    It keeps 32 or 64 bits and has the fewest digits that read back as the
+    same float, without an exponent. A number that is missing, or too large
+    for its bits, is an empty cell.
+    """
+    if bits == 32:
+        value = ctypes.c_float(value).value
+    if not math.isfinite(value):
+        return ""
+    if value == 0:
+        return "0"  # also for a negative zero
+    text = repr(float(value))
+    if bits == 32:
+        # Nine digits always identify a 32-bit float, and six or fewer
+        # come back from one unchanged.
+        for digits in range(6, 10):
+            text = f"{value:.{digits}g}"
+            if ctypes.c_float(float(text)).value == value:
+                break
+    return format(Decimal(text).normalize(), "f")
+
+
 def _engine_trade_csv_rows(n, trade, cumulative):
-    """Pair each original row with its full-precision counterpart."""
+    """Each row three times: fixed decimals, full precision, TradingView's digits."""
     direction = "long" if trade["is_long"] else "short"
     # TV convention: adverse excursion is negative (or zero).
     adverse = -trade["max_drawdown"] or 0.0
     percent = f"{trade['pnl_pct']:.4f}"
+    tv_cells = [_tv_number(number, _TV_NUMBER_BITS[column]) for column, number in (
+        ("Qty", trade["qty"]), ("Net PnL", trade["pnl"]), ("Net PnL %", trade["pnl_pct"]),
+        ("Favorable excursion USD", trade["max_runup"]),
+        ("Adverse excursion USD", adverse), ("Cumulative PnL", cumulative),
+    )]
     for side, time_key, price_key in (
         (f"Exit {direction}", "exit_time", "exit_price"),
         (f"Entry {direction}", "entry_time", "entry_price"),
@@ -4677,7 +4717,8 @@ def _engine_trade_csv_rows(n, trade, cumulative):
             repr(float(trade["pnl"])), percent, repr(float(trade["max_runup"])),
             repr(float(adverse)), repr(float(cumulative)), *markers,
         )
-        yield original, full
+        tv_price = _tv_number(trade[price_key], _TV_NUMBER_BITS["Price"])
+        yield original, full, (*identity, tv_price, *tv_cells, *markers)
 
 
 def _numbered_trades(trades):
@@ -4692,18 +4733,20 @@ def _numbered_trades(trades):
         yield number, trade, running
 
 
-def _full_trade_csv_path(path: Path) -> Path:
-    """Keep engine_trades_full.csv beside its list, including renamed lists."""
-    return path.with_name(f"{path.stem}_full.csv")
+def _trade_csv_paths(path: Path) -> list[Path]:
+    """Keep engine_trades_full.csv and engine_trades_tv_digits.csv beside
+    their list, including renamed lists."""
+    return [path, *(path.with_name(f"{path.stem}{name}.csv") for name in ("_full", "_tv_digits"))]
 
 
 @contextmanager
 def _trade_csv_files(path):
-    full_path = _full_trade_csv_path(path)
-    with path.open("w", newline="") as main, full_path.open("w", newline="") as full:
-        for stream in (main, full):
+    with ExitStack() as files:
+        streams = [files.enter_context(each.open("w", newline=""))
+                   for each in _trade_csv_paths(path)]
+        for stream in streams:
             csv.writer(stream).writerow(_ENGINE_TRADES_HEADER)
-        yield main, full
+        yield streams
 
 
 def _write_sink_engine_trades_csv(trades, path):
@@ -4715,35 +4758,39 @@ def _write_sink_engine_trades_csv(trades, path):
     Exhausting the verified reader and staging every row precedes opening
     the destination, so a corrupt/truncated sink cannot publish a CSV.
     """
-    # One offset, split point and byte count for both versions of a trade.
-    index_record = struct.Struct("<QQQ")
+    # One offset, then where each of the three versions of a trade ends.
+    index_record = struct.Struct("<QQQQ")
     with tempfile.TemporaryFile("w+b") as rows, tempfile.TemporaryFile("w+b") as offsets:
         count = 0
         for count, trade, running in _numbered_trades(trades):
             text = io.StringIO(newline="")
-            original, precise = zip(*_engine_trade_csv_rows(count, trade, running))
             writer = csv.writer(text)
-            writer.writerows(original)
-            split = text.tell()
-            writer.writerows(precise)
-            pair = text.getvalue().encode("ascii")
-            offsets.write(index_record.pack(rows.tell(), split, len(pair)))
-            rows.write(pair)
+            ends = []
+            for version in zip(*_engine_trade_csv_rows(count, trade, running)):
+                writer.writerows(version)
+                ends.append(text.tell())
+            offsets.write(index_record.pack(rows.tell(), *ends))
+            rows.write(text.getvalue().encode("ascii"))
         rows.flush()
         offsets.flush()
-        with _trade_csv_files(path) as (main, full):
+        with _trade_csv_files(path) as streams:
             for index in range(count - 1, -1, -1):
                 offsets.seek(index * index_record.size)
-                offset, split, size = index_record.unpack(offsets.read(index_record.size))
+                offset, *ends = index_record.unpack(offsets.read(index_record.size))
                 rows.seek(offset)
-                pair = rows.read(size).decode("ascii")
-                main.write(pair[:split])
-                full.write(pair[split:])
+                versions = rows.read(ends[-1]).decode("ascii")
+                for stream, start, end in zip(streams, (0, *ends), ends):
+                    stream.write(versions[start:end])
 
 
 def write_engine_trades_csv(trades: list[dict] | _SinkRows, path: Path) -> None:
     """Emit one row per trade *side* (exit then entry) in reverse-chronological
     order — byte-for-byte alignable with TradingView's `trades.csv` export.
+
+    Two lists with the same rows and columns go beside it: ``<name>_full.csv``
+    with the report's full digits, and ``<name>_tv_digits.csv`` with the digits
+    TradingView's own list shows (_tv_number). The running profit is added in
+    full and rounded once, when it is written.
 
     Excursion columns use TradingView's export convention: favorable excursion
     is a non-negative total-USD run-up, adverse excursion is emitted as a
@@ -4775,12 +4822,12 @@ def write_engine_trades_csv(trades: list[dict] | _SinkRows, path: Path) -> None:
         _write_sink_engine_trades_csv(trades, path)
         return
     numbered = list(_numbered_trades(trades))
-    with _trade_csv_files(path) as (main, full):
-        main_writer, full_writer = csv.writer(main), csv.writer(full)
+    with _trade_csv_files(path) as streams:
+        writers = [csv.writer(stream) for stream in streams]
         for n, trade, total in reversed(numbered):
-            for original, precise in _engine_trade_csv_rows(n, trade, total):
-                main_writer.writerow(original)
-                full_writer.writerow(precise)
+            for versions in _engine_trade_csv_rows(n, trade, total):
+                for writer, row in zip(writers, versions):
+                    writer.writerow(row)
 
 
 
@@ -5851,10 +5898,10 @@ def _main_run(args, resources) -> int:
     if args.no_overwrite and out_path.exists():
         print(f"SKIP (exists): {out_path}")
         return 0
-    full_path = _full_trade_csv_path(out_path)
+    beside = _trade_csv_paths(out_path)[1:]
     for other in (args.trade_reasons_csv, args.trace_json, args.dump_book):
-        if other is not None and other.resolve() == full_path:
-            sys.exit(f"error: another output names the full trade list: {full_path}")
+        if other is not None and other.resolve() in beside:
+            sys.exit(f"error: another output names a trade list: {other.resolve()}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     started = time.time()
