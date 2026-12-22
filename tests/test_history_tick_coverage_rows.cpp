@@ -221,6 +221,52 @@ bool whole_text() {
     return report && special;
 }
 
+struct Pieces {
+    std::string text;
+    int calls = 0, stop_at = 0;
+};
+
+int take_piece(void* context, const char* text, std::uint64_t size) {
+    auto& pieces = *static_cast<Pieces*>(context);
+    pieces.text.append(text, size);
+    return ++pieces.calls == pieces.stop_at ? 7 : 0;
+}
+
+// The header's words on strategy_write_run_warnings_v1: the getter's text in
+// pieces, and the answers it gives.
+bool text_in_pieces() {
+    EveryTick host, plain(false), unused;
+    host.walk(minutes(short_run));
+    plain.walk(minutes(3));
+    const std::string expected = report_text(short_run);
+    auto* const handle = static_cast<BacktestEngine*>(&host);
+    bool ok = true;
+    const auto check = [&](bool good, const char* what) {
+        if (!good) std::cerr << "FAIL " << what << '\n';
+        ok &= good;
+    };
+
+    Pieces first, again, stopped;
+    check(strategy_write_run_warnings_v1(handle, take_piece, &first) == 0 && first.calls > 1
+              && same_text(first.text, expected), "the pieces before anyone asked for the whole text");
+    const char* read = strategy_get_run_warnings(handle);
+    check(same_text(read ? read : "", expected), "the whole text after its pieces");
+    check(strategy_write_run_warnings_v1(handle, take_piece, &again) == 0
+              && same_text(again.text, expected), "the pieces after the whole text");
+
+    stopped.stop_at = 2;
+    check(strategy_write_run_warnings_v1(handle, take_piece, &stopped) == 7 && stopped.calls == 2,
+          "an answer of 7 at the second piece ends it");
+    for (EveryTick* none : {&plain, &unused}) {
+        Pieces pieces;
+        check(strategy_write_run_warnings_v1(static_cast<BacktestEngine*>(none), take_piece, &pieces) == 0
+                  && pieces.text == "[]", "a host without warnings");
+    }
+    check(strategy_write_run_warnings_v1(nullptr, take_piece, &again) == -1
+              && strategy_write_run_warnings_v1(handle, nullptr, nullptr) == -1, "a missing argument");
+    return ok;
+}
+
 // A run refused before its first calculation reports one row, the first that
 // failed, and how many rows there are. Minute 2 has no bar: the rows are the
 // two bars before the hole, the hole and the bar after it.
@@ -278,8 +324,9 @@ int main(int argc, char** argv) {
     if (row == "held") return memory_held() ? 0 : 1;
     if (row == "highest") return memory_highest() ? 0 : 1;
     if (row == "text") return whole_text() ? 0 : 1;
+    if (row == "pieces") return text_in_pieces() ? 0 : 1;
     if (row == "refused") return refused_run() ? 0 : 1;
     if (row == "no_folder") return run_without_folder() ? 0 : 1;
-    std::cerr << "usage: test_history_tick_coverage_rows held|highest|text|refused|no_folder\n";
+    std::cerr << "usage: test_history_tick_coverage_rows held|highest|text|pieces|refused|no_folder\n";
     return 1;
 }

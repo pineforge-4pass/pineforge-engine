@@ -81,7 +81,113 @@ void annualization(Value& diag, const Run& run, const Rows& rows, bool selected)
     if (!std::isnan(e.calmar)) reason["calmar"] = form;
     diag["annualization"] = std::move(reason);
 }
-Value diagnostics(const Options& o, const Run& run, const Rows& rows, const Value& samples) {
+
+// Reads the text of the run warnings in pieces of any size. A list in the arguments of a
+// warning can have an item for every bar, so its items go to a column, one at a time. The
+// rest of the text is short and stays here, with the number of its column in each list.
+class WarningText {
+    const string& directory_;
+    string rest_, item_;
+    vector<Column> columns_;
+    int depth_ = 0;
+    bool quoted_ = false, escaped_ = false, listed_ = false, filled_ = false, readable_ = true;
+    std::exception_ptr fault_;
+
+    void end_item(bool last) {
+        if (last && !filled_ && item_.find_first_not_of(" \t\r\n") == item_.npos) {
+            item_.clear(); // an empty list
+            return;
+        }
+        string row;
+        try {
+            row = parse(item_).dump();
+        } catch (const std::runtime_error&) {
+            readable_ = false;
+            return;
+        }
+        item_.clear();
+        if (!filled_) {
+            rest_ += std::to_string(columns_.size());
+            columns_.emplace_back(directory_);
+            filled_ = true;
+        }
+        columns_.back().append(row);
+    }
+public:
+    explicit WarningText(const string& directory) : directory_(directory) {}
+
+    void take(string_view piece) {
+        for (const char c : piece) {
+            if (quoted_) {
+                quoted_ = escaped_ || c != '"';
+                escaped_ = !escaped_ && c == '\\';
+            } else if (c == '"') {
+                quoted_ = true;
+            } else if (c == '[' || c == '{') {
+                // The array of all warnings, one warning, its arguments, a list in them.
+                if (++depth_ == 4 && c == '[') {
+                    rest_ += c;
+                    listed_ = true;
+                    filled_ = false;
+                    continue;
+                }
+            } else if (listed_ && depth_ == 4 && (c == ',' || c == ']' || c == '}')) {
+                end_item(c != ',');
+                if (!readable_) return;
+                if (c == ',') continue;
+                listed_ = false;
+                --depth_;
+            } else if (c == ']' || c == '}') {
+                --depth_;
+            }
+            (listed_ ? item_ : rest_) += c;
+        }
+    }
+    // The library calls this, and no exception may cross it.
+    static int piece(void* reader, const char* text, std::uint64_t size) noexcept {
+        auto& self = *static_cast<WarningText*>(reader);
+        try {
+            self.take({text, static_cast<std::size_t>(size)});
+        } catch (...) {
+            self.fault_ = std::current_exception();
+        }
+        return self.fault_ || !self.readable_ ? 1 : 0;
+    }
+    // The warnings as the report has them. The columns go to `lists` in the order of their
+    // places, and a line feed holds each place.
+    Value warnings(vector<Column>& lists) {
+        if (fault_) std::rethrow_exception(fault_);
+        Value result = array(), raw;
+        try {
+            if (readable_) raw = parse(rest_);
+        } catch (const std::runtime_error&) {} // The reference ignores malformed optional warnings.
+        if (raw.kind == Value::Kind::Array) for (auto& w : raw.items) {
+            if (w.get("args").kind != Value::Kind::Object || w.get("code").kind != Value::Kind::String) continue;
+            for (auto& list : w["args"].items) {
+                if (list.kind != Value::Kind::Array || list.items.empty()) continue;
+                auto& place = list.items.front().value;
+                lists.push_back(std::move(columns_[std::stoul(place)]));
+                lists.back().rewind();
+                place = "\n";
+            }
+            result.items.push_back(object({{"args",w.at("args")},{"code",w.at("code")}}));
+        }
+        return result;
+    }
+};
+Value run_warnings(const Run& run, const string& directory, vector<Column>& lists) {
+    if (auto write = PF_BATCH_OPTION(run.lib, strategy_write_run_warnings_v1)) {
+        WarningText text(directory);
+        if (write(run.state, WarningText::piece, &text) != -1) return text.warnings(lists);
+        // The engine could not read its file. The function below says so from now on.
+    }
+    WarningText text(directory);
+    if (auto read = PF_BATCH_OPTION(run.lib, strategy_get_run_warnings))
+        if (const auto* whole = read(run.state)) text.take(whole);
+    return text.warnings(lists);
+}
+Value diagnostics(const Options& o, const Run& run, const Rows& rows, const Value& samples,
+                  const string& directory) {
     const auto& r = run.report;
     auto d = object({{"input_bars_processed",r.input_bars_processed},
         {"script_bars_processed",r.script_bars_processed},{"magnifier_sub_bars_total",r.magnifier_sub_bars_total},
@@ -105,17 +211,8 @@ Value diagnostics(const Options& o, const Run& run, const Rows& rows, const Valu
             d["allocation_bypass_count"] = bypasses;
         }
     }
-    if (auto fn = PF_BATCH_OPTION(run.lib, strategy_get_run_warnings)) {
-        try {
-            const auto raw = parse(text(fn(run.state)));
-            Value warnings = array();
-            if (raw.kind == Value::Kind::Array) for (const auto& w : raw.items) {
-                if (w.get("args").kind == Value::Kind::Object && w.get("code").kind == Value::Kind::String)
-                    warnings.items.push_back(object({{"args",w.at("args")},{"code",w.at("code")}}));
-            }
-            if (!warnings.items.empty()) d["warnings"] = std::move(warnings);
-        } catch (const std::runtime_error&) {} // The reference ignores malformed optional warnings.
-    }
+    if (auto warnings = run_warnings(run, directory, rows.report.warnings); !warnings.items.empty())
+        d["warnings"] = std::move(warnings);
     if (o.bench) {
         auto mag = object({{"enabled",*o.magnify},{"samples",o.samples},{"dist",o.distribution},
                            {"volume_weighted",o.weighted}});
@@ -355,7 +452,7 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
         {"applied_overrides",o.overrides},{"applied_runtime",applied}});
     if (o.metrics.empty()) doc["elapsed_seconds"] = round4(elapsed);
     doc["summary"] = rows.summary(run.report);
-    doc["diagnostics"] = diagnostics(o,run,rows,samples);
+    doc["diagnostics"] = diagnostics(o,run,rows,samples,directory);
     if (outputs) outputs->finish();
     auto fp = fingerprint(o,inputs,run,applied);
     if (o.selected) check_window(inputs.window,applied,fp,rows);

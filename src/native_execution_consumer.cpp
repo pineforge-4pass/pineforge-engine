@@ -373,14 +373,15 @@ public:
         size_ += extra;
         return true;
     }
+    // `write` says whether it wants more. False when it didn't.
     template<class Write>
-    void render(Write write) const {
-        write("[", 1);
+    bool render(Write write) const {
+        if (!write("[", 1)) return false;
         char chunk[4096];
         std::uint64_t first = 0, end = 0;
         bool comma = false;
         const auto object = [&](const Record& row) {
-            if (comma) write(",", 1);
+            if (comma && !write(",", 1)) return false;
             comma = true;
             for (auto pos = row.object; pos < row.end;) {
                 if (pos < first || pos >= end) {
@@ -389,9 +390,10 @@ public:
                     data_.read(first, chunk, end - first);
                 }
                 const auto n = std::min(end, row.end) - pos;
-                write(chunk + (pos - first), n);
+                if (!write(chunk + (pos - first), n)) return false;
                 pos += n;
             }
+            return true;
         };
         // A shared file can have no resident read lines. Even then fetch
         // the sorted directory one page at a time, followed by its tail.
@@ -399,13 +401,21 @@ public:
         for (std::size_t i = 0; i < prefix_.count;) {
             const auto n = std::min(std::size(page), prefix_.count - i);
             prefix_.file.read(NativeRowPrefix::offset<Record>(i), page, n * sizeof(Record));
-            for (std::size_t j = 0; j < n; ++j) object(page[j]);
+            for (std::size_t j = 0; j < n; ++j)
+                if (!object(page[j])) return false;
             i += n;
         }
-        for (const auto& row : tail_) object(row);
-        write("]", 1);
+        for (const auto& row : tail_)
+            if (!object(row)) return false;
+        return write("]", 1);
     }
     void finish() noexcept { pending_ = !records_.empty(); }
+    // What text() returns, in pieces read from the file. It maps no page and
+    // keeps no piece.
+    template<class Write>
+    bool hand_out(Write write) const {
+        return pending_ || latest_.start ? render(write) : write("[]", 2);
+    }
     const char* text() {
         if (!pending_) return published_;
         if (size_ > latest_.length - next_) {
@@ -450,6 +460,7 @@ public:
                 text += count;
                 n -= count;
             }
+            return true;
         };
         render(emit);
         emit("", 1);
@@ -2230,6 +2241,31 @@ const char* NativeExecutionConsumer::run_warnings_of(const BacktestEngine& engin
         }
     }
     return "[{\"args\":{},\"code\":\"run_warnings_unavailable\"}]";
+}
+
+int NativeExecutionConsumer::write_run_warnings_of(const BacktestEngine& engine,
+        int (*write)(void*, const char*, std::uint64_t), void* context) noexcept {
+    const auto whole = [&](std::string_view text) { return write(context, text.data(), text.size()); };
+    auto* consumer = static_cast<NativeExecutionConsumer*>(
+        engine.execution_consumer_slot_.ptr.get());
+    if (consumer == nullptr || !consumer->rows_current_) return whole("[]");
+    if (consumer->run_warnings_unavailable_)
+        return whole("[{\"args\":{},\"code\":\"run_warnings_unavailable\"}]");
+    const auto& binding = consumer->requests_.instance_;
+    if (!binding || !binding->windows) return whole("[]");
+    int answer = 0;
+    try {
+        const detail::ScratchRun::Scope scratch(binding->windows->scratch);
+        binding->windows->warnings.hand_out([&](const char* text, std::uint64_t size) {
+            answer = write(context, text, size);
+            return answer == 0;
+        });
+    } catch (...) {
+        // The first pieces are out already. The next reader gets the fixed text.
+        consumer->run_warnings_unavailable_ = true;
+        return -1;
+    }
+    return answer;
 }
 
 void NativeExecutionConsumer::mark_run_warnings_unavailable(BacktestEngine& engine) noexcept {

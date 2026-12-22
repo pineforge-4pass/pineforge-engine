@@ -72,6 +72,11 @@ const char* native_run_warnings(const BacktestEngine* engine) noexcept {
     return engine ? NativeExecutionConsumer::run_warnings_of(*engine) : nullptr;
 }
 
+int native_write_run_warnings(const BacktestEngine* engine,
+        int (*write)(void*, const char*, std::uint64_t), void* context) noexcept {
+    return engine && write ? NativeExecutionConsumer::write_run_warnings_of(*engine, write, context) : -1;
+}
+
 NativeStrategyHost::NativeStrategyHost()
     : BacktestEngine(NativeConsumerBindTag{}) {}
 

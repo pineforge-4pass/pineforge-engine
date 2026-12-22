@@ -184,7 +184,7 @@ structs and enumerations, and the `PF_*` constants.
 The additive #strategy_get_run_warnings accessor returns observational notices
 as a canonical UTF-8 JSON array, with `args` and `code` in each element and
 elements ordered by site identity, then code. `PINEFORGE_HAS_RUN_WARNINGS_V1`
-is its compile-time probe; older modules can lack the symbol.
+is its compile-time probe; older modules can lack the symbol. For a run whose warnings can be long, #strategy_write_run_warnings_v1 (probe `PINEFORGE_HAS_WRITE_RUN_WARNINGS_V1`) hands out the same text in pieces.
 `request_timeframe_not_multiple` names an accepted scalar `request.security`
 site whose requested timeframe is indivisible by its evaluator feed under
 `native_calendar::compatibility`, with `input_tf`, `requested_tf` and integer

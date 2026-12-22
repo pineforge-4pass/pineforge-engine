@@ -9525,6 +9525,25 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
     target_link_libraries(test_str_match_stack PRIVATE Threads::Threads)
 endif()
 # --- lane memory-plan end ---
+# --- lane tick-list-report begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
+   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    # It holds the whole engine, as a released module does.
+    add_library(tick_list_strategy MODULE tick_list_strategy.cpp)
+    target_link_libraries(tick_list_strategy PRIVATE pineforge)
+    target_link_options(tick_list_strategy PRIVATE
+        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+    target_compile_options(tick_list_strategy PRIVATE -ffp-contract=off)
+    # The same library from before the engine could hand out the run's warnings in pieces.
+    add_library(tick_list_whole_text_strategy MODULE tick_list_strategy.cpp)
+    target_link_libraries(tick_list_whole_text_strategy PRIVATE pineforge)
+    target_link_options(tick_list_whole_text_strategy PRIVATE
+        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive"
+        "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/tick_list_whole_text.exports")
+    target_compile_options(tick_list_whole_text_strategy PRIVATE -ffp-contract=off)
+endif()
+# --- lane tick-list-report end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

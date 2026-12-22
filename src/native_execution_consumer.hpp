@@ -633,6 +633,8 @@ public:
     static void note_cabi_run_results_release_refusal(BacktestEngine& engine) noexcept;
     static void clear_cabi_run_results_release_refusal(const BacktestEngine& engine) noexcept;
     static const char* run_warnings_of(const BacktestEngine& engine) noexcept;
+    static int write_run_warnings_of(const BacktestEngine& engine,
+                                     int (*write)(void*, const char*, std::uint64_t), void* context) noexcept;
     static void mark_run_warnings_unavailable(BacktestEngine& engine) noexcept;
     void record_run_warning(int sec_id, std::string code, std::string args_json);
     void finish_run_warnings();

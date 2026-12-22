@@ -84,7 +84,14 @@ void Column::publish(int fd) {
     check(!std::ferror(file_.get()) && (size == 0 || pending), "column read failed");
 }
 void Report::publish(int fd) {
-    write_all(fd, start);
+    string_view rest = start;
+    for (auto& list : warnings) {
+        const auto place = rest.find('\n');
+        write_all(fd, rest.substr(0, place));
+        list.publish(fd);
+        rest.remove_prefix(place + 1);
+    }
+    write_all(fd, rest);
     if (!middle.empty()) {
         trades.publish(fd);
         write_all(fd, middle);

@@ -2398,23 +2398,157 @@ def _engine_args(raw) -> dict:
     return doc
 
 
-def _engine_warnings(raw) -> list:
-    """Read warning objects, preserving future codes and their argument objects."""
-    try:
-        doc = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
-        if not isinstance(doc, list):
-            return []
-        warnings = [
-            {"args": item["args"], "code": item["code"]}
-            for item in doc
-            if isinstance(item, dict) and isinstance(item.get("code"), str)
-            and isinstance(item.get("args"), dict)
-        ]
+class _WarningText:
+    """Read warning objects from pieces of their text, one value at a time.
+
+    Future codes and their argument objects stay as they are. The items of a
+    list among the arguments go to a column, each as the report writes it, so
+    such a list is never held as a whole.
+    """
+
+    def __init__(self, new_column):
+        import codecs
+        self.new_column = new_column
+        self.decode = codecs.getincrementaldecoder("utf-8")().decode
+        self.scan = json.JSONDecoder().raw_decode
         # Non-finite numbers or excessive nesting must not break report encoding.
-        json.dumps(warnings, allow_nan=False)
-    except (TypeError, ValueError, AttributeError, RecursionError):
+        self.encode = json.JSONEncoder(separators=(",", ":"), allow_nan=False).encode
+        self.text, self.at, self.ended = "", 0, False
+        self.warnings = []
+        self.reader = self._read()
+
+    def take(self, piece):
+        """Read on with the next piece of the text; None stands for its end."""
+        self.text = self.text[self.at:] + self.decode(piece or b"", piece is None)
+        self.at, self.ended = 0, piece is None
+        next(self.reader, None)
+
+    # In the readers below a bare `yield` waits for the next piece.
+
+    def _next(self):
+        """The first character after any space, not taken yet; "" at the end."""
+        while True:
+            while self.at < len(self.text) and self.text[self.at] in " \t\r\n":
+                self.at += 1
+            if self.at < len(self.text) or self.ended:
+                return self.text[self.at:self.at + 1]
+            yield
+
+    def _expect(self, sign):
+        if (yield from self._next()) != sign:
+            raise ValueError("the text of the run's warnings is not as expected")
+        self.at += 1
+
+    def _value(self):
+        """Take one whole value."""
+        yield from self._next()
+        enough = 0
+        while True:
+            if self.ended or len(self.text) - self.at >= enough:
+                try:
+                    value, end = self.scan(self.text, self.at)
+                except ValueError:
+                    if self.ended:
+                        raise
+                    # Cut by the end of a piece: try again with twice the text.
+                    enough = 2 * (len(self.text) - self.at)
+                else:
+                    # A number can go on in the next piece: "1", "1.", "1e-".
+                    if self.ended or len(self.text) - end > 2:
+                        self.at = end
+                        return value
+            yield
+
+    def _each(self, signs, read):
+        """Take the items between two brackets; `read` takes one of them."""
+        yield from self._expect(signs[0])
+        if (yield from self._next()) != signs[1]:
+            yield from read()
+            while (yield from self._next()) == ",":
+                self.at += 1
+                yield from read()
+        yield from self._expect(signs[1])
+
+    def _object(self, read):
+        """Take an object; `read(name)` takes the value of one name."""
+        def member():
+            if (yield from self._next()) != '"':
+                raise ValueError("a name is missing in the text of the run's warnings")
+            name = yield from self._value()
+            yield from self._expect(":")
+            yield from read(name)
+
+        yield from self._each("{}", member)
+
+    def _read(self):
+        yield from self._each("[]", self._warning)
+        yield from self._expect("")
+
+    def _warning(self):
+        if (yield from self._next()) != "{":
+            yield from self._value()  # not a warning
+            return
+        found = {}
+
+        def member(name):
+            if name == "args" and (yield from self._next()) == "{":
+                found[name] = args = {}
+                yield from self._object(lambda name: self._argument(args, name))
+            else:
+                found[name] = yield from self._value()
+
+        yield from self._object(member)
+        if isinstance(found.get("code"), str) and isinstance(found.get("args"), dict):
+            self.warnings.append({"args": found["args"], "code": found["code"]})
+
+    def _argument(self, args, name):
+        if (yield from self._next()) != "[":
+            args[name] = yield from self._value()
+            self.encode(args[name])
+            return
+        args[name] = []
+
+        def item():
+            text = self.encode((yield from self._value()))
+            if not args[name]:
+                args[name] = self.new_column()
+            args[name].append_ascii(text.encode("ascii"))
+
+        yield from self._each("[]", item)
+
+
+# int (*write)(void *context, const char *text, uint64_t size)
+_WriteWarningsFn = ctypes.CFUNCTYPE(
+    ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64)
+
+
+def _engine_warnings(lib, state, new_column) -> list:
+    """The run's warnings, read piece by piece where the library hands them out so."""
+    write = getattr(lib, "strategy_write_run_warnings_v1", None)
+    text, fault = _WarningText(new_column), None
+
+    @_WriteWarningsFn
+    def take(context, piece, size):
+        nonlocal fault
+        try:
+            text.take(ctypes.string_at(piece, size))
+        except BaseException as error:  # may not pass through the engine
+            fault = error
+            return 1
+        return 0
+
+    try:
+        status = -1 if write is None else write(state, take, None)
+        if fault is not None:
+            raise fault
+        if status != 0:
+            # An older library, or the engine can't read its own file any more.
+            text = _WarningText(new_column)
+            text.take(lib.strategy_get_run_warnings(state))
+        text.take(None)
+    except (TypeError, ValueError, RecursionError):
         return []
-    return warnings
+    return text.warnings
 
 
 def engine_failure_code(lib, strat):
@@ -3081,6 +3215,10 @@ def load_strategy(so_path: Path) -> ctypes.CDLL:
     if hasattr(lib, "strategy_get_run_warnings"):
         lib.strategy_get_run_warnings.argtypes = [ctypes.c_void_p]
         lib.strategy_get_run_warnings.restype = ctypes.c_char_p
+    if hasattr(lib, "strategy_write_run_warnings_v1"):
+        lib.strategy_write_run_warnings_v1.argtypes = [
+            ctypes.c_void_p, _WriteWarningsFn, ctypes.c_void_p]
+        lib.strategy_write_run_warnings_v1.restype = ctypes.c_int
     if hasattr(lib, "strategy_last_run_status"):
         lib.strategy_last_run_status.argtypes = [ctypes.c_void_p]
         lib.strategy_last_run_status.restype = ctypes.c_int
@@ -5675,7 +5813,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             _validate_report_result(out)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
-        _add_run_warnings(lib, state, out["diagnostics"])
+        _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
         out["report_window"] = window
         out["report_shape"] = swr.report_shape_full(
             equity_points, sink.counts["T"] if sink is not None else len(out["trades"]))
@@ -6335,7 +6473,7 @@ def _main(argv, binary_inputs) -> int:
             _validate_report_result(out)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
-        _add_run_warnings(lib, state, out["diagnostics"])
+        _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
         if timing is not None:
             out["diagnostics"]["timing"] = timing
             out["diagnostics"]["throughput"] = _throughput_block(
@@ -6515,13 +6653,21 @@ def _add_cache_diagnostics(lib, state, diagnostics):
         diagnostics["allocation_bypass_count"] = bypasses.value
 
 
-def _add_run_warnings(lib, state, diagnostics):
+def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
     # Read after report assembly, while the strategy still owns the text.
     # Warnings belong only to diagnostics, outside sink records and fingerprints.
-    getter = getattr(lib, "strategy_get_run_warnings", None)
-    if getter is None:
+    if not hasattr(lib, "strategy_get_run_warnings"):
         return
-    warnings = _engine_warnings(getter(state))
+
+    def new_column():
+        # A long list waits beside the report's own file; the jailed and fd
+        # routes may not create one.
+        if args.profile == "jailed" or getattr(sink, "fd_mode", False):
+            return _JSONTextColumn(resources)
+        resources._window_budget = _artifact_windows(resources if sink is None else sink)
+        return _JSONColumn(resources, args.spill_dir if sink is None else sink.directory)
+
+    warnings = _engine_warnings(lib, state, new_column)
     if warnings:
         diagnostics["warnings"] = warnings
 
@@ -8276,6 +8422,21 @@ class _JSONColumn(_JSONRecordArray):
         except OSError as error:
             raise RunFailure("report sink write failed", "report_sink_failed",
                              {"reason": "scratch_io"}) from error
+
+
+class _JSONTextColumn(_JSONColumn):
+    """A column that is only written out, for the routes that create no file."""
+
+    def __init__(self, resources):
+        _JSONRecordArray.__init__(self, None, 0)
+        self.file = resources.enter_context(
+            io.TextIOWrapper(io.BytesIO(), encoding="ascii", newline=""))
+        self.empty = True
+
+    def append_ascii(self, data, *, row_count=1):
+        self.file.buffer.write(data if self.empty else b"," + data)
+        self.empty = False
+        self.length += row_count
 
 
 def _json_temporary(resources, directory, window=None):

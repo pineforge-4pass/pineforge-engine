@@ -216,6 +216,8 @@ public:
 };
 struct Report {
     string start, middle, end;
+    // The lists of the run warnings stand in the start, each where a line feed holds its place.
+    vector<Column> warnings;
     Column trades, equity;
     // The lists of the recorded outputs come behind the end, each with the text after it.
     vector<std::pair<Column, string>> lists;

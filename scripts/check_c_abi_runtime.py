@@ -112,6 +112,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_get_last_error_code",
     "strategy_get_last_error_args",
     "strategy_get_run_warnings",
+    "strategy_write_run_warnings_v1",
     # Recorded outputs (group pf_outputs): the switch and the readers. The
     # group's three per-library declarations (strategy_outputs_api_version,
     # strategy_outputs_manifest, strategy_signal_safety_receipt) are generated
@@ -167,7 +168,7 @@ RUNTIME_HEADERS = (
     "report_sink.h", "memory_plan.h",
 )
 
-# Source inventory: pineforge.h 125 + observer 3 + window 3 + sink 5 + memory plan 1.
+# Source inventory: pineforge.h 126 + observer 3 + window 3 + sink 5 + memory plan 1.
 # strategy_set_account_currency_fx_scalar brought the counts to 126/106.
 # strategy_release_run_results_v1 brought the counts to 127/107.
 # expectation corrected: 127 -> 128 and 107 -> 108, because pineforge.h declares
@@ -184,9 +185,11 @@ RUNTIME_HEADERS = (
 # holidays each add one declaration and one definition.
 # expectation corrected: 136 -> 137 and 116 -> 117, because memory_plan.h
 # declares and c_abi.cpp implements strategy_memory_plan_v1.
-EXPECTED_PUBLIC_DECLARATIONS = 137
+# expectation corrected: 137 -> 138 and 117 -> 118, because pineforge.h
+# declares and c_abi.cpp implements strategy_write_run_warnings_v1.
+EXPECTED_PUBLIC_DECLARATIONS = 138
 # Twenty declarations remain generated.
-EXPECTED_RUNTIME_IMPLEMENTATIONS = 117
+EXPECTED_RUNTIME_IMPLEMENTATIONS = 118
 
 # Per-module implementations, never static-runtime implementations. The
 # capability has its own declaration in native_module.hpp; the other eight

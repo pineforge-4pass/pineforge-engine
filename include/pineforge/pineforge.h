@@ -2066,6 +2066,26 @@ PF_API const char* strategy_get_last_error_args(pf_strategy_t s);
  *  for the caller. */
 PF_API const char* strategy_get_run_warnings(pf_strategy_t s);
 
+/** Compile-time probe for #strategy_write_run_warnings_v1. A runtime library
+ *  without it lacks the symbol: look it up with `dlsym`. */
+#define PINEFORGE_HAS_WRITE_RUN_WARNINGS_V1 1
+
+/** Hands the text of #strategy_get_run_warnings to @p write in pieces of any
+ *  size, in order and without a terminator, and keeps none of it. Use it for a
+ *  run whose warnings can be long: with `calc_on_every_history_tick` they hold
+ *  a row for each chart bar.
+ *
+ *  @p write gets @p context, a piece and its size, and returns 0 to go on. A
+ *  piece is valid only during the call. @p write must not throw or use @p s.
+ *
+ *  Returns 0 when all of the text was written, or the first nonzero value that
+ *  @p write returned; nothing is written after that. Returns -1 when @p s or
+ *  @p write is `NULL`, or when the engine can't read the text to its end. Drop
+ *  the pieces then: from that moment the text is the one that says
+ *  `run_warnings_unavailable`, here and in #strategy_get_run_warnings. */
+PF_API int strategy_write_run_warnings_v1(pf_strategy_t s,
+    int (*write)(void* context, const char* text, uint64_t size), void* context);
+
 /** @} */ /* end of pf_config */
 
 /** @defgroup pf_version Version query
