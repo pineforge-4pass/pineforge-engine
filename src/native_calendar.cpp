@@ -2178,7 +2178,9 @@ std::optional<NativeInterval> interval_containing(const SessionCalendar& calenda
         if (successor >= next) break;
         if (successor <= cycle->origin_ms) return std::nullopt;
         cycle = session_day_containing(calendar, successor);
-        if (!cycle) return std::nullopt;
+        // Before a date without hours the same cycle can come back. No later
+        // one follows then, and the walk must stop.
+        if (!cycle || cycle->next_origin_ms <= successor) return std::nullopt;
     }
     const auto next_input = first_tradable_open(calendar, input_tf, close);
     if (!next_input) return std::nullopt;

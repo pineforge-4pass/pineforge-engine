@@ -1,7 +1,9 @@
 // Hours listed by weekday leave Saturday and Sunday without an entry. The day
 // after a Friday then has no hours of its own, and the search for the previous
 // trading date must read each date's own hours instead of that empty entry:
-// with the empty one it never ends. Made-up hours, dates and prices, all in UTC.
+// with the empty one it never ends. Made-up hours, dates and prices, in UTC but
+// for one row in New York: west of UTC a chart of two days can meet a cycle
+// again and again on its walk over the weekend, and must stop.
 // Which period such hours give on these dates is not stated here.
 //
 // The evening before a Tuesday stands in Monday's entry, which names Monday
@@ -99,6 +101,30 @@ bool change_in_the_evening() {
                                monday + day + 1080 * minute, monday + 2 * day + 810 * minute},
                        {false, true, false, true, false});
 }
+
+// Thursday to Wednesday, seven hourly bars a day, on a chart of two days. For
+// hours listed by weekday only the return of the run is wanted; what it says is
+// printed. The same bars with one entry for all weekdays must run without error.
+bool two_day_chart_returns() {
+    std::vector<Bar> bars;
+    for (const int at : {-1, 0, 3, 4, 5})
+        for (int hour = 0; hour < 7; ++hour)
+            bars.push_back({50, 51, 49, 50, 1, friday + at * day + (870 + 60 * hour) * minute});
+    bool ordinary = false;
+    for (const char* text : {"0930-1600:23456", "0930-1600:3456|0930-1600:2"}) {
+        Chart chart;
+        chart.set_syminfo_timezone("America/New_York");
+        chart.set_syminfo_session(text);
+        std::cerr << "running " << bars.size() << " bars on " << text << '\n';
+        chart.run(bars.data(), static_cast<int>(bars.size()), "60", "2D");
+        std::cerr << "returned, status " << chart.last_run_status() << ", error '" << chart.last_error()
+                  << "', chart bars " << chart.changes.size() << '\n';
+        if (std::string(text).find('|') == std::string::npos)
+            ordinary = chart.last_run_status() == 0 && chart.last_error().empty() && !chart.changes.empty();
+    }
+    if (!ordinary) std::cerr << "FAIL: one entry for all weekdays did not run\n";
+    return ordinary;
+}
 }  // namespace
 
 // Runs one row, so that each shows its own endless search.
@@ -111,6 +137,7 @@ int main(int argc, char** argv) {
     if (row == "month") return search_returns("M", friday + 1007 * day + 11 * 60 * minute) ? 0 : 1;
     if (row == "change") return change_to_a_special_monday() ? 0 : 1;
     if (row == "evening") return change_in_the_evening() ? 0 : 1;
-    std::cerr << "NOT COMPARED: expected friday, month, change or evening\n";
+    if (row == "two_days") return two_day_chart_returns() ? 0 : 1;
+    std::cerr << "NOT COMPARED: expected friday, month, change, evening or two_days\n";
     return 1;
 }
