@@ -67,9 +67,12 @@ public:
         return internal::intraday_bucket_changes(from, to, seconds_, tz_, session_);
     }
 
-    bool closes(std::int64_t last, std::int64_t input_ms) const {
-        if (const auto bounds = scheduled(last)) return bounds->close - last <= input_ms;
+    // Whether the period ends with the chart bar opening at `last`. A day's last bar can
+    // trade longer than its width: `chart_close` is where the chart itself ends that bar.
+    bool closes(std::int64_t last, std::int64_t input_ms, std::int64_t chart_close) const {
         if (last > std::numeric_limits<std::int64_t>::max() - input_ms) return false;
+        const auto end = std::max(last + input_ms, chart_close);
+        if (const auto bounds = scheduled(last)) return end >= bounds->close;
         if (calendar_ && requested_) {
             // The default week dates periods without a bar. When only this default
             // leaves out the last bar, its period ends by the same hours on any day.
@@ -81,9 +84,9 @@ public:
             const auto interval = native_calendar::interval_containing(any_day ? *any_day : *calendar_,
                 *requested_, *requested_, session_covered_instant_ms(last, tz_, session_),
                 internal::WeekCount::each_year);
-            if (interval) return last + input_ms >= interval->last_traded_close_ms;
+            if (interval) return end >= interval->last_traded_close_ms;
         }
-        return changes(last, last + input_ms);
+        return changes(last, end);
     }
 
     static void merge(Bar& aggregate, const Bar& child) {
@@ -294,7 +297,8 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
     else
         projected.timestamp = cursor.aggregator.bar_label_ms(projected.timestamp);
     const auto step = static_cast<std::int64_t>(script_tf_seconds_) * 1000;
-    deliver(projected, at < bars.size() || periods.closes(bars[last].timestamp, step));
+    deliver(projected, at < bars.size() || periods.closes(bars[last].timestamp, step,
+                                                          chart_bar_close_ms(bars[last].timestamp)));
     return true;
 }
 
@@ -462,7 +466,8 @@ void PineStrategyHost::read_projected_periods(
             const bool continues = held.holds_tail && at == confirmed.size()
                 && !periods.changes(confirmed[last].timestamp, tail.timestamp);
             const bool complete = at < confirmed.size() || (held.holds_tail
-                ? !continues : periods.closes(confirmed[last].timestamp, input_ms));
+                ? !continues : periods.closes(confirmed[last].timestamp, input_ms,
+                                              chart_bar_close_ms(confirmed[last].timestamp)));
             publish_group(begin, aggregate, complete);
             if (continues) {
                 periods.merge(aggregate, tail);

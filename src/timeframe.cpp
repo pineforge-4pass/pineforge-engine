@@ -472,8 +472,14 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
         ? at_minute(group.extended) : regular_end;
     if (listed) {
         grid_start = group.open == 0 ? listed->first : std::max(grid_start, listed->first);
-        if (group.next == 1440 && listed->second < at_minute(1440)) {
-            grid_end = regular_end = listed->second;
+        // The listed close ends the day's last group. A group in front of a break ends
+        // with its own trading, also where no comma marks the break.
+        const bool breaks = window_grid && ms < grid_end
+            && group.close < session_grid_policy::regular_end(*cal);
+        if (group.next == 1440 && listed->second < at_minute(1440) && !breaks) {
+            // A close inside the hours' extension lengthens the last bar, as the hours do.
+            if (listed->second <= regular_end || listed->second > grid_end) regular_end = listed->second;
+            grid_end = listed->second;
         } else {
             const auto close = window_grid || (cal && cal->windows().size() > 1)
                 ? std::min(grid_end, listed->second) : listed->second;

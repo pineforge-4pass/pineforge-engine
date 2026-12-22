@@ -26,6 +26,7 @@ constexpr Time stamp(int hhmm) {
 constexpr auto paused = "0930-1130E0925-1131S1300-1500E1300-1501";
 constexpr auto restart = "0930-1130E0925-1131,1300-1500E1300-1501";
 constexpr auto continuous = "0930-1500E0925-1501";
+constexpr auto counted = "0900-1130E0900-1137U1230-1531";
 
 struct Cell {
     Time open, end;
@@ -169,6 +170,51 @@ bool chart(const char* hours, int width, const Cells& cells) {
     return counted;
 }
 
+struct Hours {
+    const char* text;
+    Cell day, rest;
+};
+
+// A list that names a day with its usual opening and close changes no bar of it, neither
+// asked for each minute nor from the cells kept for the minutes that follow.
+bool usual_day(const Hours& hours, int width) {
+    const auto tf = std::to_string(width);
+    const auto frame = nc::parse_timeframe(tf);
+    if (!frame) {
+        std::cerr << "NOT COMPARED " << hours.text << ' ' << tf << " expected a timeframe got none\n";
+        return false;
+    }
+    const SessionDates dates{{hours.day.open, hours.day.end}};
+    internal::BarGrid kept;
+    for (Time t = hours.day.open; t < hours.day.end; t += minute) {
+        if (t >= hours.rest.open && t < hours.rest.end) continue;
+        const Cell usual{session_intraday_bucket_open_ms(t, width * 60, "UTC", hours.text),
+                         session_intraday_bucket_end_ms(t, width * 60, "UTC", hours.text)};
+        const auto listed = dated_period(dates, t, *frame, "UTC", hours.text);
+        if (!kept.holds(t)) dated_period(dates, dates.front(), t, *frame, "UTC", hours.text, &kept);
+        const auto again = kept.holds(t) ? std::optional<SessionPeriod>(kept.at(t)) : listed;
+        if (listed && listed->open == usual.open && listed->close == usual.end
+            && again->open == usual.open && again->close == usual.end) continue;
+        std::cerr << "FAIL " << hours.text << ' ' << tf << " at " << t << " expected " << usual.open
+                  << '-' << usual.end << " got listed " << (listed ? listed->open : 0) << '-'
+                  << (listed ? listed->close : 0) << " kept " << (again ? again->open : 0) << '-'
+                  << (again ? again->close : 0) << '\n';
+        return false;
+    }
+    return true;
+}
+
+// The morning alone: the day's last bar ends with its trading at 11:31.
+bool half_day(int width, Cell last) {
+    const auto frame = nc::parse_timeframe(std::to_string(width));
+    const SessionDates dates{{stamp(930), stamp(1131)}};
+    const auto listed = frame ? dated_period(dates, stamp(1115), *frame, "UTC", paused) : std::nullopt;
+    if (listed && listed->open == last.open && listed->close == last.end) return true;
+    std::cerr << "FAIL half day " << width << " expected " << last.open << '-' << last.end << " got "
+              << (listed ? listed->open : 0) << '-' << (listed ? listed->close : 0) << '\n';
+    return false;
+}
+
 struct Stream final : NativeStrategyHost {
     std::vector<Bar> confirmed;
     void on_native_bar(const Bar& bar, const NativeDecisionContext&) override {
@@ -229,6 +275,8 @@ struct Requests final : source::PineStrategyHost {
         std::array<Sites, 2> modes;
     } current;
     std::vector<Read> reads;
+    // Whether the bar that a request gave last counts as closed: fixed, then selected.
+    std::array<std::array<bool, 2>, 2> closed{};
     std::array<std::optional<source::PineRuntimeSecurityCursor>, 2> cursors;
     std::string tf;
 
@@ -241,17 +289,19 @@ struct Requests final : source::PineStrategyHost {
         register_security_eval(0, tf, input_tf_, false, false);
         register_security_eval(1, tf, input_tf_, true, false);
     }
-    void evaluate_security(int id, const Bar& bar, bool) override {
+    void evaluate_security(int id, const Bar& bar, bool complete) override {
         current.modes.at(id).fixed = {bar, time_close()};
+        closed.at(id)[0] = complete;
     }
     void on_source_bar(const Bar& bar) override {
         const auto i = static_cast<std::uint64_t>(reads.size());
         for (bool ahead : {false, true}) {
             auto& cursor = cursors[ahead];
             if (!cursor) cursor.emplace(make_runtime_security_cursor(tf, ahead, false, false));
-            cursor->feed({bar, i, i + 1}, [&](const Bar& value, bool) {
+            cursor->feed({bar, i, i + 1}, [&](const Bar& value, bool complete) {
                 source::PineRuntimeSecurityScope scope(*this, *cursor);
                 current.modes[ahead].selected = {value, time_close()};
+                closed[ahead][1] = complete;
             }, [] {});
         }
         current.chart = bar.timestamp;
@@ -314,6 +364,35 @@ bool request(int width, Cell crossing) {
     return ok;
 }
 
+// With lookahead the run's last requested bar is known whole from its first chart bar on.
+// It counts as closed there: the chart's last bar, 14:45 to 15:01, ends with it.
+bool last_request(int width, const Cells& cells, bool listed) {
+    const auto label = "last 15->" + std::to_string(width) + (listed ? " listed" : "");
+    const auto bars = inputs(15, true);
+    Requests host(width);
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session(paused);
+    if (listed && !host.set_symbol_calendar({{stamp(930), stamp(1501)}})) {
+        std::cerr << "NOT COMPARED " << label << " expected one listed day got none\n";
+        return false;
+    }
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    if (!host.last_error().empty() || host.reads.size() != bars.size()) {
+        std::cerr << "NOT COMPARED " << label << " expected " << bars.size()
+                  << " chart reads without error got " << host.reads.size() << " error="
+                  << host.last_error() << '\n';
+        return false;
+    }
+    const auto& ahead = host.reads.back().modes[1];
+    const Time open = cells.back().open;
+    if (ahead.fixed.bar.timestamp == open && ahead.selected.bar.timestamp == open
+        && host.closed[1][0] && host.closed[1][1]) return true;
+    std::cerr << "FAIL " << label << " expected " << open << " closed 1/1 got "
+              << ahead.fixed.bar.timestamp << '/' << ahead.selected.bar.timestamp << " closed "
+              << host.closed[1][0] << '/' << host.closed[1][1] << '\n';
+    return false;
+}
+
 bool across_break(int width, const Cells& cells, std::size_t index) {
     const auto crossing = cells[index];
     bool ok = request(width, crossing);
@@ -329,8 +408,21 @@ int main() {
     ok &= grid(paused, 90, width90);
     ok &= grid(paused, 180, width180);
     ok &= grid(paused, 240, width240);
-    ok &= chart(paused, 120, controls(120, true));
+    for (int width : {15, 60, 120}) ok &= chart(paused, width, controls(width, true));
     ok &= chart(paused, 240, width240);
+    for (const auto& hours : {Hours{paused, {stamp(930), stamp(1501)}, {stamp(1131), stamp(1300)}},
+                              Hours{restart, {stamp(930), stamp(1501)}, {stamp(1131), stamp(1300)}},
+                              Hours{continuous, {stamp(930), stamp(1501)}, {}},
+                              Hours{counted, {stamp(900), stamp(1531)}, {stamp(1137), stamp(1230)}}}) {
+        for (int width : {1, 5, 15, 30, 45, 60, 75, 90, 120, 180, 240}) ok &= usual_day(hours, width);
+    }
+    ok &= half_day(15, {stamp(1115), stamp(1131)});
+    ok &= half_day(45, {stamp(1100), stamp(1131)});
+    for (bool listed : {false, true}) {
+        ok &= last_request(120, controls(120, true), listed);
+        ok &= last_request(240, width240, listed);
+    }
+    ok &= last_request(90, width90, true);
     for (int width : {5, 15, 30, 60, 120}) ok &= grid(paused, width, controls(width, true));
     for (int width : {5, 15, 30, 45, 60, 75, 90, 180}) {
         ok &= grid(restart, width, controls(width, true));
