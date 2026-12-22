@@ -107,13 +107,13 @@ struct Script final : source::PineStrategyHost {
         compare("split first entry", trade_count() >= 2 && closed_trade(0).qty > 0
                 && closed_trade(0).entry_incarnation == closed_trade(1).entry_incarnation
                 && closed_trade(0).exit_time < closed_trade(1).exit_time, true, "NOT COMPARED");
-        // rules :87,109. expectation corrected: target name -> working id
-        // for the blank comment while open. The closed row names the target.
+        // expectation corrected: working id -> trade name, because TradingView
+        // uses the listed name for a blank comment, open and closed alike.
         const std::string displayed = "Close entry(s) order second";
         compare("reversal and sibling", open_trade_size(0) < 0 && open_trade_size(1) < 0
                 && open_trade_entry_id(0) != displayed, true, "NOT COMPARED");
         compare("reversal key", open_trade_entry_id(0), "Close entry(s) order strategy.close_1");
-        compare("reversal comment", open_trade_entry_comment(0), open_trade_entry_id(0));
+        compare("reversal comment", open_trade_entry_comment(0), displayed);
         compare("cancel target and peer", waiting("pull") && waiting("keep"), true, "NOT COMPARED");
         return std::make_pair(pyramid_entries_.front().entry_incarnation, displayed);
     }

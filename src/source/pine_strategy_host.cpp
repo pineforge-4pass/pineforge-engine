@@ -1107,6 +1107,16 @@ void source::PineStrategyHost::record_settlement(
     // spill, even if the next opening has the same chart timestamp.
     if (event.cycle_before != event.cycle_after && adapter_.position_tail_spill_)
         adapter_.position_tail_spill_->clear();
+    // The opening follows this fill's exits. Its ticket is now in the
+    // trade list, so the action can use the same name as the open lot.
+    if (stream_observe_actions_ && event.opened_lot_incarnation) {
+        const auto& lot = pyramid_entries_.back();
+        if (lot.entry_comment.empty()) {
+            const auto text = open_trade_entry_comment(position_entry_count_ - 1);
+            if (text != lot.entry_id)
+                stream_order_actions_.comment(stream_order_actions_.size() - 1, text);
+        }
+    }
     // The link already counted the fill and named its rows at settlement.
     if (event.closed_trade_count) {
         if (stream_observe_actions_)
@@ -1528,11 +1538,13 @@ double source::PineStrategyHost::open_trade_size(int idx) const {
 }
 
 double source::PineStrategyHost::closed_trade_size(int idx) const {
-    return BacktestEngine::closed_trade_size(sample_index(idx)); // the same
+    return read_sample(closed_sample(idx), 0.0, [&](auto i) {
+        return BacktestEngine::closed_trade_size(static_cast<int>(i));
+    });
 }
 
 double source::PineStrategyHost::open_trade_profit_percent(int idx) const {
-    return read_sample(open_sample(idx), na<double>(), [&](const PyramidEntry& lot) {
+    return read_sample(open_sample(idx), 0.0, [&](const PyramidEntry& lot) {
         const double cost = lot.price * lot.qty * syminfo_.pointvalue * active_account_currency_fx()
                           + open_entry_commission(lot);
         return internal::return_percent(open_trade_profit(idx), cost, na<double>());
@@ -1611,7 +1623,12 @@ std::string source::PineStrategyHost::open_trade_entry_id(int idx) const {
 }
 
 std::string source::PineStrategyHost::open_trade_entry_comment(int idx) const {
-    return trade_text(open_sample(idx), entry_text<PyramidEntry>);
+    return trade_text(open_sample(idx), [&](const PyramidEntry& lot) {
+        if (!lot.entry_comment.empty()) return lot.entry_comment;
+        auto name = lot.entry_id;
+        link_.label_opening(sample_index(idx), name);
+        return name;
+    });
 }
 
 std::string source::PineStrategyHost::closed_trade_entry_id(int idx) const {
@@ -2028,6 +2045,8 @@ source::PineStrategyHost::source_pending_view() const {
 
 void source::PineStrategyHost::source_stream_entry_comment(
         const PyramidEntry& lot, std::string& text) const {
+    // The opening ticket is not listed yet. Start with the lot's own
+    // text; record_settlement can look up the trade name after the fill.
     text = entry_text(lot);
 }
 
