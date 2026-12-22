@@ -60,8 +60,12 @@
 # Optional env var (instrument metadata):
 #   PINEFORGE_SYMINFO    Path to a syminfo JSON file, a flat object or {"syminfo": {...}}.
 #                        Keys applied: mincontract (the lot size: order quantities are
-#                        floored to it), then mintick, pointvalue, timezone, session; other
-#                        keys are ignored. mincontract absent or null: no lot grid. Any other
+#                        floored to it), mintick, variable_tick_size (the price steps of a
+#                        market whose step grows with the price), pointvalue, timezone,
+#                        session, session_holidays (days off) and session_corrections (days
+#                        with other hours; give both lists or neither), and those that
+#                        docker/README.md adds under "Instrument metadata"; other keys are
+#                        ignored. mincontract absent or null: no lot grid. Any other
 #                        mincontract that is not a positive finite number fails the run
 #                        (exit 4, one {"engine":"pineforge","error":...} line on stdout).
 #   PINEFORGE_AUX_SECURITY_FEED      Auxiliary OHLCV CSV for request.security on the

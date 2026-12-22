@@ -535,12 +535,36 @@ instrument's metadata, either a flat object or `{"syminfo": {...}}`; an object
 with extra keys (for example a full instrument record) can be passed as is, keys
 other than those the harness recognizes are ignored. The harness prepares
 the setter arguments before applying them. The flat catalog fields are lot
-metadata, `series_origin_ms`, `mintick`, `pointvalue`, `timezone`, `session`
-and `session_kind`. On the chart `session` gives the local trading hours. Hours without days mean Monday to Friday; a market that trades at the weekend names its days, `1700-1600:1234567`, or uses `24x7`.
+metadata, `series_origin_ms`, `mintick`, `variable_tick_size`, `pointvalue`,
+`timezone`, `session`, `session_kind`, `regular_hours`, `extended_hours`,
+`session_holidays`, `session_corrections`, `country`, `tickerid` and `pro_name`.
+On the chart `session` gives the local trading hours. Hours without days mean Monday to Friday; a market that trades at the weekend names its days, `1700-1600:1234567`, or uses `24x7`.
 `session_kind` sets `syminfo.session` to `regular` (default) or `extended`
-through `strategy_set_syminfo_string`. `session_holidays` lists the symbol's holidays, `[20260101, 20260403]`: list all of the run's, or none. `session_corrections` lists the days with other hours, `[[20261127, "0930-1300"]]`.
-A full instrument record may also contain `type`, `ticker`, `tickerid`, `currency`,
+through `strategy_set_syminfo_string`.
+A full instrument record may also contain `type`, `ticker`, `currency`,
 `basecurrency`, `description` and `volumetype`; these catalog fields are ignored.
+
+`session_holidays` lists the symbol's days off and `session_corrections` its days
+with other hours. For a US share over November and December 2025:
+
+```json
+{"mintick": 0.01, "timezone": "America/New_York", "session": "0930-1600",
+ "session_holidays": [20251127, 20251225],
+ "session_corrections": [[20251128, "0930-1300"], [20251224, "0930-1300"]]}
+```
+
+Give both lists for all of the run, or neither. Without a list a day ends with
+its last bar. A list is a timetable: the days that it names end at their own
+time, and all others at the usual one. A short day that the list leaves out
+shows its daily value with the first bar of the next trading day, and no longer
+with its own last bar.
+
+`variable_tick_size` is for a market whose price step grows with the price, such
+as Korean and Taiwanese shares. It takes TradingView's table as one text: a step,
+the price up to which it applies, the next step, and so on, and last the step
+above the highest of these prices, for example
+`"0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"`. Without the table a run takes
+`mintick` for the only step.
 
 `scripts/run_strategy.py --runner docker` sends the remaining by-name numeric
 settings in a separate `syminfo_metadata` object. For example:
