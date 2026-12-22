@@ -78,14 +78,15 @@ bool check(const char* name, int correction) {
     // Rule: a holiday's hours belong to the next trading day; made-up dates and prices
     const Stamp dates[] = {wed, own ? thu : fri, fri};
     const Stamp closes[] = {wed + 16 * hour, own ? thu + 13 * hour : friday_end, friday_end};
-    const int exit_bar = own ? 3 : 5;
+    // Rule: each piece has its own first and last bar, so the close fires at the end of Thursday's piece
+    const int exit_bar = 3;
     bool failed = false;
     for (std::size_t i = 0; i < bars.size(); ++i) {
         const auto& row = reader.rows[i];
         const Stamp date = dates[i / 2], close = closes[i / 2];
         const bool change = i == 2 || (own && i == 4);
-        const bool first = i == 0 || change;
-        const bool last = i == 1 || (own && i == 3) || i == 5;
+        const bool first = i % 2 == 0;
+        const bool last = i % 2 == 1;
         if (row.open != date + start || row.close != close || row.trading_date != date
             || row.change != change || row.first != first || row.last != last) {
             std::cerr << name << " FAIL at " << row.at << ": expected open/close/date/change/first/last "

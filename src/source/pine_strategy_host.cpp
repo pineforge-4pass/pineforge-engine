@@ -3859,8 +3859,8 @@ void capture_security_timeframe_warnings(
 
 std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::counted_date_source(
         MultiDayFeeds& feeds, const std::string& timeframe) const {
-    // Beyond the dated roster the existing generator supplies the run's
-    // partition. Inside it, a scheduled date counts even without a print.
+    // Beyond the dated roster the generator counts: scheduled dates if the symbol lists its holidays, else held ones.
+    feeds.exchange_calendar = feeds.exchange_calendar && syminfo_.session_holidays.empty();
     const auto trading_days = scoped_trading_days();
     auto fallback = make_multi_day_period_source(feeds);
     const auto tf = native_calendar::parse_timeframe(timeframe);

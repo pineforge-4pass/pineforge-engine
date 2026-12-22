@@ -10,8 +10,8 @@
 // hours count Monday through Friday and a continuous midnight grid counts
 // every day. A break within the day does not change a declared day mask.
 //
-// Where held sessions supply the calendar, count the dates in the feeds
-// within their range. Elsewhere a scheduled date counts even without a bar.
+// Where held sessions supply the calendar and no holiday is listed, count the
+// feeds' dates in their range. Elsewhere a scheduled date needs no bar.
 // A held daily bar supplies its own timestamp; intraday and unheld dates
 // use the session stamp. Generate through the year after the last held date.
 //
