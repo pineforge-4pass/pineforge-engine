@@ -180,6 +180,9 @@ Always set, with documented defaults in the header:
 - `ticker`, `type`, `currency`, `basecurrency`, `description`, `volumetype`
   (may be empty UTF-8 except `tickerid`)
 - `session`: empty and `"24x7"` are **distinct** all-day literals
+- `session_kind`: empty (default), `"extended"` or `"regular"`. The last one
+  leaves bars outside the hours out of a declared series of days; see *Bars
+  outside the hours* under *Higher-timeframe series for native hosts*
 - `chart_timezone`: optional observation metadata; empty stays empty and is
   not the scheduling calendar
 - `slippage_ticks`: `0` .. `INT_MAX`. For markets, stops and `fill_through`
@@ -2374,6 +2377,18 @@ bucket. A bar with no known successor -- a stream, the feed's last bar --
 keeps the template's rule, and a later bar of an already closed period merges
 into it without completing it again. Pinned by
 `tests/test_calendar_bucket_closes_once.cpp`.
+
+**Bars outside the hours.** Every bar that the program hands over counts in its
+own series, also one that opens outside `session`. A day begins with the
+opening of the hours, so the bars ahead of an opening end the day before. Take
+half hours from 04:00 to 20:00 and the hours `0930-1600`. In a batch, Thursday's
+day runs to Friday 09:00 and is delivered on that bar (32 bars). In a stream a
+day ends at its close: it is delivered on the bar of 15:30 (13 bars), and the
+bars behind it, up to the next opening, are in no day. On a Monday the bars from
+04:00 to 09:00 belong to the Sunday; they are a day of their own (11 bars).
+`spec.session_kind = "regular"` leaves a bar that opens outside the hours out of
+a `"D"` series; `"extended"` and the empty word, the default, keep it. A series
+of several days, weeks or months holds every bar under each word.
 
 **Declaring at begin.** A host whose series are known only to its own
 begin-time registration calls

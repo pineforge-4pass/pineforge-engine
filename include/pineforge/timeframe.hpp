@@ -1280,7 +1280,12 @@ public:
     static void find_early_openings(const SymInfo& symbol, const Bar* bars, std::size_t n,
                                     EarlyOpenings& openings);
     static void note_early_opening(int64_t ms, const SymInfo& symbol, EarlyOpenings& openings);
+    // Whether a bar that opens at `ms` counts for a day: always under the word
+    // "extended" and after count_every_bar, else when the hours hold it.
     static bool holds_chart_open(int64_t ms, const std::string& tz, const std::string& session);
+    void count_every_bar() { every_bar_ = true; }
+    // Whether the scope in force on the calling thread was told to.
+    static bool every_bar_counts();
     // Whether both bars belong to one session day of the usual hours, with no
     // day on file and nothing listed. False also where nothing is kept.
     bool within_one_day(int64_t a, int64_t b) const;
@@ -1302,6 +1307,7 @@ private:
     const EarlyOpenings* openings_;
     const EarlyOpenings* keeper_;
     std::optional<SessionPeriod> input_day_;
+    bool every_bar_ = false;
 };
 
 struct TradingPeriod {

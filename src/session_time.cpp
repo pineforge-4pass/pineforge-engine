@@ -3063,10 +3063,15 @@ void internal::TradingCalendarScope::find_early_openings(
     }
 }
 
+bool internal::TradingCalendarScope::every_bar_counts() {
+    return trading_calendar && trading_calendar->every_bar_;
+}
+
 bool internal::TradingCalendarScope::holds_chart_open(
         int64_t ms, const std::string& tz, const std::string& session) {
     const auto* clock = trading_calendar;
-    if (!clock || !clock->matches(tz, session) || clock->symbol_->session_kind == "extended")
+    if (!clock || !clock->matches(tz, session) || clock->every_bar_
+        || clock->symbol_->session_kind == "extended")
         return true;
     auto* const answers = clock->kept_answers();
     if (answers && answers->window.holds(ms)) return true;

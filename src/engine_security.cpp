@@ -253,7 +253,9 @@ AggregatedBar BacktestEngine::aggregate_security_input(
                                          == script_tf_seconds_);
     // A directly subscribed series runs outside the host's calculation
     // scope. Its own symbol supplies the schedule, not any enclosing run.
-    const TradingCalendarScope trading_days(nullptr, &daily_stamp_calendar_, &syminfo_);
+    TradingCalendarScope trading_days(nullptr, &daily_stamp_calendar_, &syminfo_);
+    // Only the word "regular" keeps a bar out of a day.
+    if (syminfo_.session_kind != "regular") trading_days.count_every_bar();
     // A known successor can identify the last input of a short session.
     AggregatedBar ab = aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
         next, std::nullopt, confirmed, daily_stamp_calendar_, syminfo_.timezone, syminfo_.session);

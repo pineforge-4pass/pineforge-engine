@@ -2336,7 +2336,15 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
             // 16:45 and fills Sunday 17:00. The last traded session-day of
             // the forex week is the Thursday-open one, closing Friday
             // 17:00 ET.
-            complete = next_ms >= nominal_close();
+            const auto close = nominal_close();
+            complete = next_ms >= close;
+            // Where every bar counts, one behind its day's close ends the day on
+            // the date of that close. From the next date on it is a bar ahead of
+            // the next opening, and the day ends with the last one of those.
+            if (complete && cal_period == CalendarPeriod::DAY && input_bar.timestamp >= close
+                && internal::TradingCalendarScope::every_bar_counts())
+                complete = floor_div_day(calendar_clock_ms(input_bar.timestamp, atz, true))
+                    == floor_div_day(calendar_clock_ms(close - 1, atz, true));
         }
     }
     // Listed short days end on the session's last bar. On a quote

@@ -984,7 +984,8 @@ void hash_spec(F& f, const NativeRunSpec& spec,
     f.s(spec.currency); f.s(spec.basecurrency); f.s(spec.description); f.s(spec.volumetype);
     hash_symbol_metadata(f, spec);
     f.s(spec.timezone); f.s(spec.session); f.s(spec.chart_timezone);
-    if (spec.session_kind != "regular") f.s(spec.session_kind);
+    // No word and "regular" add nothing.
+    if (!spec.session_kind.empty() && spec.session_kind != "regular") f.s(spec.session_kind);
     f.d(spec.initial_capital); f.d(spec.point_value); f.d(spec.account_fx); f.d(spec.price_tick);
     f.u(spec.slippage_ticks); f.u(static_cast<uint64_t>(spec.fee_kind)); f.d(spec.fee_value);
     f.b(spec.quantity_grid.has_value()); if (spec.quantity_grid) f.d(*spec.quantity_grid);
@@ -11977,6 +11978,19 @@ bool NativeExecutionConsumer::feed_aggregated_subscription(
         NativeStrategyHost& engine, TimeframeSubscription& subscription, int index,
         const Bar& input, std::optional<std::int64_t> next, Completed&& completed) {
     auto& state = engine.security_eval_states_[static_cast<std::size_t>(subscription.sec_id)];
+    // Under the word "regular" a bar that opens outside the hours is in no day
+    // and says nothing about the end of one. With a chart width of its own the
+    // engine asks for the chart's bar instead (aggregate_request_input).
+    const auto& symbol = engine.syminfo_;
+    if (symbol.session_kind == "regular" && engine.script_tf_seconds_ <= 0
+        && state.aggregator.calendar_period() == CalendarPeriod::DAY && tf_multiplier(state.tf) == 1) {
+        const internal::TradingCalendarScope hours(nullptr, nullptr, &symbol);
+        const auto counts = [&](std::int64_t open) {
+            return internal::TradingCalendarScope::holds_chart_open(open, symbol.timezone, symbol.session);
+        };
+        if (!counts(input.timestamp)) return true;
+        if (next && !counts(*next)) next.reset();
+    }
     const auto start = [&] {
         subscription.bucket_first_index = index;
         subscription.bucket_first_ms = input.timestamp;
