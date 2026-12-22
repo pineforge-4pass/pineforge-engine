@@ -313,7 +313,7 @@ version number follows semantic versioning over the surfaces the
 
 - Changed: native margin uses the signed price, also at or below zero; 1.16.0 skipped the check there. A position that 1.16.0 kept at a negative price can now be sold.
 - Changed: on live input, a native margin call waits for the next calculation or the next price, and doesn't fill above the highest price its check allows; 1.16.0 sold at once at the price that showed the shortfall.
-- Changed: a native margin call can open a position on the other side. If an earlier order at the same price already closed the position, the call still trades its full quantity; 1.16.0 only lowered or closed.
+- Changed: a margin call can open a position on the other side, in Pine scripts and in native programs. If an earlier order at the same price already closed the position, the call still trades its full quantity; 1.16.0 only lowered or closed.
 - Changed: native margin calls at one price repeat while the account is still short, without a fixed limit, and one that leaves a whole quantity step keeps that step open.
 - 2.0.0, breaking for native hosts: C++ hosts, like C hosts, can no longer choose when margin is checked, which equity or liquidation price it uses, how much or how little a call sells, or its name and comment. Only the opening rates, the maintenance rates and the shortfall multiple remain.
 - 2.0.0, breaking for C++ hosts: `PineStrategyHost::set_margin_call_enabled` and `margin_call_enabled` are removed. A margin rate of zero for a side stops its margin calls, and also its money check at entry. To limit entries without margin calls, use `NativeMarginModel` with an opening fraction and no maintenance fraction.
@@ -531,7 +531,7 @@ Rebuild first. Then look for these names; the compiler does not find the ones ma
 - `restore_replay_risk_config` puts back every risk limit of a script's run, also the sides that may open, at any point of the run. A restore during a run ends with it. It can allocate and is no longer `noexcept`.
 - `kRunFailureCodeCount` is 91 (1.16.0: 90).
 - The run settings live in the inline namespace `native_run_spec_v4` (1.16.0: `native_run_spec_v3`).
-- Removed without a replacement: `BacktestEngine::runtime_context_early_close_completes`, `BacktestEngine::settle_execution_selected_with_lifecycle`, `PineStrategyHost::sort_same_bar_exit_trades`, `PriceTickTable::on_finest_grid`, `SymInfo::tick_scale` and `count_selected_executed_primary`. `TradeLedger::sampled_max_runup_at` and `sampled_max_drawdown_at` are removed too; read these figures from the trade row.
+- Removed without a replacement: `BacktestEngine::runtime_context_early_close_completes`, `BacktestEngine::settle_execution_selected_with_lifecycle`, `PineStrategyHost::sort_same_bar_exit_trades`, `PriceTickTable::on_finest_grid`, `SymInfo::tick_scale`, `count_selected_executed_primary`, `BacktestEngine::inspect_native_settlement_selected_at`, `PineStrategyHost::adapter_core_sizes_default_opening`, `PineStrategyHost::market_admission_journal`, `aggregate_grid_close_ms`, `SessionClockSwitches` with `session_clock_switches`, `PineMapKeyEqual`, `PineMapKeyHash` and `detail::drawing_object_name`. `TradeLedger::sampled_max_runup_at` and `sampled_max_drawdown_at` are removed too; read these figures from the trade row.
 
 ## 1.16.0 — 2026-12-10
 
