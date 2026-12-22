@@ -1247,4 +1247,36 @@ if(PINEFORGE_BUILD_TESTS)
         test_native_live_replay_order_events_report_variants_native_config PROPERTIES TIMEOUT 0)
     set_tests_properties(test_native_live_replay_order_events_websocket_native_config PROPERTIES SKIP_RETURN_CODE 77)
 endif()
+# The peak is that of the plain program, so not under a checker that adds its own.
+if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS
+   AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
+    set(_pf_live_memory_hosts native)
+    if(PINEFORGE_BUILD_SOURCE_LAYER)
+        list(APPEND _pf_live_memory_hosts pine)
+    endif()
+    foreach(host IN LISTS _pf_live_memory_hosts)
+        # It holds the whole engine, as a released module does.
+        add_library(native_live_memory_${host} MODULE
+            ${PROJECT_SOURCE_DIR}/tests/native_live_memory_strategy.cpp)
+        target_link_libraries(native_live_memory_${host} PRIVATE PineForge::pineforge)
+        target_link_options(native_live_memory_${host} PRIVATE
+            "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+        target_compile_options(native_live_memory_${host} PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+        set_target_properties(native_live_memory_${host} PROPERTIES PREFIX "")
+        add_test(NAME native_live_memory_first_report_${host}
+            COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_native_live_memory.py
+                first_report ${host} $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_memory_${host}>)
+        add_test(NAME native_live_memory_limit_${host}
+            COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_native_live_memory.py
+                limited ${host} $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_memory_${host}>)
+        set_tests_properties(native_live_memory_first_report_${host} native_live_memory_limit_${host}
+            PROPERTIES LABELS "slow;mem")
+    endforeach()
+    if(TARGET native_live_memory_pine)
+        target_compile_definitions(native_live_memory_pine PRIVATE TEST_PINE_MODULE=1)
+    endif()
+    add_test(NAME native_live_memory_limit_refused
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_native_live_memory.py
+            refused native $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_memory_native>)
+endif()
 endif()
