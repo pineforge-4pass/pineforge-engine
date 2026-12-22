@@ -123,6 +123,8 @@ Due assess(const BookMark& book, const Market& market, const SizeStep& grid, con
         constexpr Steps maximum = std::numeric_limits<Steps>::max();
         waiting = !std::isfinite(restore) || cut >= static_cast<double>(maximum)
             ? maximum : static_cast<Steps>(cut);
+        // Count at most what is held at this look.
+        waiting = std::min(waiting, held);
         return {waiting, ceiling(equity), true};
     }
     return {waiting, ceiling(equity)};

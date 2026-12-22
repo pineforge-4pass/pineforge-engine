@@ -713,7 +713,7 @@ Do not round equity. Do not round the difference either. Let k be the price in t
 
 - `missing = r(held units × (k × tick) × point value × conversion rate × margin fraction) − equity`.
 - `short = r(missing × 100 / margin percent)`. A margin declared as a fraction divides by the fraction, without the 100.
-- At a positive price, a positive `missing` asks for `4 × floor(short / ((k × tick) × point value × conversion rate) / step)` steps. Floor first, then multiply. If the floor is zero, ask for one whole unit, not one step.
+- At a positive price, a positive `missing` asks for `4 × floor(short / ((k × tick) × point value × conversion rate) / step)` steps. Floor first, then multiply. If the floor is zero, ask for one whole unit, not one step. Count either at most as what is held at that look.
 
 Multiply and divide in the order written. The rules do not fix how the margin requirement's product is grouped at an exact half.
 
@@ -722,7 +722,7 @@ Equality gives no call. Use the unrounded equity from the account, not its print
 
 A fresh shortfall counts the request anew. If the waiting call already has its number, a new call replaces it, and its exits go with it. Recovery alone leaves a waiting call intact.
 Make the order at a pause's look, or at its turn if the shortfall was found after a lot.
-Only then limit it to what is held, give it a number and put all exits to sleep.
+Then limit it once more, to what is held by now, give it a number and put all exits to sleep.
 Making it resets the book. Under FIFO the call is one order.
 Under ANY it is a close of its size on every lot, sent by the account, and works like any other close:
 
