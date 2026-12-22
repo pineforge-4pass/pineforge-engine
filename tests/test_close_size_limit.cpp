@@ -57,6 +57,14 @@ const Row rows[] = {
     {"close for each lot", 2, lot, [](Host& host) { host.strategy_close("a", "", bound + 1); },
      "strategy.close", 0, true},
     {"exit", 2, lot, [](Host& host) { send_exit(host, "x", bound + 1, 1000); }, "strategy.exit"},
+    // Recorded on TradingView: a size below 0 stops a close under ANY. Under FIFO it
+    // loses its sign, and in an exit under either rule.
+    {"close below 0 for each lot", 2, lot, [](Host& host) { host.strategy_close("a", "", -1); },
+     "strategy.close", 0, true},
+    {"close below 0", 2, lot, [](Host& host) { host.strategy_close("a", "", -bound); }, nullptr, bound},
+    {"exit below 0", 2, lot, [](Host& host) { send_exit(host, "x", -1, 1000); }},
+    {"exit below 0 for each lot", 2, lot, [](Host& host) { send_exit(host, "x", -1, 1000); },
+     nullptr, 0, true},
     // Neither of these exits makes an order. One has no price. The other finds
     // both lots taken by the exit before it.
     {"exit without a price", 2, lot, [](Host& host) { send_exit(host, "x", bound + 1, omitted); }},

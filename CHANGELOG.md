@@ -349,9 +349,9 @@ version number follows semantic versioning over the surfaces the
 ### Calls that now stop a run
 
 - 2.0.0, breaking for Pine scripts: a second call of a waiting entry or order with the same ID in the other direction stops the run with `RE10028`; in 1.16.0 the order could change sides. Cancel the first order or use another ID.
-- 2.0.0, breaking for Pine scripts: a negative size in `strategy.entry`, `strategy.order` or a close stops the run with `RE10024`. Pass positive units, also when you close a short.
+- 2.0.0, breaking for Pine scripts: a negative size in `strategy.entry` or `strategy.order`, or in `strategy.close` with `close_entries_rule = "ANY"`, stops the run with `RE10024`. Pass positive units, also when you close a short. In `strategy.exit`, and in a close with `"FIFO"`, a negative size loses its sign.
 - 2.0.0, breaking for Pine scripts: an empty ID stops the run, with `RE10131` in `strategy.entry`, `RE10129` in `strategy.order` and `RE10130` in `strategy.exit`; 1.16.0 ran it. Give every order an ID.
-- 2.0.0, breaking for Pine scripts: a `qty_percent` of 0 or less in `strategy.exit` or `strategy.close` stops the run with `RE10025`; 1.16.0 ran it. Pass a percentage above 0 and up to 100, or leave the argument out to close everything the call covers (#1712).
+- 2.0.0, breaking for Pine scripts: a `qty_percent` of 0 or less, or above 100, in `strategy.exit` or `strategy.close` stops the run with `RE10025`; 1.16.0 ran it. Pass a percentage above 0 and up to 100, or leave the argument out to close everything the call covers (#1712).
 - Changed: when the equity is no finite number, an entry or a plain order whose default size is a percentage of equity stops the run with `RE10024` (#1712).
 - 2.0.0, breaking for Pine scripts: a requested timeframe written as a number of minutes above 1440 stops the run with `RE10061`, in `request.security_lower_tf()` as in `request.security()`; 1.16.0 ran it. Write `D`, `W` or `M` for a day or longer.
 - Changed: settings are fixed while a run is going. `strategy_set_input_checked` and `strategy_set_override_checked` return `PF_SETTINGS_UNSUPPORTED` then, and the calls without a status apply to the next run.

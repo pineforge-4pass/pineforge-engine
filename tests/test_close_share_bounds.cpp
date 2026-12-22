@@ -47,10 +47,12 @@ const Row rows[] = {
     {"close without a share", [](Host& host) { send_close(host, "a", omitted); }, nullptr, units},
     // "Use the share if given, otherwise the whole lot."
     {"exit without a share", [](Host& host) { send_exit(host, omitted); }, nullptr, units},
-    // What the engine does above 100 percent, not a recording: 150 percent of
-    // 4 units is 6, and neither call takes more than the 4 units held.
-    {"close of 150 percent", [](Host& host) { send_close(host, "a", 150); }, nullptr, units},
-    {"exit of 150 percent", [](Host& host) { send_exit(host, 150); }, nullptr, units},
+    // expectation corrected: 4 units closed -> a stop, because a share above 100
+    // percent is recorded on TradingView now: it stops both calls with RE10025.
+    {"close of 150 percent", [](Host& host) { send_close(host, "a", 150); }, "strategy.close"},
+    {"exit of 150 percent", [](Host& host) { send_exit(host, 150); }, "strategy.exit"},
+    {"close of 100 percent", [](Host& host) { send_close(host, "a", 100); }, nullptr, units},
+    {"exit of 100 percent", [](Host& host) { send_exit(host, 100); }, nullptr, units},
     // A close that names no open lot does nothing. No recording shows it with 0
     // percent, so the script goes on as before.
     {"close of 0 percent without a lot", [](Host& host) { send_close(host, "b", 0); }},

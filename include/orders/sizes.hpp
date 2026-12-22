@@ -157,14 +157,15 @@ inline void check_size(double units, const char* function) {
         "RE10024: quantity must be between 0 and 1,000,000,000,000 units after the cut to whole steps.");
 }
 
-// A share of 0 percent or less stops the script. A missing one counts as not given.
+// A share of 0 percent or less, or above 100, stops the script. A missing one
+// counts as not given.
 inline void check_share(double percent, const char* function) {
-    if (!std::isfinite(percent) || percent > 0) return;
+    if (!std::isfinite(percent) || (percent > 0 && percent <= 100)) return;
     throw pineforge::coded<std::runtime_error>(
         pineforge::RunFailureCode::pine_invalid_argument,
         {{"function", function}, {"argument", "RE10025"}, {"rule", "must_be_positive"}},
         pineforge::run_error_bar_prefix() + "Invalid value of the 'qty_percent' argument in '"
-            + function + "'. A positive value is required.");
+            + function + (percent > 0 ? "'. It must not be above 100." : "'. A positive value is required."));
 }
 
 // Check what a call has made to end a position. A close under FIFO is one order,
