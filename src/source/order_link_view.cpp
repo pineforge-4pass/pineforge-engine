@@ -206,11 +206,10 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
         return static_cast<int>(count);
     }
     const auto* queue = cached(current_index().queue, [&] {
-        return BookIndex::Queue{machine.held(), machine.projected(), ticket_order(orders)};
+        return BookIndex::Queue{machine.projected(), ticket_order(orders)};
     });
     const auto& step = run.market.step;
     const double tick = run.market.tick;
-    const auto held = queue ? queue->held : run.machine.held();
     const auto projected = queue ? queue->projected : run.machine.projected();
     int count = 0;
     const auto emit = [&](const Row& row) {
@@ -303,9 +302,9 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
         levels.price[price.kind] = price.level;
         levels.give(row, price.limit);
         if (!order.close && !order.margin) {
-            // Market calls already played into the book. Only a priced
-            // order can use that balance without counting its own play.
-            const auto before = price.kind == Price::Market ? held : projected;
+            // A market order meets what the turns before it leave. A priced
+            // order comes after every market call already in the book.
+            const auto before = price.kind == Price::Market ? run.machine.position_at_turn(order) : projected;
             const auto opposite = std::max<Steps>(0, order.trades() == Side::Buy ? -before : before);
             row.opening = book_units(std::max<Steps>(0, order.units() - opposite), step);
             row.partition = run.notes[run.machine.sender(order).ref].partition;

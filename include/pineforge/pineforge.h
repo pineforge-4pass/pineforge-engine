@@ -1441,84 +1441,84 @@ typedef enum pf_fill_qty_partition_e {
     PF_FILL_QTY_PARTITION_AT_FILL                = 3
 } pf_fill_qty_partition_t;
 
-/** Engine-computed fill quantity of the @p index-th resting order (ABI v4
+/** What the @p index-th resting order opens when it fills (ABI v4
  *  live-runtime surface, task 8, spec 3.6): the standing order's units left
- *  to open after covering the opposite balance. The query ignores
- *  @p fill_price; a quote cannot resize the order. At execution, a market
- *  or stop fill adds slippage to the matched price for a buy or subtracts
- *  it for a sell, then rounds to the nearest tick (ties up). An entry with
- *  a limit leg fills at its limit or better without slippage. @p partition
- *  receives which sizing rule produced the value, a #pf_fill_qty_partition_t:
- *    - `0` EXPLICIT -- a script-supplied qty: for `strategy.entry` the
- *      fixed quantity cut down to whole steps, or the
- *      explicit percent/cash budget converted at the call. A market call uses
- *      its sending close; a resting stop uses its own price and the equity
- *      and FX available at the call. The magnified percent stop retains its
- *      fill-price basis. For an explicit transaction, @p qty is the part
- *      that would open after closing opposite lots.
- *    - `1` FROZEN_PLACEMENT -- a quantity fixed before the fill, never
- *      re-derived from the fill price: the default percent_of_equity /
- *      cash MARKET (or strategy.order) size frozen at the signal close
- *      (`frozen_default_qty`); a MARKET's frozen broker transaction (a
- *      finalized flat pair's `paired_flat_market_transaction_qty`; a
- *      same-bar-market member's `sbmt_tx_qty` from flat or as a kept
- *      over-cap add); or what one of the two MARKET reversal kernels
- *      opens -- a same-bar-market member against an opposite live position
- *      opens the remainder `sbmt_tx_qty - min(sbmt_tx_qty, live qty)`
- *      (the same-bar market reversal path), and the exact SHORT-seed
- *      collision's final short re-opens the residual
- *      `pyramid_entries[0].qty - pyramid_entries[1].qty` after closing both
- *      lots (the short-seed collision path). Both kernels are
- *      modelled; each reports `close_only` 1 when it opens nothing.
- *      With percent-of-equity default sizing, a `strategy.entry` placed flat
- *      with a stop price, no limit and no explicit qty reports its frozen qty
- *      (partition 1) if that qty and @p fill_price are finite and positive.
- *      With percent-of-equity default sizing, a `strategy.entry` with a limit
- *      price, no stop and no explicit qty that rests when placed reports its
- *      placement size, sized on its limit rounded to the tick (buy down, sell
- *      up), at any @p fill_price: at that limit on a touch, or at a gapped
- *      better open. One that is marketable when placed reports the size
- *      frozen at the signal close at any @p fill_price.
+ *  to open after covering the opposite balance. The order was sized at its
+ *  call. The query ignores @p fill_price; a quote cannot resize the order.
+ *  An entry and a plain order, alone or in an OCA group, are reported alike.
+ *
+ *  @p qty has no sign. All the units the order trades, the covering part
+ *  included, are the `qty` of #strategy_pending_order_get at the same index.
+ *  Where that one is below zero, the order trades the other way.
+ *
+ *  Which balance the order covers depends on when it trades:
+ *    - A market order covers the position it meets at its turn: the position
+ *      at the read, after every waiting market order and market close that
+ *      trades before it. The buys trade first, then the sells, and each side
+ *      goes in queue order. Under `close_entries_rule = "ANY"` a close counts
+ *      with the units it still has on each lot. Called again after the entry,
+ *      it can be left with none.
+ *    - An order with a limit or stop price covers the balance in the book: the
+ *      position after the market calls already made on this bar.
+ *
+ *  Some answers for a long of 1 held and a market `strategy.entry` short of 1:
+ *    - Alone the entry trades 2. It covers the 1 held, and @p qty is 1.
+ *    - Behind `strategy.close` or `strategy.close_all` it trades 1. The close
+ *      trades first and leaves nothing to cover, so @p qty is 1 as well.
+ *    - Behind a `strategy.exit` with a price it trades 2 and @p qty is 1: the
+ *      exit has not traded when the market orders take their turns.
+ *    - A second such entry, where `pyramiding` allows it, trades 1. The first
+ *      one has covered the 1 held, so @p qty of the second is 1.
+ *    - A market `strategy.order` that sells 1 instead only closes: @p qty is 0
+ *      and @p close_only is 1.
+ *    - Where `strategy.risk.allow_entry_in` bars shorts, the entry trades only
+ *      the 1 it covers, with the same answer.
+ *
+ *  Two more:
+ *    - A long of 4 is held. A close of 1 and then a market entry short of 2
+ *      make the entry trade 5. It covers the 3 that are left; @p qty is 2.
+ *    - Nothing is held. A market entry short of 1 comes first, then one long
+ *      of 1, which trades 2. The buy goes first and the sell only reduces it:
+ *      for the short entry @p qty is 0 and @p close_only is 1.
+ *
+ *  @p close_only receives 1 when the fill would open nothing, which is exactly
+ *  when @p qty is 0. Otherwise it receives 0.
+ *
+ *  @p partition receives which sizing rule produced the size, a
+ *  #pf_fill_qty_partition_t. Every rule sizes the order at its call, and money
+ *  is turned into units at the `sizing_price` of #strategy_pending_order_get:
+ *    - `0` EXPLICIT -- the call named the quantity: units, cut down to whole
+ *      steps, or a percent of equity or an amount of cash where an entry gave
+ *      its own `qty_type`.
+ *    - `1` FROZEN_PLACEMENT -- the strategy's default size in the units it
+ *      gave at the call: a percent of equity or an amount of cash. A fixed
+ *      default belongs here too when a `strategy.entry` faced an opposite
+ *      balance at its call, since the units to cover it come on top.
  *    - `2` DEFAULT_STOP_PLACEMENT -- reserved for ABI compatibility;
  *      no current route in the native engine writes it.
- *    - `3` AT_FILL -- a fixed default size, not resized at the fill.
- *  @p close_only receives 1 when the kernel's close-only predicate fires -- the
- *  fill closes against the live opposite position and that predicate opens no
- *  leg of its own: the order's `affordability_close_only` (entry leg declined
- *  at placement), the fill's prior-cycle predicate for a priced entry together
- *  with the shapes it modelled from the fill (the same-bar close, sequential-pair,
- *  replacement and direction shapes, the frozen reversal, a host-sized order; a
- *  row still queued is judged on the live side and same-bar close as of the
- *  probe), the same-cycle frozen explicit-FIXED transaction the close consumes
- *  exactly, a finalized flat MARKET pair against an opposite position, or one of
- *  the two reversal kernels above opening nothing. Where the order was created
- *  FLAT the engine's close-only branch can open a remainder: a transaction larger
- *  than the live position still opens the remainder, so a consumer compares
- *  @p qty with the live position. A replaced default-percent short is dispatched
- *  with its `frozen_default_qty`: @p qty is that transaction, @p close_only 0.
- *  For an explicit `strategy.order` facing an opposite position, @p qty is
- *  the opening remainder and @p close_only is 1 if it only closes.
- *  @p qty reflects the book at the time of the read, after the market calls
- *  already made on this bar; a later fill can differ.
- *  Under ANY the book applies a named close to its own lot first, then
- *  to other lots if needed. A plain order, including one in an OCA cancel
- *  group, opens any units left after covering the opposite balance.
- *  A balance within the fill's quantity tolerance counts as flat.
- *  This report does not account for checks the fill makes at fill time against
- *  equity, price and margin (for example, an entry the account cannot afford
- *  in whole units). In those cases the fill can differ from the report.
- *  Not modelled: the fill-time money guards (whole-lot tie, low-value or fractional lot),
- *  affordability at the fill, the margin-call surplus, the close quantity a reversal keeps when a
- *  margin call was booked after the script, a refused signal price, an admission refusal, other
- *  competing fills (including other staged closes and conditional closes), and an entry that names
- *  its own quantity or a row whose request cannot be read (one held in the source's shadow queue),
- *  which is judged by the prior-cycle rule alone.
+ *    - `3` AT_FILL -- a fixed default size alone, not resized at the fill.
+ *
+ *  At execution, a market or stop fill adds slippage to the matched price for
+ *  a buy or subtracts it for a sell, then rounds to the nearest tick (ties
+ *  up). An entry with a limit leg fills at its limit or better without
+ *  slippage.
+ *
+ *  The answer is as of the read. A later call, cancellation or fill can change
+ *  it, also on the same bar, so ask again after each of them. Between two bars
+ *  it says what a waiting market order opens at the next open.
+ *
+ *  Not modelled, so in these cases the fill can differ from the report:
+ *    - the checks the fill makes against equity, price and margin (for
+ *      example, an entry the account cannot afford in whole units);
+ *    - a margin call, and the close that a risk limit sends;
+ *    - a priced order or exit that trades before this order does.
+ *
  *  Returns 0 on success; 1 -- with @p qty NaN, @p close_only 0,
- *  @p partition -1 (#PF_FILL_QTY_PARTITION_EXIT) -- when the order is an EXIT (its fill quantity is
- *  decided against the live position at the fill, not by a partition); -1
- *  with nothing written when @p s is NULL, @p index is out of range, or any
- *  out-pointer is NULL. Read-only: no historical run changes because a
- *  caller probed it. */
+ *  @p partition -1 (#PF_FILL_QTY_PARTITION_EXIT) -- when the order is an EXIT,
+ *  a close or a margin call (its fill quantity is decided against the live
+ *  position at the fill, not by a partition); -1 with nothing written when
+ *  @p s is NULL, @p index is out of range, or any out-pointer is NULL.
+ *  Read-only: no historical run changes because a caller probed it. */
 PF_API int strategy_pending_order_fill_qty(pf_strategy_t s, int index, double fill_price,
                                            double* qty, int* close_only, int* partition);
 /** 1 when the @p index-th resting order's entry-relative offsets

@@ -1884,6 +1884,10 @@ public:
     const std::vector<Cover>& cover() const { return state_.cover; }
     Steps held() const;
     Steps projected() const;
+    // The position a waiting market order meets at its turn in queue_order: the
+    // held lots after every market order and close that trades before it. The
+    // account's own call is left out, since a look can still change its size.
+    Steps position_at_turn(const Order& order) const;
     Steps call_steps() const { return call_steps_(); }
     // A change the book can size: a flatten, a reduce, a trade or a reversal.
     using Action = std::variant<execution::Flatten, order_action::Reduce,

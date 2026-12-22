@@ -102,7 +102,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // borrowed note. Rebuilt on demand, outside State and Snapshot.
     struct BookIndex {
         struct Queue {
-            order_machine::Steps held, projected;
+            order_machine::Steps projected;
             std::vector<std::size_t> turns; // empty for an already ordered queue
         };
         struct Claim {

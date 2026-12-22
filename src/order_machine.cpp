@@ -3347,4 +3347,27 @@ bool Machine::keeps_nothing(const Order& call) const {
     });
 }
 
+// Ask the queue, not the book: a cancellation resets the book while a close
+// still waits, and a close put to sleep stays played but does not trade.
+Steps Machine::position_at_turn(const Order& order) const {
+    const auto turn = [](Side side, Ticket place) {
+        return std::make_pair(point_rank(Price::Market, side), place);
+    };
+    const auto own = turn(order.side, order.place);
+    Steps position = held();
+    for (const auto& other : orders())
+        if (!other.margin && other.price.kind == Price::Market && turn(other.side, other.place) < own)
+            position += other.change();
+    if (!exits_) return position;
+    for (const auto& lot : lots()) {
+        const auto side = exit_side(lot);
+        for (const auto& x : lot.exits) {
+            if (x.asleep || is_account_call(x.terms)) continue;
+            for (const auto& p : x.work)
+                if (p.kind == Price::Market && turn(side, p.place) < own) position += sign(side) * p.steps;
+        }
+    }
+    return position;
+}
+
 } // namespace pineforge::order_machine
