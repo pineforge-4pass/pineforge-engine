@@ -148,6 +148,33 @@ inline double cut_units(double quantity, const QuantityStep& step) {
     return cut_size(quantity, step).units;
 }
 
+// A size above 1,000,000,000,000 units after the cut to whole steps stops the script.
+inline void check_size(double units, const char* function) {
+    if (units >= 0 && units <= maximum_units) return;
+    throw pineforge::coded<std::runtime_error>(
+        pineforge::RunFailureCode::pine_invalid_argument,
+        {{"function", function}, {"argument", "RE10024"}, {"rule", "must_be_positive"}},
+        "RE10024: quantity must be between 0 and 1,000,000,000,000 units after the cut to whole steps.");
+}
+
+// Check what a call has made to end a position. A close under FIFO is one order,
+// already cut to what is held. A close under ANY and an exit make an order for
+// each held lot, and the call's own size applies to each.
+inline void check_made(const Desk& machine, const om::Outcome& made, const om::Scope& scope,
+                       const char* function) {
+    const auto check = [&](om::Steps steps) {
+        check_size(om::book_units(steps, machine.quantity_step()), function);
+    };
+    // A fresh order has a new place, the last in the queue.
+    if (made.place != made.before) return check(machine.orders().back().steps);
+    for (const auto& lot : machine.lots()) {
+        if (!scope.includes(lot.id)) continue;
+        // An exit without units or without a price has no order.
+        for (const auto& x : lot.exits)
+            if (x.terms.key == made.key && x.made && !x.work.empty()) check(x.plan);
+    }
+}
+
 inline SizedOrder order_size(const Settings& settings, const Moment& moment,
                              om::Side side, const om::Price& price, double qty,
                              const char* function, const om::PriceSteps* grid = nullptr,
@@ -159,8 +186,6 @@ inline SizedOrder order_size(const Settings& settings, const Moment& moment,
     };
     if (negative_share(settings, moment, qty, function, unit_price))
         return {{0, 0}, basis};
-    // Any other size below zero equity buys nothing on a side that needs margin.
-    if (margin > 0 && moment.equity < 0) return {{0, 0}, basis};
 
     const double quantity = std::isfinite(qty) ? qty
         : settings.size_kind == SizeKind::Units ? settings.size
@@ -170,12 +195,7 @@ inline SizedOrder order_size(const Settings& settings, const Moment& moment,
                              return purchase(settings, cash, cost);
                          });
     const auto size = cut_size(quantity, settings.step);
-    // A size above 1,000,000,000,000 units after the cut to whole steps stops the script.
-    if (!std::isfinite(quantity) || size.units < 0 || size.units > maximum_units)
-        throw pineforge::coded<std::runtime_error>(
-            pineforge::RunFailureCode::pine_invalid_argument,
-            {{"function", function}, {"argument", "RE10024"}, {"rule", "must_be_positive"}},
-            "RE10024: quantity must be between 0 and 1,000,000,000,000 units after the cut to whole steps.");
+    check_size(std::isfinite(quantity) ? size.units : quantity, function);
     return {size, basis};
 }
 

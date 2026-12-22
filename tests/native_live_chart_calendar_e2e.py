@@ -363,6 +363,45 @@ def prove_confirmed_runner(root, runner, oracle, library):
             assert calendar_ledger_actions(ledger) == [], name
 
 
+def prove_weekend_bars(root, runner, library):
+    # Hours that name no days mean Monday to Friday, but a feed can hold weekend
+    # bars and the runner takes them. Hours that name their days refuse them.
+    # Each day is its first open and its number of bars; 2025-01-10 is a Friday.
+    hourly = (("2025-01-09T17:00", 23), ("2025-01-10T17:00", 23),
+              ("2025-01-11T17:00", 23), ("2025-01-12T17:00", 23))
+    special_sunday = (("2025-01-10T09:15", 25), ("2025-01-12T09:15", 2), ("2025-01-13T09:15", 1))
+    for name, session, timeframe, days, admitted in (
+            ("every-day", "1700-1600", "60", hourly, True),
+            ("named-days", "1700-1600:23456", "60", hourly, False),
+            ("special-sunday", "0915-1530", "15", special_sunday, True)):
+        target = root / f"weekend-{name}"
+        target.mkdir(parents=True, exist_ok=True)
+        rows = []
+        for first, count in days:
+            opening = datetime.fromisoformat(first).replace(tzinfo=ZoneInfo("UTC"))
+            for index in range(count):
+                stamp = opening + index * timedelta(minutes=int(timeframe))
+                rows.append(dict(ts_open=int(stamp.timestamp() * 1000), o=100, h=102, l=99, c=101, v=1000))
+        config = dict(symbol="TEST:EXAMPLE", script_tf=timeframe, timezone="UTC", chart_timezone="UTC",
+                      session=session, syminfo=[], inputs=[], overrides=[])
+        warmup, feed, ledger = target / "warmup.csv", target / "feed.jsonl", target / "run.sqlite"
+        split = days[0][1] - 1  # The first bar pushed is Friday's last.
+        write_csv(warmup, rows[:split])
+        write_events(feed, [dict(type="bar", bar=bar) for bar in rows[split:]])
+        command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
+                   "--ledger", ledger, "--mode", "bars"] + config_args(config)
+        if admitted:
+            summary = checked(command)
+            assert summary["inputs_processed"] == summary["inputs_committed"] == len(rows) - split, (name, summary)
+            report = checked([runner, "report", "--ledger", ledger])["report"]
+            assert report["input_bars_processed"] == len(rows), (name, report["input_bars_processed"])
+            continue
+        result = subprocess.run(list(map(str, command)), text=True, capture_output=True)
+        require_refusal(result, "pineforge-live: input bar cadence must follow the configured input timeframe and session calendar")
+        with sqlite3.connect(ledger) as database:
+            assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 1, name
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("runner")
@@ -382,6 +421,7 @@ def main():
                 receipts.extend(result)
         prove_confirmed_reporter(root, args.oracle, args.library)
         prove_confirmed_runner(root, args.runner, args.oracle, args.library)
+        prove_weekend_bars(root, args.runner, args.library)
         (root / "matrix.json").write_text(json.dumps(receipts, indent=2))
     print("chart-calendar boundary probe complete" if args.probe else "chart-calendar contract PASS", flush=True)
 

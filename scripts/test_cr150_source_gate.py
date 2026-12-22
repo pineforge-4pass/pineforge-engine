@@ -2231,7 +2231,19 @@ class RealTree(unittest.TestCase):
         # sites retire and two enter (U2893 row_, U2894 next). They remain OPEN.
         # expectation corrected: 1821 -> 1820, because U2260, U2261, U2317, U2379
         # and U2721 have no live sites and U2895 to U2898 enter. They remain OPEN.
-        expected_open = 1820
+        # expectation corrected: 1820 -> 1821, because U2899 enters: the argument text
+        # of the warning about hours that name no days. It remains OPEN.
+        # expectation corrected: 1821 -> 1841, because five groups with no live sites
+        # retire (U0415, U1002, U1131, U1993, U1998) and U2900 to U2924 enter. They
+        # remain OPEN.
+        # expectation corrected: 1841 -> 1844, because U2925 to U2927 enter: the buffer for the
+        # rows of past callers and the rows that step aside. They remain OPEN.
+        # expectation corrected: 1844 -> 1846, because U2899 leaves with the warning about hours
+        # that name no days, and U2928 to U2930 enter: the openings that the bars show. They
+        # remain OPEN.
+        # expectation corrected: 1846 -> 1854, because U2931 to U2938 enter with the limit on a
+        # run's work files. They remain OPEN.
+        expected_open = 1854
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

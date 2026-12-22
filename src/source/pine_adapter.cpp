@@ -16,6 +16,7 @@
 #include "../native_calendar_memo.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../native_feed_period.hpp"
+#include "../session_grid_policy.hpp"
 #include "../timezone.hpp"
 #include "pine_host_reads.hpp"
 #include "pine_quiet_bar.hpp"
@@ -489,8 +490,8 @@ IExecutionConsumer* PineExecutionAdapter::bound_consumer() const noexcept {
     }
 }
 
-
 void PineExecutionAdapter::release_run_results() noexcept {
+    history_coverage_.release();
     position_tail_spill_.reset();
     if (position_tail_summary_) position_tail_summary_->release_scratch();
 }
@@ -1000,38 +1001,38 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         const bool retained = pine && &pine->adapter_ == this;
         if (!retained) standalone.emplace().capture_begin(args);
         auto input = (retained ? pine->scheduler_ : *standalone).retained_input();
-        history_coverage_ = history_tick_window(input.data(), static_cast<int>(input.size()),
-            spec.input_tf, spec.script_tf, session, timezone,
-            spec.intrabar.lower() && spec.input_tf != spec.script_tf,
-            chart_lookup, chart_only);
-        // The driver's daily labels date its history even when no
-        // separate chart supplies prices. Resolve the preview on the
-        // same input before any calculations, leaving the check at
-        // each calculation independent of this preview.
+        // The driver's daily labels date its history even without a separate chart's prices.
+        // This preview uses the same input; each calculation still checks its own bar.
+        NativeExecutionConsumer::DayLabels labels;
         if (pine) {
             const auto chart = native_calendar::parse_timeframe(spec.script_tf);
             const auto source = native_calendar::parse_timeframe(spec.input_tf);
             const auto cal = native_calendar::parse_session(session, timezone);
             if (cal && chart && source && source->is_fixed()
-                && internal::native_feed_period(*chart) == internal::daily_feed_period) {
-                const auto labels = NativeExecutionConsumer::resolve_day_labels(
+                && internal::native_feed_period(*chart) == internal::daily_feed_period)
+                labels = NativeExecutionConsumer::resolve_day_labels(
                     *pine, *cal, *chart, input.data(), static_cast<int>(input.size()));
-                for (auto& row : history_coverage_)
-                    if (row.chart_open_ms && !pine->recorded_chart_bar(*row.chart_open_ms))
-                        row.chart_open_ms = NativeExecutionConsumer::chart_label(labels, *row.chart_open_ms);
-            }
         }
-        for (const auto& row : history_coverage_) {
-            if (row.reason.empty()) continue;
-            RunFailureArgs facts{{"option", "calc_on_every_history_tick"},
-                                 {"chart_interval", spec.script_tf},
-                                 {"lower_clock", row.lower_clock}, {"phase", row.phase}};
-            if (row.chart_open_ms) facts.emplace_back("chart_open_ms", *row.chart_open_ms);
-            for (auto& other : history_coverage_)
-                if (other.reason.empty()) other.reason = "run refused before execution";
-            facts.emplace_back("history_tick_coverage", history_tick_coverage_json(history_coverage_));
+        const auto* run = host_ ? &detail::run_consumer(*host_) : nullptr;
+        history_coverage_ = {(run ? run->host_windows() : CacheDefaults::NativeWindows{}).diagnostic_cache_bytes,
+            run ? run->report_scratch_directory(*host_) : std::string{},
+            run ? run->scratch_io_policy_for_run() : ScratchIoPolicy{}};
+        std::optional<HistoryTickCoverage> refused;
+        visit_history_tick_window(input.data(), static_cast<int>(input.size()), spec.input_tf,
+            spec.script_tf, session, timezone, spec.intrabar.lower() && spec.input_tf != spec.script_tf,
+            chart_lookup, chart_only, [&](HistoryTickCoverage& row) {
+                if (!labels.empty() && row.chart_open_ms && !pine->recorded_chart_bar(*row.chart_open_ms))
+                    row.chart_open_ms = NativeExecutionConsumer::chart_label(labels, *row.chart_open_ms);
+                if (!refused && !row.reason.empty()) refused = row;
+                history_coverage_.push_back(row);
+            });
+        if (refused) {
+            RunFailureArgs facts{{"option", "calc_on_every_history_tick"}, {"chart_interval", spec.script_tf},
+                {"lower_clock", refused->lower_clock}, {"phase", refused->phase},
+                {"history_tick_coverage", history_tick_refusal_json(*refused, history_coverage_.size())}};
+            if (refused->chart_open_ms) facts.emplace_back("chart_open_ms", *refused->chart_open_ms);
             throw coded<std::runtime_error>(RunFailureCode::run_options_rejected,
-                                             std::move(facts), row.reason);
+                                             std::move(facts), refused->reason);
         }
         spec.calculation = NativeCalculationTrigger::EveryModeledPoint;
         spec.max_recalculations_per_point = 0;
@@ -1415,16 +1416,21 @@ void PineExecutionAdapter::set_risk_max_intraday_loss(double value, bool percent
 }
 void PineExecutionAdapter::set_risk_max_position_size(double value) noexcept { risk_.max_position_size = value; }
 
-// Begin resets the callback count before seeding a fresh link from the host.
-// From the first calculation through the final report the link owns the
-// effective declarations, including empty slots in a restored snapshot.
+// The limits in force belong to the script's host. Its adapter and its link
+// agree until a run changes one, which first sets the host's own limits aside.
+// From then on the link holds them. The count keeps only a finished run's two
+// losses readable until the next begin.
 OrderLink::Run* PineExecutionAdapter::loss_limit_run() const noexcept {
     auto* host = pine_view_of(host_);
-    return host && &host->adapter_ == this && host->source_callback_count_
+    const auto* held = host ? detail::held_host_run(*host) : nullptr;
+    return host && (host->source_callback_count_ || (held && held->initial_limits))
         ? host->link_.run_.get() : nullptr;
 }
 
+// Every adapter bound to a script's host takes and restores that host's limits.
 PineReplayRiskConfig PineExecutionAdapter::capture_replay_risk_config() const noexcept {
+    const auto* host = pine_view_of(host_);
+    if (host && &host->adapter_ != this) return host->adapter_.capture_replay_risk_config();
     PineReplayRiskConfig snapshot;
     snapshot.direction = risk_.direction;
     snapshot.max_cons_loss_days = risk_.max_cons_loss_days;
@@ -1461,14 +1467,22 @@ PineReplayRiskConfig PineExecutionAdapter::capture_replay_risk_config() const no
     snapshot.max_intraday_loss_percent = snapshot.intraday_loss.amounts[1].value_or(0.0);
     return snapshot;
 }
-void PineExecutionAdapter::restore_replay_risk_config(
-    const PineReplayRiskConfig& snapshot) noexcept {
+void PineExecutionAdapter::restore_replay_risk_config(const PineReplayRiskConfig& snapshot) {
+    auto* host = pine_view_of(host_);
+    if (host && &host->adapter_ != this) return host->adapter_.restore_replay_risk_config(snapshot);
+    // Like a script's statement, a restore during a run belongs to this run only.
+    if (host && host->settings_in_use()) {
+        auto& initial = detail::timeframe_change_state(*host)->initial_limits;
+        if (!initial) initial = capture_replay_risk_config();
+    }
     risk_.direction = snapshot.direction;
     risk_.max_cons_loss_days = snapshot.max_cons_loss_days;
     if (auto* run = loss_limit_run()) {
         auto& limits = run->risk.limits;
         // Restoring a snapshot replaces even a tighter limit. An empty
         // setting leaves all the room available.
+        run->settings.longs = allows_long(snapshot.direction);
+        run->settings.shorts = allows_short(snapshot.direction);
         limits.fills_per_day = snapshot.cap_configuration.limit;
         limits.losing_days = snapshot.max_cons_loss_days == 0
             ? pine::orders::infinity : ta_number(snapshot.max_cons_loss_days);
@@ -2461,6 +2475,10 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
 
 std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::string& session,
                                          const std::string& timezone, DayCursor* cursor) {
+    // Hours of a single date say themselves where its sessions begin.
+    const auto listed = internal::TradingCalendarScope::corrected_day(timestamp, timezone, session);
+    if (listed && listed->session_open) return *listed->session_open;
+    if (listed) cursor = nullptr;
     const auto generation = cursor ? tz_util::ZoneRestoreScope::calendar_generation() : 0;
     if (!generation) cursor = nullptr;
     if (cursor && cursor->generation == generation && cursor->roll == internal::tl_day_roll
@@ -2468,8 +2486,7 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
     const auto* schedule = native_calendar::kept_calendar(session, timezone);
     if (!schedule) return exchange_day_key(timestamp, timezone);
     std::int64_t schedule_end = 0;
-    const auto* calendar = cursor ? &native_calendar::schedule_at(*schedule, timestamp, schedule_end)
-                                  : &native_calendar::schedule_at(*schedule, timestamp);
+    const auto* calendar = &native_calendar::schedule_at(*schedule, timestamp, schedule_end);
     if (calendar->all_day()) {
         const auto key = exchange_day_key(timestamp, timezone);
         if (cursor && key != std::numeric_limits<std::int64_t>::min()
@@ -2502,24 +2519,30 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
     const auto cycle = cursor ? internal::session_trading_day_index(timestamp, timezone, session, until)
                               : internal::session_trading_day_index(timestamp, timezone, session);
     auto day = cycle;
-    if (const auto* zoned = native_calendar::window_mask_calendar(session, timezone, timestamp);
-        zoned && native_calendar::extends_past_midnight(*calendar)) {
-        auto& memo = native_calendar::window_calendar_memo(*zoned);
-        if (const auto resolved = native_calendar::session_day_at(*zoned, timestamp, memo))
+    if (!schedule->every_schedule([](const auto& hours) { return !native_calendar::splits_overnight(hours); })) {
+        auto& memo = native_calendar::window_calendar_memo(*schedule);
+        if (const auto resolved = native_calendar::session_day_at(*schedule, timestamp, memo))
             day = resolved->ordinal;
+        // Friday's night and Sunday's are two sessions of one trading day.
+        if (native_calendar::opens_both_evenings(*schedule)) day = cycle + 1;
         if (cursor) {
-            const auto span = native_calendar::cycle_certificate(*zoned, timestamp, memo);
+            const auto span = native_calendar::cycle_certificate(*schedule, timestamp, memo);
             until = span ? std::min(until, span->next_origin_ms) : timestamp;
         }
+    } else if (listed && calendar->windows().size() > 1 && !session_grid_policy::has_restart(*calendar)
+               && native_calendar::extends_past_midnight(*calendar)) {
+        // Joined by U over a night, trading on a holiday goes on in the evening
+        // of the next trading date, as TradingView's session.isfirstbar shows.
+        day = listed->date - internal::session_trading_date_shift_days(session);
     }
     // Only a comma starts another day for the daily limits.
     const auto& windows = calendar->windows();
+    const auto opened = schedule->dated() ? native_calendar::opened_day(*schedule, timestamp)
+        : native_calendar::ListedDay{calendar, cycle + 1, cycle * (kSecPerDay / 60) + calendar->origin_minutes()};
     std::int64_t key = day;
     for (std::size_t i = 1; i < windows.size(); ++i) {
         if (windows[i].separator_before() != ',') continue;
-        const int start = windows[i].start_minutes();
-        const auto date = cycle + (start < calendar->origin_minutes());
-        const auto open = wall_minute_ms(date * (kSecPerDay / 60) + start, timezone);
+        const auto open = wall_minute_ms(opened.open_of(windows[i]), timezone);
         if (timestamp < open) until = std::min(until, open);
         key += day - (timestamp < open);
     }

@@ -20,6 +20,8 @@ namespace report_sink {
 inline constexpr std::size_t kScratchWindowBytes = 64U * 1024U;
 inline constexpr std::size_t kScratchWindowPoints =
     kScratchWindowBytes / sizeof(pf_equity_point_t);
+// The most that one state holds: a window and its counters.
+inline constexpr std::size_t kScratchBlockBytes = kScratchWindowBytes + 4096;
 
 // Inner positional-reader traffic. A cache lookup never updates these.
 // Facade reads count one backing operation; raw-fd reads count pread calls.

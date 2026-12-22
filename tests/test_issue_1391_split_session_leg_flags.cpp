@@ -253,7 +253,8 @@ bool evening_days_without_named_days() {
     constexpr char row[] = "evening_days_without_named_days";
     struct Case { const char* hours; bool friday, sunday; };
     bool ok = true;
-    for (const Case& want : {Case{kJoinedNightNoDays, false, true}, Case{kSplitNightNoDays, true, false}}) {
+    // With a comma the bars show which evening trades; the text alone holds both.
+    for (const Case& want : {Case{kJoinedNightNoDays, false, true}, Case{kSplitNightNoDays, true, true}}) {
         const auto calendar = native_calendar::parse_session(want.hours, "UTC");
         if (!calendar) {
             std::fprintf(stderr, "ROW %s NOT COMPARED: '%s' does not parse\n", row, want.hours);
@@ -361,7 +362,8 @@ int main() {
     if (!midday_break_is_per_day()) ++failed;
     if (!overnight_break_is_per_day()) ++failed;
     // Recorded on TradingView: hours joined by U that name no days open Monday on
-    // Sunday evening. The comma row keeps the rule recorded where days are named.
+    // Sunday evening. Each piece of trading belongs to the next trading date, so
+    // split by a comma both evenings are Monday's.
     if (!sunday_evening_opens_monday()) ++failed;
     if (!evening_days_without_named_days()) ++failed;
     if (!daily_request_holds_sunday_evening()) ++failed;

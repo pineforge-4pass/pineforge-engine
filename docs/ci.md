@@ -282,8 +282,11 @@ There is no flag to run the full Debug or sanitizer registry, including the
 profiles. Push and manual dispatch also use their default `slow` exclusion.
 `live-sanitizers` and `live-tsan` are Debug builds but select CTest only from
 `build/runner` (`scripts/ci_verify.py`, `LIVE_ONLY_PROFILES` and the
-`test_dir /= 'runner'` branch): that registry has no `slow` rows, so both
-retain no label exclusion and still reject `--exclude-label`.
+`test_dir /= 'runner'` branch): both run every row registered there, retain no
+label exclusion and still reject `--exclude-label`. Two ledger rows count work
+and take about 14 minutes each even in Release, `delivery_pending_tail_work`
+and `report_default_delta_work`: a sanitizer build does not register them, and
+`native` and `kernel` run them.
 
 The declared exclusion and summary accounting apply equally to `debug` and
 `sanitizers`: sharded summaries declare

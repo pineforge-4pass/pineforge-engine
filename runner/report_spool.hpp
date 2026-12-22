@@ -2,6 +2,7 @@
 #pragma once
 
 #include "json.hpp"
+#include "out_of_memory.hpp"
 #include "report_delta.hpp"
 
 #include <algorithm>
@@ -120,6 +121,8 @@ inline void report_spool_failed(const std::string& cause) {
 // bytes from the first one that did not land stay in memory from then on,
 // behind the file's bytes at the same offsets, and report_spool_failed is
 // called. Bytes [0, written_) are in the file, [written_, size_) in pending_.
+// While a memory limit holds the process such a write fails the caller: rows in
+// memory have no largest number.
 class ReportSpool {
 public:
     explicit ReportSpool(const std::string& directory) {
@@ -247,9 +250,11 @@ private:
         return landed;
     }
     std::size_t fail(std::size_t landed, int error_number) const {
+        const auto cause = std::string("cumulative report spool write failed: ") +
+                           (error_number ? std::strerror(error_number) : "no progress");
+        if (memory_limited) throw std::runtime_error(cause);
         in_memory_ = true;
-        report_spool_failed(std::string("cumulative report spool write failed: ") +
-                            (error_number ? std::strerror(error_number) : "no progress"));
+        report_spool_failed(cause);
         return landed;
     }
 
@@ -270,6 +275,7 @@ inline std::unique_ptr<ReportSpool> make_report_spool(const std::string& directo
     try {
         return std::make_unique<ReportSpool>(directory);
     } catch (const std::runtime_error& error) {
+        if (memory_limited) throw;
         report_spool_failed(error.what());
         return std::make_unique<ReportSpool>(std::string{});
     }
@@ -427,6 +433,23 @@ public:
         const auto& arrays = name == "closed_trades" ? root_arrays_ : report_arrays_;
         const auto found = arrays.find(name);
         return found == arrays.end() ? nullptr : &found->second;
+    }
+
+    // Adds serialized items to an array that arrives in pieces, before the
+    // delta that carries the rest. Every item below the new ones is settled.
+    void append(const std::string& name, std::vector<std::string> items) {
+        auto& arrays = name == "closed_trades" ? root_arrays_ : report_arrays_;
+        auto& array = arrays.try_emplace(name, directory_).first->second;
+        array.patch(array.size(), std::move(items));
+    }
+
+    // Every spooled array in name order, as the arrays of a delta are written.
+    template<class Visitor>
+    void visit_arrays(Visitor&& visitor) const {
+        std::map<std::string, const SpooledReportArray*> arrays;
+        for (const auto& [name, array] : root_arrays_) arrays.emplace(name, &array);
+        for (const auto& [name, array] : report_arrays_) arrays.emplace(name, &array);
+        for (const auto& [name, array] : arrays) visitor(name, *array);
     }
 
     // A stored row that is a whole document replaces everything.

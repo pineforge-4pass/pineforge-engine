@@ -38,11 +38,22 @@ struct LiveReportVisitor {
     std::function<void(std::size_t,const pf_trade_t&)> trade;
     std::function<void(std::size_t,const pf_security_diag_t&)> security;
     std::function<void(std::size_t,std::string_view)> name;
+    std::function<void(std::size_t,const pf_equity_point_t&)> point;
+    std::function<void(std::size_t,std::uint64_t)> hash;
 };
 
 struct PatchWriter {
     LiveReportPatch& patch;
     const LiveReportVisitor* visit;
+    // False without a visitor: the reader then keeps the row in its patch.
+    bool take(std::size_t i,const pf_equity_point_t& row) const {
+        if (visit) visit->point(i,row);
+        return visit != nullptr;
+    }
+    bool take(std::size_t i,std::uint64_t hash) const {
+        if (visit) visit->hash(i,hash);
+        return visit != nullptr;
+    }
     void trade(std::size_t i,const pf_trade_t& row) const {
         if (visit) visit->trade(i,row);
         else patch.trades.rows.push_back(row);

@@ -30,12 +30,12 @@ template <class Base>
                       {{"function", function}, {"reason", reason}}, what);
 }
 
-// The matrix element cap (the int range): pine_runtime_limit.
+// The matrix element cap: pine_runtime_limit.
 template <class Base>
 [[noreturn, gnu::noinline, gnu::cold]] void matrix_limit_error(const char* what) {
     throw coded<Base>(RunFailureCode::pine_runtime_limit,
                       {{"limit", "matrix_elements"},
-                       {"max", std::numeric_limits<int>::max()}}, what);
+                       {"max", kMatrixCells}}, what);
 }
 
 // A method called on an na matrix ID: pine_na_reference.

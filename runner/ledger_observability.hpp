@@ -66,10 +66,7 @@ private:
     static Json integer(std::uintmax_t value) { return Json::number(std::to_string(value)); }
     static Json number(double value) {
         if (!std::isfinite(value)) return Json{};
-        std::ostringstream text;
-        text.imbue(std::locale::classic());
-        text << std::setprecision(17) << value;
-        return Json::number(text.str());
+        return Json::number(number_text(value));
     }
     std::optional<std::uintmax_t> footprint() const {
         std::uintmax_t bytes = 0;

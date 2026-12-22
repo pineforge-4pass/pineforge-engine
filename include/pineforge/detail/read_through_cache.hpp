@@ -58,7 +58,7 @@ struct ReadThroughCacheAllocator {
     // before a retained reader finally releases its last piece.
     template<Store id>
     static ReadThroughCacheAllocator shared() noexcept {
-        if (!StoreMemory::current) return {};
+        if (!StoreMemory::current()) return {};
         return {nullptr, [](void*, std::size_t bytes) noexcept -> void* {
             if (bytes > std::numeric_limits<std::size_t>::max() - sizeof(StoreLease)) return nullptr;
             StoreLease lease;

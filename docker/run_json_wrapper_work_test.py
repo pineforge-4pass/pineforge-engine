@@ -886,7 +886,9 @@ _REFERENCE_BAR_LINE = re.compile(
     rb"([0-9]{13}),(" + _REFERENCE_BAR_FLOAT + rb"),(" + _REFERENCE_BAR_FLOAT
     + rb"),(" + _REFERENCE_BAR_FLOAT + rb"),(" + _REFERENCE_BAR_FLOAT + rb"),("
     + _REFERENCE_BAR_FLOAT + rb")\n")
-_REFERENCE_BAR_SLAB_ROWS = 4096
+# expectation corrected: 4096 -> 256, because the owner asked that reading a
+# chart adds at most 1 MiB to its rows: 4096 converted rows alone held more.
+_REFERENCE_BAR_SLAB_ROWS = 256
 _REFERENCE_FEED_RECORD = struct.Struct("<5dq")
 _REFERENCE_FEED_PREFIX = b"pineforge:ohlcv:barc-le:v1\0"
 
@@ -933,6 +935,9 @@ def _reference_pack_bar_slab(matches):
 
 
 def _reference_load_bars_bulk(raw):
+    if isinstance(raw, run_json._CsvFile):  # in the product's place
+        raw.file.seek(0)
+        raw = raw.file.read()
     if not _reference_bar_layout() or not raw.startswith(_REFERENCE_BAR_HEADER):
         return None
     body = raw[len(_REFERENCE_BAR_HEADER):]
@@ -1018,11 +1023,26 @@ def _reference_load_bars_legacy(csv_path, raw=None):
 
 
 def _reference_load_bars(csv_path):
-    raw = run_json._read_bar_bytes(csv_path)
+    raw = csv_path.read_bytes()
     bulk = _reference_load_bars_bulk(raw)
     if bulk is not None:
         return bulk
     return _reference_load_bars_legacy(csv_path, raw)
+
+
+def _bulk(raw):
+    """The packed path of the product on these bytes."""
+    source = run_json._CsvFile(io.BytesIO(raw))
+    source.count()
+    return run_json._load_bars_bulk(source)
+
+
+def _legacy(csv_path):
+    """The DictReader path of the product."""
+    with csv_path.open("rb", buffering=0) as file:
+        source = run_json._CsvFile(file)
+        source.count()
+        return run_json._load_bars_legacy(csv_path, source)
 
 
 class _BarsWork:
@@ -1147,7 +1167,7 @@ def test_integer_volume_tape_never_reparses_through_dictreader(tmp_path, count, 
         actual = _bars_result(run_json.load_bars, path)
     assert actual == expected and actual[0] == "ok" and actual[2] == count
     work.assert_no_reparse()
-    assert work.slabs == (count + 4095) // 4096
+    assert work.slabs == -(-count // _REFERENCE_BAR_SLAB_ROWS)
     assert work.packed_rows == count
 
 
@@ -1191,13 +1211,13 @@ def _spelled_bar_tape(kind, count=37):
 
 
 def _assert_bar_spelling_admission(raw, *, packed=True, reference_packed=False):
-    assert run_json._load_bars_bulk(_bar_tape(1)) is not None
+    assert _bulk(_bar_tape(1)) is not None
     assert (_reference_load_bars_bulk(raw) is not None) == reference_packed
     if packed:
-        assert run_json._load_bars_bulk(raw) is not None, (
+        assert _bulk(raw) is not None, (
             "BARS_SPELLING_ADMISSION: an admitted spelling must use the packed path")
     else:
-        assert run_json._load_bars_bulk(raw) is None, (
+        assert _bulk(raw) is None, (
             "BARS_SPELLING_ADMISSION: a refused spelling must use DictReader")
 
 
@@ -1219,7 +1239,7 @@ def test_equal_bar_spellings_keep_the_same_packed_bits(tmp_path):
     # Changing only the spelling must preserve every byte and the feed hash.
     path = tmp_path / "bars.csv"
     path.write_bytes(_bar_tape(1))
-    expected = _bars_result(run_json._load_bars_legacy, path)
+    expected = _bars_result(_legacy, path)
     assert expected[0] == "ok"
     timestamp, *fields = path.read_bytes().splitlines()[1].split(b",")
     for spec in (".0f", ".3f", ".3e"):
@@ -1235,7 +1255,7 @@ def test_bar_slab_does_not_visit_each_positive_cell_in_python(tmp_path):
 
     def packing_lines(count):
         path.write_bytes(_bar_tape(count, integer_volume=True, fixed_prices=True))
-        expected = _bars_result(run_json._load_bars_legacy, path)
+        expected = _bars_result(_legacy, path)
         lines = 0
 
         def trace(frame, event, arg):
@@ -1265,7 +1285,7 @@ def test_numeric_bar_length_envelope_keeps_dictreader_result(tmp_path, column, s
     path.write_bytes(raw)
     expected = _bars_result(_reference_load_bars_legacy, path)
     if size > 24:
-        assert run_json._load_bars_bulk(raw) is None
+        assert _bulk(raw) is None
     else:
         _assert_bar_spelling_admission(raw)
     assert expected[0] == ("error" if size > csv.field_size_limit() else "ok")
@@ -1421,7 +1441,7 @@ def test_late_bar_counter_detects_repeated_packing(tmp_path, monkeypatch, kind):
 def _bar_admission_pair(raw):
     """Pin conservative bulk refusal independently of equivalent CSV bytes."""
     expected = _reference_load_bars_bulk(raw)
-    actual = run_json._load_bars_bulk(raw)
+    actual = _bulk(raw)
     assert (actual is None) == (expected is None), (
         "BARS_ADMISSION_IDENTITY: a conservatively refused cell entered the packed path")
 
@@ -1480,7 +1500,7 @@ def test_bars_counters_detect_reintroduced_work(tmp_path, monkeypatch, kind):
 
         def reparse(csv_path):
             result = load(csv_path)
-            run_json._load_bars_legacy(csv_path, run_json._read_bar_bytes(csv_path))
+            _legacy(csv_path)
             return result
 
         monkeypatch.setattr(run_json, "load_bars", reparse)

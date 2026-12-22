@@ -124,6 +124,8 @@ struct TimeframeChangeState : NativeHostState {
     std::size_t resident_bytes() const noexcept {
         return used + partitions.capacity() * sizeof(TimeframeChangePeriods);
     }
+    // What the chart's bars tell about openings that the hours leave open.
+    std::optional<internal::EarlyOpenings> openings;
     std::optional<PineReplayRiskConfig> initial_limits;
     // Reapplying a clamped order term on a declaration emits a warning.
     bool pending_clamp = false;
@@ -329,6 +331,101 @@ private:
     ::pineforge::internal::RuntimeAmbient* block_;
     bool active_;
     const NativeDayPartition* prior_;
+};
+
+// The last slot of each request site among the caller rows on disk. A site
+// counts its slots upward, so its next slot is in none of those rows and
+// needs no search, which would read them from disk. The first site to take a
+// place keeps it. A site without a place is searched.
+class LastSlots {
+    struct Place {
+        std::int64_t site_id, last_slot;
+        bool known;
+    } places_[256]{};
+
+    template<class Key>
+    static std::size_t index(const Key& key) noexcept {
+        return static_cast<std::size_t>(key.kind - 3) * 64 + (static_cast<std::uint64_t>(key.first) & 63);
+    }
+
+public:
+    // Feed bars (3), runtime instances (4), static bodies (5), runtime bodies (6).
+    template<class Key>
+    static bool counted(const Key& key) noexcept { return key.kind >= 3 && key.kind <= 6; }
+
+    template<class Key>
+    void note(const Key& key) noexcept {
+        if (!counted(key)) return;
+        auto& place = places_[index(key)];
+        if (!place.known) {
+            place.site_id = key.first;
+            place.last_slot = key.second;
+            place.known = true;
+        } else if (place.site_id == key.first) {
+            place.last_slot = std::max(place.last_slot, key.second);
+        }
+    }
+
+    // No noted row holds this slot of the site or a later one.
+    template<class Key>
+    bool before(const Key& key) const noexcept {
+        if (!counted(key)) return false;
+        const auto& place = places_[index(key)];
+        return !place.known || (place.site_id == key.first && place.last_slot < key.second);
+    }
+};
+
+// Rows of a table on disk, all read through this one buffer of 64 KiB. A
+// mapped file would keep the pages around every address that a reader touches.
+template<class Row>
+class RowBuffer {
+    static constexpr std::size_t kRows = 64, kBlocks = 64 * 1024 / (kRows * sizeof(Row));
+    std::array<Row, kRows * kBlocks> rows_;
+    std::array<std::size_t, kBlocks> held_{}; // the block in each place, counted from 1
+    std::array<std::uint64_t, kBlocks> used_{};
+    std::uint64_t clock_ = 0;
+    std::size_t place_ = 0;
+
+public:
+    // `read` brings a block of rows from the file: read(first row, rows, out).
+    template<class Read>
+    const Row& at(std::size_t index, const Read& read) {
+        const auto block = index / kRows + 1;
+        if (held_[place_] != block) {
+            place_ = std::find(held_.begin(), held_.end(), block) - held_.begin();
+            if (place_ == kBlocks) {
+                place_ = std::min_element(used_.begin(), used_.end()) - used_.begin();
+                held_[place_] = 0; // also when the read fails
+                read((block - 1) * kRows, kRows, rows_.data() + place_ * kRows);
+                held_[place_] = block;
+            }
+            used_[place_] = ++clock_;
+        }
+        return rows_[place_ * kRows + index % kRows];
+    }
+    void clear() noexcept { held_ = {}; }
+};
+
+// The last row of each request site can still grow. Up to `most` of these rows
+// step aside while the others are written out, and come back even if that fails.
+template<class Rows>
+class GrowingRows {
+    Rows& live_;
+    Rows aside_;
+
+public:
+    GrowingRows(Rows& live, std::size_t most) : live_(live) {
+        for (auto next = live.begin(); most && next != live.end();) {
+            const auto row = next++;
+            if (next == live.end() || next->first.kind != row->first.kind
+                || next->first.first != row->first.first)
+                aside_.insert(aside_.end(), live.extract(row));
+        }
+        if (aside_.size() > most) live.merge(aside_);
+    }
+    ~GrowingRows() { live_.merge(aside_); }
+    GrowingRows(const GrowingRows&) = delete;
+    GrowingRows& operator=(const GrowingRows&) = delete;
 };
 
 }  // namespace detail

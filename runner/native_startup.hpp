@@ -8,6 +8,8 @@
 #include <pineforge/pineforge.h>
 
 #include <cstdint>
+#include <exception>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -49,6 +51,21 @@ void apply_native_config(NativeClockBindings& clock, const NativeConfigValues& n
 void validate_native_config(NativeConfigValues& native);
 pineforge::NativeRunSpec native_run_spec(const NativeConfigValues& native);
 
+// Hands over the bytes of a file in pieces of up to 64 KiB.
+void read_pieces(const std::string& path, std::size_t limit,
+                 const std::function<void(std::string_view)>& use);
+std::string file_sha256(const std::string& path, std::size_t limit);
+
+// A warmup file whose text is not kept. What is wrong with its rows waits in
+// `refused`: the runner loads the strategy first, and that can be refused too.
+struct WarmupFile {
+    std::vector<pf_bar_t> bars;
+    std::string sha256;
+    std::exception_ptr refused;
+};
+// rows: how many there are, where that was counted before.
+WarmupFile read_warmup(const std::string& path, std::size_t limit, bool native,
+                       std::optional<std::size_t> rows = std::nullopt);
 std::vector<pf_bar_t> history(const std::string& csv, bool native = false);
 void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars);
 // One step of require_chart_calendar's walk over a daily, multi-day or weekly
@@ -74,6 +91,16 @@ void require_chart_calendar(const std::string& script_tf, const std::string& tim
 
 Json timezone_rule_identity(std::string_view timezone, bool required);
 
+// A deployment is bound to the bytes of two files, by their sha256.
+struct ArtifactDigests {
+    std::string warmup, library;
+};
+std::string identity(const LegacyIdentityFields& fields, const ArtifactDigests& artifacts);
+std::string native_identity(const NativeConfigValues& native, const std::string& mode,
+                            const std::string& name, const std::string& webhook,
+                            const ArtifactDigests& artifacts);
+
+// The same from the whole text of both files.
 std::string identity_document(const LegacyIdentityFields& fields, const std::string& warmup,
                               const std::string& library);
 std::string identity(const LegacyIdentityFields& fields, const std::string& warmup,

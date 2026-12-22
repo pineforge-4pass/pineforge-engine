@@ -4,6 +4,9 @@
 #if !defined(__linux__)
 #error "Physical ledger accounting requires Linux linker wrapping"
 #endif
+#if !defined(PINEFORGE_LIBRARY_DEBUG_CHECKS)
+#error "tests/CMakeLists.txt defines PINEFORGE_LIBRARY_DEBUG_CHECKS from the build type"
+#endif
 #if !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -280,6 +283,7 @@ struct Host final : source::PineStrategyHost {
         }
     }
     std::size_t cache_rows() const { return trades_.cache_rows(); }
+    Count cache_allocations() const { return trades_.read_cache_stats().allocation_attempt_count; }
 };
 
 // Independent v1 header, as in the deferred-sink-sync known-answer fixture.
@@ -572,6 +576,10 @@ void scenario(const Directory& directory, bool read_history = false) {
             && host.cache_rows() == ledger_oracle::default_cache_rows(),
             "Row population exceeds the declared resident-cache geometry");
     valid(io);
+    // Only a strategy that reads its history sets up the cache of decoded rows.
+    // The run writes a closed row once and must not read it back.
+    check((host.cache_allocations() != 0) == read_history,
+          "The run set up the decoded-row cache without a history read, or read history without it");
 
     Count extents = 0, text_bytes = 0, cacheable_text_rows = 0;
     for (std::size_t i = 0; i < golden.rows.size(); ++i) {
@@ -616,7 +624,16 @@ void scenario(const Directory& directory, bool read_history = false) {
     // Deliberate cold report/history materialization is OUTSIDE run accounting.
     const Count cold_required = trades - std::min(
         {trades, static_cast<Count>(host.cache_rows()), cacheable_text_rows});
-    bound("index.pread_calls", index.pread_calls, cold_required, trades);
+    // A library with its debug checks folds every closed row once more when the
+    // run ends (NativeExecutionConsumer::verify_closed_rows). Since 2.0.0 a row
+    // is written once and not read back, so unless the strategy reads its
+    // history no decoded row is in memory. That check then reads each row below
+    // the resident window from the index, split every 64 KiB as in (a).
+    const Count checked_rows = PINEFORGE_LIBRARY_DEBUG_CHECKS && !read_history
+        ? trades - TradeLedger::kResidentRows : 0;
+    const Count checked_calls =
+        checked_rows + checked_rows * TradeLedger::kRecordBytes / (64 * 1024);
+    bound("index.pread_calls", index.pread_calls, cold_required + checked_calls, trades);
     bound("payload.pread_calls", payload.pread_calls, cold_required, trades);
     std::printf("index.pread_bytes=%llu payload.pread_bytes=%llu\n",
         static_cast<unsigned long long>(index.pread_bytes),

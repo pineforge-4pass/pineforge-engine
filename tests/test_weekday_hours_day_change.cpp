@@ -11,6 +11,9 @@
 //
 // The rows named time_ step from one bar to the bar before or after it, past the
 // first or last bar of the data. That search must stop as well.
+//
+// A row that never ends must fail, a slow machine must not. The time_ rows
+// therefore count the minutes the search reads, not the seconds it takes.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -21,8 +24,36 @@
 #include <string>
 #include <vector>
 
-#include <unistd.h>
 #include <signal.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+namespace {
+long long minutes_read = 0;
+#ifdef PF_COUNT_SESSION_READS
+constexpr bool reads_are_counted = true;
+// The search looks at most 800 days away. Twice that for each of 24 bars.
+constexpr long long minutes_allowed = 24LL * 2 * 800 * 1440;
+#else
+constexpr bool reads_are_counted = false;
+#endif
+}  // namespace
+
+#ifdef PF_COUNT_SESSION_READS
+// Each minute is read through this function. The linker sends the host's calls
+// here (--wrap, see tests/CMakeLists.txt).
+#define PF_SESSION_READ "_ZN9pineforge17session_trades_atERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_l"
+bool real_session_read(const std::string&, const std::string&, std::int64_t) asm("__real_" PF_SESSION_READ);
+bool counted_session_read(const std::string&, const std::string&, std::int64_t) asm("__wrap_" PF_SESSION_READ);
+
+bool counted_session_read(const std::string& session, const std::string& zone, std::int64_t at) {
+    if (++minutes_read > minutes_allowed) {
+        std::cerr << "FAIL: the search read " << minutes_allowed << " minutes and did not end\n";
+        ::_exit(1);
+    }
+    return real_session_read(session, zone, at);
+}
+#endif
 
 namespace {
 using namespace pineforge;
@@ -33,11 +64,19 @@ constexpr Stamp day = 1440 * minute;
 constexpr Stamp friday = 1'705'017'600'000;  // 2024-01-12 00:00 UTC
 constexpr const char* hours = "1800F-0300U1000-1400:3456|1800F3-0300F2U1000-1400:2";
 
-// A search that never ends must fail here, not stop the whole test run.
+// The searches of the other rows call nothing that could be counted. They take
+// milliseconds; ten minutes of processor time end one that never returns. Time
+// spent waiting on a busy machine does not count.
 void stop_waiting(int) {
     constexpr char text[] = "FAIL: the calendar search did not return\n";
     const auto written = ::write(STDERR_FILENO, text, sizeof(text) - 1);
     ::_exit(written < 0 ? 2 : 1);
+}
+
+void end_after_ten_minutes_of_work() {
+    ::signal(SIGPROF, stop_waiting);
+    const itimerval limit{{0, 0}, {600, 0}};
+    ::setitimer(ITIMER_PROF, &limit, nullptr);
 }
 
 // Asks for the period that holds `at`. Only the return of the call is wanted.
@@ -224,19 +263,27 @@ bool week_before_a_hole() {
 
 // Runs one row, so that each shows its own endless search.
 int main(int argc, char** argv) {
-    ::signal(SIGALRM, stop_waiting);
     const std::string row = argc > 1 ? argv[1] : "";
-    ::alarm(row.rfind("time_", 0) == 0 ? 60 : 20);  // the time_ rows ask minute by minute
+    const bool counted = reads_are_counted && row.rfind("time_", 0) == 0;
+    if (!counted) end_after_ten_minutes_of_work();
+    const auto judged = [&](bool good) {
+        std::cerr << "minutes read " << minutes_read << '\n';
+        if (counted && minutes_read == 0) {
+            std::cerr << "NOT COMPARED: no read was counted, so an endless search would not be seen\n";
+            return 1;
+        }
+        return good ? 0 : 1;
+    };
     if (row == "friday") return search_returns("D", friday + 11 * 60 * minute) ? 0 : 1;
     // November 2026 begins on a Sunday, so the end of October is searched back over it.
     if (row == "month") return search_returns("M", friday + 1007 * day + 11 * 60 * minute) ? 0 : 1;
     if (row == "change") return change_to_a_special_monday() ? 0 : 1;
     if (row == "evening") return change_in_the_evening() ? 0 : 1;
     if (row == "two_days") return two_day_chart_returns() ? 0 : 1;
-    if (row == "time_before") return early_bars_step(1) ? 0 : 1;
-    if (row == "time_after") return early_bars_step(-1) ? 0 : 1;
-    if (row == "time_closed") return closed_end_returns() ? 0 : 1;
-    if (row == "time_hole") return week_before_a_hole() ? 0 : 1;
+    if (row == "time_before") return judged(early_bars_step(1));
+    if (row == "time_after") return judged(early_bars_step(-1));
+    if (row == "time_closed") return judged(closed_end_returns());
+    if (row == "time_hole") return judged(week_before_a_hole());
     std::cerr << "NOT COMPARED: expected friday, month, change, evening, two_days or a time_ row\n";
     return 1;
 }

@@ -38,7 +38,7 @@
 #include "row_store.hpp"
 namespace pineforge::report { struct LiveReportPatch; }
 namespace pineforge::detail { struct NativeHistoryRegistryStats; struct StagedLot; struct LotTotals; }
-namespace pineforge::detail { struct MapStoreHolder; }
+namespace pineforge::detail { struct MapStoreHolder; struct MemoryRun; struct MemoryParts; }
 
 namespace pineforge::detail {
 class MemoryPlan {
@@ -50,14 +50,14 @@ public:
     CacheDefaults::DeskWindows desk;
     ScriptCachePolicy script;
     std::size_t pages = CacheDefaults::default_spill_bytes;
-    std::size_t rows = StoreMemory::row_shares * 64 * 1024;
+    std::size_t rows = StoreMemory::row_shares * 64 * 1024, total = 0;
 };
 
 // The host keeps its independent C++ settings across descriptor resets.
-class PendingWindows : public CacheDefaults::LinkWindows {
-public:
+struct PendingWindows : CacheDefaults::LinkWindows {
     std::unique_ptr<MemoryPlan> plan;
     CacheDefaults::NativeWindows independent;
+    std::array<bool, 64> named{}; // the kinds of the cache descriptor in force
 };
 } // namespace pineforge::detail
 #define PINEFORGE_HAS_DEPENDENCY_SCRATCH_V1 1
@@ -282,7 +282,7 @@ public:
                 const Bar* input_bars, int n_input,
                 const std::string& input_tf,
                 const std::string& script_tf,
-                bool bar_magnifier,
+                int bar_magnifier,
                 int magnifier_samples,
                 MagnifierDistribution magnifier_dist) override;
     void run_rich(NativeStrategyHost& engine,
@@ -292,7 +292,7 @@ public:
                   const std::unordered_map<std::string, std::string>& inputs,
                   const SymInfo& syminfo,
                   const void* overrides,
-                  bool bar_magnifier,
+                  int bar_magnifier,
                   int magnifier_samples,
                   MagnifierDistribution magnifier_dist) override;
 
@@ -362,16 +362,16 @@ public:
         return cache_policy_preparing_ ? attempt_->cache : cache_policy_run_;
     }
     void set_cache_policy_config(const CacheDefaults& policy,
-                                 std::unique_ptr<detail::MemoryPlan> plan = {}) noexcept {
+                                 std::unique_ptr<detail::MemoryPlan> plan = {},
+                                 const std::array<bool, 64>& named = {}) noexcept {
         auto& native = requests_.instance_->configured;
         if (link_config_->plan) native = link_config_->independent;
-        if (plan) {
-            link_config_->independent = native;
-            native = plan->native;
-        }
+        if (plan) link_config_->independent = std::exchange(native, plan->native);
         link_config_->plan = std::move(plan);
+        link_config_->named = named;
         cache_policy_config_ = policy;
     }
+
     const TradeCachePolicy& trade_cache_policy_for_run() const noexcept {
         return cache_policy_preparing_ ? attempt_->trade : trade_cache_run_;
     }
@@ -633,6 +633,8 @@ public:
     static void note_cabi_run_results_release_refusal(BacktestEngine& engine) noexcept;
     static void clear_cabi_run_results_release_refusal(const BacktestEngine& engine) noexcept;
     static const char* run_warnings_of(const BacktestEngine& engine) noexcept;
+    static int write_run_warnings_of(const BacktestEngine& engine,
+                                     int (*write)(void*, const char*, std::uint64_t), void* context) noexcept;
     static void mark_run_warnings_unavailable(BacktestEngine& engine) noexcept;
     void record_run_warning(int sec_id, std::string code, std::string args_json);
     void finish_run_warnings();
@@ -1691,7 +1693,9 @@ private:
             if (ms < span.first && span.first - ms < cycle.bucket_ms && calendar_.has_grid_marks())
                 return false;
         }
-        if (certified_interval_meets_span(cycle, ms)) return false;
+        // With several entries a session day can hold dates without hours,
+        // and the grid starts again on each: only the calendar knows the cell.
+        if (calendar_.dated() || certified_interval_meets_span(cycle, ms)) return false;
         point = {false, cycle.ordinal};
         return true;
     }
@@ -2945,10 +2949,16 @@ public:
     struct InputHooks {
         void (*release)(void*) noexcept;
         SettingEdits* (*settings)(void*);
+        void (*memory)(const void*, const detail::MemoryRun&, detail::MemoryParts&);
     };
     SettingEdits* pending_settings() {
         return input_hooks_ ? input_hooks_->settings(host_cleanup_owner_) : nullptr;
     }
+    // The smallest total for the stores, and the total that is set or the sum
+    // of the sizes in force.
+    std::pair<std::size_t, std::size_t> store_sizes() const;
+    // What the next run holds outside its stores (memory_plan.cpp).
+    detail::MemoryParts memory_parts(const BacktestEngine& engine, const detail::MemoryRun& run) const;
 private:
     const InputHooks* input_hooks_ = nullptr;
 
@@ -3189,6 +3199,13 @@ public:
     // same site-and-code key as record_run_warning, so a repeat adds nothing,
     // and the array is rendered again when the key is new.
     void record_live_run_warning(int site_id, std::string code, std::string args_json);
+    // The same for arguments that grow with the run. `arguments` writes them
+    // in pieces of any size, straight to the warning's scratch file, and is
+    // not called for a repeat.
+    using RunWarningArguments =
+        std::function<void(const std::function<void(std::string_view)>& write)>;
+    void record_live_run_warning(int site_id, const std::string& code,
+                                 const RunWarningArguments& arguments);
     // The instant a fixed clock observes an input at: its label `stamp_ms`, moved onto traded
     // time of this run's calendar and never past `horizon_ms`, the end of what the input is
     // accepted for. `eligible_open_ms` is the first traded instant of the input's slot. For a

@@ -213,7 +213,7 @@ public:
     }
     std::string script;
     double exit_limit = kNaN;
-    // The fixture reports a pure stop's size in default_stop_placement_qty.
+    // The view reports a pure stop's size in the same field as any other.
     // It has a sizing price but no market transaction.
     std::vector<double> frozen_at_command;
     std::vector<double> market_at_command;
@@ -963,7 +963,9 @@ void a_pure_stop_default_entry_keeps_its_own_sizing_branch() {
     // 10000 / 101 is about 99.0099, which gives 99 units on the lot grid.
     // expectation corrected: NaN -> 101, because this stop sizes at its level.
     CHECK(bits(pine.sizing_price_at_command[0]) == bits(101.0));
-    CHECK(std::isnan(pine.frozen_at_command[0]));
+    // expectation corrected: NaN -> 99, because every order shows the "units
+    // calculated from a cash or equity default" (pineforge.h) in this one field.
+    CHECK(bits(pine.frozen_at_command[0]) == bits(99.0));
     CHECK(std::isnan(pine.market_at_command[0]));
     CHECK(bits(pine.rows()[0].qty) == bits(99.0));
     CHECK(bits(pine.rows()[0].entry_price) == bits(101.0));

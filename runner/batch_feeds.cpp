@@ -43,6 +43,9 @@ void resolve_chart(Options& o, Inputs& in) {
             throw feed_error("the index must contain a symbols object", "index_shape");
         check(in.index.at("symbols").kind == Value::Kind::Object, "invalid feed index");
         if (in.index.has("chart")) {
+            if (o.chart_bars)
+                throw Failure("error: --chart-bars requires exactly one chart source", "run_request_invalid",
+                              object({{"option","arguments"}}), 2);
             const auto& chart = in.index.at("chart");
             check(chart.keys.size() == 3 && chart.at("symbol").kind == Value::Kind::String &&
                   chart.at("tf").kind == Value::Kind::String, "invalid chart index");
@@ -56,13 +59,14 @@ void resolve_chart(Options& o, Inputs& in) {
             o.binary = true;
         }
     }
-    if (o.chart.empty()) {
+    // A plan without a chart counts no bars for it.
+    if (o.chart.empty() && !o.memory_plan) {
         std::fputs("pineforge-run: unsupported mode: missing --ohlcv\n", stderr);
         throw Failure("missing --ohlcv", "run_request_invalid", object({{"option","ohlcv"}}), 2);
     }
     // pathlib drops redundant separators and '.' components, but preserves '..'.
     fs::path path;
-    for (auto& part : fs::path(o.chart)) if (part != "." && !part.empty()) path /= part;
+    for (const auto& part : fs::path(o.chart)) if (part != "." && !part.empty()) path /= part;
     o.chart = path.string();
 }
 

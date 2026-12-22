@@ -123,7 +123,7 @@ cannot be read.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import fnmatch
 import json
 from pathlib import Path
@@ -519,6 +519,14 @@ CLONE_SUFFIX = re.compile(
 SANITIZER_TYPE_NAME = re.compile(
     r"^'(?:(?:struct|class|union|enum)\s+)?[A-Za-z_][\w:<>,\s*&\[\]]*'$")
 
+# Bytes of the constant that lies before a string literal. An unoptimized build
+# keeps literals in .rodata beside other constants, and `strings` starts a line
+# at the first printable byte: `=matrix.inv` is the last byte of a number and
+# the literal `matrix.inv`. A literal ends at its NUL, so only the front of a
+# line can be foreign, by no more than one eight-byte constant. Letters and
+# spaces never count as such bytes: words before a text make it another text.
+NEIGHBOUR_BYTES = re.compile(r"[^A-Za-z_\s]{1,8}(?=[A-Za-z_])")
+
 # The surfaces whose lines are texts a program prints or compiles in: an archive
 # string, a header literal, a kernel-source literal. (A symbol line and a code
 # line are names.)
@@ -541,6 +549,19 @@ def is_text(hit: Hit) -> bool:
         if SANITIZER_TYPE_NAME.match(text):
             return False
     return ARCHIVE_IDENTIFIER.fullmatch(text) is None
+
+
+def without_neighbour_bytes(hit: Hit, ruled: Ruled) -> Hit:
+    """An archive string without the bytes of the constant before it. They come
+    off only when what is left is exactly a ruled text or a ruled name; every
+    other line is judged, and reported, as `strings` printed it."""
+    text = hit.text.strip()
+    foreign = NEIGHBOUR_BYTES.match(text) if hit.source == "strings" else None
+    if foreign and text not in ruled.phrases:
+        rest = text[foreign.end():]
+        if rest in ruled.phrases or rest in ruled.identifiers:
+            return replace(hit, text=rest)
+    return hit
 
 
 def vocabulary_text(text: str) -> bool:
@@ -589,6 +610,7 @@ def evaluate(strings_lines: list[str], nm_lines: list[str], ruled: Ruled,
             findings.append(Finding("unruled", token, detail))
 
     for hit in hits + header_hits + source_hits:
+        hit = without_neighbour_bytes(hit, ruled)
         if is_text(hit) or hit.kind == "phrase":
             # A text is ruled by its exact words, ends trimmed (a table cell
             # cannot carry a trailing space); an nm line is a symbol line, and

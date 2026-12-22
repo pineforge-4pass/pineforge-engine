@@ -39,7 +39,7 @@ struct CacheCapacity {
     }
     CacheCapacity reserve_lines(detail::StoreLease& lease, detail::Store id,
                                 std::size_t page_size) const noexcept {
-        if (!detail::StoreMemory::current) return *this;
+        if (!detail::StoreMemory::current()) return *this;
         const auto line = detail::ReadThroughCache::line_bytes(page_size);
         if (!line) return {};
         const auto bytes = lease.resize(id, lines(page_size) * line);

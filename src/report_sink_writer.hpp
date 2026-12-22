@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pineforge/report_sink_writer.hpp>
+#include <pineforge/cache_policy.hpp>
 #include <pineforge/run_failure.hpp>
 
 #include <cerrno>
@@ -10,6 +11,10 @@
 
 namespace pineforge {
 namespace report_sink {
+
+// The most that one writer holds: a full line, its transfer window and its counters.
+inline constexpr std::size_t kWriterBytes =
+    CacheDefaults::TextWindows::run_name_bytes + 2 * 64 * 1024;
 
 // Carry the validated cause from the syscall to every run-boundary wrapper.
 // Only errno distinguishes a closed peer; human operation text is diagnostic.

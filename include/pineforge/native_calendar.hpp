@@ -149,6 +149,15 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 //   18:00 of an 1800-1700 session with mask :23456 (Mon-Fri) is therefore
 //   Monday's session, not a Sunday reject.
 //   With multiple windows, the mask instead tests the civil day each window opens.
+//   Split by a comma and without a mask, the evening before each trading date is
+//   in the session too: Friday's and Sunday's both belong to Monday.
+//
+// Several entries (weekday alternatives, dated parts): an entry names TRADING
+// dates. The hours of an instant are those of the listed trading date whose
+// session opened last. A night before a break opens on the listed date before
+// its own: Monday's can open on Friday. Without a break, or joined by U without
+// named days, it opens on the civil date before. The session day of a listed
+// date lasts until the next listed date's opening.
 //
 // Normalized schedule: the first declared start O fixes civil cycles
 // [O(date), O(date+1)). Recurring instances of every window (including wrap
@@ -334,6 +343,7 @@ public:
         if (parts_.empty()) return empty;
         return parts_.front().windows;
     }
+    // The entry of a trading date, not of an instant's civil date.
     const SessionCalendar& on_day(int64_t day) const noexcept {
         if (!dated()) return *this;
         const auto weekday = static_cast<unsigned>(((day % 7 + 11) % 7) + 1);
@@ -395,6 +405,7 @@ public:
 
 private:
     friend std::optional<SessionCalendar> parse_session(std::string_view, std::string_view);
+    friend struct ListedDates;  // finds the trading dates the entries list
     SessionCalendar(std::string timezone,
                     std::string literal,
                     std::vector<SessionWindow> windows,
@@ -530,6 +541,9 @@ std::optional<int64_t> period_key(const SessionCalendar& calendar, const Timefra
 // ordinal, so a caller that needs exact ordinals there re-resolves each
 // instant. For the queried instant itself both answers hold even when
 // holds() is false (a clock-change fold the cycles do not tile).
+//
+// With several entries a session day runs from the opening of its listed date
+// to the next listed date's, so it can hold whole dates without hours.
 
 struct NativeSessionDay {
     int64_t origin_ms = 0;

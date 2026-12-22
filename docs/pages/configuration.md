@@ -73,7 +73,7 @@ defaults, 1000000, `fixed` and 1.
 
 ### Bar magnifier
 
-Configured per-call on #run_backtest_full:
+Configured per-call on #run_backtest_full: 0 is off, 1 is on, and -1 follows the script's declaration.
 
 ```c
 run_backtest_full(s, bars, n, "5", "60",

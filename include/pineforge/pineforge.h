@@ -601,7 +601,7 @@ PF_API pf_strategy_t strategy_create(const char* params_json);
  *  pointers obtained from this strategy. */
 PF_API void strategy_free(pf_strategy_t s);
 
-/** Run a backtest with auto-detected timeframe and no bar magnifier.
+/** Run a backtest with auto-detected timeframe. The bar magnifier runs as the script declares.
  *
  *  @param s     Strategy handle from #strategy_create.
  *  @param bars  Non-NULL pointer to OHLCV bars (length @p n).
@@ -621,7 +621,7 @@ PF_API void run_backtest(pf_strategy_t s,
  *  @param input_tf           Input timeframe ("1", "5", "15", "60", "1D", ...).
  *                            Empty string → auto-detect from bar timestamps.
  *  @param script_tf          Script timeframe. Empty string → defaults to @p input_tf.
- *  @param bar_magnifier      Boolean (0 / non-zero) — enable bar magnifier.
+ *  @param bar_magnifier      0: off. Positive: on. Negative: as the script declares, else off.
  *  @param magnifier_samples  Sub-bar samples per parent bar (typical: 4).
  *  @param magnifier_dist     Sampling distribution (see #pf_magnifier_distribution_t).
  *  @param out                Output report. Free with #report_free. */
@@ -686,9 +686,9 @@ PF_API void strategy_set_magnifier_volume_weighted(pf_strategy_t s,
 /** Report the script's `strategy(..., use_bar_magnifier = true)` declaration.
  *
  *  Exported only by a strategy whose declaration is that literal; every
- *  other `.so` lacks the symbol. To run without smaller bars, pass chart
- *  bars with the same `input_tf` and `script_tf` to #run_backtest_full;
- *  the declaration stays active even when `bar_magnifier` is zero.
+ *  other `.so` lacks the symbol. The caller's `bar_magnifier` decides in
+ *  #run_backtest_full: zero is off, a positive number is on. Only a
+ *  negative number, which means "not given", follows this declaration.
  *
  *  @return 1. */
 PF_API int strategy_declares_bar_magnifier(void);
@@ -1408,6 +1408,9 @@ PF_API int strategy_pending_orders_len(pf_strategy_t s);
  *  `sizing_fx` and `tv_carry_qty` are the rate and carried units at that
  *  call, including during the sending calculation. Without a call the
  *  rate is NaN. `qty` gives working units, even on a close-only reversal.
+ *  Below zero for an entry above `strategy.risk.max_position_size`: it
+ *  sells that many units (a short entry buys them); its price is still
+ *  met from the call's side.
  *  Exit prices with different working units occupy separate rows. Before
  *  a lot opens, an exit shows its absolute request or NaN for a share.
  *  `market_admission_observation_requested_quantity` holds the call's
@@ -2063,6 +2066,26 @@ PF_API const char* strategy_get_last_error_args(pf_strategy_t s);
  *  for the caller. */
 PF_API const char* strategy_get_run_warnings(pf_strategy_t s);
 
+/** Compile-time probe for #strategy_write_run_warnings_v1. A runtime library
+ *  without it lacks the symbol: look it up with `dlsym`. */
+#define PINEFORGE_HAS_WRITE_RUN_WARNINGS_V1 1
+
+/** Hands the text of #strategy_get_run_warnings to @p write in pieces of any
+ *  size, in order and without a terminator, and keeps none of it. Use it for a
+ *  run whose warnings can be long: with `calc_on_every_history_tick` they hold
+ *  a row for each chart bar.
+ *
+ *  @p write gets @p context, a piece and its size, and returns 0 to go on. A
+ *  piece is valid only during the call. @p write must not throw or use @p s.
+ *
+ *  Returns 0 when all of the text was written, or the first nonzero value that
+ *  @p write returned; nothing is written after that. Returns -1 when @p s or
+ *  @p write is `NULL`, or when the engine can't read the text to its end. Drop
+ *  the pieces then: from that moment the text is the one that says
+ *  `run_warnings_unavailable`, here and in #strategy_get_run_warnings. */
+PF_API int strategy_write_run_warnings_v1(pf_strategy_t s,
+    int (*write)(void* context, const char* text, uint64_t size), void* context);
+
 /** @} */ /* end of pf_config */
 
 /** @defgroup pf_version Version query
@@ -2344,7 +2367,8 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 /* Layout 28 keeps live and projected lot balances in the order machine. */
 /* Layout 29 changed the sizes of BacktestEngine and NativeExecutionConsumer; 30 changes DrawingFile, DrawingLabelSource and DrawingSlot. */
 /* Layout 31 adds the run-memory stores to BacktestEngine. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 31u
+/* Layout 32 passes the bar magnifier switch through the run virtuals as an int. */
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 32u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.
@@ -2455,6 +2479,10 @@ PF_API int pf_ta_lookback_limit_set_checked(const int64_t* maximum,
                                            char* error, size_t error_capacity);
 /** Feature probe for the series-length TA lookback setter. */
 #define PINEFORGE_HAS_TA_LOOKBACK_LIMIT_V1 1
+
+/** Feature probe: #run_backtest_full and the C++ run(...) take a negative
+ *  bar_magnifier as "not given". */
+#define PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1 1
 
 /** Feature probe for the second, finer auxiliary feed.
  *  When defined, #strategy_set_aux_security_finer_feed is available. */

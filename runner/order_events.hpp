@@ -74,10 +74,7 @@ Overloaded(Ts...) -> Overloaded<Ts...>;
 inline Json finite_real_or_null(double value) {
     if (!std::isfinite(value)) return Json{};
     if (value == 0.0) value = 0.0;
-    std::ostringstream s;
-    s.imbue(std::locale::classic());
-    s << std::setprecision(17) << value;
-    return Json::number(s.str());
+    return Json::number(number_text(value));
 }
 
 inline Json require_finite_real(double value, const char* context) {

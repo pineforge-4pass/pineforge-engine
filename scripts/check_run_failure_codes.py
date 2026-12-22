@@ -124,6 +124,7 @@ THROW_SCAN_GLOBS = (
     "src/source/*.hpp",
     "src/compat/pine/*.cpp",
     "src/matrix.cpp",
+    "src/str_match.cpp",
     "src/str_utils.cpp",
     "src/ta_*.cpp",
     "src/timeframe.cpp",

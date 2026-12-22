@@ -33,10 +33,10 @@ struct BookMark {
     double open, fees, units;
 
     double equity(double closed) const { return closed + (open - fees); }
+    // Round the requirement only: what is missing keeps every digit.
     double shortage(double price, const Terms& terms, double fx, double fraction,
                     double equity) const {
-        const double required = units * price * terms.point_value * fx * fraction;
-        return order_action::positive_margin_shortfall(required, equity);
+        return money_round(units * price * terms.point_value * fx * fraction) - equity;
     }
 };
 
@@ -109,8 +109,8 @@ Due assess(const BookMark& book, const Market& market, const SizeStep& grid, con
     // Terms::required uses the same absolute quantity as the average above.
     const double missing = book.shortage(price, terms, fx, fraction, equity);
     if (missing > 0.0) {
-        const double unit_margin = order_action::margin_per_unit(price, terms.point_value, fx, fraction);
-        const double restore = missing / unit_margin;
+        const auto [number, unit] = terms.declared(book.position);
+        const double restore = money_round(missing * unit / number) / (price * terms.point_value * fx);
         // Count the shortfall on the requested grid. Cancel equal decimal
         // factors before scaling so a book on that grid keeps its count.
         const double steps = order_action::margin_steps(restore, grid, terms.call_multiple);
@@ -475,9 +475,7 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid, c
         // finds nothing missing keeps the call's size.
         next.sent |= due.sent;
         due = next;
-        forget_equity();
-        if (net > 0) state_.gain += net;
-        else state_.loss -= net;
+        book_result(net);
         // Posting the slice changes settled equity, not the surviving lots.
         if (after_lot) after_lot({closed_equity(), book.fees, book.open});
     };

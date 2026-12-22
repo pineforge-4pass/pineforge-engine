@@ -17,6 +17,7 @@ import os
 import struct
 import subprocess
 import sys
+import weakref
 from pathlib import Path
 
 import pytest
@@ -292,7 +293,7 @@ def test_feed_close_contract(tmp_path, fault, reason):
     assert (caught.value.code, caught.value.code_args) == ("symbol_feeds_refused", {"reason": reason})
 
 
-def test_mixed_feeds_use_borrowed_and_copied_setters(tmp_path, monkeypatch):
+def test_mixed_feeds_all_use_the_borrowed_setter(tmp_path, monkeypatch):
     chart = csv_file(tmp_path)
     feed_csv = csv_file(tmp_path, "feed.csv", step=120000)
     feed_bin = tmp_path / "feed.bin"
@@ -302,7 +303,9 @@ def test_mixed_feeds_use_borrowed_and_copied_setters(tmp_path, monkeypatch):
     status, report, _, _ = invoke(monkeypatch, "--ohlcv", chart, "--symbol-feeds", index,
                                   "--bench", "--warmup", "1", "--repeats", "2", library=library)
     assert status == 0, report
-    assert [feed[0] for feed in library.feeds] == ["borrow", "copy"] * 4
+    # expectation corrected: "copy" -> "borrow" for the CSV feed, because its rows are lent too.
+    # pineforge.h on this setter: "Install another symbol's bars without copying them."
+    assert [feed[0] for feed in library.feeds] == ["borrow", "borrow"] * 4
     assert library.feeds[0][3] == feed_bin.read_bytes()
     assert library.feeds[0][4] == feed_bin.with_suffix(".close.bin").read_bytes()
 
@@ -330,9 +333,50 @@ def test_zero_bar_feed_stays_a_header_only_csv_in_a_binary_index(tmp_path, monke
     index = index_file(tmp_path, chart=path.name, feeds={"1": source.name})
     status, report, _, library = invoke(monkeypatch, "--symbol-feeds", index)
     assert status == 0, report
-    assert library.feeds == [("copy", b"EXCHANGE:OTHER", b"1", b"", b"")]
+    # expectation corrected: "copy" -> "borrow", because CSV rows are lent too. pineforge.h on
+    # this setter: "Validation and return values match #strategy_set_symbol_feed."
+    assert library.feeds == [("borrow", b"EXCHANGE:OTHER", b"1", b"", b"")]
     record = report["applied_runtime"]["symbol_feeds"]["symbols"]["EXCHANGE:OTHER"]["feeds"]["1"]
     assert record == {"bars": 0, "source_values_sha256": hashlib.sha256(FEED_PREFIX).hexdigest()}
+
+
+def test_lent_csv_rows_live_until_the_state_is_freed(tmp_path, monkeypatch):
+    """The engine reads the caller's own arrays, so a run must not drop them."""
+    index = index_file(tmp_path, feeds={"2": csv_file(tmp_path, "feed.csv", step=120000).name})
+    library, lent, alive = Library(), [], []
+
+    def lend(state, symbol, tf, bars, closes, count):
+        lent.extend(map(weakref.ref, (bars, closes)))
+        return 0
+
+    def living(*_args):
+        alive.append([row() is not None for row in lent])
+
+    setattr(library, BORROWED, lend)
+    library.run_backtest_full = library.strategy_free = living
+    status, report, _, _ = invoke(monkeypatch, "--ohlcv", csv_file(tmp_path), "--symbol-feeds",
+                                  index, library=library)
+    assert status == 0, report
+    assert alive == [[True, True]] * 2
+
+
+@pytest.mark.parametrize("binary", [False, True])
+def test_a_refused_csv_feed_keeps_the_words_of_the_copying_setter(tmp_path, binary):
+    source, mapped = csv_file(tmp_path, "feed.csv"), tmp_path / "feed.bin"
+    pf_bars.convert_csv(source, mapped, symbol="OTHER", tf="1", feed=True)
+    library = Library()
+    setattr(library, BORROWED, lambda *_args: -1)
+    library.strategy_get_last_error = lambda _state: f"{BORROWED}: empty symbol key".encode()
+    symbols = run_json.load_symbol_feeds(
+        index_file(tmp_path, feeds={"1": (mapped if binary else source).name}))
+    try:
+        with pytest.raises(run_json.SymbolFeedsError) as caught:
+            run_json.install_symbol_feeds(library, 7, symbols)
+    finally:
+        run_json.close_symbol_feeds(symbols)
+    setter = BORROWED if binary else "strategy_set_symbol_feed"
+    assert str(caught.value) == ("--symbol-feeds: the engine refused the feed EXCHANGE:OTHER@1: "
+                                 f"{setter}: empty symbol key")
 
 
 @pytest.mark.parametrize("feed", [False, True])

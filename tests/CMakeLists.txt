@@ -7989,8 +7989,10 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
    AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
     add_library(metrics_only_certified_strategy MODULE metrics_only_certified_strategy.cpp)
     add_library(metrics_only_uncertified_strategy MODULE metrics_only_uncertified_strategy.cpp)
+    add_library(report_rows_strategy MODULE report_rows_strategy.cpp)
     foreach(_pf_metrics_module IN ITEMS
-            metrics_only_certified_strategy metrics_only_uncertified_strategy)
+            metrics_only_certified_strategy metrics_only_uncertified_strategy
+            report_rows_strategy)
         target_link_libraries(${_pf_metrics_module} PRIVATE pineforge)
         if(APPLE)
             target_link_options(${_pf_metrics_module} PRIVATE
@@ -8546,6 +8548,12 @@ if(TARGET test_scratch_arena)
 endif()
 # --- lane scratch-arena-and-threads end ---
 
+# --- lane scratch-in-memory begin ---
+if(TARGET test_scratch_in_memory)
+    target_link_libraries(test_scratch_in_memory PRIVATE Threads::Threads)
+endif()
+# --- lane scratch-in-memory end ---
+
 # --- lane report-scratch-arena-limits begin ---
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND TEST_SOURCES test_report_scratch_arena)
@@ -8883,6 +8891,7 @@ endif()
 
 # --- lane closed-trade-io begin ---
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND PINEFORGE_BUILD_SOURCE_LAYER)
+    target_compile_definitions(test_closed_trade_scratch_io PRIVATE PINEFORGE_LIBRARY_DEBUG_CHECKS=$<CONFIG:Debug>)
     target_link_options(test_closed_trade_scratch_io PRIVATE
         "-Wl,--wrap=pread" "-Wl,--wrap=pwrite"
         "-Wl,--wrap=read" "-Wl,--wrap=write"
@@ -9457,6 +9466,16 @@ endif()
 # release header's inline namespace.
 target_compile_definitions(test_memstop2 PRIVATE engine_script_run_v22=engine_script_run_v23)
 # --- lane memstop2 end ---
+# --- lane weekday-hours-day-change begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The time_ rows count the minutes a search reads: every call of
+    # session_trades_at from the library goes through the test (Itanium C++ ABI,
+    # libstdc++).
+    target_link_options(test_weekday_hours_day_change PRIVATE
+        "-Wl,--wrap=_ZN9pineforge17session_trades_atERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_l")
+    target_compile_definitions(test_weekday_hours_day_change PRIVATE PF_COUNT_SESSION_READS)
+endif()
+# --- lane weekday-hours-day-change end ---
 # --- lane run-json-own-feeds begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
     add_library(own_feeds_strategy MODULE ../docker/own_feeds_strategy.cpp)
@@ -9470,6 +9489,61 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND
     set_target_properties(own_feeds_strategy PROPERTIES PREFIX "" SUFFIX ".so")
 endif()
 # --- lane run-json-own-feeds end ---
+# --- lane batch-memory-peak begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
+   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    add_library(batch_memory_peak_strategy MODULE batch_memory_peak_strategy.cpp)
+    target_link_libraries(batch_memory_peak_strategy PRIVATE pineforge)
+    target_compile_options(batch_memory_peak_strategy PRIVATE -ffp-contract=off)
+endif()
+# --- lane batch-memory-peak end ---
+# --- lane batch-request-memory begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
+   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    # It holds the whole engine, as a released module does.
+    add_library(ten_requests_strategy MODULE ten_requests_strategy.cpp)
+    target_link_libraries(ten_requests_strategy PRIVATE pineforge)
+    target_link_options(ten_requests_strategy PRIVATE
+        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+    target_compile_options(ten_requests_strategy PRIVATE -ffp-contract=off)
+endif()
+# --- lane batch-request-memory end ---
+# --- lane run-json-process-memory begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    add_library(run_json_process_memory_strategy MODULE run_json_process_memory_strategy.cpp)
+    target_link_libraries(run_json_process_memory_strategy PRIVATE pineforge)
+    target_link_options(run_json_process_memory_strategy PRIVATE
+        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+    set_target_properties(run_json_process_memory_strategy PROPERTIES PREFIX "" SUFFIX ".so")
+endif()
+# --- lane run-json-process-memory end ---
+# --- lane memory-plan begin ---
+# The search runs on a thread with a painted stack; a lane file may not link.
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
+    target_link_libraries(test_str_match_stack PRIVATE Threads::Threads)
+endif()
+# --- lane memory-plan end ---
+# --- lane tick-list-report begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
+   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    # It holds the whole engine, as a released module does.
+    add_library(tick_list_strategy MODULE tick_list_strategy.cpp)
+    target_link_libraries(tick_list_strategy PRIVATE pineforge)
+    target_link_options(tick_list_strategy PRIVATE
+        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+    target_compile_options(tick_list_strategy PRIVATE -ffp-contract=off)
+    # The same library from before the engine could hand out the run's warnings in pieces.
+    add_library(tick_list_whole_text_strategy MODULE tick_list_strategy.cpp)
+    target_link_libraries(tick_list_whole_text_strategy PRIVATE pineforge)
+    target_link_options(tick_list_whole_text_strategy PRIVATE
+        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive"
+        "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/tick_list_whole_text.exports")
+    target_compile_options(tick_list_whole_text_strategy PRIVATE -ffp-contract=off)
+endif()
+# --- lane tick-list-report end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

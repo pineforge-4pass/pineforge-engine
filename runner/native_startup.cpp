@@ -9,10 +9,14 @@
 #include "../src/native_calendar_memo.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <climits>
 #include <cmath>
+#include <cstddef>
 #include <fcntl.h>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -26,21 +30,6 @@ namespace pineforge::live {
 namespace {
 
 constexpr std::size_t kMaxFrame = 1024 * 1024;
-
-bool line(std::istream& in, std::string& out) {
-    out.clear();
-    char c;
-    while (in.get(c)) {
-        if (c == '\n')
-            return true;
-        out += c;
-        if (out.size() > kMaxFrame)
-            throw std::runtime_error("input line exceeds 1 MiB");
-    }
-    if (in.bad())
-        throw std::runtime_error("feed read failed");
-    return !out.empty();
-}
 
 std::string require_text(const Json& obj, const char* key) {
     auto value = obj.at(key).text();
@@ -276,10 +265,7 @@ Json json_real(double value) {
         throw std::runtime_error("nonfinite native identity number");
     if (value == 0.0)
         value = 0.0;
-    std::ostringstream s;
-    s.imbue(std::locale::classic());
-    s << std::setprecision(17) << value;
-    return Json::number(s.str());
+    return Json::number(number_text(value));
 }
 
 Json json_u64(std::uint64_t value) { return Json::number(std::to_string(value)); }
@@ -479,31 +465,64 @@ void validate_native_config(NativeConfigValues& native) {
     }
 }
 
-std::vector<pf_bar_t> history(const std::string& csv, bool native) {
-    std::istringstream in(csv);
-    std::string row;
-    if (!line(in, row))
-        throw std::runtime_error("empty warmup");
-    if (!row.empty() && row.back() == '\r')
-        row.pop_back();
-    if (row != "timestamp,open,high,low,close,volume")
-        throw std::runtime_error("warmup CSV header must be timestamp,open,high,low,close,volume");
-    std::vector<pf_bar_t> bars;
-    while (line(in, row)) {
-        if (!row.empty() && row.back() == '\r')
-            row.pop_back();
-        if (row.empty())
+void read_pieces(const std::string& path, std::size_t limit,
+                 const std::function<void(std::string_view)>& use) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        throw std::runtime_error("cannot read artifact: " + path);
+    std::size_t size = 0;
+    char buffer[65536];
+    while (in) {
+        in.read(buffer, sizeof buffer);
+        const auto count = static_cast<std::size_t>(in.gcount());
+        size += count;
+        if (size > limit)
+            throw std::runtime_error("artifact exceeds size limit");
+        use({buffer, count});
+    }
+    if (!in.eof())
+        throw std::runtime_error("artifact read failed");
+}
+
+std::string file_sha256(const std::string& path, std::size_t limit) {
+    Sha256 digest;
+    read_pieces(path, limit, [&](std::string_view piece) { digest.update(piece); });
+    return digest.hex();
+}
+
+namespace {
+
+// The rows of a warmup CSV, handed over in pieces of any size. Of the text only
+// a line whose end has not come yet is kept.
+class WarmupRows {
+    const bool native_;
+    bool header_ = false;
+    std::string begun_;
+    std::vector<pf_bar_t> bars_;
+
+    void row(std::string_view text) {
+        if (!text.empty() && text.back() == '\r')
+            text.remove_suffix(1);
+        if (!header_) {
+            if (text != "timestamp,open,high,low,close,volume")
+                throw std::runtime_error("warmup CSV header must be timestamp,open,high,low,close,volume");
+            header_ = true;
+            return;
+        }
+        if (text.empty())
             throw std::runtime_error("blank warmup row");
-        std::vector<std::string> cells;
-        std::size_t begin = 0;
+        std::array<std::string_view, 6> cells;
+        std::size_t count = 0, begin = 0;
         for (;;) {
-            auto end = row.find(',', begin);
-            cells.push_back(row.substr(begin, end - begin));
-            if (end == std::string::npos)
+            const auto end = text.find(',', begin);
+            if (count < cells.size())
+                cells[count] = text.substr(begin, end - begin);
+            ++count;
+            if (end == text.npos)
                 break;
             begin = end + 1;
         }
-        if (cells.size() != 6)
+        if (count != cells.size())
             throw std::runtime_error("warmup requires six CSV columns");
         auto stamp = parse_json(cells[0]).integer<std::int64_t>();
         pf_bar_t b{};
@@ -516,21 +535,100 @@ std::vector<pf_bar_t> history(const std::string& csv, bool native) {
         if (stamp < 0 || b.low <= 0 || b.high < std::max(b.open, b.close) ||
             b.low > std::min(b.open, b.close) || b.high < b.low || b.volume < 0)
             throw std::runtime_error("invalid warmup bar");
-        if (!native) {
+        if (!native_) {
             if (stamp % 60000 || stamp > INT64_MAX - 60000)
                 throw std::runtime_error("invalid warmup bar");
-            if (!bars.empty() && stamp != bars.back().timestamp + 60000)
+            if (!bars_.empty() && stamp != bars_.back().timestamp + 60000)
                 throw std::runtime_error("warmup must contain contiguous confirmed 1m bars");
-        } else if (!bars.empty() && stamp <= bars.back().timestamp) {
+        } else if (!bars_.empty() && stamp <= bars_.back().timestamp) {
             throw std::runtime_error("native warmup timestamps must be strictly increasing");
         }
-        bars.push_back(b);
-        if (bars.size() >= static_cast<std::size_t>(INT_MAX))
+        bars_.push_back(b);
+        if (bars_.size() >= static_cast<std::size_t>(INT_MAX))
             throw std::runtime_error("too many warmup rows");
     }
-    if (bars.empty())
-        throw std::runtime_error("warmup requires at least one bar");
-    return bars;
+
+public:
+    explicit WarmupRows(bool native) : native_(native) {}
+    void reserve(std::size_t rows) { bars_.reserve(rows); }
+    void add(std::string_view text) {
+        for (;;) {
+            const auto end = text.find('\n');
+            const auto piece = text.substr(0, end);
+            if (begun_.size() + piece.size() > kMaxFrame)
+                throw std::runtime_error("input line exceeds 1 MiB");
+            if (end == text.npos) {
+                begun_.append(piece);
+                return;
+            }
+            if (begun_.empty()) {
+                row(piece);
+            } else {
+                begun_.append(piece);
+                row(begun_);
+                begun_.clear();
+            }
+            text.remove_prefix(end + 1);
+        }
+    }
+    std::vector<pf_bar_t> finish() {
+        if (!begun_.empty())
+            row(begun_);
+        if (!header_)
+            throw std::runtime_error("empty warmup");
+        if (bars_.empty())
+            throw std::runtime_error("warmup requires at least one bar");
+        return std::move(bars_);
+    }
+};
+
+// No more rows than this can follow the header. The shortest row that is
+// accepted, 0,1,1,1,1,0 and its line end, has 12 bytes.
+std::size_t most_rows(const std::string& path, std::size_t limit) {
+    std::size_t lines = 0, bytes = 0;
+    read_pieces(path, limit, [&](std::string_view piece) {
+        lines += static_cast<std::size_t>(std::count(piece.begin(), piece.end(), '\n'));
+        bytes += piece.size();
+    });
+    return std::min(lines, bytes / 12);
+}
+
+}  // namespace
+
+WarmupFile read_warmup(const std::string& path, std::size_t limit, bool native,
+                       std::optional<std::size_t> counted) {
+    WarmupFile file;
+    WarmupRows rows(native);
+    // Room for every row at once: an array that grows holds the rows twice for
+    // a moment. A pipe can be read only once, so there it has to grow.
+    std::error_code none;
+    if (counted)
+        rows.reserve(*counted);
+    else if (std::filesystem::is_regular_file(path, none))
+        rows.reserve(most_rows(path, limit));
+    const auto keep_refusal = [&](const auto& step) {
+        if (file.refused)
+            return;
+        try {
+            step();
+        } catch (...) {
+            file.refused = std::current_exception();
+        }
+    };
+    Sha256 digest;
+    read_pieces(path, limit, [&](std::string_view piece) {
+        digest.update(piece);
+        keep_refusal([&] { rows.add(piece); });
+    });
+    keep_refusal([&] { file.bars = rows.finish(); });
+    file.sha256 = digest.hex();
+    return file;
+}
+
+std::vector<pf_bar_t> history(const std::string& csv, bool native) {
+    WarmupRows rows(native);
+    rows.add(csv);
+    return rows.finish();
 }
 
 void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars) {
@@ -555,15 +653,13 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     default:
         throw std::runtime_error("native spec timeframes are incompatible");
     }
-    std::vector<pineforge::Bar> converted;
-    converted.reserve(bars.size());
-    for (const auto& raw : bars) {
-        converted.push_back(
-            pineforge::Bar{raw.open, raw.high, raw.low, raw.close, raw.volume, raw.timestamp});
-    }
+    // Both types have the same fields in the same order; the C interface of the
+    // engine takes the array the same way.
+    static_assert(sizeof(pf_bar_t) == sizeof(pineforge::Bar) &&
+                  offsetof(pf_bar_t, timestamp) == offsetof(pineforge::Bar, timestamp));
     const auto result = pineforge::preflight_native_inputs(
-        native_run_spec(spec), converted.data(), static_cast<int>(converted.size()),
-        pineforge::NativeInputPolicy::StreamWarmup);
+        native_run_spec(spec), reinterpret_cast<const pineforge::Bar*>(bars.data()),
+        static_cast<int>(bars.size()), pineforge::NativeInputPolicy::StreamWarmup);
     if (result.ok())
         return;
     switch (result.error) {
@@ -737,11 +833,10 @@ Json timezone_rule_identity(std::string_view timezone, bool required) {
     });
 }
 
-std::string identity_document(const LegacyIdentityFields& fields, const std::string& warmup,
-                              const std::string& library) {
+static std::string identity_document(const LegacyIdentityFields& fields, const ArtifactDigests& artifacts) {
     Json j = Json::object({{"schema", Json::string("pineforge-native-ledger/v1")},
-                           {"library", Json::string(sha256_hex(library))},
-                           {"warmup", Json::string(sha256_hex(warmup))},
+                           {"library", Json::string(artifacts.library)},
+                           {"warmup", Json::string(artifacts.warmup)},
                            {"mode", Json::string(fields.mode)},
                            {"input_tf", Json::string(fields.input_tf)},
                            {"script_tf", Json::string(fields.script_tf)},
@@ -776,14 +871,23 @@ std::string identity_document(const LegacyIdentityFields& fields, const std::str
     return j.dump();
 }
 
+std::string identity(const LegacyIdentityFields& fields, const ArtifactDigests& artifacts) {
+    return sha256_hex(identity_document(fields, artifacts));
+}
+
+std::string identity_document(const LegacyIdentityFields& fields, const std::string& warmup,
+                              const std::string& library) {
+    return identity_document(fields, ArtifactDigests{sha256_hex(warmup), sha256_hex(library)});
+}
+
 std::string identity(const LegacyIdentityFields& fields, const std::string& warmup,
                      const std::string& library) {
     return sha256_hex(identity_document(fields, warmup, library));
 }
 
-std::string native_identity_document(const NativeConfigValues& native, const std::string& mode,
-                                     const std::string& name, const std::string& webhook,
-                                     const std::string& warmup, const std::string& library) {
+static std::string native_identity_document(const NativeConfigValues& native, const std::string& mode,
+                                            const std::string& name, const std::string& webhook,
+                                            const ArtifactDigests& artifacts) {
     Json execution = Json::object({
         {"initial_capital", json_real(native.initial_capital)},
         {"point_value", json_real(native.point_value)},
@@ -805,8 +909,8 @@ std::string native_identity_document(const NativeConfigValues& native, const std
         {"consumer", Json::string(pineforge::kNativeConsumerSemanticVersion)},
         {"driver", Json::string(pineforge::kNativeDriverSemanticVersion)},
         {"calendar", Json::string(pineforge::kNativeCalendarSemanticVersion)},
-        {"library", Json::string(sha256_hex(library))},
-        {"warmup", Json::string(sha256_hex(warmup))},
+        {"library", Json::string(artifacts.library)},
+        {"warmup", Json::string(artifacts.warmup)},
         {"mode", Json::string(mode)},
         {"parser", Json::string(sha256_hex(""))},
         {"parser_config", Json::string(sha256_hex("{}"))},
@@ -847,6 +951,19 @@ std::string native_identity_document(const NativeConfigValues& native, const std
         rows.items.push_back(json_u64(date));
     }
     return j.dump();
+}
+
+std::string native_identity(const NativeConfigValues& native, const std::string& mode,
+                            const std::string& name, const std::string& webhook,
+                            const ArtifactDigests& artifacts) {
+    return sha256_hex(native_identity_document(native, mode, name, webhook, artifacts));
+}
+
+std::string native_identity_document(const NativeConfigValues& native, const std::string& mode,
+                                     const std::string& name, const std::string& webhook,
+                                     const std::string& warmup, const std::string& library) {
+    return native_identity_document(native, mode, name, webhook,
+                                    ArtifactDigests{sha256_hex(warmup), sha256_hex(library)});
 }
 
 std::string native_identity(const NativeConfigValues& native, const std::string& mode,

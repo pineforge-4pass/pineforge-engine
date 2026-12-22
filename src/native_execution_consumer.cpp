@@ -336,7 +336,7 @@ public:
             ::munmap(view.start, view.length);
         }
     }
-    bool add(int site, const std::string& code, const std::string& arguments) {
+    template<class Arguments> bool add(int site, const std::string& code, const Arguments& arguments) {
         std::size_t lo = 0, hi = records_.size();
         while (lo < hi) {
             const auto mid = lo + (hi - lo) / 2;
@@ -350,7 +350,7 @@ public:
         append(code);
         row.object = end_;
         append("{\"args\":");
-        append(arguments);
+        arguments([this](std::string_view piece) { append(piece); });
         append(",\"code\":\"");
         // Never split a multibyte sequence between calls to the escaper.
         std::string escaped;
@@ -373,14 +373,15 @@ public:
         size_ += extra;
         return true;
     }
+    // `write` says whether it wants more. False when it didn't.
     template<class Write>
-    void render(Write write) const {
-        write("[", 1);
+    bool render(Write write) const {
+        if (!write("[", 1)) return false;
         char chunk[4096];
         std::uint64_t first = 0, end = 0;
         bool comma = false;
         const auto object = [&](const Record& row) {
-            if (comma) write(",", 1);
+            if (comma && !write(",", 1)) return false;
             comma = true;
             for (auto pos = row.object; pos < row.end;) {
                 if (pos < first || pos >= end) {
@@ -389,9 +390,10 @@ public:
                     data_.read(first, chunk, end - first);
                 }
                 const auto n = std::min(end, row.end) - pos;
-                write(chunk + (pos - first), n);
+                if (!write(chunk + (pos - first), n)) return false;
                 pos += n;
             }
+            return true;
         };
         // A shared file can have no resident read lines. Even then fetch
         // the sorted directory one page at a time, followed by its tail.
@@ -399,13 +401,21 @@ public:
         for (std::size_t i = 0; i < prefix_.count;) {
             const auto n = std::min(std::size(page), prefix_.count - i);
             prefix_.file.read(NativeRowPrefix::offset<Record>(i), page, n * sizeof(Record));
-            for (std::size_t j = 0; j < n; ++j) object(page[j]);
+            for (std::size_t j = 0; j < n; ++j)
+                if (!object(page[j])) return false;
             i += n;
         }
-        for (const auto& row : tail_) object(row);
-        write("]", 1);
+        for (const auto& row : tail_)
+            if (!object(row)) return false;
+        return write("]", 1);
     }
     void finish() noexcept { pending_ = !records_.empty(); }
+    // What text() returns, in pieces read from the file. It maps no page and
+    // keeps no piece.
+    template<class Write>
+    bool hand_out(Write write) const {
+        return pending_ || latest_.start ? render(write) : write("[]", 2);
+    }
     const char* text() {
         if (!pending_) return published_;
         if (size_ > latest_.length - next_) {
@@ -425,7 +435,7 @@ public:
             file.ensure_size(capacity);
             file.write(0, &latest_, sizeof(View));
             void* start = file.map_report_rows(capacity);
-            if (latest_.start) ::madvise(latest_.start, latest_.length, MADV_DONTNEED);
+            if (latest_.start) give_back_pages(latest_.start, latest_.length);
             latest_ = {start, capacity};
             ++opened_;
             next_ = sizeof(View);
@@ -450,6 +460,7 @@ public:
                 text += count;
                 n -= count;
             }
+            return true;
         };
         render(emit);
         emit("", 1);
@@ -2086,7 +2097,7 @@ void NativeExecutionConsumer::store_rendered(NativeStrategyHost& engine, const c
                                              RunFailureValue value) const {
     cabi_run_results_release_refused_ = false;
     if (setup_failure_pending_) return;
-    engine.last_error_ = text ? text : "";
+    engine.last_error_ = detail::work_file_reason(text ? text : "", value, scratch_run());
     run_failure_.code = value.code;
     run_failure_.args = std::move(value.args);
     run_failure_.remember(engine.last_error_);
@@ -2122,7 +2133,7 @@ void NativeExecutionConsumer::note_failure_record(BacktestEngine& engine, std::s
     NativeExecutionConsumer& consumer = bound(engine);
     consumer.cabi_run_results_release_refused_ = false;
     if (consumer.setup_failure_pending_) return;
-    engine.last_error_ = std::move(text);
+    engine.last_error_ = detail::work_file_reason(std::move(text), value, consumer.scratch_run());
     consumer.run_failure_.code = value.code;
     consumer.run_failure_.args = std::move(value.args);
     consumer.run_failure_.remember(engine.last_error_);
@@ -2232,6 +2243,31 @@ const char* NativeExecutionConsumer::run_warnings_of(const BacktestEngine& engin
     return "[{\"args\":{},\"code\":\"run_warnings_unavailable\"}]";
 }
 
+int NativeExecutionConsumer::write_run_warnings_of(const BacktestEngine& engine,
+        int (*write)(void*, const char*, std::uint64_t), void* context) noexcept {
+    const auto whole = [&](std::string_view text) { return write(context, text.data(), text.size()); };
+    auto* consumer = static_cast<NativeExecutionConsumer*>(
+        engine.execution_consumer_slot_.ptr.get());
+    if (consumer == nullptr || !consumer->rows_current_) return whole("[]");
+    if (consumer->run_warnings_unavailable_)
+        return whole("[{\"args\":{},\"code\":\"run_warnings_unavailable\"}]");
+    const auto& binding = consumer->requests_.instance_;
+    if (!binding || !binding->windows) return whole("[]");
+    int answer = 0;
+    try {
+        const detail::ScratchRun::Scope scratch(binding->windows->scratch);
+        binding->windows->warnings.hand_out([&](const char* text, std::uint64_t size) {
+            answer = write(context, text, size);
+            return answer == 0;
+        });
+    } catch (...) {
+        // The first pieces are out already. The next reader gets the fixed text.
+        consumer->run_warnings_unavailable_ = true;
+        return -1;
+    }
+    return answer;
+}
+
 void NativeExecutionConsumer::mark_run_warnings_unavailable(BacktestEngine& engine) noexcept {
     if (auto* consumer = engine.execution_consumer_slot_.ptr.get())
         static_cast<NativeExecutionConsumer*>(consumer)->run_warnings_unavailable_ = true;
@@ -2239,7 +2275,7 @@ void NativeExecutionConsumer::mark_run_warnings_unavailable(BacktestEngine& engi
 
 void NativeExecutionConsumer::record_run_warning(
         int sec_id, std::string code, std::string args_json) {
-    requests_.instance_->windows->warnings.add(sec_id, code, args_json);
+    requests_.instance_->windows->warnings.add(sec_id, code, [&](const auto& write) { write(args_json); });
 }
 
 void NativeExecutionConsumer::finish_run_warnings() {
@@ -2657,7 +2693,7 @@ bool NativeExecutionConsumer::prepare_public_begin(
     attempt_->link = plan ? plan->link : static_cast<const CacheDefaults::LinkWindows&>(*link_config_);
     // When rows stream out, the order and matching pools must spill too.
     // Keep at most one scratch window in each, respecting smaller budgets.
-    if (!plan && engine.report_sink_state_.enabled) {
+    if (engine.report_sink_state_.enabled) {
         for (auto* bytes : {&attempt_->cache.order_cache_bytes, &attempt_->cache.match_cache_bytes,
                             &attempt_->link.order_window_bytes})
             *bytes = std::min(*bytes, report_sink::kScratchWindowBytes);
@@ -4090,7 +4126,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     for (auto& slot : certified_cycles_) {
         if (slot.spans.capacity() > span_rows) slot = CertifiedCycle{};
     }
-    if (const auto& memory = detail::StoreMemory::current; memory && memory->limited()) {
+    if (const auto& memory = detail::StoreMemory::current(); memory && memory->limited()) {
         decltype(cohort_opening_index_){}.swap(cohort_opening_index_);
         cohort_opening_index_valid_ = false;
         cohort_opening_index_attempted_ = false;
@@ -4105,7 +4141,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     run_cache_diagnostics_.begin_run();
     run_warnings_unavailable_ = false;
     row_stores().bytes = attempt_->row_store_bytes;
-    if (const auto& memory = detail::StoreMemory::current; memory && memory->limited()) {
+    if (const auto& memory = detail::StoreMemory::current(); memory && memory->limited()) {
         // Returned arrays can outlive the pump. Reserve every row owner's
         // share for the whole run, including those a report has yet to make.
         constexpr auto shares = detail::StoreMemory::row_shares;
@@ -4252,7 +4288,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     // (a reservation made before this begin, for another retention, is
     // returned here).
     const NativeEventRetention kept = retention_override_.value_or(spec.event_retention);
-    const auto event_tail = detail::StoreMemory::current && detail::StoreMemory::current->limited() ? 0 :
+    const auto event_tail = detail::StoreMemory::current() && detail::StoreMemory::current()->limited() ? 0 :
         detail::NativeRowPrefix::tail_bytes(native_windows.event_cache_bytes);
     if (kept != NativeEventRetention::Full
         || driver_log_.capacity() > event_tail / sizeof(NativeDriverPoint)) {
@@ -4296,8 +4332,8 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
             }, &requests_};
     };
     orders_ = std::make_unique<NativeOrderLink>(access, spec, grid);
-    orders_->set_order_cache_policy(cache_policy_run_, engine.report_sink_state_.scratch_dir,
-                                    scratch_io_policy_run_);
+    engine.bind_trade_account(orders_->account_);
+    orders_->set_order_cache_policy(cache_policy_run_, engine.report_sink_state_.scratch_dir, scratch_io_policy_run_);
     risk_ = RiskLedger{};
     driver_statistics_ = NativeDriverStatistics{};
     driver_statistics_.intrabar_path_enabled = !spec.intrabar.is_none();
@@ -4673,7 +4709,7 @@ void NativeExecutionConsumer::reserve_driver_log(std::size_t expected_points) {
     if (expected_points > driver_log_.max_size()) {
         throw std::length_error("native driver-log capacity exhausted");
     }
-    if (detail::StoreMemory::current && detail::StoreMemory::current->limited()) return;
+    if (detail::StoreMemory::current() && detail::StoreMemory::current()->limited()) return;
     expected_points = std::min(expected_points,
         detail::NativeRowPrefix::tail_bytes(requests_.instance_->configured.event_cache_bytes)
             / sizeof(NativeDriverPoint));
@@ -5190,20 +5226,20 @@ bool NativeExecutionConsumer::opens_under_block(
         || !std::holds_alternative<native_order::Independent>(request.owner)
         || !std::holds_alternative<native_order::NoGroup>(request.group)
         || !NativeOrderLink::can_quote(request.trigger)) return false;
-
     // Leave invalid requests to the ordinary command checks.
     const auto* tx = std::get_if<native_order::Transact>(&request.intent);
     if (ctx.surface == native_order::CommandSurface::MarketOnly && !tx) return false;
     if (native_order::has_explicit_units(request.intent)
         && (!std::isfinite(units) || units == 0.0
             || (ctx.quantity_grid && !native_order::quantity_on_grid(units, *ctx.quantity_grid)))) return false;
-
     // A target always opens its new size.
     if (std::holds_alternative<native_order::ReverseTo>(request.intent)) return true;
-    const auto change = order_action::plan(position(engine).signed_units,
-                                           tx ? *tx : order_action::Transact{units},
+    const double held = position(engine).signed_units;
+    // A size that is known only at the fill can close only against the position.
+    if (const auto side = native_order::LiveRequest::deferred_opening_side(request))
+        return held == 0.0 || (held > 0.0) == (*side == native_order::Side::Long);
+    const auto change = order_action::plan(held, tx ? *tx : order_action::Transact{units},
                                            ctx.quantity_grid.value_or(0.0));
-    // A size that is known only at the fill has no closing units here.
     return !change || change->open_units() != 0.0 || change->close_units() == 0.0;
 }
 
@@ -6525,11 +6561,14 @@ auto NativeExecutionConsumer::receive_turn(
         } else if (live && row->fill.steps) {
             const auto proposed = orders_->allocation(*row, first);
             // The working record can have recovered its ceiling since placement.
-            const auto limit = live->opening_price_limit();
+            const auto working = live->opening_price_limit();
+            const auto limit = working ? working : row->fill.terms.highest;
             const auto settle = [&](auto units, auto price, const auto&, auto, const auto& exits) {
-                return take(units, price, first, limit ? limit : row->fill.terms.highest, exits);
+                return take(units, price, first, limit, exits);
             };
-            deliver_turn(engine, point, from, continuous, activations, &proposed, std::cref(settle));
+            const auto allowed = [&](auto units, auto price, auto) { return take.can_fill(units, price, limit); };
+            deliver_turn(engine, point, from, continuous, activations, &proposed,
+                         {std::cref(settle), std::cref(allowed)});
         } else {
             deliver_turn(engine, point, from, continuous, activations, nullptr, {});
         }
@@ -8050,6 +8089,23 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         view.inspected_opened_units = inspect.opened_units;
         view.inspected_current_ticket = proposal.inspected_current_ticket;
         view.current = current;
+        // The run's own limits judge the whole opening before the hook and
+        // the turn. A refusal spends neither the opposite lots nor any
+        // member of the cancel group.
+        const auto own_limit = [&]() -> std::optional<native_order::MatchRejectReason> {
+            const auto* spec = spec_ptr();
+            if (!inspect.would_open || !spec) return std::nullopt;
+            if (!delivery || take) {
+                native_order::MatchRejectReason reason{};
+                if (!admit_opening_inspect(inspect, &reason)) return reason;
+                if (spec->max_abs_units && order_action::compare_quantity(
+                        inspect.resulting_abs_units, *spec->max_abs_units, requests_.instance_->quantity_step) > 0)
+                    return native_order::MatchRejectReason::MaxAbsUnits;
+            }
+            if (spec->max_open_lots && inspect.resulting_lot_count > *spec->max_open_lots)
+                return native_order::MatchRejectReason::MaxOpenLots;
+            return std::nullopt;
+        }();
         // A host that declared no precommit hook (declare_precommit_hook, R5
         // lane D2-A) is not consulted: its verdict is the default Admit. The
         // preview moves no state and is read by the hook alone, except that
@@ -8057,14 +8113,12 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         // so it is still built for such a host, which is asked exactly as
         // often as before.
         //
-        // A gap or a stop beyond the call ceiling cannot reach the host's
-        // fill hook. The machine still takes the turn and retires its group.
-        const auto& at = evaluation.cursor.point;
-        const bool consulted = precommit_hook_ && !(delivery && (delivery->call
-            || ((delivery->fill.price_order.kind == order_machine::Price::Stop
-                 || at.path_phase == NativePathPhase::Open
-                 || at.provenance == NativePriceProvenance::AfterCalculationClose)
-                && delivery->fill.terms.exceeds_limit(resolved_price))));
+        // A fill that a limit or the machine would refuse cannot reach the
+        // host's fill hook. Asking the machine changes nothing: it still takes
+        // the turn and retires its group. A margin call has already traded.
+        const bool consulted = precommit_hook_ && !own_limit && (delivery
+            ? take && take.can_fill(delivery->fill.steps, resolved_price, {})
+            : orders_->can_fill(take, *live, immediate->fill, resolved_price));
         const auto* span_host = consulted
             ? dynamic_cast<const NativePrecommitRows*>(native_host(engine)) : nullptr;
         detail::ScratchArray<double> profits;
@@ -8137,20 +8191,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
                                 nonidentity_attempt);
             }
         }
-        // Check the whole opening before taking the turn. A refusal spends
-        // neither the opposite lots nor any member of the cancel group.
-        if (inspect.would_open && (!delivery || take)) {
-            native_order::MatchRejectReason reason{};
-            if (!admit_opening_inspect(inspect, &reason))
-                return terminal(reason, nonidentity_attempt);
-            const auto* spec = spec_ptr();
-            if (spec && spec->max_abs_units && order_action::compare_quantity(
-                    inspect.resulting_abs_units, *spec->max_abs_units, requests_.instance_->quantity_step) > 0)
-                return terminal(native_order::MatchRejectReason::MaxAbsUnits, nonidentity_attempt);
-        }
-        if (const auto* spec = spec_ptr(); inspect.would_open && spec && spec->max_open_lots
-            && inspect.resulting_lot_count > *spec->max_open_lots)
-            return terminal(native_order::MatchRejectReason::MaxOpenLots, nonidentity_attempt);
+        if (own_limit) return terminal(*own_limit, nonidentity_attempt);
         // Check waiting distances before booking or publishing their opening.
         // Below half the last double spacing even the largest finite offset
         // rounds to a finite sum, so ordinary prices need no extra book walk.
@@ -10264,19 +10305,25 @@ void NativeExecutionConsumer::present_session_day(NativeDecisionContext& context
             session_day_memo_ = native_calendar::session_day_at(
                 calendar_, here_ms, calendar_memo_);
         }
-        if (session_day_memo_) {
-            for (auto it = session_day_memo_->spans.rbegin();
-                 it != session_day_memo_->spans.rend(); ++it) {
-                if (it->first >= here_ms) continue;
-                const int64_t end = std::min(here_ms, it->second);
-                if (end <= it->first) continue;
-                const int64_t instant = end - 1;
+        std::optional<native_calendar::NativeSessionDay> earlier;
+        for (const auto* day = session_day_memo_ ? &*session_day_memo_ : nullptr; day;) {
+            const auto span = std::find_if(day->spans.rbegin(), day->spans.rend(),
+                [&](const auto& traded) { return traded.first < here_ms; });
+            if (span != day->spans.rend()) {
                 const auto previous = native_calendar::interval_containing(
-                    calendar_, input_tf_, instant, calendar_memo_);
+                    calendar_, input_tf_, std::min(here_ms, span->second) - 1, calendar_memo_);
                 if (previous && previous->eligible_open_ms < here_ms)
                     before = previous->eligible_open_ms;
                 break;
             }
+            // The night before a weekend is an earlier cycle of the same session
+            // day. Hours that open on both evenings do not tell which one traded.
+            if (!native_calendar::splits_overnight(calendar_)
+                || native_calendar::opens_both_evenings(calendar_)) break;
+            const auto origin = day->origin_ms;
+            earlier = native_calendar::session_day_at(calendar_, origin - 1, calendar_memo_);
+            day = earlier && earlier->origin_ms < origin
+                && earlier->ordinal == session_day_memo_->ordinal ? &*earlier : nullptr;
         }
     }
     context.opens_session_day = !before || !same_day(*before) || edges.opens;
@@ -10335,7 +10382,7 @@ NativeExecutionConsumer::certify_cycle(int64_t ms) const {
         // whenever a day cannot fit, without constructing its span list.
         if (day_span_bound > available) return nullptr;
         for (CertifiedCycle& slot : certified_cycles_) slot.spans.reserve(day_span_bound);
-        if (const auto& memory = detail::StoreMemory::current) {
+        if (const auto& memory = detail::StoreMemory::current()) {
             std::size_t held = 0;
             for (const auto& slot : certified_cycles_)
                 held += slot.spans.capacity() * sizeof(std::pair<int64_t, int64_t>);
@@ -12338,10 +12385,13 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
     (void)last;
     processing_input_ = true;
     const auto* running = std::get_if<NativeRunning>(&state_);
-    const bool tolerant_realtime = legacy_tolerant_slot_labels() && running
-        && running->phase == NativeRunPhase::Realtime;
+    const bool realtime_labels = running && running->phase == NativeRunPhase::Realtime;
+    const bool tolerant_realtime = legacy_tolerant_slot_labels() && realtime_labels;
     std::optional<std::int64_t> calendar_successor;
-    if (tolerant_realtime && last_accepted_input_
+    if (realtime_labels && last_accepted_input_ && native_calendar::follows_on_any_day(
+            calendar_, input_tf_, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_)) {
+        calendar_successor = bar.timestamp;
+    } else if (tolerant_realtime && last_accepted_input_
         && (input_tf_.unit() == native_calendar::TimeframeUnit::Day
             || input_tf_.unit() == native_calendar::TimeframeUnit::Week)) {
         // A calendar-labelled predecessor advances by its declared unit and
@@ -12411,10 +12461,14 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         }
         for (std::int64_t missing = expected; missing < bar.timestamp;) {
             if (native_calendar::in_session(calendar_, missing, calendar_memo_)) {
-                processing_input_ = false;
-                present_refusal(engine, "native stream has an in-session gap",
-                                RunFailureCode::stream_input_rejected);
-                return false;
+                // Of the nights beside a weekend, one without any bar was closed.
+                const auto night = native_calendar::weekend_night(calendar_, missing, calendar_memo_);
+                if (!night || night->open_ms <= previous || bar.timestamp < night->close_ms) {
+                    processing_input_ = false;
+                    present_refusal(engine, "native stream has an in-session gap",
+                                    RunFailureCode::stream_input_rejected);
+                    return false;
+                }
             }
             if (missing > std::numeric_limits<std::int64_t>::max() - step) {
                 processing_input_ = false;
@@ -12432,10 +12486,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                         RunFailureCode::stream_input_rejected);
         return false;
     }
-    const bool realtime_labels = running
-        && running->phase == NativeRunPhase::Realtime;
-    const bool canonical_labels = !legacy_tolerant_slot_labels()
-        || realtime_labels;
+    const bool canonical_labels = !legacy_tolerant_slot_labels() || realtime_labels;
     if (canonical_labels
         && !native_confirmed_bar_label_admitted(*interval, bar.timestamp)) {
         processing_input_ = false;
@@ -12494,6 +12545,8 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                     expected_label += step;
                 }
             }
+            expected_label = native_calendar::next_open_with_bars(
+                calendar_, input_tf_, expected_label, bar.timestamp, calendar_memo_);
             // A calendar successor can be spelled at either of its admitted
             // opens. The raw fallback above still requires its exact label.
             const bool clipped_successor = !uses_raw_label_partition()
@@ -12836,7 +12889,7 @@ void NativeExecutionConsumer::run_simple(NativeStrategyHost& engine, const Bar* 
     if (!mint_attempt(engine, exit_scope.nested())) return;
     NativeBeginArgs args{bars, n, {}, {}, false, 4,
         MagnifierDistribution::ENDPOINTS, engine.magnifier_volume_weighted_, 2};
-    args.simple_run = true;
+    args.simple_run = args.bar_magnifier_not_given = true;
     if (!prepare_public_begin(engine, args)) return;
     if (!admit_public_begin(engine, "native run requires configure_native before each run")) return;
     clear_rendered(engine);
@@ -12872,7 +12925,7 @@ void NativeExecutionConsumer::run_tf(NativeStrategyHost& engine,
                                      const Bar* input_bars, int n_input,
                                      const std::string& input_tf,
                                      const std::string& script_tf,
-                                     bool bar_magnifier, int magnifier_samples,
+                                     int bar_magnifier, int magnifier_samples,
                                      MagnifierDistribution magnifier_dist) {
     const NativeStrategyHost::ReportSinkCallScope sink_call(engine);
     const EntryExitGuard exit_scope(*this, engine, false);
@@ -12881,8 +12934,9 @@ void NativeExecutionConsumer::run_tf(NativeStrategyHost& engine,
     const NativeStrategyHost::MetricsStreamingAttemptV1 metrics_attempt(engine);
     const AttemptScope attempt(*this);
     if (!mint_attempt(engine, exit_scope.nested())) return;
-    const NativeBeginArgs args{input_bars, n_input, input_tf, script_tf, bar_magnifier,
+    NativeBeginArgs args{input_bars, n_input, input_tf, script_tf, bar_magnifier > 0,
         magnifier_samples, magnifier_dist, engine.magnifier_volume_weighted_, 2};
+    args.bar_magnifier_not_given = bar_magnifier < 0;
     if (!prepare_public_begin(engine, args)) return;
     if (!admit_public_begin(engine, "native run requires configure_native before each run")) return;
     clear_rendered(engine);
@@ -12895,8 +12949,7 @@ void NativeExecutionConsumer::run_tf(NativeStrategyHost& engine,
             return;
         }
         const auto* configured = spec_ptr();
-        if ((bar_magnifier || magnifier_samples != 4
-             || magnifier_dist != MagnifierDistribution::ENDPOINTS)
+        if ((args.bar_magnifier || magnifier_samples != 4 || magnifier_dist != MagnifierDistribution::ENDPOINTS)
             && (!configured || configured->intrabar.is_none())) {
             present_refusal(engine, "native magnifier arguments require an intrabar path",
                             RunFailureCode::run_options_rejected, {{"option", "magnifier"}});
@@ -12934,7 +12987,7 @@ void NativeExecutionConsumer::run_rich(NativeStrategyHost& engine,
                                        const std::unordered_map<std::string, std::string>& inputs,
                                        const SymInfo& syminfo,
                                        const void* overrides,
-                                       bool bar_magnifier, int magnifier_samples,
+                                       int bar_magnifier, int magnifier_samples,
                                        MagnifierDistribution magnifier_dist) {
     const NativeStrategyHost::ReportSinkCallScope sink_call(engine);
     const EntryExitGuard exit_scope(*this, engine, false);
@@ -12943,8 +12996,9 @@ void NativeExecutionConsumer::run_rich(NativeStrategyHost& engine,
     const NativeStrategyHost::MetricsStreamingAttemptV1 metrics_attempt(engine);
     const AttemptScope attempt(*this);
     if (!mint_attempt(engine, exit_scope.nested())) return;
-    NativeBeginArgs args{input_bars, n_input, input_tf, script_tf, bar_magnifier,
+    NativeBeginArgs args{input_bars, n_input, input_tf, script_tf, bar_magnifier > 0,
         magnifier_samples, magnifier_dist, engine.magnifier_volume_weighted_, 2};
+    args.bar_magnifier_not_given = bar_magnifier < 0;
     args.inputs = &inputs;
     args.syminfo = &syminfo;
     args.overrides_opaque = overrides;
@@ -12959,8 +13013,7 @@ void NativeExecutionConsumer::run_rich(NativeStrategyHost& engine,
                             RunFailureCode::run_options_rejected, {{"option", "timeframes"}});
             return;
         }
-        if (!preflight_bars(engine, input_bars, n_input, false)
-            || !preflight_intrabar_path(engine)) return;
+        if (!preflight_bars(engine, input_bars, n_input, false) || !preflight_intrabar_path(engine)) return;
         engine.syminfo_.tick_table = syminfo.tick_table;
         const int64_t initial = n_input > 0 ? input_bars[0].timestamp
                                             : std::numeric_limits<int64_t>::min();
@@ -16762,7 +16815,7 @@ bool NativeExecutionConsumer::read_indexed_cohort_target(
         || callback_phase_ == CallbackPhase::Tick || callback_phase_ == CallbackPhase::Applied
         || !std::holds_alternative<NativeRunning>(state_)) return false;
     auto max_rows = kCohortOpeningIndexBytes / sizeof(CohortOpeningIndexRow);
-    if (const auto& memory = detail::StoreMemory::current)
+    if (const auto& memory = detail::StoreMemory::current())
         max_rows = memory->hold(detail::Store::order, kCohortOpeningIndexBytes)
             / sizeof(CohortOpeningIndexRow);
     const auto row_budget = std::min(cohort_opening_index_bytes_ / sizeof(CohortOpeningIndexRow),
@@ -16838,9 +16891,14 @@ bool NativeExecutionConsumer::read_indexed_cohort_target(
 // Mark a new generation for the next reader. Published strings stay borrowed.
 void NativeExecutionConsumer::record_live_run_warning(
         int site_id, std::string code, std::string args_json) {
+    record_live_run_warning(site_id, code, [&](const auto& write) { write(args_json); });
+}
+
+void NativeExecutionConsumer::record_live_run_warning(
+        int site_id, const std::string& code, const RunWarningArguments& arguments) {
     const detail::ScratchRun::Scope scratch(scratch_run());
     auto& warnings = requests_.instance_->windows->warnings;
-    if (!warnings.add(site_id, code, args_json)) return;
+    if (!warnings.add(site_id, code, arguments)) return;
     warnings.finish();
 }
 

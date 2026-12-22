@@ -168,6 +168,86 @@ def test_public_report_preserves_warnings_after_assembly_before_cleanup(
     assert events == ["run", "report", "warnings", "report_free", "strategy_free"]
 
 
+# Lists among the arguments, text outside ASCII and numbers that a piece can cut.
+LISTS = (
+    '[{"args":{"empty":[],"rows":[{"price":0.00001234,"zone":"Zürich"},[1,-2.5E-7],1e+05,null],'
+    '"site":12345},"code":"first"},null,{"args":{"rows":["é"]},"code":"second"}]').encode("utf-8")
+# What json.dumps writes for the values json.loads reads from it, without the
+# element that isn't a warning.
+LISTS_WRITTEN = (
+    r'[{"args":{"empty":[],"rows":[{"price":1.234e-05,"zone":"Z\u00fcrich"},[1,-2.5e-07],100000.0,null],'
+    r'"site":12345},"code":"first"},{"args":{"rows":["\u00e9"]},"code":"second"}]')
+
+
+def _in_pieces(text, size, status=0):
+    """A strategy_write_run_warnings_v1 that hands out `text`, then answers `status`."""
+    def write(state, take, context):
+        for at in range(0, len(text), size):
+            part = text[at:at + size]
+            piece = ctypes.create_string_buffer(part, len(part))
+            answer = take(context, ctypes.addressof(piece), len(part))
+            if answer != 0:
+                return answer
+        return status
+    return write
+
+
+def _written_warnings(library, directory):
+    """The warnings as the report writes them; a directory of None keeps lists in memory."""
+    with run_json.ExitStack() as resources:
+        warnings = run_json._engine_warnings(library, 7, lambda: (
+            run_json._JSONTextColumn(resources) if directory is None
+            else run_json._JSONColumn(resources, str(directory))))
+        text = io.StringIO()
+        run_json._stream_json(warnings, text)
+    return text.getvalue()
+
+
+@pytest.mark.parametrize("in_file", [True, False], ids=["file", "memory"])
+@pytest.mark.parametrize("size", [None, 1, 2, 3, 5, 4096])
+def test_lists_are_written_the_same_from_pieces_and_from_the_whole_text(tmp_path, size, in_file):
+    library = (SimpleNamespace(strategy_get_run_warnings=lambda state: LISTS) if size is None
+               else SimpleNamespace(strategy_write_run_warnings_v1=_in_pieces(LISTS, size)))
+    assert _written_warnings(library, tmp_path if in_file else None) == LISTS_WRITTEN
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param(b"", id="nothing"),
+    pytest.param(b"null", id="json-null"),
+    pytest.param(b"[\xff]", id="invalid-utf8"),
+    pytest.param(LISTS[:-1], id="cut-off"),
+    pytest.param(LISTS + b"]", id="more-after-the-end"),
+    pytest.param(b'[{"args":{"rows":[1,NaN]},"code":"first"}]', id="nonfinite-constant"),
+    pytest.param(b'[{"args":{"rows":[1e999]},"code":"first"}]', id="overflowing-number"),
+    pytest.param(b'[{"args":{"rows":[1,]},"code":"first"}]', id="comma-before-the-end"),
+    pytest.param(b'[{"args":{"rows":[1 2]},"code":"first"}]', id="no-comma"),
+    pytest.param(b'[{"args":{rows:[1]},"code":"first"}]', id="name-without-quotes"),
+])
+def test_pieces_of_a_text_that_cannot_be_read_give_no_warnings(tmp_path, text):
+    library = SimpleNamespace(strategy_write_run_warnings_v1=_in_pieces(text, 3))
+    assert _written_warnings(library, tmp_path) == "[]"
+
+
+def test_whole_text_replaces_pieces_that_broke_off(tmp_path):
+    library = SimpleNamespace(
+        strategy_write_run_warnings_v1=_in_pieces(LISTS[:60], 5, status=-1),
+        strategy_get_run_warnings=lambda state: b'[{"args":{},"code":"run_warnings_unavailable"}]')
+    assert _written_warnings(library, tmp_path) == '[{"args":{},"code":"run_warnings_unavailable"}]'
+
+
+def test_failure_of_a_column_is_not_taken_for_unreadable_text():
+    failure = run_json.RunFailure(
+        "report sink write failed", "report_sink_failed", {"reason": "scratch_io"})
+
+    def no_column():
+        raise failure
+
+    library = SimpleNamespace(strategy_write_run_warnings_v1=_in_pieces(LISTS, 5))
+    with pytest.raises(run_json.RunFailure) as caught:
+        run_json._engine_warnings(library, 7, no_column)
+    assert caught.value is failure
+
+
 @pytest.mark.parametrize("payload", [
     pytest.param(ABSENT, id="no-symbol"),
     pytest.param(b"[]", id="empty"),

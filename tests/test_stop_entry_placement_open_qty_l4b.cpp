@@ -129,7 +129,7 @@ public:
         if (bar_index_ == 0) {
             placed_at_0 = order != nullptr;
             if (order != nullptr) {
-                placement_snapshot_qty = order->default_stop_placement_qty;
+                placement_snapshot_qty = order->frozen_default_qty;
                 placed_units = working_units();
             }
         } else if (bar_index_ == reissue_bar) {
@@ -137,7 +137,7 @@ public:
             if (order != nullptr) {
                 reissued_units = working_units();
                 // expectation corrected: NaN -> the new stop's units, because the level changed.
-                CHECK(order->default_stop_placement_qty == reissued_units);
+                CHECK(order->frozen_default_qty == reissued_units);
             }
         }
         if (bar_index_ != 0) return;
@@ -214,9 +214,11 @@ void test_default_placement_snapshot() {
         // expectation corrected: NaN -> 100 working units, because rules :204-207
         // size this already reached stop at the close; omission is checked above.
         CHECK(beyond.pending()->qty == 100.0);
-        CHECK(std::isnan(beyond.pending()->frozen_default_qty));
-        // expectation corrected: NaN -> 100/100/10000/100, because the sell stop is already reached.
-        CHECK(beyond.pending()->default_stop_placement_qty == 100.0);
+        // expectation corrected: NaN -> 100, because every order shows the "units
+        // calculated from a cash or equity default" (pineforge.h) in this one field.
+        // The sell stop is already reached, so 10000 / 100 = 100.
+        CHECK(beyond.pending()->frozen_default_qty == 100.0);
+        // expectation corrected: NaN -> 100/10000/100, because the sell stop is already reached.
         CHECK(beyond.pending()->default_stop_sizing_price == 100.0);
         CHECK(beyond.pending()->default_stop_placement_equity == 10000.0);
         CHECK(beyond.pending()->default_stop_placement_signal_close == 100.0);
@@ -232,7 +234,7 @@ void test_default_placement_snapshot() {
     CHECK(at_level.pending() != nullptr);
     if (at_level.pending() != nullptr) {
         // expectation corrected: NaN -> 83.3333/120, because the buy stop sizes at its level.
-        CHECK_NEAR(at_level.pending()->default_stop_placement_qty, 83.3333, 1e-12);
+        CHECK_NEAR(at_level.pending()->frozen_default_qty, 83.3333, 1e-12);
         CHECK(at_level.pending()->default_stop_sizing_price == 120.0);
         CHECK_NEAR(at_level.placed_units, 83.3333, 1e-12);
     }
@@ -592,8 +594,10 @@ void test_scope_controls_remain_ordinary() {
     run(limit_only, {bar(1000, 100, 100, 100, 100)});
     CHECK(limit_only.pending() != nullptr);
     if (limit_only.pending() != nullptr) {
-        CHECK(std::isnan(
-            limit_only.pending()->default_stop_placement_qty));
+        // expectation corrected: NaN -> 100, because the field is the same for every
+        // order. "For a limit use the better of here and its level"
+        // (docs/order-machine.md): a sale takes 100 over 80, and 10000 / 100 = 100.
+        CHECK(limit_only.pending()->frozen_default_qty == 100.0);
     }
 
     Probe stop_limit;
@@ -601,8 +605,10 @@ void test_scope_controls_remain_ordinary() {
     run(stop_limit, {bar(1000, 100, 100, 100, 100)});
     CHECK(stop_limit.pending() != nullptr);
     if (stop_limit.pending() != nullptr) {
-        CHECK(std::isnan(
-            stop_limit.pending()->default_stop_placement_qty));
+        // expectation corrected: NaN -> 100, because the field is the same for every
+        // order. The stop at 120 is already reached and 100 is better than the
+        // limit of 80, so 10000 / 100 = 100 here too.
+        CHECK(stop_limit.pending()->frozen_default_qty == 100.0);
     }
 }
 

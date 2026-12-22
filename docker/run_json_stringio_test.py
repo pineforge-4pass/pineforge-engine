@@ -1,4 +1,4 @@
-"""Resident report text of the sink-off jailed route: allocation, publication and inherited fd coverage.
+"""Report text of the sink-off jailed route and the fd summary: allocation, publication and inherited fd coverage.
 
 Written before the production change; execution belongs on the Linux box.
 The private preparer is the 3ea5a0d6 implementation. The allocation ceiling
@@ -188,10 +188,10 @@ def _publication_peak(document, profile, fd_mode):
     return peak, stdout.size
 
 
-@pytest.mark.parametrize("profile,fd_mode", [
-    ("jailed", False), ("unjailed", True),
+@pytest.mark.parametrize("profile,fd_mode,bound", [
+    ("jailed", False, 0.125), ("unjailed", True, 2.5),
 ], ids=["jailed-no-sink", "fd-summary-buffer"])
-def test_peak_growth_is_about_one_byte_per_added_byte(profile, fd_mode):
+def test_peak_growth_is_about_one_byte_per_added_byte(profile, fd_mode, bound):
     # The slope between two document sizes (8 MiB and 16 MiB) separates the
     # per-byte cost from any fixed read-back term, which cancels. Old StringIO:
     # 1 B/char written text + a 4 B/char realized buffer = 5 per added byte by
@@ -199,6 +199,9 @@ def test_peak_growth_is_about_one_byte_per_added_byte(profile, fd_mode):
     # 12.5% over need, so about 1.0-1.125 per added byte. The bound 2.5 lies
     # between the two mechanisms (2.0 x below the old slope), the same
     # derivation as the ceiling of the row above.
+    # The jailed route keeps no text. Its bound is one 1 MiB piece for the
+    # 8 MiB that were added; the owner's rule is that memory must not grow
+    # with the trades.
     low_document = {"payload": "x" * (8 * _MIB)}
     high_document = {"payload": "x" * (16 * _MIB)}
     low, low_size = _publication_peak(low_document, profile, fd_mode)
@@ -207,7 +210,7 @@ def test_peak_growth_is_about_one_byte_per_added_byte(profile, fd_mode):
     slope = (high - low) / (high_size - low_size)
     print(f"SLOPE profile={profile} low={low} high={high} "
           f"added_bytes={high_size - low_size} slope={slope:.3f}")
-    assert slope <= 2.5, (low, high, high_size - low_size, slope)  # RED on 3ea5a0d6
+    assert slope <= bound, (low, high, high_size - low_size, slope)  # RED on 3ea5a0d6
 
 
 def test_one_read_back_chunk_working_set_is_reported():
@@ -217,10 +220,12 @@ def test_one_read_back_chunk_working_set_is_reported():
     # read peaks at 2.0 MiB; the roughly 4 MiB that the whole read-back loop
     # adds above the write peak is therefore not explained by one read, and the
     # remainder (overlap between chunks in the loop) was not measured.
+    # Only the summary of a descriptor sink is still held in a buffer.
     document = {"payload": "x" * (8 * _MIB)}
-    args = SimpleNamespace(profile="jailed", spill_dir=None)
+    args = SimpleNamespace(profile="unjailed", spill_dir=None)
     with ExitStack() as resources:
-        text = run_json._prepare_report_json(document, resources, args, None)
+        text = run_json._prepare_report_json(
+            document, resources, args, SimpleNamespace(fd_mode=True))
         tracemalloc.start()
         try:
             chunk = text.read(_MIB)

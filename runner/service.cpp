@@ -1,3 +1,4 @@
+#include "out_of_memory.hpp"
 #include "service.hpp"
 
 #include <cerrno>
@@ -10,6 +11,7 @@
 #include <filesystem>
 #include <fcntl.h>
 #include <fstream>
+#include <iterator>
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -148,9 +150,16 @@ ServiceFile::ServiceFile(std::string path, std::uint64_t interval_ms)
             changed_.wait_until(lock, last_write_ + std::chrono::milliseconds(interval_ms_));
             if (stopping_) return;
             if (std::chrono::steady_clock::now() < last_write_ + std::chrono::milliseconds(interval_ms_)) continue;
-            try { write_locked(); } catch (...) { failed_ = true; return; }
+            try { write_locked(); } catch (...) { out_of_memory_ = ran_out_of_memory(); failed_ = true; return; }
         }
     });
+}
+
+// The writer's failure ends the run at its next step.
+void ServiceFile::check_writer(const char* failure) const {
+    if (!failed_) return;
+    if (out_of_memory_) throw OutOfMemory(failure);
+    throw std::runtime_error(failure);
 }
 
 ServiceFile::~ServiceFile() {
@@ -167,7 +176,7 @@ void ServiceFile::write_locked() {
 void ServiceFile::heartbeat() {
     if (!enabled()) return;
     std::lock_guard<std::mutex> lock(mutex_);
-    if (failed_) throw std::runtime_error("service status publication failed; committed input remains durable");
+    check_writer("service status publication failed; committed input remains durable");
     document_.members["liveness"].members["control_loop_heartbeat_ms"] = Json::number(std::to_string(wall_time_ms()));
 }
 
@@ -180,7 +189,7 @@ void ServiceFile::input_gap() {
 void ServiceFile::publish(Json document, bool force) {
     if (!enabled()) return;
     std::lock_guard<std::mutex> lock(mutex_);
-    if (failed_) throw std::runtime_error("service status publication failed");
+    check_writer("service status publication failed");
     document.members["schema_version"] = Json::string("pineforge-live-status/v1");
     document.members["liveness"] = Json::object({{"alive", Json::boolean(true)},
         {"control_loop_heartbeat_ms", Json::number(std::to_string(wall_time_ms()))}});
@@ -271,6 +280,13 @@ void ControlDirectory::poll(const std::string& deployment,
             acknowledgements.erase(acknowledgements.begin());
         }
         directory_error_.clear();
+        if (!ignored_.empty()) {
+            // An id is remembered for as long as its file is there.
+            std::set<std::string> listed;
+            for (const auto& entry : requests) listed.insert(entry.filename().string().substr(0, 64));
+            for (auto id = ignored_.begin(); id != ignored_.end();)
+                id = listed.count(*id) ? std::next(id) : ignored_.erase(id);
+        }
         for (const auto& entry : requests) {
             const auto filename = entry.filename().string();
             if (filename.size() != 77 || filename.substr(64) != ".request.json" ||

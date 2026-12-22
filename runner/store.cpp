@@ -4,6 +4,7 @@
 #include "report_spool.hpp"
 #include "ratio_report.hpp"
 #include "json.hpp"
+#include "out_of_memory.hpp"
 #include "transport.hpp"
 
 #include <sqlite3.h>
@@ -30,27 +31,30 @@ namespace {
 
 constexpr std::size_t max_record_bytes = 1024 * 1024;
 
-[[noreturn]] void database_error() {
+[[noreturn]] void database_error(int code = SQLITE_ERROR) {
     // SQLite errors can quote values. Do not leak an opaque payload or config.
-    throw std::runtime_error("native ledger database operation failed");
+    constexpr const char* failed = "native ledger database operation failed";
+    if (code == SQLITE_NOMEM) throw OutOfMemory(failed);
+    throw std::runtime_error(failed);
 }
 
 void exec(sqlite3* db, const char* sql) {
-    if (sqlite3_exec(db, sql, nullptr, nullptr, nullptr) != SQLITE_OK) database_error();
+    if (const int rc = sqlite3_exec(db, sql, nullptr, nullptr, nullptr); rc != SQLITE_OK) database_error(rc);
 }
 
 class Statement {
 public:
     Statement(sqlite3* db, const char* sql) {
-        if (sqlite3_prepare_v2(db, sql, -1, &stmt_, nullptr) != SQLITE_OK) database_error();
+        if (const int rc = sqlite3_prepare_v2(db, sql, -1, &stmt_, nullptr); rc != SQLITE_OK)
+            database_error(rc);
     }
     ~Statement() { sqlite3_finalize(stmt_); }
     Statement(const Statement&) = delete;
     Statement& operator=(const Statement&) = delete;
     void bind(int col, const std::string& value) {
-        if (value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-            sqlite3_bind_text(stmt_, col, value.data(), static_cast<int>(value.size()),
-                              SQLITE_TRANSIENT) != SQLITE_OK) database_error();
+        if (value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) database_error();
+        if (const int rc = sqlite3_bind_text(stmt_, col, value.data(), static_cast<int>(value.size()),
+                                             SQLITE_TRANSIENT); rc != SQLITE_OK) database_error(rc);
     }
     void bind(int col, std::uint64_t value) {
         if (value > static_cast<std::uint64_t>(std::numeric_limits<sqlite3_int64>::max()))
@@ -69,13 +73,13 @@ public:
         const int rc = sqlite3_step(stmt_);
         if (rc == SQLITE_ROW) return true;
         if (rc == SQLITE_DONE) return false;
-        database_error();
+        database_error(rc);
     }
     void done() { if (row()) database_error(); }
     std::string text(int col) const {
         const auto* ptr = reinterpret_cast<const char*>(sqlite3_column_text(stmt_, col));
         const int size = sqlite3_column_bytes(stmt_, col);
-        if (!ptr) database_error();
+        if (!ptr) database_error(sqlite3_errcode(sqlite3_db_handle(stmt_)));
         return std::string(ptr, static_cast<std::size_t>(size));
     }
     std::uint64_t integer(int col) const {
@@ -407,9 +411,15 @@ struct PreparedCheckpoint {
     std::unique_ptr<SpooledReportDocument> document;
 };
 
+std::uint64_t first_report_bytes(sqlite3* database); // beside open_first_report
+
 PreparedCheckpoint prepare_report_checkpoint(sqlite3* database, std::uint64_t cursor,
                                              const std::string& spool_directory,
                                              bool stream_large) {
+    // Every fold begins at the first report, and no reader parses one above the
+    // JSON frame: give the parser's answer before a fold loads the whole text.
+    if (first_report_bytes(database) > max_json_frame_bytes)
+        throw std::runtime_error("JSON frame exceeds 1 MiB");
     const auto digest = stored_report_digest(database, cursor);
     if (!digest) throw std::runtime_error("native ledger report checkpoint lacks its integrity digest");
     std::optional<std::string> previous;
@@ -464,9 +474,9 @@ public:
     void write(std::string_view bytes) override {
         while (!bytes.empty()) {
             const auto chunk = static_cast<int>(std::min<std::size_t>(bytes.size(), 1 << 20));
-            if (written_ > static_cast<std::uint64_t>(std::numeric_limits<int>::max() - chunk) ||
-                sqlite3_blob_write(blob_, bytes.data(), chunk, static_cast<int>(written_)) != SQLITE_OK)
-                database_error();
+            if (written_ > static_cast<std::uint64_t>(std::numeric_limits<int>::max() - chunk)) database_error();
+            if (const int rc = sqlite3_blob_write(blob_, bytes.data(), chunk, static_cast<int>(written_));
+                rc != SQLITE_OK) database_error(rc);
             written_ += static_cast<std::uint64_t>(chunk);
             bytes.remove_prefix(static_cast<std::size_t>(chunk));
         }
@@ -537,13 +547,13 @@ std::string checkpoint_payload_hash(sqlite3* database, std::uint64_t cursor) {
     const auto opened = sqlite3_blob_open(database, "main", "report_checkpoints", "payload",
         static_cast<sqlite3_int64>(cursor), 0, &raw);
     std::unique_ptr<sqlite3_blob, int (*)(sqlite3_blob*)> blob(raw, sqlite3_blob_close);
-    if (opened != SQLITE_OK) database_error();
+    if (opened != SQLITE_OK) database_error(opened);
     Sha256 digest;
     char buffer[65536];
     const auto total = sqlite3_blob_bytes(raw);
     for (int offset = 0; offset < total;) {
         const auto chunk = std::min<int>(total - offset, static_cast<int>(sizeof buffer));
-        if (sqlite3_blob_read(raw, buffer, chunk, offset) != SQLITE_OK) database_error();
+        if (const int rc = sqlite3_blob_read(raw, buffer, chunk, offset); rc != SQLITE_OK) database_error(rc);
         digest.update(std::string_view(buffer, static_cast<std::size_t>(chunk)));
         offset += chunk;
     }
@@ -1167,9 +1177,9 @@ Ledger::Ledger(const std::string& path, const std::string& deployment_identity,
         !S_ISREG(st.st_mode) || st.st_nlink != 1)
         throw std::runtime_error("native ledger requires an exclusively owned regular file");
     OpeningLedger opening(impl_.get());
-    if (sqlite3_open_v2(canonical.c_str(), &impl_->db,
-                        SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_PRIVATECACHE, nullptr) != SQLITE_OK)
-        database_error();
+    if (const int rc = sqlite3_open_v2(canonical.c_str(), &impl_->db,
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_PRIVATECACHE, nullptr); rc != SQLITE_OK)
+        database_error(rc);
     if (max_bytes && sqlite3_db_config(impl_->db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, nullptr) != SQLITE_OK)
         database_error();
     sqlite3_busy_timeout(impl_->db, 5000);
@@ -1407,6 +1417,8 @@ void Ledger::commit_input(std::uint64_t index, const std::string& canonical_json
             checkpoint = prepare_report_checkpoint(impl_->db, index + 1, impl_->spool_directory,
                                                    impl_->stream_large_checkpoints);
         } catch (...) {
+            // Where memory ran out SQLite has taken the whole input back.
+            if (sqlite3_get_autocommit(impl_->db)) throw;
             checkpoint_preparation_failed = true;
         }
     }
@@ -1506,6 +1518,158 @@ void Ledger::checkpoint_recovered_report(std::uint64_t cursor) noexcept {
     } catch (...) {
         impl_->try_note_checkpoint_write_failure(cursor, CheckpointWriteFailureReason::io);
     }
+}
+
+namespace {
+
+// The stored report of cursor 0, to be read or filled in pieces.
+std::unique_ptr<sqlite3_blob, int (*)(sqlite3_blob*)> open_first_report(sqlite3* database,
+                                                                       bool writable) {
+    sqlite3_blob* raw = nullptr;
+    const auto opened = sqlite3_blob_open(database, "main", "report_snapshots", "payload", 0,
+                                          writable ? 1 : 0, &raw);
+    std::unique_ptr<sqlite3_blob, int (*)(sqlite3_blob*)> blob(raw, sqlite3_blob_close);
+    if (opened != SQLITE_OK) database_error(opened);
+    return blob;
+}
+
+// Zero while no report is stored.
+std::uint64_t first_report_bytes(sqlite3* database) {
+    if (!scalar(database, "SELECT COUNT(*) FROM report_snapshots WHERE input_cursor=0")) return 0;
+    return static_cast<std::uint64_t>(sqlite3_blob_bytes(open_first_report(database, false).get()));
+}
+
+// Tells whether the text it receives is the stored one.
+class StoredReportSink final : public ReportByteSink {
+public:
+    explicit StoredReportSink(sqlite3_blob* blob)
+        : blob_(blob), left_(static_cast<std::size_t>(sqlite3_blob_bytes(blob))) {}
+    void write(std::string_view bytes) override {
+        char stored[65536];
+        while (same_ && !bytes.empty()) {
+            const auto count = std::min<std::size_t>(bytes.size(), sizeof stored);
+            if (count > left_) {
+                same_ = false;
+                return;
+            }
+            if (const int rc = sqlite3_blob_read(blob_, stored, static_cast<int>(count), offset_);
+                rc != SQLITE_OK) database_error(rc);
+            same_ = bytes.substr(0, count) == std::string_view(stored, count);
+            offset_ += static_cast<int>(count);
+            left_ -= count;
+            bytes.remove_prefix(count);
+        }
+    }
+    bool same() const noexcept { return same_ && !left_; }
+private:
+    sqlite3_blob* blob_;
+    std::size_t left_;
+    int offset_ = 0;
+    bool same_ = true;
+};
+
+// Digests the text it receives as the inside of a JSON string.
+class QuotedDigestSink final : public ReportByteSink {
+public:
+    explicit QuotedDigestSink(Sha256& digest) : digest_(digest) {}
+    void write(std::string_view bytes) override {
+        while (!bytes.empty()) {
+            // Json::quote escapes every byte by itself, so the text may be cut anywhere.
+            const auto count = std::min<std::size_t>(bytes.size(), 65536);
+            const auto quoted = Json::quote(bytes.substr(0, count));
+            digest_.update(std::string_view(quoted).substr(1, quoted.size() - 2));
+            bytes.remove_prefix(count);
+        }
+    }
+private:
+    Sha256& digest_;
+};
+
+// report_integrity of cursor 0, which has no input and no previous digest.
+std::string first_report_integrity(sqlite3* database, const ReportPayloadSource& report) {
+    Statement metadata(database, "SELECT identity FROM metadata WHERE singleton=1");
+    if (!metadata.row()) database_error();
+    const auto before = Json::object({{"cursor", Json::number("0")},
+        {"deployment", Json::string(metadata.text(0))}, {"previous_hash", Json::string("")}}).dump();
+    Sha256 digest;
+    digest.update(std::string_view(before).substr(0, before.size() - 1));
+    digest.update(",\"report\":\"");
+    QuotedDigestSink quoted(digest);
+    report(quoted);
+    digest.update("\",\"schema_version\":\"pineforge-ledger-report-integrity/v1\"}");
+    return digest.hex();
+}
+
+}  // namespace
+
+void Ledger::verify_first_report(const ReportPayloadSource& report,
+                                 const std::function<std::string()>& legacy_report) {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    ReportCountingSink counted;
+    report(counted);
+    const auto whole = [&] {
+        ReportStringSink text;
+        text.text.reserve(static_cast<std::size_t>(counted.bytes));
+        report(text);
+        return std::move(text.text);
+    };
+    const bool stored =
+        scalar(impl_->db, "SELECT COUNT(*) FROM report_snapshots WHERE input_cursor=0") != 0;
+    if (stored) {
+        bool same = false;
+        {
+            const auto blob = open_first_report(impl_->db, false);
+            StoredReportSink sink(blob.get());
+            report(sink);
+            same = sink.same();
+        }
+        if (!same) {
+            // A row of an earlier form or a mismatch: verify_report tells which.
+            verify_report(0, whole(), legacy_report);
+            return;
+        }
+    }
+    std::function<void()> reservation;
+    if (!stored || !stored_report_digest(impl_->db, 0)) reservation = impl_->reserve();
+    const bool in_pieces = !stored && counted.bytes > max_json_frame_bytes;
+    std::unique_ptr<sqlite3, void (*)(sqlite3*)> spilling(nullptr, [](sqlite3* database) {
+        sqlite3_exec(database, "PRAGMA cache_spill=OFF", nullptr, nullptr, nullptr);
+    });
+    if (in_pieces && reservation) {
+        // With a byte budget a transaction's pages wait in memory for COMMIT. As
+        // for a checkpoint, admit this text first and let its pages go to the
+        // WAL. admit() charges a payload eight times; this row holds it once.
+        impl_->admit(counted.bytes / 8 + 1, scalar(impl_->db, "PRAGMA page_count"));
+        reservation = {};
+        exec(impl_->db, "PRAGMA cache_spill=ON");
+        spilling.reset(impl_->db);
+    }
+    Transaction transaction(impl_->db, std::move(reservation));
+    if (!stored) {
+        // SQLite takes a TEXT value only whole; a BLOB's bytes can be reserved
+        // in the row and then filled, as write_report_checkpoint does.
+        if (in_pieces) {
+            {
+                Statement insert(impl_->db, "INSERT INTO report_snapshots VALUES(0,zeroblob(?))");
+                insert.bind(1, counted.bytes); insert.done();
+            }
+            const auto blob = open_first_report(impl_->db, true);
+            CheckpointBlobSink sink(blob.get());
+            report(sink);
+            if (sink.written() != counted.bytes) database_error();
+        } else {
+            Statement insert(impl_->db, "INSERT INTO report_snapshots VALUES(0,?)");
+            insert.bind(1, whole()); insert.done();
+        }
+    }
+    const auto digest = first_report_integrity(impl_->db, report);
+    if (const auto known = stored_report_digest(impl_->db, 0)) {
+        if (*known != digest) throw std::runtime_error("native ledger report integrity mismatch");
+    } else {
+        Statement insert(impl_->db, "INSERT INTO report_integrity VALUES(0,?)");
+        insert.bind(1, digest); insert.done();
+    }
+    transaction.commit();
 }
 
 std::optional<CheckpointDiagnostic> Ledger::checkpoint_diagnostic() const {

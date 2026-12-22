@@ -29,10 +29,10 @@ bool matrix_equal(double a, double b) {
 }
 
 int dimension(std::int64_t n) {
-    if (n < 0 || n > std::numeric_limits<int>::max())
-        throw coded<std::overflow_error>(RunFailureCode::pine_runtime_limit,
-            {{"limit", "matrix_elements"}, {"max", std::numeric_limits<int>::max()}},
-            "matrix dimension overflow");
+    if (n > std::numeric_limits<int>::max()) detail::matrix_too_large();
+    if (n < 0) throw coded<std::overflow_error>(RunFailureCode::pine_runtime_limit,
+        {{"limit", "matrix_elements"}, {"max", detail::kMatrixCells}},
+        "matrix dimension overflow");
     return static_cast<int>(n);
 }
 
@@ -55,7 +55,7 @@ struct NumericMatrix::Storage {
             Eigen::MatrixXd* result = nullptr)
         : budget(std::move(owner)), height(dimension(r)), width(dimension(c)) {
         const auto count = detail::matrix_extent(height, width);
-        const auto bytes = detail::matrix_extent(count, sizeof(double));
+        const auto bytes = count * sizeof(double);
         if (!count || (count <= budget->policy.matrix_cells && charge.acquire(budget, bytes))) {
             if (result) dense.swap(*result);
             else dense.resize(r, c);
@@ -513,8 +513,8 @@ NumericMatrix NumericMatrix::mult(const NumericMatrix& other) const {
     const auto& a = require_storage();
     const auto& b = other.require_storage();
     DenseInput left, right;
-    // Result plus the packed operand panels.
-    const auto work = a.workspace(static_cast<long double>(a.rows()) * b.cols()
+    // Result, checked before it is worked out, plus the packed operand panels.
+    const auto work = a.workspace(detail::matrix_extent(a.rows(), b.cols())
                                   + a.cells() + b.cells());
     return NumericMatrix(Eigen::MatrixXd(a.read_dense(left) * b.read_dense(right)), a);
 }

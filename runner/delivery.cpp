@@ -1,4 +1,5 @@
 #include "delivery.hpp"
+#include "out_of_memory.hpp"
 #include "service.hpp"
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <deque>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <type_traits>
 #include <unistd.h>
 
@@ -24,7 +26,8 @@ std::int64_t clock_time() {
         DeliveryClock::now().time_since_epoch()).count();
 }
 
-void error_line(const std::string& line) {
+// Takes no memory: it also tells that none is left.
+void error_line(std::string_view line) {
     const auto written = ::write(STDERR_FILENO, line.data(), line.size());
     (void)written;
 }
@@ -209,10 +212,11 @@ DeliveryWorker::~DeliveryWorker() {
 
 void DeliveryWorker::check() const {
     if (worker_failed_.load(std::memory_order_acquire)) {
+        constexpr const char* failed = "webhook delivery worker failed; committed actions remain in the ledger";
         try { std::rethrow_exception(error_); }
         catch (const LedgerBudgetExceeded&) { throw; }
-        catch (...) {}
-        throw std::runtime_error("webhook delivery worker failed; committed actions remain in the ledger");
+        catch (...) { if (ran_out_of_memory()) throw OutOfMemory(failed); }
+        throw std::runtime_error(failed);
     }
 }
 
@@ -306,6 +310,10 @@ void DeliveryWorker::run() {
                 } catch (const LedgerBudgetExceeded&) {
                     budget_failure = std::current_exception();
                     throw;
+                } catch (...) {
+                    // Like a full ledger, full memory ends the worker, not the request.
+                    if (ran_out_of_memory()) budget_failure = std::current_exception();
+                    throw;
                 }
             });
             control_errors_ = controls.errors();
@@ -365,7 +373,7 @@ void DeliveryWorker::run() {
             if (outstanding || !transport.idle()) throw std::runtime_error("webhook delivery drain lost active work");
             return transport.finish();
         }
-        bool completed_any = false;
+        bool completed_any = false, out_of_memory = false;
         CompletedWebhook completed;
         while (transport.take(completed)) {
             completed_any = true;
@@ -374,6 +382,11 @@ void DeliveryWorker::run() {
             if (found == active.end()) throw std::runtime_error("unknown delivery result");
             const auto& attempt = found->second.attempt;
             const auto& result = completed.result;
+            if (result.error == "out_of_memory") {
+                // No receiver refused this action. Its attempt stays open, so a restart sends it.
+                out_of_memory = true;
+                continue;
+            }
             const auto ended = wall_time();
             ledger_.finish_attempt(attempt, ended, result.status, result.success, result.error);
             --in_flight[*attempt.event.target_id];
@@ -398,6 +411,7 @@ void DeliveryWorker::run() {
             active.erase(found);
             transport.release();
         }
+        if (out_of_memory) throw OutOfMemory("webhook request ran out of memory");
         if (!completed_any) {
             const auto deadline = drain_until_.load();
             const auto remaining = deadline ? std::max<std::int64_t>(0, deadline - clock_time()) : 20;

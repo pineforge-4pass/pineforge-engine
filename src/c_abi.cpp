@@ -10,7 +10,7 @@
  *   - The runtime-library-side `extern "C"` symbols (the closed-trade
  *     incarnation accessor, setters, strategy_get_last_error,
  *     strategy_get_last_error_code, strategy_get_last_error_args,
- *     strategy_get_run_warnings, the
+ *     strategy_get_run_warnings, strategy_write_run_warnings_v1, the
  *     security-feed and symbol-data setters (including the borrowed feed
  *     export), the strategy_stream_*
  *     lifecycle including strategy_stream_push_calculation,
@@ -48,7 +48,7 @@
  *     strategy_report_sink_summary_v1, strategy_set_cache_policy_v1, strategy_set_scratch_io_policy_v1,
  *     pf_report_scratch_arena_stats, pf_report_cache_stats,
  *     strategy_require_report_scratch_arena_v1,
- *     strategy_report_sink_diagnostics_v1,
+ *     strategy_report_sink_diagnostics_v1, strategy_memory_plan_v1,
  *     pf_run_abort_install_sigterm_v1, pf_run_abort_requested_v1,
  *     pf_run_abort_restore_sigterm_v1 — the
  *     authoritative list is EXPECTED_RUNTIME in scripts/check_c_abi_runtime.py (CI). Other
@@ -94,6 +94,8 @@ inline namespace engine_script_run_v23 { void native_stream_snapshot_report(Back
 inline namespace engine_script_run_v23 { bool native_selected_query_closed(const BacktestEngine* engine) noexcept; }
 inline namespace engine_script_run_v23 {
 const char* native_run_warnings(const BacktestEngine*) noexcept;
+int native_write_run_warnings(const BacktestEngine*, int (*)(void*, const char*, std::uint64_t),
+                              void*) noexcept;
 // The private bridges behind the execution observer and selected-window
 // exports at the end of this file. The native consumer defines them and owns
 // every null, size, version and state check; the exports only delegate.
@@ -669,6 +671,12 @@ PF_API const char* strategy_get_run_warnings(pf_strategy_t s) {
             static_cast<const pineforge::BacktestEngine*>(s));
     });
     return result;
+}
+
+PF_API int strategy_write_run_warnings_v1(pf_strategy_t s,
+        int (*write)(void* context, const char* text, uint64_t size), void* context) {
+    return pineforge::native_write_run_warnings(  // reads only, like the getter above
+        static_cast<const pineforge::BacktestEngine*>(s), write, context);
 }
 
 PF_API void strategy_set_trade_start_time(pf_strategy_t s, int64_t timestamp_ms) {
@@ -1792,5 +1800,21 @@ PF_API int pf_ta_lookback_limit_set_checked(
                                              "TA lookback limit must not be negative");
         pineforge::detail::exchange_ta_lookback_limit(maximum ? *maximum : 0);
     });
+}
+} // extern "C"
+
+// The bytes a run needs, read before it. memory_plan.cpp owns every check.
+#include <pineforge/memory_plan.h>
+
+namespace pineforge { inline namespace engine_script_run_v23 {
+int native_memory_plan_v1(const BacktestEngine*, const pf_memory_plan_input_v1*,
+                          pf_memory_plan_v1*) noexcept;
+} }
+
+extern "C" {
+PF_API int strategy_memory_plan_v1(pf_strategy_t strategy, const pf_memory_plan_input_v1* input,
+                                   pf_memory_plan_v1* plan) {
+    return pineforge::native_memory_plan_v1(
+        static_cast<pineforge::BacktestEngine*>(strategy), input, plan);
 }
 } // extern "C"

@@ -193,8 +193,8 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
     return trade;
 }
 
-void BacktestEngine::record_close_trade(Trade trade, double booked_profit, double outstanding,
-                                        const std::string& order_id) {
+void BacktestEngine::append_closed_trade(Trade&& trade, double booked_profit, double outstanding,
+                                         const std::string& order_id) {
     validate_close_trade_counters(&trade, 1);
     // Default only the closed row's text. A fill that also opens a lot
     // supplies that lot's original comment separately.
@@ -434,8 +434,8 @@ struct TradeLedger::State {
                 if (result <= 0)
                     throw detail::ScratchIoError(result < 0 ? errno : EIO,
                         write ? "trade history write" : "trade history read");
-                if (detail::StoreMemory::current)
-                    detail::StoreMemory::current->transfer(write, static_cast<size_type>(result));
+                if (detail::StoreMemory::current())
+                    detail::StoreMemory::current()->transfer(write, static_cast<size_type>(result));
                 done += static_cast<size_type>(result);
             }
         }
@@ -782,7 +782,7 @@ struct TradeLedger::State {
 
     State() {
         // Keep the ledger's fixed resident geometry independent of accounting.
-        if (detail::StoreMemory::current) published = std::make_unique<PublishedText>();
+        if (detail::StoreMemory::current()) published = std::make_unique<PublishedText>();
         index.bound_cache();
         payload.bound_cache();
     }
@@ -1651,6 +1651,11 @@ struct TradeLedger::State {
             return fold_percent_rows(before_resident_percent, resident_first, stop);
         return fold_percent_rows(sealed_percent, first, stop);
     }
+
+    // Rows the host booked itself. Their count travels with the rows. The
+    // account belongs to the run that receives them, never to a copy.
+    size_type direct_trades = 0;
+    order_machine::Account* account = nullptr;
 };
 
 void BacktestEngine::record_first_fill(double price, double fx) {
@@ -1690,6 +1695,7 @@ TradeLedger::TradeLedger(const TradeLedger& other)
         std::rethrow_exception(other.state_->rollback_failure);
     other.state_->check_percent_replacements_finished();
     state_->first_fill = other.state_->first_fill;
+    state_->direct_trades = other.state_->direct_trades;
     // The byte-policy path may exceed the legacy row setter's ceiling.
     // This fresh State copies an already validated physical allowance.
     state_->cache_rows = other.state_->cache_rows;
@@ -1752,6 +1758,7 @@ TradeLedger::TradeLedger(TradeLedger&& other) : TradeLedger() {
     state_->materialized.limit = other.state_->materialized.limit;
     state_->project_text = other.state_->project_text;
     state_.swap(other.state_);
+    state_->account = nullptr;
 }
 
 TradeLedger& TradeLedger::operator=(TradeLedger&& other) {
@@ -2460,6 +2467,32 @@ public:
 std::unique_ptr<report::TradeSourceV1> TradeLedger::retained_trade_source() const {
     if (state_->rollback_failure) std::rethrow_exception(state_->rollback_failure);
     return std::make_unique<Source>(*this);
+}
+
+void BacktestEngine::bind_trade_account(order_machine::Account& account) noexcept {
+    trades_.state_->account = &account;
+}
+
+void BacktestEngine::unbind_trade_account(order_machine::Account& account) noexcept {
+    auto& active = trades_.state_->account;
+    if (active == &account) active = nullptr;
+}
+
+std::size_t BacktestEngine::direct_trade_count() const noexcept {
+    return std::min(trades_.state_->direct_trades, trades_.size());
+}
+
+void BacktestEngine::record_close_trade(Trade trade) {
+    const double result = trade.pnl;
+    // The running total bears the entry fees of the lots still open.
+    const double outstanding = open_entry_fee_total_;
+    auto prefix = trade_list_fold();
+    internal::set_close_total(trade, prefix, outstanding);
+    // No order of the run closed this row, so its stream action names none.
+    append_closed_trade(std::move(trade), result, outstanding, {});
+    auto& ledger = *trades_.state_;
+    if (ledger.account) ledger.account->book_result(result);
+    ++ledger.direct_trades;
 }
 
 } // inline namespace engine_script_run_v23

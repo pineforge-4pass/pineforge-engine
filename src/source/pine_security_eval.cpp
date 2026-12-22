@@ -751,6 +751,10 @@ int64_t source::PineStrategyHost::requested_open_ms(
         return session_covered_instant_ms(grid, tz, session);
     }
     const auto unit = calendar_period_for(timeframe);
+    if (unit == CalendarPeriod::DAY && request->count() == 1) {
+        const auto filed = internal::TradingCalendarScope::corrected_day(input_ms, tz, session);
+        if (const auto early = internal::TradingCalendarScope::early_open(input_ms, tz, session, filed)) return *early;
+    }
     // A counted-day partition already identifies the first trading date
     // of the group, including the part before the first loaded input.
     if (unit == CalendarPeriod::DAY && request->count() > 1 && aggregator
@@ -779,7 +783,7 @@ int64_t source::PineStrategyHost::requested_open_ms(
     if (!calendar) return input_ms;
     const auto period = native_calendar::interval_containing(*calendar, *request, covered);
     if (!period) return input_ms;
-    int64_t open = period->eligible_open_ms;
+    int64_t open = internal::TradingCalendarScope::evening_open(input_ms, period->eligible_open_ms, tz, session);
     if (foreign_context_ || unit == CalendarPeriod::DAY) return open;
     // A holiday can move the first session. The first known print of the
     // period names it: a finer bar, or else the official bar's own label.
@@ -1152,18 +1156,18 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         NativeExecutionConsumer::bound(*this).pump_ambient(), true);
 
     const auto projection_at_input = [&]() -> const HistoricalSecurityProjection* {
-        if (!historical_security_lookahead_projection_active_
-            || pine.historical_projections.empty()) return nullptr;
+        auto& held = pine.historical_projections;
+        if (!historical_security_lookahead_projection_active_ || held.empty()) return nullptr;
         // On a split feed, the first retained child is keyed by its first
         // auxiliary input, rather than by the chart bar's timestamp.
-        while (pine.historical_projection_cursor + 1 < pine.historical_projections.size()
-               && pine.historical_projections[pine.historical_projection_cursor + 1]
-                      .first_child_ms <= input_bar.timestamp) {
+        while (held.size() > 1 && held[1].first_child_ms <= input_bar.timestamp) {
+            // No reader asks for an ended period: [n] reads the request's own history.
+            held.erase(held.begin());
+            read_projected_periods(state, pine, false);
             ++pine.historical_projection_cursor;
             pine.historical_projection_dispatched = false;
         }
-        const auto& projection = pine.historical_projections[pine.historical_projection_cursor];
-        return projection.first_child_ms <= input_bar.timestamp ? &projection : nullptr;
+        return held.front().first_child_ms <= input_bar.timestamp ? &held.front() : nullptr;
     };
 
     // The new mode reads the same table, but never consumes an entry as a
@@ -1365,7 +1369,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // History before the first projected child runs on the request's own clock.
     if (!pine.separate_chart_publication && historical_security_lookahead_projection_active_
             && !pine.historical_projections.empty()
-            && input_bar.timestamp >= pine.historical_projections.front().first_child_ms) {
+            && input_bar.timestamp >= pine.historical_projections.first_child_ms) {
         const auto* projection = projection_at_input();
         state.feed_count++;
         if (!projection) return;

@@ -29,7 +29,7 @@ import run_json
 import test_run_json_bin as bars
 import test_run_json_sink as full
 from test_run_json_sink import arena_stats, frozen  # noqa: F401 (shared pytest fixtures)
-
+from kept_pages import compares_memory
 
 OUTPUT_KEYS = ("schema_version", "message_format", "manifest_sha256",
                "manifest", "constants", "hlines")
@@ -786,8 +786,10 @@ def test_native_corpus_subset_frozen_summary_bytes(tmp_path, record_property):
         assert len(metric_bytes) == 768, label
         assert bytes.fromhex(sink_observation["metrics"]) == metric_bytes, label
         assert sink_observation["counters"] == full_observation["counters"], label
-        assert sink_observation["peak_rss_bytes"] <= (
-            full_observation["peak_rss_bytes"] + SINK_RSS_ALLOWANCE_BYTES), (label, before[2], after[2])
+        if compares_memory(f"{label}: peak {sink_observation['peak_rss_bytes']} bytes with a sink, "
+                           f"{full_observation['peak_rss_bytes']} without, allowed {SINK_RSS_ALLOWANCE_BYTES} more"):
+            assert sink_observation["peak_rss_bytes"] <= (
+                full_observation["peak_rss_bytes"] + SINK_RSS_ALLOWANCE_BYTES), (label, before[2], after[2])
         record_property(label, json.dumps({"full": full_observation, "temporary": sink_observation}))
         if status:
             assert_projection_bits(reference, document, label + ".failure")

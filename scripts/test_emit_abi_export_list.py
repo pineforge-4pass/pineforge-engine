@@ -104,6 +104,7 @@ class ExportListTests(unittest.TestCase):
         expected_runtime = []
         for header in (
             "pineforge.h", "execution_observer.h", "selected_window.h", "report_sink.h",
+            "memory_plan.h",
         ):
             expected_runtime.extend(
                 [symbol, header, "yes" if symbol in implemented else "no"]
@@ -126,8 +127,14 @@ class ExportListTests(unittest.TestCase):
         # "If it stays, its three inventories and the header text stay with it."
         # The session correction and session holiday setters add two more
         # declarations to pineforge.h and two more definitions to c_abi.cpp.
-        self.assertEqual(len(runtime), 136)
-        self.assertEqual(len(implemented_names), 116)
+        # expectation corrected: 136 -> 137 and 116 -> 117, because memory_plan.h
+        # declares strategy_memory_plan_v1: "The runtime supplies the definition."
+        # expectation corrected: 137 -> 138 and 117 -> 118, because pineforge.h
+        # declares strategy_write_run_warnings_v1: "Hands the text of
+        # #strategy_get_run_warnings to write in pieces of any size".
+        self.assertEqual(len(runtime), 138)
+        self.assertEqual(len(implemented_names), 118)
+        self.assertIn(["strategy_memory_plan_v1", "memory_plan.h", "yes"], runtime)
         self.assertIn(["strategy_set_trade_totals_fd_v1", "pineforge.h", "yes"], runtime)
         self.assertIn(["strategy_stream_push_calculation", "pineforge.h", "yes"], runtime)
         self.assertIn(
@@ -142,6 +149,7 @@ class ExportListTests(unittest.TestCase):
         self.assertIn(["pf_output_series_limit_set_checked", "pineforge.h", "yes"], runtime)
         self.assertIn(["pf_output_series_limit_failure", "pineforge.h", "yes"], runtime)
         self.assertIn(["strategy_get_run_warnings", "pineforge.h", "yes"], runtime)
+        self.assertIn(["strategy_write_run_warnings_v1", "pineforge.h", "yes"], runtime)
         self.assertIn(
             ["strategy_set_account_currency_fx_scalar", "pineforge.h", "yes"], runtime)
         self.assertIn(["strategy_release_run_results_v1", "pineforge.h", "yes"], runtime)
@@ -154,8 +162,12 @@ class ExportListTests(unittest.TestCase):
         yes_count = sum(row[2] == "yes" for row in runtime)
         # expectation corrected: 111 -> 112, because c_abi.cpp implements
         # strategy_set_aux_security_finer_feed (#1339).
+        # expectation corrected: 116 -> 117, because the runtime also defines
+        # strategy_memory_plan_v1 (memory_plan.h: "The runtime supplies the definition.").
+        # expectation corrected: 117 -> 118, because the runtime also defines
+        # strategy_write_run_warnings_v1, declared in pineforge.h.
         # Each runtime definition gets one yes row.
-        self.assertEqual(yes_count, 116)
+        self.assertEqual(yes_count, 118)
         self.assertEqual(yes_count, len(implemented_names))
         for symbol, header, _ in runtime + native:
             with self.subTest(symbol=symbol, header=header):

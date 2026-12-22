@@ -2,12 +2,12 @@
 #include "../src/runtime_ambient.hpp"
 #include "../src/source/pine_host_reads.hpp"
 #include "../src/timezone.hpp"
+#include "kept_pages.hpp"
 
+#include <algorithm>
 #include <cstdint>
-#include <fstream>
 #include <iostream>
 #include <map>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -408,30 +408,6 @@ struct ReportSinkEquityTestAccess {
         compare_ids(host, ordinary, expected);
     }
 
-    // Bytes of the mapping at this address which this process holds now.
-    static std::size_t held(const void* data) {
-        std::size_t kilobytes = 0;
-#if defined(__linux__)
-        std::ifstream maps("/proc/self/smaps");
-        const auto at = reinterpret_cast<std::uintptr_t>(data);
-        bool here = false, found = false;
-        for (std::string line; !found && std::getline(maps, line);) {
-            std::uintptr_t first = 0, past = 0;
-            char dash = 0;
-            std::istringstream range(line);
-            if (range >> std::hex >> first >> dash >> past && dash == '-') here = first <= at && at < past;
-            else if (here && line.rfind("Rss:", 0) == 0) {
-                std::istringstream(line.substr(4)) >> kilobytes;
-                found = true;
-            }
-        }
-        if (!found) throw std::runtime_error("NOT COMPARED mapping absent/present");
-#else
-        (void)data;
-#endif
-        return kilobytes * 1024;
-    }
-
     // The caller window bounds both tables of the shared history: up to the
     // window they stay in memory and open no file, above it their pages are
     // released once per window of new rows.
@@ -468,6 +444,8 @@ struct ReportSinkEquityTestAccess {
         std::vector<std::uint64_t> chart_ids, input_ids;
         std::vector<int> firsts;
         std::size_t checked = 0, memory_rows = 0, used = 0;
+        // The most that each table still held right after a window.
+        std::size_t stretch_bytes = 0, edit_bytes = 0;
         int index = 0;
         for (std::int64_t d = 0; checked < 60; ++d) {
             if (d > 100'000) throw std::runtime_error("NOT COMPARED too few stretches");
@@ -491,8 +469,7 @@ struct ReportSinkEquityTestAccess {
                     check(!runs.resident_bytes(), "a stretch table above the window is in memory",
                           bars->used, runs.resident_bytes());
                     if (!runs.resident_bytes() && bars->used != used && bars->used % window == 0) {
-                        const auto kept = held(runs.data());
-                        check(!kept, "stretch pages kept after a window", bars->used, kept);
+                        stretch_bytes = std::max(stretch_bytes, kept_pages::held(runs.data()));
                         ++checked;
                     }
                 }
@@ -540,15 +517,20 @@ struct ReportSinkEquityTestAccess {
             } else {
                 check(!prefix.edits.resident_bytes(), "an edit table above the window is in memory",
                       i + 1, prefix.edits.resident_bytes());
-                if (!prefix.edits.resident_bytes() && last_of_window) {
-                    const auto kept = held(prefix.edits.data());
-                    check(!kept, "edit pages kept after a window", i + 1, kept);
-                }
+                if (!prefix.edits.resident_bytes() && last_of_window)
+                    edit_bytes = std::max(edit_bytes, kept_pages::held(prefix.edits.data()));
             }
         }
         for (std::size_t i = 0; i < changes; ++i) {
             if (late.request_chart_caller_for(start + static_cast<std::int64_t>(i) * minute + 1) != ids[i])
                 throw std::runtime_error("late id after release at " + std::to_string(i));
+        }
+        if (kept_pages::compares_memory("after a window the stretch table holds at most "
+                + std::to_string(stretch_bytes) + " bytes and the edit table " + std::to_string(edit_bytes)
+                + ", allowed 0")) {
+            check(!stretch_bytes, "stretch pages kept after a window",
+                  daily.request_caller_ids_.bars()->used, stretch_bytes);
+            check(!edit_bytes, "edit pages kept after a window", prefix.changed, edit_bytes);
         }
         std::cout << "window=" << window << " stretches=" << daily.request_caller_ids_.bars()->used
                   << " edits=" << prefix.changed << " failures=" << failures << std::endl;

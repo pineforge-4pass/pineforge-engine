@@ -43,6 +43,10 @@ struct OrderLinkTest {
     static auto margin_calls(const OrderLink& link) {
         return link.run_->machine.state().margin_calls;
     }
+    static auto save(const OrderLink& link) { return link.snapshot(); }
+    static void restore(OrderLink& link, OrderLink::Snapshot saved) {
+        link.restore(std::move(saved));
+    }
 };
 } // namespace pineforge::source
 
@@ -133,6 +137,14 @@ struct Strategy final : source::PineStrategyHost {
         const auto result = settle_native_execution_at(
             action, {41, "same", {}, opening}, {86'640'000, 4, {}, 1.0});
         check("host settlement applied", true, result.status == execution::Status::Applied);
+    }
+
+    // A closed row of the host's own. It spends no lot.
+    void book(double result) {
+        Trade row{};
+        row.qty = 1;
+        row.pnl = result;
+        record_close_trade(row);
     }
 };
 
@@ -1314,7 +1326,9 @@ void margined_sizes_at_deficit(int) {
     if (!losing_long(s, 100)) return;
     s.play(flat(3, 4), [&](const Piece&, bool) {
         check("percent units", 0, source::OrderLinkTest::sell_size(s.link, none));
-        check("fixed units", 0, source::OrderLinkTest::sell_size(s.link, 1));
+        // expectation corrected: 0 -> 1, because a size given in the call is only cut to whole
+        // steps. The funds test refuses the order below.
+        check("fixed units", 1, source::OrderLinkTest::sell_size(s.link, 1));
         s.link.order("percent", false, none, none, none, {}, {}, 0);
         s.link.order("fixed", false, none, none, 1, {}, {}, 0);
     });
@@ -1329,7 +1343,9 @@ void fixed_reversal_at_deficit(double margin, double expected_units) {
     Strategy s;
     if (!losing_long(s, margin)) return;
     s.play(flat(3, 4), [&](const Piece&, bool) {
-        check("reversal units", expected_units, source::OrderLinkTest::sell_size(s.link, 4));
+        // expectation corrected: 0 -> 4 with margin, because the size is what the call gives.
+        // With margin the funds test then refuses the order.
+        check("reversal units", 4, source::OrderLinkTest::sell_size(s.link, 4));
         s.link.order("reverse", false, none, none, 4, {}, {}, 0);
     });
     s.play(flat(4, 4));
@@ -1347,6 +1363,85 @@ void close_at_deficit(int) {
     check("flat after close", 0, s.signed_position_size());
     if (check("closed long", 1, s.closed_trade_count()))
         check("closed units", 2, s.closed_trade(0).qty);
+    s.link.end();
+}
+
+using By = pine::orders::Function;
+
+// docs/order-machine.md: "A refusal for funds alone keeps the old order if function,
+// kind, group and group name match." An entry left without units removes the old order.
+// Recorded on TradingView for plain limits with margin 100: every older order waited on.
+// The price is 4 and one unit waits one point away; it needs 4 of the 8. A loss of 16
+// then leaves 8 - 16 = -8, and the same id asks for two units two points away.
+// Afterwards one unit is the old order, two are the new one and zero is no order.
+void recall_at_deficit(int d, By older, By newer, double margin, double expected) {
+    Strategy s;
+    auto& config = s.declaration();
+    config.initial_capital = 8;
+    config.margin_long = d > 0 ? margin : 100;
+    config.margin_short = d > 0 ? 100 : margin;
+    s.begin();
+    const auto call = [&](By function, double units) {
+        const double limit = 4 - units * d;
+        if (function == By::Entry) s.enter("A", d, units, limit);
+        else s.link.order("A", d > 0, limit, none, units, {}, {}, 0);
+    };
+    s.play(flat(0, 4), [&](const Piece&, bool) { call(older, 1); });
+    const auto& waiting = source::OrderLinkTest::orders(s.link);
+    if (!check("NOT COMPARED: older order", 1u, waiting.size())) return;
+    source::OrderLinkTest::account(s.link).restore({{}, 0, 16});
+    s.play(flat(1, 4), [&](const Piece&, bool) { call(newer, 2); });
+    if (check("orders waiting", expected > 0 ? 1u : 0u, waiting.size()) && expected > 0) {
+        check("units waiting", expected, waiting.front().steps * 0.5);
+        check("limit waiting", 4 - expected * d, waiting.front().price.level);
+    }
+    s.link.end();
+}
+
+// docs/order-machine.md, below zero equity: "With zero own margin, partial, exact and
+// larger orders can fill in both directions." A side with margin fails the funds test.
+// Two units lose 2 * 8 = 16 between 12 and 4, which leaves 8 - 16 = -8. The next order
+// asks for one unit the other way.
+void reduction_at_deficit(int d, double margin, double traded) {
+    Strategy s;
+    auto& config = s.declaration();
+    config.initial_capital = 8;
+    config.margin_long = d > 0 ? 0 : margin;
+    config.margin_short = d > 0 ? margin : 0;
+    const double opened = 8 + 4 * d, now = 8 - 4 * d;
+    s.begin();
+    s.play(flat(0, opened), [&](const Piece&, bool) { s.enter("held", d, 2); });
+    s.play(flat(1, opened));
+    s.play(flat(2, now));
+    if (!check("NOT COMPARED: units held", 2 * d, s.signed_position_size())
+        || !check("NOT COMPARED: equity", -8, source::OrderLinkTest::account(s.link).equity(now)))
+        return;
+    s.play(flat(3, now), [&](const Piece&, bool) {
+        s.link.order("less", d < 0, none, none, 1, {}, {}, 0);
+    });
+    s.play(flat(4, now));
+    check("units left", d * (2 - traded), s.signed_position_size());
+    check("closed trades", traded > 0 ? 1 : 0, s.closed_trade_count());
+    s.link.end();
+}
+
+// docs/order-machine.md refuses an order whose cost exceeds the equity. Three units at -4 cost
+// -12, six cost -24, and neither exceeds the equity of 8 - 16 = -8. Derived from that rule: no
+// price below zero is recorded with an account below zero.
+void negative_price_at_deficit(int d) {
+    Strategy s;
+    auto& config = s.declaration();
+    config.initial_capital = 8;
+    config.margin_long = config.margin_short = 100;
+    s.begin();
+    source::OrderLinkTest::account(s.link).restore({{}, 0, 16});
+    s.play(flat(0, -4), [&](const Piece&, bool) {
+        s.enter("entry", d, 3);
+        s.link.order("plain", d > 0, none, none, 3, {}, {}, 0);
+    });
+    check("orders waiting", 2u, source::OrderLinkTest::orders(s.link).size());
+    s.play(flat(1, -4));
+    check("position", 6 * d, s.signed_position_size());
     s.link.end();
 }
 
@@ -2395,6 +2490,63 @@ void extra_trade(int d) {
           error([&] { s.link.end(); }));
 }
 
+void booked_trade(int d) {
+    Strategy s;
+    s.begin();
+    s.play(flat(0, 41), [&](const Piece&, bool) { s.enter("known", d, 1); });
+    s.play(flat(1, 41), [&](const Piece&, bool) { s.link.close_all(); });
+    s.play(flat(2, 41));
+    // The round trip earned nothing, so only the host's own loss is missing.
+    s.book(-2'000);
+    check("money left", 8'000, source::OrderLinkTest::account(s.link).equity(41));
+    check("host's own row", "no error", error([&] { s.link.end(); }));
+    // A lot traded past the machine still counts. The host's own row does not.
+    s.outside(order_action::Transact{static_cast<double>(d)}, 92);
+    s.outside(execution::Flatten{}, 0);
+    check("foreign row beside it", "fills not from the machine: 1 of 2",
+          error([&] { s.link.end(); }));
+}
+
+void booked_after_restore(int d) {
+    auto saved = [&] {
+        Strategy first;
+        first.begin();
+        first.play(flat(0, 41), [&](const Piece&, bool) { first.enter("known", d, 1); });
+        first.play(flat(1, 41), [&](const Piece&, bool) { first.link.close_all(); });
+        first.play(flat(2, 41));
+        first.book(-2'000);
+        return source::OrderLinkTest::save(first.link);
+    }();
+    // The first host and its account are gone. The next loss belongs to this one.
+    Strategy s;
+    s.begin();
+    source::OrderLinkTest::restore(s.link, std::move(saved));
+    s.book(-1'000);
+    check("money left after both", 7'000, source::OrderLinkTest::account(s.link).equity(41));
+    check("both rows known", "no error", error([&] { s.link.end(); }));
+}
+
+void booked_beside_lot(int d) {
+    Strategy s;
+    s.declaration().commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+    s.declaration().commission_value = 10;
+    s.begin();
+    s.play(flat(0, 100), [&](const Piece&, bool) { s.enter("held", d, 10); });
+    s.play(flat(1, 100));
+    s.book(-500);
+    const double better = 100 + d * 10;
+    s.play(flat(2, better), [&](const Piece&, bool) { s.link.close_all(); });
+    s.play(flat(3, better));
+    if (!check("host's row and lot", 2u, s.closed_trade_count())) return;
+    // The host's 500 and the 10 paid to open the lot that is still held.
+    check("total beside the open lot", -510, s.closed_trade(0).cumulative_pnl);
+    // Ten units earn 10 each and pay both fees: 80 more than the 500 lost.
+    check("total after the lot", -420, s.closed_trade(1).cumulative_pnl);
+    check("equity of the trade list", 9'580, s.live_current_equity());
+    check("equity of the account", 9'580, source::OrderLinkTest::account(s.link).equity(better));
+    check("all rows known", "no error", error([&] { s.link.end(); }));
+}
+
 void fractional_lot_position(int) {
     constexpr double unit = 1e-8;
     constexpr std::int64_t requested = 200'000'000;
@@ -2834,6 +2986,8 @@ void limit_after_cut(int d, Reason limit, bool all, CutAt when) {
 // Three out eight points down: 7*8 + 2*3 = 62 lost before posting.
 // If the next order takes the rest, its last lot sees 10*8 = 80 lost.
 // At the extreme the loss including cuts is 24 + 70 + 10 or 80 + 6.
+// The drawdown is tested at fills that end units: 24 + 56 + 6 at the
+// cut is below the 104, which only the margin call's fill reaches.
 void limit_on_the_way(int d, Reason limit, bool all) {
     Strategy s;
     auto& config = s.declaration();
@@ -2851,6 +3005,7 @@ void limit_on_the_way(int d, Reason limit, bool all) {
         s.link.order("later", d > 0, later, none, 1, {}, {}, 0);
     });
     bool seen = false;
+    const bool called = limit == Reason::Drawdown && !all;
     const auto& risk = source::OrderLinkTest::risk(s.link);
     s.play(d > 0 ? bar(1, 100, 101, 90, 92) : bar(1, 100, 110, 99, 108),
            [&](const Piece& piece, bool closing) {
@@ -2858,20 +3013,35 @@ void limit_on_the_way(int d, Reason limit, bool all) {
         seen = true;
         if (!check("NOT COMPARED: fills before reply", all ? 4u : 3u, risk.fills())
             || !check("NOT COMPARED: before reply", all ? 0 : 9 * d, s.signed_position_size())
-            || !check("NOT COMPARED: risk stop", true, risk.refuses())) return;
+            || !check("NOT COMPARED: risk stop", !called, risk.refuses())) return;
         // Inspect before the reply can discard an unnumbered call while flat.
         check("only a balance order can wait", !all,
               source::OrderLinkTest::machine(s.link).has_waiting_call());
     });
     if (!check("NOT COMPARED: calculation at the extreme", true, seen)
-        || !check("NOT COMPARED: cuts across A and B", 3u, s.closed_trade_count())) return;
+        || !check("NOT COMPARED: cuts across A and B", called ? 4u : 3u,
+                  s.closed_trade_count())) return;
     check("first cut", cut, s.closed_trade(0).exit_price);
-    for (int i : {1, 2}) {
-        const auto t = s.closed_trade(i);
-        if (!all) check_limit(t, limit, extreme, i == 1 ? 7 : 2);
-        else check("both script cuts", cut, t.exit_price);
+    if (called) {
+        // expectation corrected: the limit closed 7 and 2 at the extreme, without a margin call ->
+        // the call takes 4 (long) or 2 (short) there and the limit closes the rest at the bar's
+        // close, because "The largest drawdown is counted only at fills that end units."
+        // (recorded on TradingView).
+        const int taken = d > 0 ? 4 : 2;
+        const auto call = s.closed_trade(1);
+        check("units called", taken, call.qty);
+        check("price of the call", extreme, call.exit_price);
+        check("margin trade", "Margin call", call.exit_comment);
+        check_limit(s.closed_trade(2), limit, cut, 7 - taken); // The bar closes at the cut's price.
+        check_limit(s.closed_trade(3), limit, cut, 2);
+    } else {
+        for (int i : {1, 2}) {
+            const auto t = s.closed_trade(i);
+            if (!all) check_limit(t, limit, extreme, i == 1 ? 7 : 2);
+            else check("both script cuts", cut, t.exit_price);
+        }
     }
-    check("no liquidation", 0u, source::OrderLinkTest::margin_calls(s.link));
+    check("margin calls", called ? 1u : 0u, source::OrderLinkTest::margin_calls(s.link));
     s.play(flat(2, later));
     s.link.end();
     check("resting script order trades", d, s.signed_position_size());
@@ -3117,6 +3287,7 @@ int main() {
     run("margined reversal below zero equity", [](int) { fixed_reversal_at_deficit(100, 0); }, -1);
     run("close below zero equity", close_at_deficit, 1);
     run("reversal without margin below zero equity", [](int) { fixed_reversal_at_deficit(0, 4); }, -1);
+    run("margined reduction below zero equity", [](int d) { reduction_at_deficit(d, 100, 0); }, -1);
     for (int d : {1, -1}) {
         run("margin call exit text", margin_call_exit_text, d);
         run("loss limit exit text", [](int dir) { risk_limit_exit_text(dir, true); }, d);
@@ -3124,6 +3295,17 @@ int main() {
         run("percent at a deficit with margin", [](int dir) { percent_at_deficit(dir, 100); }, d);
         run("percent at a deficit without margin", [](int dir) { percent_at_deficit(dir, 0); }, d);
         run("percent at a deficit stops before replacement", percent_at_deficit_replaces, d);
+        run("second plain call at a deficit",
+            [](int dir) { recall_at_deficit(dir, By::Order, By::Order, 100, 1); }, d);
+        run("plain call after an entry at a deficit",
+            [](int dir) { recall_at_deficit(dir, By::Entry, By::Order, 100, 0); }, d);
+        run("second entry call at a deficit",
+            [](int dir) { recall_at_deficit(dir, By::Entry, By::Entry, 100, 0); }, d);
+        run("second plain call at a deficit without margin",
+            [](int dir) { recall_at_deficit(dir, By::Order, By::Order, 0, 2); }, d);
+        run("reduction at a deficit without margin",
+            [](int dir) { reduction_at_deficit(dir, 0, 1); }, d);
+        run("price below zero at a deficit", negative_price_at_deficit, d);
         run("market and reuse", market_and_reuse, d);
         run("stop with tick alone", tick_only_stop, d);
         run("resting orders", resting_orders, d);
@@ -3171,6 +3353,9 @@ int main() {
         run("losing day", losing_day, d);
         run("replacement lot", untracked_trade, d);
         run("extra trade", extra_trade, d);
+        run("row booked by the host", booked_trade, d);
+        run("row booked after a restore", booked_after_restore, d);
+        run("row booked beside a lot", booked_beside_lot, d);
         run("foreign position", foreign_position, d);
     }
     std::cout << checks << " checks, " << failures << " failures\n";

@@ -515,7 +515,7 @@ header) are configured via separate env vars:
 | ----------------------------- | -------------- | --------------------------------------------------------------------- |
 | `PINEFORGE_INPUT_TF`          | auto-detect    | Chart bar timeframe: `'1'`, `'5'`, `'15'`, `'60'`, `'D'`, `'W'`, ...  |
 | `PINEFORGE_SCRIPT_TF`         | = input_tf     | Strategy timeframe; **must be ≥ input_tf** (engine throws otherwise)  |
-| `PINEFORGE_BAR_MAGNIFIER`     | `false`        | `true` enables intra-bar OHLC path sampling for stop/limit fills; a script that declares `use_bar_magnifier = true` runs with it in any case. In the report, `applied_runtime` shows the setting that was given, `diagnostics` what the run used |
+| `PINEFORGE_BAR_MAGNIFIER`     | as declared    | `true` enables intra-bar OHLC path sampling for stop/limit fills, `false` turns it off. Unset or empty follows the script's `use_bar_magnifier` declaration; without one it is off. In the report, `applied_runtime` and `diagnostics` show what the run used |
 | `PINEFORGE_MAGNIFIER_SAMPLES` | `4`            | Sub-bar sample count when magnifier is on (≥2)                        |
 | `PINEFORGE_MAGNIFIER_DIST`    | `endpoints`    | `uniform`, `cosine`, `triangle`, `endpoints`, `front_loaded`, `back_loaded` |
 | `PINEFORGE_REPORT_SINK_FD`    | unset          | Raw `--report-sink-fd` value; set-empty is forwarded                    |
@@ -550,6 +550,10 @@ in object order, like ctypes. The example supplies a scalar FX rate, then
 declares an origin, then turns chart EMA warmup off. The same transport works
 for fundamental fields and indexed calendar days. An omitted object adds no
 settings. Null and nonnumeric values are skipped; zero is a setting.
+`pricescale` and `minmove` belong here as well. A script reads them as
+`syminfo.pricescale` and `syminfo.minmove`, and the engine takes its price
+steps from them. Leave them out and a script reads `na`; the converter then
+notes each read with `PF-W1520`.
 The runner puts explicitly requested type and string overrides inside
 `_pineforge_runner_syminfo` (`type` and `strings`, respectively).
 They use `strategy_set_syminfo_type` and `strategy_set_syminfo_string`.

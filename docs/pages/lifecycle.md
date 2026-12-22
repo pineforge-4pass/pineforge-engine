@@ -58,7 +58,7 @@ run_backtest_full(s, bars, n,
                   &r);
 ```
 
-Or for the common case of "auto-detect timeframe, no magnifier":
+Or, to detect the timeframe and run the bar magnifier as the script declares:
 
 ```c
 run_backtest(s, bars, n, &r);

@@ -396,8 +396,10 @@ class MainTests(unittest.TestCase):
                 printed = self._run(d, declares, env)
                 call = _FakeStrategy.calls[0]
                 self.assertEqual(call["bars_csv"], (d / "chart.csv").resolve())
+                # expectation corrected: False -> None, because nobody gave the switch
+                # and False now turns a declared magnifier off, as in 1.16.0.
                 self.assertEqual((call["input_tf"], call["script_tf"], call["bar_magnifier"]),
-                                 ("15", "15", False))
+                                 ("15", "15", None))
                 self.assertEqual(call["ohlcv_end_ms"], RANGE_END)
                 if declares:
                     self.assertIn("  magnifier: declared-not-run: no magnifier feed", printed)
@@ -423,7 +425,9 @@ class MainTests(unittest.TestCase):
             _write_feed(finer, [RANGE_START])
             printed = self._run(d, True, {MAGNIFIER_FEED_ENV: str(finer)}, script_tf="W")
             call = _FakeStrategy.calls[0]
-            self.assertIs(call["bar_magnifier"], False)
+            # expectation corrected: False -> None, because nobody gave the switch
+            # and False now turns a declared magnifier off, as in 1.16.0.
+            self.assertIsNone(call["bar_magnifier"])
             self.assertIn("  magnifier: declared-not-run: chart W is coarser than one day", printed)
 
 

@@ -20,14 +20,14 @@ void NativeRunDispatch::run_simple(BacktestEngine& owner, const Bar* bars, int c
     run_simple(dynamic_cast<NativeStrategyHost&>(owner), bars, count);
 }
 void NativeRunDispatch::run_tf(BacktestEngine& owner, const Bar* bars, int count,
-        const std::string& input, const std::string& script, bool enabled, int samples,
+        const std::string& input, const std::string& script, int enabled, int samples,
         MagnifierDistribution distribution) {
     run_tf(dynamic_cast<NativeStrategyHost&>(owner), bars, count, input, script, enabled, samples, distribution);
 }
 void NativeRunDispatch::run_rich(BacktestEngine& owner, const Bar* bars, int count,
         const std::string& input, const std::string& script,
         const std::unordered_map<std::string, std::string>& inputs, const SymInfo& symbol,
-        const void* overrides, bool enabled, int samples, MagnifierDistribution distribution) {
+        const void* overrides, int enabled, int samples, MagnifierDistribution distribution) {
     run_rich(dynamic_cast<NativeStrategyHost&>(owner), bars, count, input, script, inputs, symbol,
              overrides, enabled, samples, distribution);
 }
@@ -126,15 +126,15 @@ std::uint64_t cancel_group(const no::Request& request) {
     return member && member->effect == no::GroupEffect::Cancel ? member->group : 0;
 }
 
-// A size that binds at the arm or match still asks for units. Only a
-// quantity-free close or a size that grants no steps has none.
+// A close of everything has units, and a size that binds at the arm or
+// match still asks for some. Only a size that grants no steps has none.
 bool continues_member(const no::Request& before, const no::LiveRequest& live,
                       const NativeOrderLink& link, const std::optional<NativeOrderLink::Quote>& quoted) {
     const auto& next = live.request();
     return before.intent.index() == next.intent.index() && opening(before) == opening(next)
         && before.trigger.index() == next.trigger.index() && cancel_group(before) == cancel_group(next)
         && (quoted ? quoted->order.steps > 0
-                   : !std::holds_alternative<no::RemainingFlattenAll>(live.remaining) && link.bookable(live));
+                   : link.bookable(live));
 }
 
 // An armed request may cover the whole book even though it names a parent.
@@ -1286,7 +1286,7 @@ auto NativeOrderLink::receiver(Activations& due, const Receive& receive, std::op
             }
             return fill;
         };
-        receive(due, &quote, std::cref(settle), first, pending);
+        receive(due, &quote, {std::cref(settle), take.can_fill}, first, pending);
     };
 }
 
@@ -1556,14 +1556,22 @@ NativeOrderLink::Delivery NativeOrderLink::settle(const Take& take, const Live& 
                          ceiling(live, quote.opened, quote.steps - quote.opened), {}), price);
 }
 
-NativeOrderLink::Delivery NativeOrderLink::execute(const Live& live, const Fill& quote,
-        double price, const std::vector<Ticket>& selected) {
-    const auto prefer = preference(live, selected);
+om::Order NativeOrderLink::current_order(const Live& live, const Fill& quote) const {
     auto terms = instruction(live);
     terms.from = om::From::ThisPoint;
     terms.highest = ceiling(live, quote.opened, quote.steps - quote.opened);
-    om::Order order{std::move(terms), quote.side, quote.steps, {}, {}, place_of(live.handle().incarnation)};
-    return delivery(machine_.take_current(std::move(order), price, std::cref(prefer)), price);
+    return {std::move(terms), quote.side, quote.steps, {}, {}, place_of(live.handle().incarnation)};
+}
+
+NativeOrderLink::Delivery NativeOrderLink::execute(const Live& live, const Fill& quote,
+        double price, const std::vector<Ticket>& selected) {
+    const auto prefer = preference(live, selected);
+    return delivery(machine_.take_current(current_order(live, quote), price, std::cref(prefer)), price);
+}
+
+bool NativeOrderLink::can_fill(const Take& take, const Live& live, const Fill& quote, double price) {
+    return take ? take.can_fill(quote.steps, price, ceiling(live, quote.opened, quote.steps - quote.opened))
+                : machine_.can_take_current(current_order(live, quote), price);
 }
 
 } // namespace pineforge

@@ -75,7 +75,9 @@ bool check(const char* name, int correction) {
         }
     }
 
-    // Rule: a holiday's hours belong to the next trading day; made-up dates and prices
+    // Recorded on TradingView: a holiday's hours belong to the next trading day, and that day opens
+    // with its first piece that has bars; made-up dates and prices
+    const Stamp opens[] = {wed, thu, own ? fri : thu};
     const Stamp dates[] = {wed, own ? thu : fri, fri};
     const Stamp closes[] = {wed + 16 * hour, own ? thu + 13 * hour : friday_end, friday_end};
     // Rule: each piece has its own first and last bar, so the close fires at the end of Thursday's piece
@@ -87,10 +89,10 @@ bool check(const char* name, int correction) {
         const bool change = i == 2 || (own && i == 4);
         const bool first = i % 2 == 0;
         const bool last = i % 2 == 1;
-        if (row.open != date + start || row.close != close || row.trading_date != date
+        if (row.open != opens[i / 2] + start || row.close != close || row.trading_date != date
             || row.change != change || row.first != first || row.last != last) {
             std::cerr << name << " FAIL at " << row.at << ": expected open/close/date/change/first/last "
-                      << date + start << '/' << close << '/' << date << '/' << change << '/'
+                      << opens[i / 2] + start << '/' << close << '/' << date << '/' << change << '/'
                       << first << '/' << last << ", got " << row.open << '/' << row.close << '/'
                       << row.trading_date << '/' << row.change << '/' << row.first << '/' << row.last << '\n';
             failed = true;

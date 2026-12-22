@@ -1709,6 +1709,15 @@ def test_fused_corrupt_sink_refusals(tmp_path, frozen, fault):
             report.total_trades += 1
         expected = support.assemble(frozen, sink, library, report)
         actual = support.assemble(run_json, sink, library, report)
+        if fault in ("null-equity", "null-open-profit", "both-null"):
+            # CHANGELOG.md, 2.0.0: "a price, fee, profit or report value too large for a
+            # double no longer stops a run. The run goes on with it, and the report shows it
+            # as missing: `null` in JSON and in a sink". The older frozen copy refuses it.
+            assert expected.failure is not None
+            assert actual.failure is None
+            point = json.loads(actual.report)["equity_curve"][-1]
+            assert list(point.values()) == json.loads(BAD_LINES[fault])[1:]
+            return
         support.assert_same(actual, expected)
         if fault in ("negative-zero", "escaped-tag"):
             assert expected.failure is None

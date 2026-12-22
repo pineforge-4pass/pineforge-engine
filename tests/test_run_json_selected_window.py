@@ -1377,6 +1377,16 @@ class SelectedRunTests(unittest.TestCase):
         self.assertEqual(loader.call_count, 0)
         self.assertNotIn("advance:execution", self.events)
 
+    def test_a_plan_that_feeds_more_rows_than_the_trim_leaves_is_an_engine_invariant(self):
+        # 3 warm-up rows and 7 window rows make 10 fed; trimming 1 of the 10 rows leaves 9.
+        plan = full_plan(fed_input_bars=10, window_input_bars=7)
+        loader = mock.Mock(side_effect=PoisonTripped("load_strategy"))
+        status, out, _ = self.run_selected(
+            FakeLib(plan, self.events), plan,
+            patches=[mock.patch.object(run_json, "load_strategy", loader)])
+        self.assertEqual((status, last_line(out)["code"]), (1, "engine_invariant"))
+        self.assertEqual(loader.call_count, 0)
+
     def test_a_missing_planner_library_is_window_mode_unsupported(self):
         plan = full_plan()
 

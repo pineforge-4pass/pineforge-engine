@@ -40,7 +40,7 @@ DEFAULT_IMAGE = os.environ.get(
     "PINEFORGE_RELEASE_IMAGE", "ghcr.io/pineforge-4pass/pineforge-release:latest")
 # The reviewed engine-step/v1 producer from this tree: docker/entrypoint.sh.
 # An older installed producer could ignore BUILD_ONLY and execute bars.
-_BUILD_ONLY_ENTRYPOINT_SHA256 = "8378f4e8b09aeeb87ee3a5b311f0e68967a646b34467f4c81fad3300397c5249"
+_BUILD_ONLY_ENTRYPOINT_SHA256 = "e09cb7bc7152cf3d12ebb2ee50a9cff28bd7fae3b75e109c552c23e17340c5d5"
 # Earlier producers support build-only, but omit the auxiliary feed flags.
 _PREVIOUS_BUILD_ONLY_ENTRYPOINTS = (
     "f02db119a172d142fd7b6ce1346c140e5f1c43da392964d35775aad9efac6c7e",
@@ -417,7 +417,7 @@ def run_release(
     script_tf: str = "",
     aux_security_ohlcv_csv: Path | bytes | None = None,
     aux_security_input_tf: str | None = None,
-    bar_magnifier: bool = False,
+    bar_magnifier: bool | None = None,
     magnifier_samples: int = 4,
     magnifier_dist: str = "endpoints",
     magnifier_volume_weighted: bool = False,
@@ -477,10 +477,11 @@ def run_release(
         "PINEFORGE_OVERRIDES": json.dumps(overrides or {}),
         "PINEFORGE_INPUT_TF": input_tf or "",
         "PINEFORGE_SCRIPT_TF": script_tf or "",
-        "PINEFORGE_BAR_MAGNIFIER": "true" if bar_magnifier else "false",
         "PINEFORGE_MAGNIFIER_SAMPLES": str(int(magnifier_samples or 4)),
         "PINEFORGE_MAGNIFIER_DIST": (magnifier_dist or "endpoints").lower(),
     }
+    if bar_magnifier is not None:  # Unset, the image follows the script's declaration.
+        env["PINEFORGE_BAR_MAGNIFIER"] = "true" if bar_magnifier else "false"
     if aux_security_ohlcv_csv is not None:
         files[_AUX_SECURITY_PATH] = (
             aux_security_ohlcv_csv if isinstance(aux_security_ohlcv_csv, bytes)
@@ -491,7 +492,7 @@ def run_release(
         env["PINEFORGE_TRADE_START_MS"] = str(int(trade_start_ms))
     if chart_tz:
         env["PINEFORGE_CHART_TZ"] = str(chart_tz)
-    if magnifier_volume_weighted and bar_magnifier:
+    if magnifier_volume_weighted:  # The image applies it only when the magnifier runs.
         env["PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED"] = "1"
     if bench:
         env["PINEFORGE_BENCH"] = "1"

@@ -1,0 +1,6 @@
+/* A library as it was before it could hand out the run's warnings in pieces:
+   this function is missing, every other one stays. */
+{
+  local:
+    strategy_write_run_warnings_v1;
+};

@@ -87,7 +87,7 @@ std::pair<std::int32_t, std::int64_t> book_position(const order_machine::Machine
     for (const auto& order : machine.orders()) {
         if (order.margin || order.price.kind != order_machine::Price::Market) continue;
         const order_machine::Steps before = position;
-        position += order.side == order_machine::Side::Buy ? order.steps : -order.steps;
+        position += order.change();
         if (position && (!before || (before > 0) != (position > 0))) ++openings;
     }
     return {side, next_cycle + std::max<std::int64_t>(openings, 1) - 1};
@@ -99,10 +99,11 @@ std::pair<std::int32_t, std::int64_t> book_position(const order_machine::Machine
 // Its base already owns the symbol. Use the declaration defaults until begin().
 OrderLink::OrderLink(PineStrategyHost& host)
     : host_(host), run_(std::make_unique<Run>(host, PineStrategyConfig{})) {}
-OrderLink::~OrderLink() = default;
+OrderLink::~OrderLink() { host_.unbind_trade_account(run_->account); }
 
 void OrderLink::begin() {
     run_ = std::make_unique<Run>(host_, host_.config_);
+    host_.bind_trade_account(run_->account);
 }
 
 OrderLink::Snapshot OrderLink::snapshot() const {
@@ -170,11 +171,9 @@ void OrderLink::Run::restore(Snapshot& saved) {
 
 void OrderLink::restore(Snapshot saved) {
     if (started() || run_->script) broken("Order link restore requires a bar boundary");
-    // Construct the callbacks against the receiving host. The desk's money
-    // and the walk's host must both point at this new Run.
+    // Build it on the receiving host: the desk's money and the walk's host must point at this Run.
     auto next = std::make_unique<Run>(host_, host_.config_);
     next->restore(saved);
-
     host_.trades_ = std::move(saved.trades);
     host_.pyramid_entries_ = std::move(saved.entries);
     host_.open_entry_fee_total_ = host_.open_entry_fees(host_.pyramid_entries_);
@@ -203,6 +202,7 @@ void OrderLink::restore(Snapshot saved) {
     host_.bar_index_ = saved.bar_index;
     host_.source_bar_index_ = saved.source_bar_index;
     run_ = std::move(next);
+    host_.bind_trade_account(run_->account);
 }
 
 const pine::orders::Settings& OrderLink::sizing_settings() const {
@@ -225,8 +225,8 @@ pine::orders::Settings OrderLink::Run::call_settings(const PineStrategyConfig& c
 
 void OrderLink::Run::configure_calls(const PineStrategyConfig& config) noexcept {
     settings = call_settings(config);
-    terms.long_margin = settings.margin_long / 100;
-    terms.short_margin = settings.margin_short / 100;
+    // A margin call divides by the percent itself, everything else uses its share.
+    terms.declare_margins(settings.margin_long, settings.margin_short, 100);
     market.slippage = settings.slippage * market.tick;
     machine.set_slippage(market.slippage);
     account.set_slippage(market.slippage);
@@ -249,10 +249,10 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
       market(pricing.market),
       settings(order_settings(host, config, market, host.syminfo_.pointvalue,
                               host.qty_step_ == 0 ? order_action::SizeStep{} : market.step)),
-      terms{config.initial_capital, settings.point_value,
-            settings.margin_long / 100, settings.margin_short / 100,
-            fee_kind(config.commission_type), config.commission_value,
-            !settings.close_by_id},
+      terms(order_machine::Terms{config.initial_capital, settings.point_value, 1, 1,
+                                 fee_kind(config.commission_type), config.commission_value,
+                                 !settings.close_by_id}
+                .declare_margins(settings.margin_long, settings.margin_short, 100)),
       account(market, terms),
       // A stopped call keeps its claim.
       // Ask again when a new lot or a moving trail makes an order.
@@ -264,7 +264,7 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
                      host.scratch_io_policy_for_run()),
       openings(window(host.trade_cache_policy_for_run().opening_pages.capacity_bytes,
                       ::pineforge::detail::Store::opening)) {
-    if (const auto& memory = ::pineforge::detail::StoreMemory::current; memory && memory->limited())
+    if (const auto& memory = ::pineforge::detail::StoreMemory::current(); memory && memory->limited())
         machine.set_desk_cache_policy({memory->limit(::pineforge::detail::Store::desk)});
     machine.set_order_cache_policy(host.cache_policy_for_run(), host.report_scratch_directory(),
                                    host.scratch_io_policy_for_run());
@@ -411,8 +411,9 @@ bool OrderLink::Run::quiet_piece(const Bar& piece, bool high_first) {
     order_machine::Machine::Prints marks;
     order_machine::Account::Values values;
     const bool position = !account.state().lots.empty();
+    const double last = account.state().last;
     if (!walk.quiet_prices(prices, marks) || !account.values(marks, values)
-        || !risk.quiet(values, position)) return false;
+        || !risk.quiet(values, position, last)) return false;
 
     // Keep the operands in path order. A peak must precede the low it
     // measures, and equal prices still give four distinct visits.
@@ -422,7 +423,6 @@ bool OrderLink::Run::quiet_piece(const Bar& piece, bool high_first) {
         if (position) {
             const auto& b = value.balance;
             host.observe_equity(b.settled, b.outstanding, b.open);
-            risk.keep_price(value.price);
         }
         so_far.high = std::max(so_far.high, prices[i]);
         so_far.low = std::min(so_far.low, prices[i]);
@@ -603,10 +603,11 @@ void OrderLink::Run::traded(const order_machine::Fill& fill) {
                 arm.cover, arm.index, arm.leg, arm.level, arm.place));
         }
     }
-    risk.count_fill(fill.taken.size(), account.state().last);
+    risk.count_fill(fill.taken.size(), account.equity(account.state().last));
 }
 
 order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiting) {
+    const bool new_price = price != account.state().last; // Ask before the account takes it.
     auto [due, balance, equity] = order_machine::AccountTurn::balance(account, price, waiting);
     if (due.sent)
         margin_decision = {equity, terms.required(order_machine::AccountTurn::position(account),
@@ -614,19 +615,18 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     const bool has_position = !account.state().lots.empty();
     if (has_position)
         host.observe_equity(balance.settled, balance.outstanding, balance.open);
-    // Special case. The daily loss limit is not checked on a closing reply, nor
-    // again at the price where an order has just traded; it is next checked at a
-    // different price. It is here only to match the reference behaviour. The
-    // general rule that replaces it checks the limit at every price the account
-    // is valued at, the same for every order and every reply. To be removed
-    // after 2.0.0.
-    if (!closing && has_position && risk.fill_price() != price)
-        risk.look_loss(equity, price);
-    risk.mark_day(equity, price);
+    // The daily loss is looked at when the price changes, and after a fill. The
+    // booked price of a fill, slippage included, is such a price, so a halt at
+    // that same price brings no new one. The look after a fill doesn't see the
+    // result and fee of its last lot yet. The margin call looks at every halt
+    // and after every lot.
+    if (new_price && has_position)
+        risk.look_loss(equity);
+    risk.mark_day(equity);
     here = machine.state().here;
-    // The host receives the round later. Its trade count would miss cuts
-    // just booked here. The account takes the balance at its turn.
-    risk.drawdown(equity);
+    // A fill that took units has tested the drawdown itself, without the fees of
+    // later fills. A limit reached since the last look sends its one order here,
+    // for all that is held now. The account takes the balance at its turn.
     if (auto call = close_for(risk.passed(equity, closing, has_position, due, machine)))
         due.close = machine.balance_close(*call);
     return std::move(due);
@@ -779,6 +779,10 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     const auto& run = *run_;
     const auto& state = run.machine.state();
     f.s("pine-order-link/v3");
+    if (const auto direct = host_.direct_trade_count()) {
+        f.s("direct-trades");
+        f.u(direct);
+    }
     f.u(run.fill_bar_opens.size());
     f.u(run.fill_bar_digest.h);
     if (run.exit_intent_digest.h != BrokerStateHashSink{}.h) f.u(run.exit_intent_digest.h);
@@ -918,7 +922,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     if (run.risk.limits.loss_per_day.active()) {
         f.s("daily-loss");
         optional_price(run.risk.day_equity());
-        optional_price(run.risk.fill_price());
+        optional_price(run.account.state().last);
         f.b(run.risk.watching_loss());
         f.i(static_cast<int>(run.risk.pending_balance()));
     }
@@ -938,7 +942,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
 
 void OrderLink::end() {
     const auto& run = *run_;
-    const auto closed = host_.closed_trade_count();
+    const auto closed = host_.closed_trade_count() - host_.direct_trade_count();
     const auto& open = host_.pyramid_entries_;
     const auto& lots = run.account.state().lots;
     std::size_t unknown = closed > run.closed ? closed - run.closed : 0;

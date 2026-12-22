@@ -803,9 +803,9 @@ enum class Side { Buy, Sell };
 enum class Passage : std::uint8_t { Jump, Continuous };
 
 // The default of the run parameter max_unfilled_orders: the most working
-// orders the book may hold at once. A working order leaves the book when it
-// trades, is cancelled or is replaced, so none of them has filled any part.
-// A change of the default moves only this constant.
+// orders and standing exit instructions at once. A working order leaves the
+// book when it trades, is cancelled or is replaced, so none of them has filled
+// any part. A change of the default moves only this constant.
 inline constexpr std::uint64_t kDefaultMaxUnfilledOrders = 100000;
 
 inline bool whole_price_count(double x) {
@@ -1251,7 +1251,7 @@ struct Order {
 
     Instruction terms;
     Side side = Side::Buy;
-    Steps steps = 0; // units still working
+    Steps steps = 0; // units still working; below zero they trade the other way
     Price price;
     // A close spends matching lots first, then the oldest remaining lots.
     Target close;
@@ -1268,6 +1268,14 @@ struct Order {
     Price working_price() const {
         return armed ? Price{Price::Limit, price.limit} : price;
     }
+    // Which way does this order trade? Its price is met from the call's side
+    // either way: a buy stop with a count below zero is touched from below.
+    Side trades() const {
+        return steps >= 0 ? side : side == Side::Buy ? Side::Sell : Side::Buy;
+    }
+    Steps units() const { return steps < 0 ? -steps : steps; }
+    // What the whole order does to the position.
+    Steps change() const { return trades() == Side::Buy ? units() : -units(); }
 };
 
 // Restore with the same market and rank. A waiting margin call belongs
@@ -1658,7 +1666,8 @@ public:
     // once, before anything is spent or booked: price is the fill's price,
     // opening what the fill would open on the order's side, closing what it
     // would close of the other side. A refusal trades nothing, as a price
-    // above Instruction::highest does.
+    // above Instruction::highest does. Take::can_fill asks it ahead of the
+    // fill, so an answer must change nothing.
     virtual bool admits(const Order&, double /*price*/, Steps /*opening*/, Steps /*closing*/) {
         return true;
     }
@@ -1711,7 +1720,7 @@ public:
 
     void set_slippage(double price) noexcept { market_.slippage = price; }
     // The run parameter max_unfilled_orders, kDefaultMaxUnfilledOrders unless
-    // set. An order that would make the working orders more than this stops
+    // set. One working order or standing exit instruction more than this stops
     // the run with max_unfilled_orders_exceeded; at the parameter exactly the
     // run goes on.
     void set_max_unfilled_orders(std::uint64_t most) noexcept { max_unfilled_orders_ = most; }
@@ -1803,8 +1812,12 @@ public:
     // Report affected order keys while the machine still owns the collected
     // turns. The recipient journal need not reconstruct the round.
     using Affected = std::function<bool(const std::string&)>;
-    using Take = std::function<Fill(Steps, double, const Preferred&, std::optional<double>,
-                                    const Affected&, const storage::Slice<Taken>&)>;
+    // Takes the turn on offer. can_fill answers first whether the book and
+    // the price limit would let that size trade; asking changes nothing.
+    struct Take : std::function<Fill(Steps, double, const Preferred&, std::optional<double>,
+                                     const Affected&, const storage::Slice<Taken>&)> {
+        std::function<bool(Steps, double, std::optional<double>)> can_fill;
+    };
     // The final argument counts live peers on either side before Take.
     // A fill can withdraw the rest; pass_ended() follows the last turn.
     using AtTurn = std::function<void(const Order&, double, double, const Preferred&, const Take&,
@@ -1907,15 +1920,17 @@ protected:
     // A synchronous order takes its own place at the supplied execution
     // price. Its peers are not part of this collection.
     Fill take_current(Order order, double price, const Preferred& first);
+    bool can_take_current(Order order, double price); // asks, changes nothing
     // A call whose size will be supplied by the receiver still has a price
     // and a place. Its sender has already counted the working levels on
     // the grid. It makes no projected trade before the terms arrive.
     void place_price(Instruction terms, Side side, Price price, Steps units, Order::Target target = {});
     bool activate(Ticket place, double price);
+    // The limit on the position keeps its units: a fine grid may not count it.
     Quote quote(Instruction terms, Side side, OrderSize size, Price price,
-                std::optional<std::size_t> cap, Address target, std::optional<Steps> room);
+                std::optional<std::size_t> cap, Address target, std::optional<OrderSize> limit);
     Quote quote(Instruction terms, Side side, OrderSize size, Price price,
-                std::optional<std::size_t> cap, Address target, std::optional<Steps> room,
+                std::optional<std::size_t> cap, Address target, std::optional<OrderSize> limit,
                 Steps& before_funds);
     // The address identifies the slot and its owner. A continuing place
     // leaves the other members of its group standing.
@@ -1998,8 +2013,15 @@ private:
     storage::Shared match_ = storage::make_pool(CacheDefaults::default_match_pool_bytes);
     storage::Shared output_ = storage::make_pool();
     std::uint64_t max_unfilled_orders_ = kDefaultMaxUnfilledOrders;
-    // Every order enters the book through here, before its push.
-    void admit_working_order() const;
+    // Every order enters the book through here, before its push, and every new
+    // exit instruction before any of it is stored. An instruction counts once
+    // while it stands, with or without units.
+    void admit_working_order(bool exit = false) const;
+    // The account's own call is not among them: its order counts already.
+    std::uint64_t standing_exits() const {
+        return static_cast<std::uint64_t>(std::count_if(cover().begin(), cover().end(),
+            [](const Cover& c) { return !is_account_call(c.terms); }));
+    }
     Ticket enqueue(Order order);
 
     // Derived from the working queue. These bounds only prove that no
@@ -2087,8 +2109,10 @@ private:
     Outcome::What make(Lot& lot, Exit& exit, Round& round, double at, Steps wanted, Steps units,
                        Ticket target, const Cover* terms);
     std::optional<double> initial_best(const TrailState& trail) const;
+    // A start is compared with the very price the trail is given, to the last bit.
+    // Only at the exit's own call or birth, whose price comes along, does the tick count.
     std::optional<double> next_best(const Lot& lot, const TrailState& trail, double print,
-                                    double price, double tick, bool alone) const;
+                                    std::optional<double> call = std::nullopt) const;
     std::size_t resolve(const Lot& lot, const storage::Slice<Leg>& legs, const Market& market,
                         double chart, PriceSteps grid, const Instruction& terms,
                         const Money* money, TrailState& trail, double& reached,
@@ -2096,6 +2120,8 @@ private:
                         std::array<Working, 2>& work) const;
     void release_start(Ticket cover, const TrailState& old, Ticket kept = 0);
     bool advance(Lot& lot, Exit& exit, Round& round, double print);
+    // At a halt that a start has made, every trail that looks there sees the tick, also
+    // at a print. Only the pass after the second round shows the chart's own price.
     bool trails(Round& round, std::size_t first = 0, std::optional<double> tick = std::nullopt,
                 const Eligible& = {});
     void begin_tick(double price);
@@ -2121,6 +2147,8 @@ private:
     Fills on_close();
     Fills immediate();
     void open(const Fill& fill, Round& round);
+    std::vector<Order>::iterator waiting_order(Order& taken);
+    bool can_fill(const Order& order, double price, bool at_print) const;
     bool offer(Turn&, Round&, Fills&, const AtTurn&, std::size_t pending, const storage::SavedTerms&);
     Fill fill(const Turn& due, Round& round, double raw, double price, const Preferred&,
               const Affected& = {});

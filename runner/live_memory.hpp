@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "process_memory.hpp"
+#include <pineforge/memory_plan.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+
+namespace pineforge::live {
+
+// What a live run consists of, as far as its memory goes.
+struct LiveRun {
+    std::string history;         // the bar file it starts from
+    bool native = false;         // a native module, which keeps no bars
+    bool status_file = false;
+    bool sender = false;         // the threads that send orders and read the control directory
+    std::uint64_t receivers = 0; // of orders
+    std::uint64_t at_once = 0;   // orders on their way to one receiver at a time
+    bool feed_url = false;
+    bool feed_snapshots = false; // the feed comes whole with every request
+};
+
+// The parts of one live run. None of them grows with the trades, the inputs or
+// the time that the run takes.
+class LiveMemory final : public runner::ProcessMemory {
+public:
+    // Make it with the library loaded and before the first bar is read. The
+    // bar file is counted without keeping a bar.
+    LiveMemory(const LiveRun& run, std::optional<std::uint64_t> limit,
+               std::optional<std::uint64_t> store_limit);
+    std::int64_t bars() const;
+    // The engine's answer for these bars and for one bar more. Asked twice,
+    // the larger number stays.
+    void add(const pf_memory_plan_v1& plan, const pf_memory_plan_v1& next_bar);
+    std::uint64_t smallest_stores() const { return smallest_stores_; }
+    // The parts and the number of this run, as one line of JSON.
+    std::string document() const;
+
+    // Holds the process to its limit, with the last words of this program.
+    void hold();
+    // Gives back the reserve that hold() kept, and tells what happened.
+    std::string failure() const;
+
+private:
+    std::uint64_t rows_ = 0, bars_ = 0, reading_ = 0, engine_ = 0;
+    std::uint64_t input_ = 0, delivery_ = 0, web_ = 0, status_ = 0;
+    std::optional<pf_memory_plan_v1> plan_;
+    Parts counted_parts() const override;
+    std::string ending() const;
+};
+
+// Gives every later thread the stack that LiveMemory counts for it.
+void steady_threads();
+
+} // namespace pineforge::live

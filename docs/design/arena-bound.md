@@ -155,13 +155,13 @@ overrides or imported libraries, its receipt must bind those inputs too.
 
 The carried declaration fields are visible in `PineStrategyConfig` at
 `include/pineforge/source/pine_adapter.hpp:86`. Their `project` projection starts at
-`src/source/pine_adapter.cpp:817`. The relevant rules are:
+`src/source/pine_adapter.cpp:818`. The relevant rules are:
 
 | Declaration / native fact | Sizing consequence and evidence |
 | --- | --- |
-| pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:587`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:715`). Do not assume this caps strategy.order or use it as an unconditional H. |
-| calc_on_order_fills | The adapter sets the recalculation budget to zero for `EveryModeledPoint` at `src/source/pine_adapter.cpp:1036-1038` and uses `kCoofLoopGuard` for the fill-triggered branch at `src/source/pine_adapter.cpp:1039-1041`. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:260`; `Run::point` at `src/order_run.cpp:21-32` decides when to calculate. |
-| max_recalculations_per_point | Once the budget runs out, the engine still applies and delivers executions but stops recalculating on those fills. See the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:608-615` and the counter check in `claim_recalculation` at `src/native_execution_consumer.cpp:9170-9183`. |
+| pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:587`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:716`). Do not assume this caps strategy.order or use it as an unconditional H. |
+| calc_on_order_fills | The adapter sets the recalculation budget to zero for `EveryModeledPoint` at `src/source/pine_adapter.cpp:1037-1039` and uses `kCoofLoopGuard` for the fill-triggered branch at `src/source/pine_adapter.cpp:1040-1042`. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:260`; `Run::point` at `src/order_run.cpp:21-32` decides when to calculate. |
+| max_recalculations_per_point | Once the budget runs out, the engine still applies and delivers executions but stops recalculating on those fills. See the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:608-615` and the counter check in `claim_recalculation` at `src/native_execution_consumer.cpp:9211-9224`. |
 | first-open COOF chain | The separate first-open loop guard was removed. `Run::open` at `src/order_run.cpp:34-38` delivers the opening fills before calling the point logic. |
 | process_orders_on_close | The link passes `process_orders_on_close` at `src/source/order_link.cpp:261`; `closing_print` at `src/order_run.cpp:177-187` adds a matching opportunity after calculation. It does not impose an order or trade count. |
 | default_qty, margin, initial capital | Admission/sizing predicates can tighten a separately proved schedule. They provide no universal positive minimum close quantity or minimum loss, hence no universal T. Margin can create additional reductions. |
@@ -385,7 +385,7 @@ root only when a newly issued definition has one. The 64-row RAM tail makes
 charging every issued row conservative. Partial closes create one trade
 row per affected lot: `src/engine_execution.cpp:1169`. Bracket definitions
 have limit, stop and trailing families. The old `submit_per_entry_child` was removed.
-The machine's `open` at `src/order_machine.cpp:2471-2486` attaches matching cover to each new lot.
+The machine's `open` at `src/order_machine.cpp:2479-2494` attaches matching cover to each new lot.
 A closed-trade count cannot bound
 unfilled placement history or the replacement-root history.
 
@@ -447,8 +447,8 @@ sets `openings` to zero (`scripts/arena_bound.py:209`).
 the handles fit `owner_bytes_` (`src/source/exit_scratch_versions_production.cpp:1027-1031`).
 Larger sets use a `StoredOpeningRange` (`include/pineforge/native_order.hpp:448`)
 in `external_openings` (`src/source/exit_scratch_versions_production.cpp:1040`).
-The C translator also builds a `StoredOpeningRange` (`src/native_c_host.cpp:2496-2497`)
-and passes it to `BindOpenings` (`src/native_c_host.cpp:2500`).
+The C translator also builds a `StoredOpeningRange` (`src/native_c_host.cpp:2501-2502`)
+and passes it to `BindOpenings` (`src/native_c_host.cpp:2505`).
 The zero does not cover either external case. Account for the number of
 handles and the lifetimes of their owners separately.
 If a C++ host saves such a request in exit scratch, the writer temporarily
@@ -569,7 +569,7 @@ These formulas apply to the EngineRecorded streamed invocation. The
 selected recorder appends its anchor and selected observations in one
 writer (`equity_scratch` at `src/engine_report.cpp:1893` and `:2127`),
 and capture transfers that writer as `metric_curve` instead of copying
-its prefix (`src/native_execution_consumer.cpp:15550`).
+its prefix (`src/native_execution_consumer.cpp:15603`).
 HostRecorded array presentation and a second full curve are outside this
 profile. Adding another persistent scratch user requires another term and
 rounding region.
@@ -881,7 +881,7 @@ the platform comparison is on final A, after all three shares.
 
 ScratchArena's current representation limit is
 (2^32-1)*1048576 = 4503599626321920 bytes, from its uint32 chunk-table
-check at `src/scratch_arena.cpp:144`. This is not a supported allocation
+check at `src/scratch_arena.cpp:145`. This is not a supported allocation
 promise or a size for an unknown strategy. A bound outside it returns
 null with PLATFORM_RANGE. It must not be clamped to the cap.
 At that cap M=2^32-1=16*268435455+15 chunks, K/C=268435455,

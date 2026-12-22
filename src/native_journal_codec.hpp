@@ -3,6 +3,10 @@
 
 namespace pineforge::native_order {
 inline namespace native_order_v9 {
+// The rows a run keeps in memory at most: requests, events, and events read back.
+struct ResidentRows {
+    static constexpr std::size_t book = 4096, events = 2048, decoded = 4 * 32;
+};
 struct PayloadCursor {
     using Kind = JournalPayloadPart::Kind;
     std::size_t bytes;

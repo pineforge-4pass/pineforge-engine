@@ -126,6 +126,29 @@ def count(option, hosts, request, start):
     refused(hosts, request + [flag], 2, refusal)
 
 
+def magnifier(given, hosts, request, start):
+    """One spelling of the switch, for a script that declares the magnifier."""
+    declares = {"TEST_DECLARES_MAGNIFIER": "1"}
+    request = request + ["--bench", "--warmup", "0", "--repeats", "1", "--magnifier-volume-weighted"]
+    settings = {**declares, "PINEFORGE_BENCH": "1", "PINEFORGE_WARMUP": "0",
+                "PINEFORGE_REPEATS": "1", "PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED": "1"}
+    for text in given:
+        flag = [] if text is None else ["--bar-magnifier", text]
+        variable = {} if text is None else {"PINEFORGE_BAR_MAGNIFIER": text}
+        outputs = [launch(host + request + flag, 0, extra=declares) for host in hosts]
+        outputs.append(start(0, settings={**settings, **variable}))
+        # "Unset or empty follows the script": only an explicit false turns it off.
+        on = text != "false"
+        for output in outputs:
+            document = json.loads(output)
+            runtime, diagnostics = document["applied_runtime"], document["diagnostics"]
+            assert (runtime["bar_magnifier"], runtime["magnifier_volume_weighted"],
+                    diagnostics["bar_magnifier_enabled"],
+                    diagnostics["timing"]["magnifier"]["enabled"],
+                    diagnostics["throughput"]["magnifier_mode"]) == (
+                        on, on, on, on, "with_magnifier" if on else "no_magnifier"), (text, output)
+
+
 def entrypoint(start):
     unlimited = start(0)
     assert json.loads(unlimited)["trades"], "NOT COMPARED: the run made no trade"
@@ -185,6 +208,9 @@ def run(case, runner, module, missing, work):
         entrypoint(through_entrypoint(runner, module, chart, aux, work))
     elif case in COUNTS:
         count(case, both, request, through_entrypoint(runner, module, chart, aux, work))
+    elif case in ("magnifier_not_set", "magnifier_false"):
+        magnifier(["false"] if case == "magnifier_false" else [None, ""], both, request,
+                  through_entrypoint(runner, module, chart, aux, work))
     else:
         raise ValueError(case)
 

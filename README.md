@@ -33,9 +33,9 @@ See [ABI stability](docs/pages/abi-stability.md) and the
 
 Supported platforms are Linux x86_64 and arm64. Use CMake 3.20 or newer for the
 commands below, a C++17 compiler whose standard library has floating-point
-`std::to_chars` (libstdc++ from GCC 11 or later, or libc++ 14 or later), and
-Python 3 for tests. CMake looks for Eigen 3.3 or newer and downloads Eigen if
-needed. On Debian and Ubuntu, the tests also need `tzdata-legacy`.
+`std::to_chars` and `std::from_chars` (libstdc++ from GCC 11 or later, or libc++
+20 or later), and Python 3 for tests. CMake looks for Eigen 3.3 or newer and
+downloads Eigen if needed. On Debian and Ubuntu, the tests also need `tzdata-legacy`.
 
 From the repository root:
 

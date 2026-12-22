@@ -34,7 +34,7 @@ run_backtest_full(s, bars, n,
 
 | Arg | Effect |
 | --- | --- |
-| `bar_magnifier` | Boolean toggle. A script that declares `use_bar_magnifier = true` always runs with the bar magnifier, also when the caller passes 0. To run it without, change the declaration in the script. |
+| `bar_magnifier` | 0: off. Positive: on. Negative: not given, so the script's `use_bar_magnifier` declaration decides; without one it is off. The bar magnifier works on history only. The bars given at the stream's start run without it, so trades in them can differ from a backtest of the same script; live prices are not affected. |
 | `magnifier_samples` | Sub-bar samples per parent bar. Typical: 4. Higher = finer fills, more CPU. |
 | `magnifier_dist` | Sampling density profile — see below. |
 

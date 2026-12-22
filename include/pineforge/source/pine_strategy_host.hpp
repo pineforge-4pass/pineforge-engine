@@ -351,10 +351,10 @@ struct PineSecurityEvalState {
     double ha_prev_close = 0.0;
     bool ha_seeded = false;
     void apply_heikin_ashi(Bar& bar, bool complete);
-    // One entry per retained HTF bucket when the run or the site requests projection.
-    // A forming last child gets its own partial update.
-    // Stream warmup and continuation never use these entries.
-    std::vector<HistoricalSecurityProjection> historical_projections;
+    // The HTF buckets around the present input when the run or the site requests projection.
+    // A forming last child gets its own partial update. The cursor counts from the run's
+    // first bucket. Stream warmup and continuation never use these entries.
+    PeriodsInHand<HistoricalSecurityProjection> historical_projections;
     std::size_t historical_projection_cursor = 0;
     // Dispatch only on the first input named by each entry.
     bool historical_projection_dispatched = false;
@@ -674,7 +674,6 @@ public:
     struct FixtureIntentRow {
         std::string id;
         FixtureIntentKind type = FixtureIntentKind::MARKET;
-        double default_stop_placement_qty = std::numeric_limits<double>::quiet_NaN();
         double default_stop_sizing_price = std::numeric_limits<double>::quiet_NaN();
         double frozen_market_own_units = std::numeric_limits<double>::quiet_NaN();
         double frozen_market_transaction_units = std::numeric_limits<double>::quiet_NaN();
@@ -690,6 +689,7 @@ public:
         bool over_pyramiding_cap_at_placement = false;
         std::int64_t paired_flat_market_peer_seq = 0;
         double paired_flat_market_transaction_qty = std::numeric_limits<double>::quiet_NaN();
+        // Units a cash or equity default bought at the call, for every order.
         double frozen_default_qty = std::numeric_limits<double>::quiet_NaN();
         double default_stop_placement_equity = std::numeric_limits<double>::quiet_NaN();
         double default_stop_placement_signal_close = std::numeric_limits<double>::quiet_NaN();
@@ -742,7 +742,7 @@ public:
     // A fixture that reads the whole native event journal asks for full
     // retention before the run.
     void fixture_retain_all_events();
-    const std::vector<HistoryTickCoverage>& history_tick_coverage() const noexcept {
+    const HistoryTickRows& history_tick_coverage() const noexcept {
         return adapter_.history_tick_coverage();
     }
 
@@ -1087,7 +1087,7 @@ private:
     friend void PineSecurityEvalState::apply_heikin_ashi(Bar&, bool);
     friend struct ReportSinkEquityTestAccess;
     friend struct RequestTextTestAccess;
-
+    friend struct PineMemoryPlan;
     enum class SlotWrite : std::uint8_t { Append, Rewrite };
 
     struct RequestDeliveryFrame {
@@ -1220,13 +1220,24 @@ private:
         RequestCallerIds(const RequestCallerIds&) = delete;
         RequestCallerIds& operator=(const RequestCallerIds&) = delete;
 
+        static constexpr std::size_t merge_rows = 64; // closed rows wait, so that one merge takes many
+        // The last row of a request place or runtime instance can still grow: two for
+        // each of them stay beside the window, and the closed rows of one merge.
+        static constexpr std::size_t beside_window(std::uint64_t sites) noexcept {
+            return sites ? std::min<std::uint64_t>(2 * sites, CacheDefaults::NativeWindows{}.caller_window_runs) + merge_rows : 0;
+        }
+        // In bytes, with the unpaired chart keys of one merge and, for each of the
+        // two tables, its read buffer and two heads: the old and the merged one.
+        static constexpr std::uint64_t bytes_beside_window(std::uint64_t sites) noexcept {
+            return sites ? (beside_window(sites) + merge_rows) * ::pineforge::detail::StoreMemory::caller_bytes + 2 * 80 * 1024 : 0;
+        }
         std::optional<std::uint64_t> find(const RequestCallerKey&) const noexcept;
-        void emplace(const RequestCallerKey&, std::uint64_t caller);
+        // Rows above `beside` and the window go to disk, first those that can't grow.
+        void emplace(const RequestCallerKey&, std::uint64_t caller, std::size_t beside = 0);
         // Gives a static site's next slot the next caller in its last run,
         // exactly when find() would miss and emplace() would extend that run
         // by one. Otherwise it changes nothing and returns false.
-        bool append_static_next(int sec_id, std::int64_t slot, std::int64_t phase,
-                                std::uint64_t caller) noexcept;
+        bool append_static_next(int sec_id, std::int64_t slot, std::int64_t phase, std::uint64_t caller) noexcept;
         // Bind the current site's last run once. A callback may clear this
         // catalog; validate the borrow's generation before reading it.
         // Changing stride is part of extending, never part of binding.
@@ -1235,11 +1246,9 @@ private:
             std::uint64_t* stride = nullptr;
             std::uint64_t generation = 0;
         };
-        StaticTail static_run_tail(int site, std::int64_t slot, std::int64_t phase,
-                                   std::uint64_t caller) noexcept;
+        StaticTail static_run_tail(int site, std::int64_t slot, std::int64_t phase, std::uint64_t caller) noexcept;
         bool extend_static_tail(const StaticTail& tail, std::int64_t slot) noexcept {
-            if (tail.generation != generation_ || !tail.last ||
-                slot <= 0 || *tail.last != slot - 1) return false;
+            if (tail.generation != generation_ || !tail.last || slot <= 0 || *tail.last != slot - 1) return false;
             *tail.last = slot;
             *tail.stride = 1;
             return true;
@@ -1247,6 +1256,7 @@ private:
 
         void set_limit(std::size_t limit) noexcept { limit_ = std::max<std::size_t>(2, limit); }
         std::size_t resident_runs() const noexcept { return runs_.size(); }
+        std::size_t rows_on_disk() const noexcept { return frozen_size(); }
         bool full() const noexcept { return frozen_ || runs_.size() >= limit_ - 1; }
         std::int64_t last_input() const noexcept { return last_input_; }
         std::size_t chart_bytes_for_test() const noexcept;
@@ -1276,16 +1286,13 @@ private:
 
     private:
         std::size_t other_size() const noexcept {
-            std::size_t rows = frozen_size();
-            for (const auto& entry : runs_) {
-                const auto begin = entry.first.kind == input_kind ? entry.first.first : entry.first.second;
-                const auto span = static_cast<std::uint64_t>(entry.second.last)
-                    - static_cast<std::uint64_t>(begin);
-                rows += static_cast<std::size_t>(span) + 1;
-            }
+            std::size_t rows = frozen_numbers();
+            for (const auto& [first, run] : runs_)
+                rows += static_cast<std::uint64_t>(run.last)
+                    - static_cast<std::uint64_t>(first.kind == input_kind ? first.first : first.second) + 1;
             return rows;
         }
-        void emplace_other(const RequestCallerKey&, std::uint64_t caller);
+        void emplace_other(const RequestCallerKey&, std::uint64_t caller, std::size_t beside);
         template <typename Visit>
         void walk_bars(Visit&& emit) const {
             // Merge both projections with unpaired keys in dictionary order.
@@ -1307,8 +1314,7 @@ private:
                 }
             };
             if (bars_->unpaired) {
-                bars_->unpaired->walk_other([&](RequestCallerKey key, std::int64_t second,
-                                                std::uint64_t caller) {
+                bars_->unpaired->walk_other([&](RequestCallerKey key, std::int64_t second, std::uint64_t caller) {
                     key.second = second;
                     drain(&key);
                     emit(key, second, caller);
@@ -1322,80 +1328,72 @@ private:
         std::int64_t last_open_ = std::numeric_limits<std::int64_t>::min();
         template <typename Visit>
         void walk_other(Visit&& emit, std::size_t skip) const {
+            walk_rows([&](const RequestCallerKey& key, const Run& run) {
+                auto caller = run.caller;
+                for (auto second = key.second;; ++second, caller += run.stride) {
+                    emit(key, second, caller);
+                    if (second == run.last) return;
+                }
+            }, skip);
+        }
+        // The rows in the order of their keys, each one cut where a key of another row lies
+        // inside it. Input keys come one by one, because two of their fields advance.
+        template <typename Visit>
+        void walk_rows(Visit&& emit, std::size_t skip) const {
             // The set bits of the frozen count name contiguous sorted
             // blocks, largest first. Merge just their cursors on the stack.
-            using Range = std::pair<std::size_t, std::size_t>;
-            std::array<Range, std::numeric_limits<std::size_t>::digits> blocks;
+            struct Cursor { std::size_t row, end; RequestCallerKey key; Run run; };
+            std::array<Cursor, std::numeric_limits<std::size_t>::digits> blocks;
             auto end = blocks.begin();
+            const auto load = [&](Cursor& at) { const auto row = frozen_row(at.row); at.key = row.first; at.run = row.second; };
             for (auto last = frozen_size(); last > skip;) {
-                const auto first = std::max(skip, last & (last - 1));
                 // A previous flush can span several adjacent blocks. Use
                 // one cursor while their boundary keys are already ordered.
-                if (end != blocks.begin() && frozen_row(last - 1).first < frozen_row(last).first)
-                    (end - 1)->first = first;
-                else
-                    *end++ = {first, last};
-                last = first;
+                auto tail = frozen_row(last - 1);
+                tail.first.second = tail.second.last;
+                if (end == blocks.begin() || !(tail.first < (end - 1)->key)) (end++)->end = last;
+                last = (end - 1)->row = std::max(skip, last & (last - 1));
+                load(*(end - 1));
             }
-            const auto later = [&](const Range& a, const Range& b) {
-                return frozen_row(b.first).first < frozen_row(a.first).first;
-            };
+            const auto later = [](const Cursor& a, const Cursor& b) { return b.key < a.key; };
             std::make_heap(blocks.begin(), end, later);
             const auto earlier = [&](const RequestCallerKey* stop) {
                 std::pop_heap(blocks.begin(), end, later);
-                auto& range = *--end;
-                // Keep consuming the winning cursor until the next live
-                // key or another block wins. Release each page as before.
-                RequestCallerKey other;
-                if (end != blocks.begin()) {
-                    other = frozen_row(blocks.front().first).first;
-                    if (!stop || other < *stop) stop = &other;
-                }
-                auto row = frozen_row(range.first);
+                auto& at = *--end;
+                // Keep consuming the winning cursor until the next live key or another block wins.
+                if (end != blocks.begin() && (!stop || blocks.front().key < *stop)) stop = &blocks.front().key;
                 do {
-                    emit(row.first, row.first.second, row.second);
-                    release_frozen_page(++range.first);
-                    if (range.first == range.second) return;
-                    row = frozen_row(range.first);
-                } while (!stop || row.first < *stop);
+                    const auto last = last_before(at.key, at.run.last, stop);
+                    emit(at.key, Run{at.run.caller, last, at.run.stride});
+                    if (!at.key.text.empty()) release_frozen_text();
+                    if (last != at.run.last) cut(at.key, at.run, last);
+                    else if (++at.row == at.end) return;
+                    else load(at);
+                } while (!stop || at.key < *stop);
                 ++end;
                 std::push_heap(blocks.begin(), end, later);
             };
-            const auto visit = [&](const RequestCallerKey& key, std::int64_t second, std::uint64_t caller) {
-                if (end != blocks.begin()) {
-                    auto current = key;
-                    current.second = second;
-                    while (end != blocks.begin() && frozen_row(blocks.front().first).first < current)
-                        earlier(&current);
-                }
-                emit(key, second, caller);
-            };
             for (const auto& entry : runs_) {
-                if (entry.first.kind == input_kind) {
-                    auto key = entry.first;
-                    auto caller = entry.second.caller;
-                    for (;;) {
-                        visit(key, key.second, caller);
-                        if (key.first == entry.second.last) break;
+                auto key = entry.first;
+                auto run = entry.second;
+                for (const bool input = key.kind == input_kind;;) {
+                    while (end != blocks.begin() && blocks.front().key < key) earlier(&key);
+                    const auto* stop = end == blocks.begin() ? nullptr : &blocks.front().key;
+                    const auto last = input ? key.second : last_before(key, run.last, stop);
+                    emit(key, Run{run.caller, last, input ? 0 : run.stride});
+                    if ((input ? key.first : last) == run.last) break;
+                    if (input) {
                         ++key.first;
-                        key.second += static_cast<std::int64_t>(entry.second.stride);
-                        ++caller;
+                        key.second += static_cast<std::int64_t>(run.stride);
+                        ++run.caller;
+                    } else {
+                        cut(key, run, last);
                     }
-                    continue;
-                }
-                std::int64_t second = entry.first.second;
-                std::uint64_t caller = entry.second.caller;
-                for (;;) {
-                    visit(entry.first, second, caller);
-                    if (second == entry.second.last) break;
-                    ++second;
-                    caller += entry.second.stride;
                 }
             }
             while (end != blocks.begin()) earlier(nullptr);
         }
 
-    private:
         static constexpr std::uint8_t input_kind = 1;
         struct Run {
             std::uint64_t caller = 0;
@@ -1424,21 +1422,23 @@ private:
         };
         mutable Hint hint_;
         std::uint64_t generation_ = 1;
-        void retire() noexcept {
-            ++generation_;
-            hint_ = Hint{};
-        }
+        void retire() noexcept { ++generation_; hint_ = Hint{}; }
         Hint* bracket(const RequestCallerKey&) const noexcept;
         static bool same_series(const RequestCallerKey&, const RequestCallerKey&) noexcept;
-        static std::uint64_t caller_at(const RequestCallerKey&, const Run&,
-                                        std::int64_t second) noexcept;
+        static std::uint64_t caller_at(const RequestCallerKey&, const Run&, std::int64_t second) noexcept;
         struct Frozen;
         std::shared_ptr<Frozen> frozen_;
         std::size_t limit_ = CacheDefaults::NativeWindows{}.caller_window_runs;
-        void freeze(const RequestCallerKey* insert = nullptr, std::uint64_t caller = 0);
+        void freeze(std::size_t beside, const RequestCallerKey* insert = nullptr, std::uint64_t caller = 0);
+        // False when a key cut a row on disk in two. `total` is then the count for another pass.
+        bool merge(std::size_t& total, const RequestCallerKey* insert, std::uint64_t caller);
         std::size_t frozen_size() const noexcept;
-        void release_frozen_page(std::size_t past) const noexcept;
-        std::pair<RequestCallerKey, std::uint64_t> frozen_row(std::size_t) const noexcept;
+        std::size_t frozen_numbers() const noexcept;
+        void release_frozen_text() const noexcept;
+        std::pair<RequestCallerKey, Run> frozen_row(std::size_t) const;
+        // The last slot of a row whose key lies before `stop`, and the rest of the row after it.
+        static std::int64_t last_before(const RequestCallerKey&, std::int64_t last, const RequestCallerKey* stop) noexcept;
+        static void cut(RequestCallerKey&, Run&, std::int64_t last) noexcept;
         std::optional<std::uint64_t> frozen_lookup(const RequestCallerKey&) const noexcept;
     };
     struct ChartCallerPrefix {
@@ -1499,7 +1499,7 @@ private:
             for (std::size_t i = 0; i < count;) {
                 const auto n = std::min(block, count - i);
                 const bool more = visit(rows.data() + i, n);
-                discard(rows.data() + i, n);
+                rows.discard_pages(); // a read also maps pages of the blocks before it
                 if (!more) return;
                 i += n;
             }
@@ -1715,9 +1715,9 @@ private:
     void init_security_eval_states_for_run(const std::string& effective_input_tf);
     void prepare_historical_security_lookahead_projections(
         const Bar* input_bars, int n_input, const std::string& effective_input_tf);
+    void read_projected_periods(SecurityEvalState&, PineSecurityEvalState&, bool start);
     bool feed_historical_request(PineRuntimeSecurityCursor&, const RuntimeContextEvent&,
-                                 std::int64_t previous_input,
-                                 const PineRuntimeSecurityCursor::Delivery&);
+        std::int64_t previous_input, const PineRuntimeSecurityCursor::Delivery&);
     void clear_historical_security_lookahead_projections();
     bool scheduler_feed_security_input(const Bar&, std::optional<std::int64_t> next_input_ms,
                                        bool calling_bar_complete,
@@ -2331,6 +2331,7 @@ private:
     const internal::TradingSessions* trading_dates() const noexcept {
         return foreign_context_ ? foreign_context_->dates.get() : &symbol_calendar_;
     }
+    internal::EarlyOpenings* early_openings() const;
     internal::TradingCalendarScope scoped_trading_days() const;
 };
 

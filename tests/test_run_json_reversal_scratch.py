@@ -5,12 +5,16 @@ The corpus harness supplies its existing settings, windowing and CSV export.
 Only its container launcher is replaced: execution is a subprocess running the
 unmodified docker/run_json.py against the CMake-built real strategy module.
 Missing fixtures, modules or fresh feeds are failures, never skips.
+
+The wanted trades are the list scripts/corpus_parity_baseline.txt pins for this
+probe, read by scripts/corpus_trades_identity.py as the corpus sweep reads it.
+The engine_trades.csv that the corpus commits is an older engine's list; it
+only shows where a run that is not the pinned one first parts from it.
 """
 from __future__ import annotations
 
 import argparse
 import csv
-import difflib
 import json
 from pathlib import Path
 import subprocess
@@ -24,6 +28,7 @@ PROBE = ROOT / "corpus/validation/bracket-atr-trailing-stop-state-01"
 TRADE_FIELDS = ("Trade #", "Type", "Date and time", "Price", "Qty")
 
 sys.path.insert(0, str(ROOT / "scripts"))
+import corpus_trades_identity as identity
 import derive_corpus_feeds as derived
 import pf_release_run
 import run_strategy
@@ -64,8 +69,10 @@ def run_probe(module, artifacts):
     for path in (module, reference, PROBE / "strategy.pine", PROBE / "generated.cpp"):
         assert path.is_file(), f"required E2E input is missing: {path}"
     frozen_reference = reference.read_bytes()
-    expected = trade_rows(reference)
-    require_reversing_tape(expected, "reference")
+    require_reversing_tape(trade_rows(reference), "reference")
+    listed = reference.relative_to(ROOT / "corpus").as_posix()
+    pinned = identity.read_baseline()[0].get(listed)
+    assert pinned, f"{identity.BASELINE} pins no list for {listed}"
     artifacts.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="run-", dir=artifacts))
     print(f"reversal scratch E2E artifacts: {work}", flush=True)
@@ -87,7 +94,7 @@ def run_probe(module, artifacts):
             "--generated-cpp", str(generated_cpp),
             "--inputs", json.dumps(inputs), "--overrides", json.dumps(overrides),
             "--input-tf", input_tf, "--script-tf", script_tf,
-            "--bar-magnifier", str(bar_magnifier).lower(),
+            "--bar-magnifier", "" if bar_magnifier is None else str(bar_magnifier).lower(),
             "--magnifier-samples", str(magnifier_samples),
             "--magnifier-dist", magnifier_dist.lower(),
             "--chart-tz", chart_tz,
@@ -133,13 +140,13 @@ def run_probe(module, artifacts):
         assert runs, "corpus harness did not invoke run_json.py"
         actual = trade_rows(actual_csv)
         require_reversing_tape(actual, "run")
-        difference = "".join(difflib.unified_diff(
-            [",".join(row) + "\n" for row in expected],
-            [",".join(row) + "\n" for row in actual],
-            fromfile=str(reference), tofile=str(actual_csv)))
-        assert actual == expected, (
-            "STOP: reversing probe trade mismatch; do not edit or rebaseline "
-            f"engine_trades.csv\n{difference}")
+        produced = actual_csv.read_text(encoding="utf-8")
+        digest = identity.trades_digest(produced)
+        first = "\n".join(identity.first_differing_rows(
+            listed, reference.read_text(encoding="utf-8"), produced, 20))
+        assert digest == pinned, (
+            f"STOP: reversing probe trade mismatch; do not re-record {identity.BASELINE.name} "
+            f"for this test\n  pinned: {pinned}\n  run:    {digest}\n{first}")
     finally:
         assert reference.read_bytes() == frozen_reference, (
             "read-only reference engine_trades.csv changed during E2E")

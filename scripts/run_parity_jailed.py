@@ -472,7 +472,8 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     if dist not in {"UNIFORM", "COSINE", "TRIANGLE", "ENDPOINTS",
                     "FRONT_LOADED", "BACK_LOADED", "VOLUME_WEIGHTED"}:
         _unsupported("runtime_overrides.magnifier_distribution")
-    argv += ["--bar-magnifier", str(bool(kwargs["bar_magnifier"])).lower(),
+    given = kwargs["bar_magnifier"]  # None: the container follows the script's declaration.
+    argv += ["--bar-magnifier", "" if given is None else str(bool(given)).lower(),
              "--magnifier-samples", str(kwargs["magnifier_samples"]),
              "--magnifier-dist", "endpoints" if dist == "VOLUME_WEIGHTED" else dist.lower()]
     if kwargs["magnifier_volume_weighted"] or dist == "VOLUME_WEIGHTED":

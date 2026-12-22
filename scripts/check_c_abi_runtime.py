@@ -112,6 +112,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_get_last_error_code",
     "strategy_get_last_error_args",
     "strategy_get_run_warnings",
+    "strategy_write_run_warnings_v1",
     # Recorded outputs (group pf_outputs): the switch and the readers. The
     # group's three per-library declarations (strategy_outputs_api_version,
     # strategy_outputs_manifest, strategy_signal_safety_receipt) are generated
@@ -150,24 +151,24 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_set_scratch_io_policy_v1",
     "strategy_report_sink_summary_v1",
     "strategy_stream_engine_layout_version", "pf_output_series_limit_set_checked", "pf_output_series_limit_failure",
-    "pf_map_pairs_limit_set_checked",
+    "pf_map_pairs_limit_set_checked", "strategy_memory_plan_v1",
     "pf_ta_lookback_limit_set_checked",
     # The host's scalar account-currency rate, beside the curve setter above.
     "strategy_set_account_currency_fx_scalar",
 })
 
 # The headers under include/pineforge/ whose PF_API declarations are read as one
-# set for the two counts below: pineforge.h plus the three additive v1 headers,
+# set for the two counts below: pineforge.h plus the four additive v1 headers,
 # every symbol of which is defined in src/c_abi.cpp. native_c_api.h is not one
 # of them: it is the independent inventory pinned by EXPECTED_NATIVE_C_API.
 RUNTIME_HEADERS = (
     "pineforge.h",
     "execution_observer.h",
     "selected_window.h",
-    "report_sink.h",
+    "report_sink.h", "memory_plan.h",
 )
 
-# Source inventory: pineforge.h 125 + observer 3 + window 3 + sink 5.
+# Source inventory: pineforge.h 126 + observer 3 + window 3 + sink 5 + memory plan 1.
 # strategy_set_account_currency_fx_scalar brought the counts to 126/106.
 # strategy_release_run_results_v1 brought the counts to 127/107.
 # expectation corrected: 127 -> 128 and 107 -> 108, because pineforge.h declares
@@ -180,13 +181,15 @@ RUNTIME_HEADERS = (
 # declares and c_abi.cpp implements strategy_closed_trade_entry_comment (#1207).
 # expectation corrected: 131 -> 132 and 111 -> 112, because pineforge.h
 # declares and c_abi.cpp implements strategy_set_aux_security_finer_feed (#1339).
-# The trade totals setter and the live calculation each add a declaration
-# in pineforge.h and a definition in c_abi.cpp.
-# The declaration and implementation counts include one entry for session
-# corrections and one for holidays.
-EXPECTED_PUBLIC_DECLARATIONS = 136
+# The trade totals setter, the live calculation, session corrections and
+# holidays each add one declaration and one definition.
+# expectation corrected: 136 -> 137 and 116 -> 117, because memory_plan.h
+# declares and c_abi.cpp implements strategy_memory_plan_v1.
+# expectation corrected: 137 -> 138 and 117 -> 118, because pineforge.h
+# declares and c_abi.cpp implements strategy_write_run_warnings_v1.
+EXPECTED_PUBLIC_DECLARATIONS = 138
 # Twenty declarations remain generated.
-EXPECTED_RUNTIME_IMPLEMENTATIONS = 116
+EXPECTED_RUNTIME_IMPLEMENTATIONS = 118
 
 # Per-module implementations, never static-runtime implementations. The
 # capability has its own declaration in native_module.hpp; the other eight

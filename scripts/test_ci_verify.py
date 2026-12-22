@@ -3686,12 +3686,12 @@ class CAbiRuntimeInventory(unittest.TestCase):
             _pf_api_names,
         )
         # The public count is read the way the script reads it: pineforge.h
-        # plus the three additive v1 headers.
+        # plus the four additive v1 headers.
         header = [name for relative in RUNTIME_HEADERS
                   for name in _pf_api_names(ROOT / 'include/pineforge' / relative)]
         runtime = _pf_api_names(ROOT / 'src/c_abi.cpp')
-        # Source rows: pineforge.h 125 + observer 3 + window 3 + sink 5;
-        # 116 c_abi.cpp definitions and twenty generated declarations.
+        # Source rows: pineforge.h 126 + observer 3 + window 3 + sink 5 + plan 1;
+        # 118 c_abi.cpp definitions and twenty generated declarations.
         # expectation corrected: 127 -> 128 and 107 -> 108, because the runtime
         # adds the export strategy_set_scratch_live_order_ids_limit_v1.
         # expectation corrected: 128 -> 129 and 108 -> 109, because the runtime
@@ -3704,10 +3704,14 @@ class CAbiRuntimeInventory(unittest.TestCase):
         # also exports strategy_set_aux_security_finer_feed (#1339).
         # The runtime supplies the totals setter and the live calculation.
         # "If it stays, its three inventories and the header text stay with it."
-        # The 136 declarations and 116 definitions include
-        # strategy_add_syminfo_session_correction and strategy_add_syminfo_session_holiday.
-        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 136)
-        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 116)
+        # The counts include strategy_add_syminfo_session_correction and _holiday.
+        # expectation corrected: 136 -> 137 and 116 -> 117, because memory_plan.h
+        # declares strategy_memory_plan_v1: "The runtime supplies the definition."
+        # expectation corrected: 137 -> 138 and 117 -> 118, because pineforge.h
+        # declares strategy_write_run_warnings_v1: "Hands the text of
+        # #strategy_get_run_warnings to write in pieces of any size".
+        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 138)
+        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 118)
         self.assertEqual(len(EXPECTED_RUNTIME), EXPECTED_RUNTIME_IMPLEMENTATIONS)
         self.assertEqual(len(header), EXPECTED_PUBLIC_DECLARATIONS)
         self.assertEqual(len(header), len(set(header)))
@@ -3725,10 +3729,10 @@ class CAbiRuntimeInventory(unittest.TestCase):
                      'strategy_report_sink_summary_v1',
                      'strategy_report_sink_diagnostics_v1',
                      'strategy_require_report_scratch_arena_v1',
-                     'strategy_release_run_results_v1',
+                     'strategy_release_run_results_v1', 'strategy_write_run_warnings_v1',
                      'strategy_set_scratch_tables_v1',
                      'strategy_set_scratch_live_order_ids_limit_v1',
-                     'strategy_set_cache_policy_v1',
+                     'strategy_set_cache_policy_v1', 'strategy_memory_plan_v1',
                      'strategy_stream_engine_layout_version',
                      'pf_output_series_limit_set_checked',
                      'pf_output_series_limit_failure',

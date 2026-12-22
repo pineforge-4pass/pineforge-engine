@@ -552,6 +552,20 @@ int main(int argc, char** argv) {
     }
 
     {
+        // A native module declares nothing: a switch not given is off, not refused.
+        pf_strategy_t s = abi.create(nullptr);
+        CHECK(s != nullptr);
+        auto spec = complete_spec("native-example-magnifier-not-given", 1);
+        CHECK(abi.configure(s, &spec) == 0);
+        pf_report_t report{};
+        abi.run_full(s, bars, 5, "5", "5", -1, 4, PF_MAGNIFIER_ENDPOINTS, &report);
+        CHECK(report.bar_magnifier_enabled == 0);
+        expect_closed_round_trip(report);
+        abi.report_free(&report);
+        abi.free_strategy(s);
+    }
+
+    {
         pf_strategy_t s = abi.create(nullptr);
         CHECK(s != nullptr);
         auto spec = complete_spec("native-example-bad-bars", 1);

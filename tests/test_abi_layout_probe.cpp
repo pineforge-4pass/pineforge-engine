@@ -87,8 +87,10 @@ using Scratch = std::remove_reference_t<
 // and DrawingSlot layouts (tests/stream_engine_layout_pins.inc).
 // expectation corrected: 30 -> 31, because the run-memory stores grow BacktestEngine
 // (tests/stream_engine_layout_pins.inc).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 31u,
-              "the 2.0.0 engine and consumer sizes require layout stamp 31");
+// expectation corrected: 31 -> 32, because the run virtuals take the bar magnifier switch as an int
+// (tests/stream_engine_layout_pins.inc).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 32u,
+              "the 2.0.0 engine and consumer layouts require layout stamp 32");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif

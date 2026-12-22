@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pineforge/cache_policy.hpp>
+#include <pineforge/detail/mapped_pages.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/metrics_stream.hpp>
@@ -17,7 +18,6 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <sys/mman.h>
 #include <type_traits>
 #include <unistd.h>
 #include <utility>
@@ -62,13 +62,13 @@ public:
             throw std::bad_array_new_length();
         constexpr auto id = std::is_same_v<T, TradeC> ? detail::Store::report :
             std::is_same_v<T, pf_equity_point_t> ? detail::Store::equity : detail::Store::output;
-        if (detail::StoreMemory::current) {
+        if (detail::StoreMemory::current()) {
             const auto requested = std::min(count, capacity_) * sizeof(T);
             capacity_ = std::max<std::size_t>(1, lease_.resize(id, requested) / sizeof(T));
         }
         // A returned array may survive the run. Keep a charged direct
         // array's reservation before the header, aligned independently of T.
-        if (count <= capacity_ && (!detail::StoreMemory::current || lease_.bytes() >= count * sizeof(T))) {
+        if (count <= capacity_ && (!detail::StoreMemory::current() || lease_.bytes() >= count * sizeof(T))) {
             const auto bytes = sizeof(Header) + count * sizeof(T);
             const auto extra = lease_.bytes() ? sizeof(detail::StoreLease) : 0;
             if (extra > std::numeric_limits<std::size_t>::max() - bytes)
@@ -127,14 +127,18 @@ public:
         return rows && header(rows)->backing ? header(rows)->peak : 0;
     }
 
-    // Keep the trailing partial page until its last row has been visited.
-    static void drop(const T* first, std::size_t count, bool last = true) {
+    // A read maps the pages around its own too. A reader names the first row of
+    // its walk in `rows` and gives back whole blocks of 64 KiB from there on.
+    // Keep the trailing partial block until its last row has been visited.
+    static void drop(const T* first, std::size_t count, bool last = true, const T* rows = nullptr) {
         const auto page = static_cast<std::uintptr_t>(::getpagesize());
+        const auto block = rows ? std::max<std::uintptr_t>(page, 64 * 1024) : page;
         const auto address = reinterpret_cast<std::uintptr_t>(first);
-        const auto start = address - address % page;
-        auto length = address - start + count * sizeof(T);
-        if (!last) length -= length % page;
-        if (length && ::madvise(reinterpret_cast<void*>(start), length, MADV_DONTNEED) != 0)
+        const auto walk = reinterpret_cast<std::uintptr_t>(rows ? rows : first);
+        const auto start = std::max(address - address % block, walk - walk % page);
+        auto end = address + count * sizeof(T);
+        if (!last) end -= end % block;
+        if (end > start && !detail::give_back_pages(reinterpret_cast<void*>(start), end - start))
             throw detail::ScratchIoError(errno, "release trade row window");
     }
 
@@ -143,7 +147,7 @@ public:
         for (std::size_t start = 0; start < count;) {
             const auto length = window ? std::min(window, count - start) : count - start;
             for (std::size_t i = start; i < start + length; ++i) visit_row(rows[i]);
-            if (window) drop(rows + start, length, start + length == count);
+            if (window) drop(rows + start, length, start + length == count, rows);
             start += length;
         }
     }
@@ -241,9 +245,9 @@ void visit_report_curve(const pf_equity_point_t* points, std::int64_t count, Vis
     }
     const metrics::ScratchCurveReader reader{points, count,
         [](const void* p, std::int64_t first, std::int64_t n, pf_equity_point_t* out) {
-            const auto* src = static_cast<const pf_equity_point_t*>(p) + first;
-            std::copy_n(src, n, out);
-            ReportRows<pf_equity_point_t>::drop(src, n);
+            const auto* rows = static_cast<const pf_equity_point_t*>(p);
+            std::copy_n(rows + first, n, out);
+            ReportRows<pf_equity_point_t>::drop(rows + first, n, true, rows);
         }};
     visit(metrics::SpillCurve(reader));
 }

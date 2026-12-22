@@ -5,7 +5,7 @@
 #include <pineforge/detail/scratch_slab.hpp>
 #include <pineforge/detail/scratch_arena.hpp>
 #include <pineforge/detail/scratch_directory.hpp>
-#include <pineforge/detail/run_quota.hpp>
+#include <pineforge/detail/work_files.hpp>
 #include <pineforge/owned_storage.hpp>
 #ifdef PINEFORGE_READ_COUNTERS
 #include <pineforge/detail/read_counters.hpp>
@@ -227,8 +227,7 @@ public:
         Part* next = nullptr;
         std::uint64_t base = 0, size = 0, reserved = 0;
         std::uint64_t reads = 0, read_bytes = 0;
-        bool mapped = false;
-        bool external = false;
+        bool mapped = false, external = false;
         std::uint8_t io_class = 0;
         StoreMemory::Traffic* traffic = nullptr;
         mutable std::uint16_t cached = 0; // head of this part's cache entries
@@ -237,6 +236,7 @@ public:
         unsigned char* rows = nullptr;
         std::size_t row_bytes = 0;
         std::unique_ptr<ScratchFileQuota> quota; // standalone physical owner only
+        std::unique_ptr<WorkFiles::File> counted; // the same, where the run has a limit
         ~Part();
     };
 
@@ -248,7 +248,7 @@ public:
     }
     explicit ScratchRun(std::size_t budget, std::string directory = {},
                         std::size_t window_bytes = CacheDefaults::default_spill_bytes,
-                        std::shared_ptr<StoreMemory> memory = {}) noexcept
+                        std::shared_ptr<StoreMemory> memory = {})
         : directory_(std::move(directory)), budget_(budget),
           memory_(std::move(memory)),
           slots_(std::min(Frames::maximum, std::min(pool_bytes(), window_bytes) / sizeof(Line))) {}
@@ -268,20 +268,20 @@ public:
                              pages == CacheCapacity{budget_}.lines(page_bytes));
     }
     static std::optional<std::size_t> owning_budget(std::size_t pages) noexcept {
-        if (active_ && active_->funds(pages))
-            return active_->limited() ? active_->budget_ : active_->budget_ - share(active_->budget_);
+        if (active() && active()->funds(pages))
+            return active()->limited() ? active()->budget_ : active()->budget_ - share(active()->budget_);
         return std::nullopt;
     }
-    static std::shared_ptr<ScratchRun> current() noexcept { return active_; }
-    static bool installed() noexcept { return active_ != nullptr; }
+    static std::shared_ptr<ScratchRun> current() noexcept { return active(); }
+    static bool installed() noexcept { return active() != nullptr; }
     class Scope {
     public:
         explicit Scope(std::shared_ptr<ScratchRun> run) noexcept
-            : previous_(std::exchange(active_, std::move(run))),
-              prior_memory_(std::exchange(StoreMemory::current, active_ ? active_->memory_ : nullptr)) {}
+            : previous_(std::exchange(active(), std::move(run))),
+              prior_memory_(std::exchange(StoreMemory::current(), active() ? active()->memory_ : nullptr)) {}
         ~Scope() {
-            StoreMemory::current = std::move(prior_memory_);
-            active_ = std::move(previous_);
+            StoreMemory::current() = std::move(prior_memory_);
+            active() = std::move(previous_);
         }
         Scope(const Scope&) = delete;
         Scope& operator=(const Scope&) = delete;
@@ -416,7 +416,7 @@ private:
         Index insert(Part& part, std::uint64_t last) noexcept;
     };
     Directory* extents() const noexcept { return extents_; }
-    inline static thread_local std::shared_ptr<ScratchRun> active_;
+    static std::shared_ptr<ScratchRun>& active() noexcept { static thread_local std::shared_ptr<ScratchRun> slot; return slot; }
     mutable std::mutex mutex_;
     std::shared_ptr<ScratchFile> file_;
     std::string directory_;
@@ -425,13 +425,15 @@ private:
     const std::size_t budget_;
     std::shared_ptr<StoreMemory> memory_;
     StoreLease page_charge_;
+    std::size_t data_held_ = 0; // taken off the process's data limit for the views
+    bool hold_data_limit(std::size_t views) noexcept;
     void account_pages() noexcept {
         if (memory_) page_charge_.resize(Store::pages,
             lines_.held * sizeof(Line) + view_bytes_ + split_bytes_);
     }
     std::size_t slots_;
-    std::size_t view_bytes_ = 0;
-    std::size_t split_bytes_ = 0;
+    std::size_t view_bytes_ = 0, split_bytes_ = 0;
+    std::shared_ptr<WorkFiles> work_files_ = WorkFiles::start();
     Frames lines_;
     Directory* extents_ = nullptr;
 
@@ -561,8 +563,8 @@ public:
         if (arena_) arena_->release_region(region_);
         arena_ = nullptr;
         if (fd_ >= 0 && !shared_disk()) {
-            const int result = ::close(fd_);
-            if (result == 0 && quota()) quota()->closed();
+            if (disk_) disk_->counted.reset();
+            if (::close(fd_) == 0 && quota()) quota()->closed();
         }
         fd_ = -1;
         disk_.reset();
@@ -714,7 +716,7 @@ public:
             reservation->finish();
         }
     }
-    void open(const char* prefix) {
+    void open(const char* prefix, const std::shared_ptr<WorkFiles>* files = nullptr) {
         if (slab_) return;
         if (opened()) return;
         if (auto* arena = ScratchArena::attached()) {
@@ -753,6 +755,10 @@ public:
                 ? QuotaArtifact::curve : QuotaArtifact::table;
             disk_ = std::make_unique<ScratchRun::Part>();
             disk_->quota = std::make_unique<ScratchFileQuota>(artifact);
+        } else if (auto counted = files ? *files : WorkFiles::next()) {
+            // A run hands over its own count for its one file.
+            disk_ = std::make_unique<ScratchRun::Part>();
+            disk_->counted = std::make_unique<WorkFiles::File>(std::move(counted));
         }
         const int opened = name.build(directory, directory.back() == '/' ? "" : "/", prefix, "-XXXXXX")
             ? ::mkstemp(name.data()) : -1;
@@ -789,6 +795,7 @@ public:
             io_error(error, "scratch cloexec");
         }
         fd_ = opened;
+        if (disk_ && disk_->counted) disk_->counted->opened(fd_);
         if (bounded_cache_enabled()) {
 #if defined(__linux__)
             struct statfs backing{};
@@ -815,6 +822,12 @@ public:
             }
 #endif
         }
+    }
+    // The count of the run in progress, else of the given one, else of the next one on this
+    // thread. A writer that uses no ScratchFile adds its own file to it. Null without a limit.
+    static std::shared_ptr<WorkFiles> work_files(const std::shared_ptr<ScratchRun>& last = nullptr) {
+        const auto& run = ScratchRun::active() ? ScratchRun::active() : last;
+        return run ? run->work_files_ : WorkFiles::next();
     }
     // Explicit arena-only path. Reserve the whole chunk directory now, before
     // the first write; max_bytes may be zero (a sub-chunk arena share).
@@ -903,9 +916,9 @@ public:
             std::optional<ScratchFileQuota::Growth> reservation;
             if (quota()) reservation.emplace(*quota(), length == 0 ? 0 : offset + length);
             prepare_write();
-            const auto chunk = write_transfer_size(count);
+            const auto chunk = admit(offset, write_transfer_size(count));
             const ssize_t written = ::pwrite(fd_, data, chunk, static_cast<off_t>(offset));
-            if (written > 0 && StoreMemory::current) StoreMemory::current->transfer(true, written);
+            if (written > 0 && StoreMemory::current()) StoreMemory::current()->transfer(true, written);
             if (written > 0) account_write(static_cast<std::uint64_t>(written));
             if (reservation && written >= 0) {
                 if (written > 0) reservation->wrote(offset + static_cast<std::uint64_t>(written));
@@ -939,7 +952,7 @@ public:
                 ? kCacheBytes - clean_bytes_read()
                 : static_cast<std::size_t>(std::numeric_limits<ssize_t>::max()));
             const auto received = ::pread(fd_, data, chunk, static_cast<off_t>(offset));
-            if (received > 0 && StoreMemory::current) StoreMemory::current->transfer(false, received);
+            if (received > 0 && StoreMemory::current()) StoreMemory::current()->transfer(false, received);
             if (received > 0 && bounded_cache_enabled()) {
                 add_clean_bytes(static_cast<std::uint32_t>(received));
                 if (clean_bytes_read() == kCacheBytes) discard_clean_cache();
@@ -997,12 +1010,12 @@ public:
         std::size_t written = 0;
         while (written < length) {
             prepare_write();
-            const auto chunk = write_transfer_size(length - written);
+            const auto chunk = admit(offset + written, write_transfer_size(length - written));
             const ssize_t count = ::pwrite(fd_, bytes + written, chunk,
                                            static_cast<off_t>(offset + written));
             if (count < 0 && errno == EINTR) continue;
             if (count <= 0) io_error(count < 0 ? errno : EIO, "scratch write");
-            if (StoreMemory::current) StoreMemory::current->transfer(true, count);
+            if (StoreMemory::current()) StoreMemory::current()->transfer(true, count);
             written += static_cast<std::size_t>(count);
             if (reservation) reservation->wrote(offset + written);
             account_write(static_cast<std::uint64_t>(count));
@@ -1038,7 +1051,7 @@ public:
                                           static_cast<off_t>(offset + received));
             if (count < 0 && errno == EINTR) continue;
             if (count <= 0) io_error(count < 0 ? errno : EIO, "scratch read");
-            if (StoreMemory::current) StoreMemory::current->transfer(false, count);
+            if (StoreMemory::current()) StoreMemory::current()->transfer(false, count);
             received += static_cast<std::size_t>(count);
             if (bounded_cache_enabled()) {
                 add_clean_bytes(static_cast<std::uint32_t>(count));
@@ -1050,6 +1063,10 @@ public:
 private:
     friend class ScratchRun;
     ScratchFileQuota* quota() const noexcept { return disk_ ? disk_->quota.get() : nullptr; }
+    // How much of a write may go in one piece. Refuses it when the run is over its limit.
+    std::size_t admit(std::uint64_t offset, std::size_t bytes) const {
+        return disk_ && disk_->counted ? disk_->counted->admit(offset, bytes) : bytes;
+    }
     void write_pages(std::uint64_t at, iovec* spans, std::size_t count, std::size_t bytes);
     template<class Operation> void disk_io(Operation operation) const {
         try { operation(); }
@@ -1192,6 +1209,7 @@ private:
 
 inline void ScratchRun::attach(const std::string& directory) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (work_files_) work_files_->require_limit();
     if (attached_) return;
     // The result directory governs every part, even the first one opened.
     // Validate it only when a disk user actually attaches.
@@ -1401,11 +1419,12 @@ inline void ScratchFile::write_pages(std::uint64_t at, iovec* spans, std::size_t
     check_extent(at, bytes);
     std::optional<ScratchFileQuota::Growth> reservation;
     if (quota()) reservation.emplace(*quota(), at + bytes);
+    admit(at, bytes); // a batch is always smaller than what may go in one piece
     while (count) {
         const auto n = ::pwritev(fd_, spans, static_cast<int>(count), static_cast<off_t>(at));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) io_error(n < 0 ? errno : EIO, "scratch write");
-        if (StoreMemory::current) StoreMemory::current->transfer(true, n);
+        if (StoreMemory::current()) StoreMemory::current()->transfer(true, n);
         at += static_cast<std::size_t>(n);
         if (reservation) reservation->wrote(at);
         auto done = static_cast<std::size_t>(n);
@@ -1432,7 +1451,7 @@ inline void ScratchRun::spill() {
     file->bound_cache();
     // Creation belongs to the run. Only subsequent I/O belongs to a store.
     try {
-        file->open("pineforge-run");
+        file->open("pineforge-run", &work_files_);
     } catch (const ReportScratchIoError& error) {
         throw AuxiliaryScratchIoError(error);
     }
@@ -2102,5 +2121,16 @@ inline void ScratchRun::observe(OwnedStorage& out) const noexcept {
         out.metadata(sizeof(Part) + sizeof(ScratchFileQuota));
         file_->quota()->observe_owned_storage(out);
     }
+}
+
+// Some owners hand on only that a write failed. When a run went over the limit of its files,
+// that is the reason of its failure: answers with its text and puts its code into value.
+inline std::string work_file_reason(std::string text, RunFailureValue& value,
+                                    const std::shared_ptr<ScratchRun>& last) {
+    const auto files = ScratchFile::work_files(last);
+    auto refusal = files ? files->refusal() : RunFailureValue{};
+    if (refusal.code == RunFailureCode::none) return text;
+    value = std::move(refusal);
+    return files->message();
 }
 } // namespace pineforge::detail

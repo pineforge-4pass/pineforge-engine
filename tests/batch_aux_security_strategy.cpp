@@ -3,6 +3,7 @@
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/run_failure.hpp>
 
+#include <cstdlib>
 #include <limits>
 
 namespace {
@@ -61,6 +62,9 @@ PF_API int strategy_get_effective_settings(pf_strategy_t, char* json, std::size_
         settings::receipt(R"({"version":1,"inputs":[],"overrides":[]})", json, capacity, required);
     });
 }
+
+// The driver decides whether this module stands for a declaring script.
+PF_API int strategy_declares_bar_magnifier() { return std::getenv("TEST_DECLARES_MAGNIFIER") ? 1 : 0; }
 
 PF_API void strategy_set_input(pf_strategy_t, const char*, const char*) {}
 PF_API void strategy_set_override(pf_strategy_t, const char*, const char*) {}

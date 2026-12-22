@@ -286,7 +286,7 @@ Probe `strategy_get_run_warnings` with `hasattr` before binding or calling it.
 After report assembly, read it while the strategy handle is still live and
 before any later run, stream-begin, setter or `strategy_free`. The returned
 UTF-8 JSON array contains objects with a string `code` and an object `args`;
-`[]` means no warnings, and NULL is returned for a NULL handle.
+`[]` means no warnings, and NULL is returned for a NULL handle. `strategy_write_run_warnings_v1` hands the same bytes to a callback in pieces, for a run whose warnings can be long; `docker/run_json.py` uses it when the library has it.
 Both Python runners expose a nonempty parsed list as `diagnostics.warnings`;
 `scripts/run_strategy.py` also prints one warning summary line and includes the
 diagnostics in a requested trace JSON. An older library or an empty list adds

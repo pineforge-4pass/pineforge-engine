@@ -61,9 +61,28 @@ struct Terms {
     std::optional<double> maintenance_long = {}, maintenance_short = {};
     double call_multiple = 4.0; // Multiply after cutting the shortfall to whole steps.
 
+    // A margin as declared: a percent and 100, or a share and 1. The size of a
+    // call divides by this number and not by the share rounded from it.
+    // Without a declaration the share is the number.
+    struct Declared { double number, unit; };
+    std::optional<Declared> declared_long = {}, declared_short = {};
+
+    // Both shares follow from the declared numbers.
+    Terms& declare_margins(double longs, double shorts, double unit) {
+        declared_long = Declared{longs, unit};
+        declared_short = Declared{shorts, unit};
+        long_margin = longs / unit;
+        short_margin = shorts / unit;
+        return *this;
+    }
+
     double maintenance(Steps position) const {
         return position > 0 ? maintenance_long.value_or(long_margin)
                             : maintenance_short.value_or(short_margin);
+    }
+
+    Declared declared(Steps position) const {
+        return (position > 0 ? declared_long : declared_short).value_or(Declared{maintenance(position), 1});
     }
 
     // Apply the point value to the position at the tick price.
@@ -72,9 +91,9 @@ struct Terms {
     }
 };
 
-// Only the first look after a fill took units marks the peak and drawdown.
-inline std::optional<double> mark_drawdown(std::size_t& cuts, double& peak, double equity) {
-    if (!std::exchange(cuts, 0)) return {};
+// Only a fill that took units marks the peak and drawdown.
+inline std::optional<double> mark_drawdown(std::size_t cuts, double& peak, double equity) {
+    if (!cuts) return {};
     peak = std::max(peak, equity);
     return peak - equity;
 }
@@ -102,9 +121,9 @@ private:
     std::size_t count_ = 0;
 };
 
-// The account behind the machine. It says what a call may cost, books
-// every lot itself, and asks for a margin call when a look finds too
-// little money. The caller supplies the currency rate and the room for calls.
+// The account behind the machine. It says what a call may cost, books every
+// lot itself, and asks for a margin call when a look finds too little money. The
+// caller supplies the currency rate, the room for calls and results that spend no lot.
 class Account final : public Money {
 public:
     Account(const Market& market, const Terms& terms, storage::Shared output = storage::make_pool())
@@ -231,6 +250,14 @@ public:
     void restore(State state) {
         state_ = std::move(state);
         rebuild_basis();
+    }
+
+    // A direct trade and a settled cut use the same two sums. Even at
+    // the same price the next order must see the new balance.
+    void book_result(double net) noexcept {
+        forget_equity();
+        if (net > 0) state_.gain += net;
+        else state_.loss -= net;
     }
 
 private:

@@ -23,10 +23,10 @@ class NativeRunDispatch : public IExecutionConsumer {
 public:
     void run_simple(BacktestEngine&, const Bar*, int) final;
     void run_tf(BacktestEngine&, const Bar*, int, const std::string&, const std::string&,
-                bool, int, MagnifierDistribution) final;
+                int, int, MagnifierDistribution) final;
     void run_rich(BacktestEngine&, const Bar*, int, const std::string&, const std::string&,
                   const std::unordered_map<std::string, std::string>&, const SymInfo&,
-                  const void*, bool, int, MagnifierDistribution) final;
+                  const void*, int, int, MagnifierDistribution) final;
     bool stream_begin(BacktestEngine&, const Bar*, int, const std::string&, const std::string&) final;
     bool stream_push_bar(BacktestEngine&, const Bar&) final;
     bool stream_push_tick(BacktestEngine&, const TradeTick&) final;
@@ -37,10 +37,10 @@ public:
 private:
     virtual void run_simple(NativeStrategyHost&, const Bar*, int) = 0;
     virtual void run_tf(NativeStrategyHost&, const Bar*, int, const std::string&, const std::string&,
-                        bool, int, MagnifierDistribution) = 0;
+                        int, int, MagnifierDistribution) = 0;
     virtual void run_rich(NativeStrategyHost&, const Bar*, int, const std::string&, const std::string&,
                           const std::unordered_map<std::string, std::string>&, const SymInfo&,
-                          const void*, bool, int, MagnifierDistribution) = 0;
+                          const void*, int, int, MagnifierDistribution) = 0;
     virtual bool stream_begin(NativeStrategyHost&, const Bar*, int, const std::string&, const std::string&) = 0;
     virtual bool stream_push_bar(NativeStrategyHost&, const Bar&) = 0;
     virtual bool stream_push_tick(NativeStrategyHost&, const TradeTick&) = 0;
@@ -169,8 +169,10 @@ public:
         order_machine::Side side;
     };
     using Cuts = order_machine::storage::Slice<order_machine::Taken>;
-    using Take = std::function<Fill(Steps, double, const order_machine::Machine::Preferred&,
-                                    std::optional<double>, const Cuts&)>;
+    struct Take : std::function<Fill(Steps, double, const order_machine::Machine::Preferred&,
+                                     std::optional<double>, const Cuts&)> {
+        std::function<bool(Steps, double, std::optional<double>)> can_fill;
+    };
     using GroupRecipient = std::function<bool(Ticket, Ticket)>;
     using Eligible = std::function<bool(Ticket)>;
     using Activations = order_machine::storage::Rows<Activation>;
@@ -211,6 +213,9 @@ public:
     Delivery settle(const Take&, const Live&, const Fill& quote, double price,
                     const std::vector<Ticket>& selected);
     Delivery execute(const Live&, const Fill& quote, double price, const std::vector<Ticket>& selected);
+    // Whether settle(), or without a turn execute(), would trade this quote.
+    // Asking changes nothing.
+    bool can_fill(const Take&, const Live&, const Fill& quote, double price);
 
 private:
     friend class ::pineforge::NativeExecutionConsumer;
@@ -232,6 +237,7 @@ private:
     void look_at(double price, const NativeCoordinate&);
     Steps steps(double magnitude) const;
     std::optional<double> ceiling(const Live&, Steps opening, Steps closing) const;
+    order_machine::Order current_order(const Live&, const Fill& quote) const;
     Ticket place_of(Ticket incarnation) const;
     static Price trigger(const native_order::Trigger&);
     static order_machine::Instruction instruction(const Live&);
@@ -280,6 +286,7 @@ private:
         using Machine::return_price;
         using Machine::turn_price;
         using Machine::take_current;
+        using Machine::can_take_current;
         using Machine::quote;
         using Machine::submit;
         using Machine::cancel_index;

@@ -24,10 +24,10 @@ extern "C" int strategy_capabilities_receipt(pf_strategy_t, char*, std::size_t, 
 static std::optional<live::Json> compiled_declaration(BacktestEngine& host, std::string_view name) {
     using ::pineforge::detail::strategy_module_symbol;
     const auto version = strategy_module_symbol(host, "strategy_capabilities_api_version",
-                                                strategy_capabilities_api_version);
+                                                PF_LINKED(strategy_capabilities_api_version));
     if (!version || version() != PF_CAPABILITIES_API_VERSION) return {};
     const auto read = strategy_module_symbol(host, "strategy_capabilities_receipt",
-                                             strategy_capabilities_receipt);
+                                             PF_LINKED(strategy_capabilities_receipt));
     std::size_t required = 0;
     if (!read || read(&host, nullptr, 0, &required, nullptr, 0) != PF_SETTINGS_BUFFER_TOO_SMALL ||
         required < 2 || required > 1024 * 1024)

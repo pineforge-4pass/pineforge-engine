@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_kept_calendar_limit)
+pineforge_add_unit_test(test_kept_calendar_limit)

@@ -7,10 +7,15 @@
 
 // Generated exports are optional. The weak reference also works for a
 // statically linked strategy executable without an exported symbol table.
+// The linker of macOS refuses a name that no file defines, weak or not, and
+// no strategy defines all of these. There PF_LINKED leaves the reference out,
+// and a function is only looked up by name among the module's exports.
 #if defined(__APPLE__)
 #define PF_WEAK_STRATEGY_EXPORT __attribute__((weak_import, visibility("default")))
+#define PF_LINKED(function) static_cast<decltype(&function)>(nullptr)
 #else
 #define PF_WEAK_STRATEGY_EXPORT __attribute__((weak, visibility("default")))
+#define PF_LINKED(function) function
 #endif
 
 namespace pineforge::detail {

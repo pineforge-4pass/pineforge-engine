@@ -17,6 +17,7 @@
 #include <signal.h>
 #include <stdexcept>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <type_traits>
 #include <unistd.h>
@@ -532,6 +533,23 @@ void ScratchArena::write(Region& region, std::uint64_t offset,
     }
 }
 
+// Rows in a memory file are shared memory, which a limit on the private memory of
+// the process doesn't count. While they are held, that limit is lower by their size,
+// so both stay inside it. False: it has no room for them.
+bool ScratchRun::hold_data_limit(std::size_t views) noexcept {
+    if (!limited()) return true;
+    static std::mutex changes; // runs side by side share the one limit of the process
+    const std::lock_guard<std::mutex> lock(changes);
+    struct rlimit data{};
+    if (::getrlimit(RLIMIT_DATA, &data) != 0 || data.rlim_cur == RLIM_INFINITY) return true;
+    const auto whole = data.rlim_cur + data_held_;
+    if (whole <= views) return false;
+    data.rlim_cur = whole - views;
+    if (::setrlimit(RLIMIT_DATA, &data) != 0) return false;
+    data_held_ = views;
+    return true;
+}
+
 bool ScratchRun::fit_rows(Part& part, std::uint64_t bytes) noexcept {
 #if defined(__linux__) && defined(MFD_CLOEXEC)
     const auto limit = pool_bytes();
@@ -542,16 +560,22 @@ bool ScratchRun::fit_rows(Part& part, std::uint64_t bytes) noexcept {
     if (charge > limit - lines_.held * sizeof(Line) - split_bytes_ - (view_bytes_ - old))
         return false;
 
+    const auto views = view_bytes_ - old + charge;
     if (charge > old) {
+        if (!hold_data_limit(views)) return false;
+        const auto refused = [&] {
+            hold_data_limit(view_bytes_);
+            return false;
+        };
         const int fd = old ? part.memory : ::memfd_create("rows", MFD_CLOEXEC);
-        if (fd < 0) return false;
+        if (fd < 0) return refused();
         // Secure both the address range and its pages before touching it.
         // The two addresses on growth share the same physical prefix.
         void* address = ::mmap(nullptr, charge, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         if (address == MAP_FAILED || ::fallocate(fd, 0, old, charge - old) != 0) {
             if (address != MAP_FAILED) ::munmap(address, charge);
             if (!old) ::close(fd);
-            return false;
+            return refused();
         }
         auto* rows = static_cast<unsigned char*>(address);
         if (old) {
@@ -560,7 +584,7 @@ bool ScratchRun::fit_rows(Part& part, std::uint64_t bytes) noexcept {
             if (!copy_resident(part, 0, rows, part.size)) {
                 ::munmap(rows, charge);
                 ::close(fd);
-                return false;
+                return refused();
             }
             forget(part);
             part.memory = fd;
@@ -569,11 +593,12 @@ bool ScratchRun::fit_rows(Part& part, std::uint64_t bytes) noexcept {
     } else if (charge < old) {
         if (::ftruncate(part.memory, charge) != 0) return false;
         ::munmap(part.rows + charge, old - charge);
+        hold_data_limit(views);
     }
     // Growth can expose the unused tail of the last retained page.
     const auto tail = std::min<std::size_t>(bytes, old);
     if (tail > part.size) std::memset(part.rows + part.size, 0, tail - part.size);
-    view_bytes_ = view_bytes_ - old + charge;
+    view_bytes_ = views;
     account_pages();
     part.row_bytes = charge;
     return true;
@@ -588,6 +613,7 @@ void ScratchRun::release_rows(Part& part) noexcept {
     ::munmap(part.rows, part.row_bytes);
     ::close(part.memory);
     view_bytes_ -= part.row_bytes;
+    hold_data_limit(view_bytes_);
     account_pages();
     part.rows = nullptr;
     part.row_bytes = 0;

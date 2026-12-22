@@ -453,14 +453,13 @@ bool mixed_rates() {
     ok &= row(orders::entry, SizeKind::Cash, Side::Sell, Why::Money);
     ok &= row(orders::entry, SizeKind::PercentOfEquity, Side::Buy, Why::NoUnits);
     ok &= row(orders::entry, SizeKind::PercentOfEquity, Side::Sell, Why::Money);
-    // Below zero equity, buy margin makes a fixed buy zero before the money check.
-    ok &= row(plain_order, SizeKind::Units, Side::Buy, Why::NoUnits);
-    // A prior sell does not give the margined fixed buy any units.
-    ok &= row(plain_order, SizeKind::Units, Side::Sell, Why::NoUnits);
-    // Below zero equity, buy margin makes a cash buy zero before the money check.
-    ok &= row(plain_order, SizeKind::Cash, Side::Buy, Why::NoUnits);
-    // A prior sell does not give the margined cash buy any units.
-    ok &= row(plain_order, SizeKind::Cash, Side::Sell, Why::NoUnits);
+    // expectation corrected (four rows): NoUnits -> Money. Below zero equity the size of a
+    // margined buy is cut as the call gives it, and the funds test then refuses it.
+    // docs/order-machine.md: "Below zero equity, (i) always fails".
+    ok &= row(plain_order, SizeKind::Units, Side::Buy, Why::Money);
+    ok &= row(plain_order, SizeKind::Units, Side::Sell, Why::Money);
+    ok &= row(plain_order, SizeKind::Cash, Side::Buy, Why::Money);
+    ok &= row(plain_order, SizeKind::Cash, Side::Sell, Why::Money);
     ok &= row(plain_order, SizeKind::PercentOfEquity, Side::Buy, Why::NoUnits);
     ok &= row(plain_order, SizeKind::PercentOfEquity, Side::Sell, Why::NoUnits);
     return ok;

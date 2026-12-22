@@ -21,6 +21,24 @@ namespace pineforge::source {
 
 class PineStrategyHost;
 
+// The periods around the present input: the present period, and the next one
+// because a reader has to know when it starts. A forming last input adds its
+// own entry, so at most three are held. An ended period is dropped; a request's
+// own history keeps its values. The other fields say where the retained input
+// is read next, and repeat what was in force before the first input: a period
+// has the same values whenever it is read.
+template<class Period>
+struct PeriodsInHand : std::vector<Period> {
+    std::size_t next_input = 0;       // the input that opens the next period to read
+    std::size_t confirmed = 0;        // the number of inputs before the forming one
+    std::int64_t first_child_ms = 0;  // when the run's first period starts
+    const NativeDayPartition* active_days = nullptr;
+    const NativeDayPartition* daily_feed = nullptr;
+    bool by_default = false;          // neither the run nor the site asked for projection
+    bool holds_tail = false;          // the forming input belongs to a trading day
+    bool reads_tail = false;          // and the request reads it
+};
+
 // The driver supplies chart bars. The scheduler publishes the script's
 // history and runs its calculations as the order link plays each bar.
 class PineScheduler {

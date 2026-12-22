@@ -59,7 +59,7 @@ public:
     }
     // Installation is scoped to a pump. The count itself is retained by
     // every live owner, including a report returned to the caller.
-    inline static thread_local std::shared_ptr<StoreMemory> current;
+    static std::shared_ptr<StoreMemory>& current() noexcept { static thread_local std::shared_ptr<StoreMemory> slot; return slot; }
     inline static thread_local bool observe = false;
 
     std::size_t take(Store id, std::size_t wanted, bool partial) noexcept {
@@ -126,7 +126,7 @@ public:
     }
     std::size_t resize(Store id, std::size_t bytes, bool partial = true) noexcept {
         if (!run_) {
-            run_ = StoreMemory::current;
+            run_ = StoreMemory::current();
             if (!run_) return bytes;
             id_ = id;
         }

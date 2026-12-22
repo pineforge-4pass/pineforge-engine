@@ -354,14 +354,14 @@ class LoadRequests(unittest.TestCase):
             (root / "sibling").mkdir()
             (root / "sibling" / "requests.json").write_text("{broken", encoding="utf-8")
             opened = []
-            real_open = Path.read_bytes
+            real_open = Path.open
 
-            def spy(path):
+            def spy(path, *args, **kwargs):
                 opened.append(str(path))
-                return real_open(path)
+                return real_open(path, *args, **kwargs)
 
             env = {REQUESTS_ROOT_ENV: str(root), "PINEFORGE_PINE_LIBRARIES": str(root / "nowhere")}
-            with mock.patch.object(Path, "read_bytes", spy):
+            with mock.patch.object(Path, "open", spy):
                 self.assertIsNotNone(load_probe_requests(Path("/build") / SLUG, environ=env))
             self.assertTrue(opened)
             for path in opened:

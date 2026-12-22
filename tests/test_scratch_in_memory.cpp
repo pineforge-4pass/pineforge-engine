@@ -1,3 +1,4 @@
+#include <pineforge/detail/mapped_pages.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -6,12 +7,14 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -99,7 +102,7 @@ void two_parts() {
     first.write(0, rows.data(), rows.size());
     second.write(0, records.data(), records.size());
     auto* view = map(first, rows);
-    require(::madvise(view, rows.size(), MADV_DONTNEED) == 0, "discard failed");
+    require(detail::give_back_pages(view, rows.size()), "discard failed");
     require(std::equal(rows.begin(), rows.end(), view), "discard lost rows");
     view[page] = rows[page] = 92;
     check(first, rows);
@@ -268,9 +271,70 @@ void surviving_view() {
         require(file.descriptor() < 0, "result opened a file");
     }
     require(run.expired(), "result kept the run alive");
-    require(::madvise(rows, expected.size(), MADV_DONTNEED) == 0, "result discard failed");
+    require(detail::give_back_pages(rows, expected.size()), "result discard failed");
     require(std::equal(expected.begin(), expected.end(), rows), "result lost after release");
     require(::munmap(rows, expected.size()) == 0, "result unmap failed");
+}
+
+// A view is shared memory. While it is held, the process's limit on private
+// memory is lower by its size.
+void data_limit() {
+    struct rlimit before{};
+    require(::getrlimit(RLIMIT_DATA, &before) == 0, "NOT COMPARED: the data limit cannot be read");
+    auto limit = before;
+    limit.rlim_cur = std::min<rlim_t>(before.rlim_max, rlim_t{1} << 50);
+    require(::setrlimit(RLIMIT_DATA, &limit) == 0, "NOT COMPARED: the data limit cannot be set");
+    const auto held = [&](std::size_t bytes, const char* reason) {
+        const auto unit = static_cast<std::size_t>(::getpagesize());
+        struct rlimit now{};
+        require(::getrlimit(RLIMIT_DATA, &now) == 0, "NOT COMPARED: the data limit cannot be read");
+        require(now.rlim_cur == limit.rlim_cur - (bytes + unit - 1) / unit * unit, reason);
+    };
+    detail::StoreMemory::Limits stores;
+    stores.fill(budget);
+    const auto limited = [&] {
+        return std::make_shared<ScratchRun>(budget, std::string(), CacheDefaults::default_spill_bytes,
+                                            std::make_shared<detail::StoreMemory>(stores));
+    };
+    {
+        ScratchRun::Scope scope(limited());
+        ScratchFile file, other;
+        file.open("counted");
+        Bytes expected(2 * page + 5, 21);
+        file.write(0, expected.data(), expected.size());
+        held(0, "rows without a view changed the data limit");
+        auto* view = map(file, expected);
+        held(expected.size(), "a view is outside the data limit");
+        require(::munmap(view, expected.size()) == 0, "counted unmap failed");
+        file.write(expected.size(), expected.data(), expected.size());
+        held(2 * expected.size(), "a longer view kept its old share");
+        file.truncate(page);
+        held(page, "a shorter view kept its old share");
+        other.open("refused");
+        other.write(0, expected.data(), expected.size());
+        calls::refuse_memory = true;
+        view = map(other, expected);
+        require(!calls::refuse_memory && other.descriptor() >= 0, "NOT COMPARED: no view was refused");
+        require(::munmap(view, expected.size()) == 0, "refused unmap failed");
+        held(page, "a refused view kept a share");
+    }
+    held(0, "released views still count");
+    const auto many = [&] {
+        ScratchRun::Scope scope(limited());
+        const Bytes expected(page, 7);
+        for (int i = 0; i < 1000; ++i) {
+            ScratchFile file;
+            file.open("beside");
+            file.write(0, expected.data(), expected.size());
+            require(::munmap(map(file, expected), expected.size()) == 0, "beside unmap failed");
+        }
+    };
+    auto first = std::async(std::launch::async, many);
+    auto second = std::async(std::launch::async, many);
+    first.get();
+    second.get();
+    held(0, "two runs side by side lost a share");
+    require(::setrlimit(RLIMIT_DATA, &before) == 0, "NOT COMPARED: the data limit cannot be put back");
 }
 
 struct Model {
@@ -449,6 +513,7 @@ int main(int argc, char** argv) {
         ran |= run("retries", retries);
         ran |= run("refusal", refused_view);
         ran |= run("result", surviving_view);
+        ran |= run("data_limit", data_limit);
         require(ran, "unknown scratch case");
         return 0;
     } catch (const std::exception& error) {

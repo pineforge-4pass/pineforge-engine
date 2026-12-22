@@ -233,12 +233,12 @@ private:
 
 // Startup/teardown on a single thread. Later core creation snapshots the
 // then-current shared context; an existing owner is never retargeted.
-inline thread_local std::shared_ptr<NativeHistoryContext> native_history_context;
+inline std::shared_ptr<NativeHistoryContext>& native_history_context() noexcept { static thread_local std::shared_ptr<NativeHistoryContext> slot; return slot; }
 class NativeHistoryContextScope {
 public:
     explicit NativeHistoryContextScope(std::shared_ptr<NativeHistoryContext> context) noexcept
-        : previous_(std::exchange(native_history_context, std::move(context))) {}
-    ~NativeHistoryContextScope() { native_history_context = std::move(previous_); }
+        : previous_(std::exchange(native_history_context(), std::move(context))) {}
+    ~NativeHistoryContextScope() { native_history_context() = std::move(previous_); }
     NativeHistoryContextScope(const NativeHistoryContextScope&) = delete;
     NativeHistoryContextScope& operator=(const NativeHistoryContextScope&) = delete;
 private:
@@ -824,7 +824,7 @@ inline std::unique_ptr<NativeHistoryOwner> acquire_native_history(
         const native_order::RunIdentity& identity) {
     // No supplied context preserves existing product behavior. It is
     // UNSUPPLIED in proof qualification, never a successful new input refusal.
-    const auto context = native_history_context;
+    const auto context = native_history_context();
     return context ? context->acquire(identity) : nullptr;
 }
 } // namespace pineforge::detail

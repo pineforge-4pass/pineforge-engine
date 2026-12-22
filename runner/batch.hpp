@@ -112,7 +112,8 @@ struct Options {
     string so, chart, cpp, info, index, input_tf, script_tf, zone, distribution = "endpoints";
     string aux_feed, aux_input_tf;
     string sink, replay_path, identity, directory;
-    bool magnify = false, weighted = false, transpiled = false, replay = false;
+    std::optional<bool> magnify;  // empty: not given, so the script's declaration counts
+    bool weighted = false, transpiled = false, replay = false;
     bool binary = false, verify = true, compat = false, bench = false;
     int samples = 4, dist = 3, warmup = 3, repeats = 20;
     int64_t feed_limit = 0;
@@ -126,10 +127,22 @@ struct Options {
     string metrics;
     bool outputs = false;
     bool jailed = false, capabilities = false, supervised = false;
-    std::optional<std::uint64_t> live_limit, memory_limit;
-    int sink_fd = -1;
+    std::optional<std::uint64_t> live_limit, memory_limit, process_limit, work_limit;
+    bool process_limit_auto = false, work_limit_auto = false, memory_plan = false, memory_record = false;
+    bool channel = false; // asked for beside a plan, which counts it and does not open it
+    std::optional<std::uint64_t> chart_bars, aux_bars; // a plan takes them in place of a file
+    std::optional<std::uint64_t> area; // the size of a scratch area that the caller has made
+    bool rows_out = false; // the rows of the report go to a descriptor of the caller
+    int sink_fd = -1, output = -1;
     std::shared_ptr<SinkWriter> private_writer;
+    bool limited() const { return process_limit_auto || process_limit; }
+    bool counted() const { return memory_plan || memory_record || limited(); }
+    bool work_limited() const { return work_limit_auto || work_limit; }
+    // A jailed run writes no file, so the text of its report waits in memory.
+    bool keeps_text() const { return jailed && !rows_out; }
 };
+// The engine reads its limit for work files here, always as a plain number.
+constexpr auto work_limit_variable = "PINEFORGE_WORK_FILE_LIMIT_BYTES";
 
 // A script holds tagged absolute readings, never durations or report fields.
 class Clock {
@@ -145,23 +158,20 @@ public:
 };
 
 struct Bars {
-    vector<pf_bar_t> rows;
-    vector<int64_t> closes;
-    std::shared_ptr<void> mapped, mapped_closes;
+    // A mapped file, or the one array a CSV was read into.
+    std::shared_ptr<void> rows, closes;
     string digest, raw_digest;
     int count = 0;
     std::size_t offset = 0;
     pf_bar_t* data() {
-        auto* p = mapped ? static_cast<pf_bar_t*>(mapped.get()) : rows.data();
+        auto* p = static_cast<pf_bar_t*>(rows.get());
         return offset ? p + offset : p;
     }
     const pf_bar_t* data() const {
-        auto* p = mapped ? static_cast<const pf_bar_t*>(mapped.get()) : rows.data();
+        auto* p = static_cast<const pf_bar_t*>(rows.get());
         return offset ? p + offset : p;
     }
-    const int64_t* ends() const {
-        return mapped_closes ? static_cast<const int64_t*>(mapped_closes.get()) : closes.data();
-    }
+    const int64_t* ends() const { return static_cast<const int64_t*>(closes.get()); }
 };
 struct Feed { string frame; Bars bars; };
 struct Instrument { string key; Value facts; vector<Feed> feeds; };
@@ -193,8 +203,10 @@ Value install_feeds(const Library&, pf_strategy_t, const Inputs&);
 // the first report byte is committed, without retaining the curve in a DOM.
 class Column {
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file_{nullptr, &std::fclose};
-    string memory_;
+    // Without a file. A full piece stays where it is, so the text is there once.
+    vector<string> pieces_;
 public:
+    static constexpr std::size_t piece_bytes = 16 * 1024;
     std::size_t size = 0;
     explicit Column(const string& directory);
     void append(string_view row);
@@ -204,8 +216,14 @@ public:
 };
 struct Report {
     string start, middle, end;
+    // The lists of the run warnings stand in the start, each where a line feed holds its place.
+    vector<Column> warnings;
     Column trades, equity;
+    // The lists of the recorded outputs come behind the end, each with the text after it.
+    vector<std::pair<Column, string>> lists;
+    std::optional<int64_t> closed; // trades, without those still open at the end
     explicit Report(const string& dir) : trades(dir), equity(dir) {}
+    string& tail() { return lists.empty() ? end : lists.back().second; }
     void publish(int fd);
 };
 struct Capture {
@@ -233,17 +251,19 @@ struct Replay {
     void join_trade(Value& trade, std::size_t index);
     void join_equity(Value& point, std::size_t index);
 };
+class Outputs;
 struct Rows {
     Report& report;
     Replay* replay;
+    Outputs* outputs;
     Value reference;
-    Value recorded = array(), events = array(), constants;
     int64_t closed = 0, wins = 0, losses = 0;
     double best = 0, worst = 0, cumulative = 0, peak = 0, drawdown = 0;
     bool early = false;
     bool external = false;
     pf_equity_point_t first{}, last{};
-    Rows(Report& result, Replay* companion) : report(result), replay(companion) {}
+    Rows(Report& result, Replay* companion, Outputs* recorded)
+        : report(result), replay(companion), outputs(recorded) {}
     void trade(Value row);
     void point(Value row);
     void load(const Capture&, const Options&, const Library&, pf_strategy_t, const pf_report_t&);
@@ -261,6 +281,27 @@ struct Run {
     ~Run();
     void release();
     void check_status() const;
+};
+// What a run recorded. Every value goes into the column of its list as soon as
+// its row is read. The manifest, the constants and the horizontal lines stay in
+// memory: they do not grow with the run.
+class Outputs {
+    struct Series { Value entry; int64_t slot; Column values; };
+    const Run& run_;
+    const bool lists_; // no: the rows are in a sink of the caller
+    Value document_, record_, constants_ = array(), lines_ = array();
+    int64_t rows_ = 0;
+    Column opens_, closes_, events_;
+    vector<Series> series_; // in slot order
+    std::exception_ptr fault_; // of a list, told after the checks of the sink
+    void event(const Value& row);
+public:
+    Outputs(const Run&, const string& directory, bool lists);
+    // Takes the rows, events and constants of the sink and leaves other rows alone.
+    void read(char tag, Value&& row);
+    // Every check that can still refuse the run.
+    void finish();
+    void write(Report& report);
 };
 
 struct Phases {
@@ -286,7 +327,6 @@ struct Window {
     void verify(const Run&) const;
 };
 Value report_shape(std::size_t points, std::size_t trades);
-Value outputs_document(const Run&, const Rows&, bool summary);
 void check_window(const Value&, const Value&, const Value&, const Rows&);
 Value fingerprint(const Options&, const Inputs&, const Run&, const Value& runtime);
 Report assemble(const Options&, const Inputs&, const Run&, double elapsed, const Value& samples, Phases&);

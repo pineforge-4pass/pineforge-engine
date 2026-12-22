@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+// Reads the one-minute closes of as many other symbols as the test names, and the
+// daily close of its own. When the test asks for it, it adds to a list of its own
+// until no memory is left, or it ends the run with an error of its own.
+#include <pineforge/source/pine_strategy_host.hpp>
+#include <pineforge/checked_settings.hpp>
+#include <pineforge/log.hpp>
+#include <pineforge/run_failure.hpp>
+
+#include <array>
+#include <cstdlib>
+#include <limits>
+#include <list>
+#include <string>
+#include <vector>
+
+namespace {
+namespace settings = pineforge::checked_settings;
+
+std::string given(const char* name) {
+    const char* value = std::getenv(name);
+    return value ? value : "";
+}
+// The limit for work files as it stands when this library is loaded.
+const std::string work_limit = given("PINEFORGE_WORK_FILE_LIMIT_BYTES");
+
+class MemoryStrategy final : public pineforge::source::PineStrategyHost {
+    std::vector<double> closes_; // of each other symbol, then the daily one
+    std::list<std::array<double, 16>> list_; // small blocks, so that nothing is left at the end
+    const std::string fills_ = given("TEST_FILL_MEMORY");
+    const int step_ = given("TEST_TRADE_STEP").empty() ? 4 : std::stoi(given("TEST_TRADE_STEP"));
+    const std::size_t others_ = given("TEST_OTHER_SYMBOLS").empty() ? 0 : std::stoul(given("TEST_OTHER_SYMBOLS"));
+    const bool daily_ = !given("TEST_DAILY_REQUEST").empty();
+    const bool fails_ = !given("TEST_SCRIPT_ERROR").empty();
+
+    void fill() { for (;;) list_.emplace_back(); }
+    void fill_without_throwing() noexcept { fill(); }
+
+public:
+    MemoryStrategy() {
+        configure_pine_strategy({});
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+        closes_.resize(others_ + (daily_ ? 1 : 0));
+    }
+
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        for (std::size_t i = 0; i < others_; ++i)
+            register_security_eval(static_cast<int>(i), "TEST:S" + std::to_string(i), "1", input_tf_,
+                                   false, false, false);
+        if (daily_) register_security_eval(static_cast<int>(others_), "D", input_tf_, false, false);
+    }
+
+    void evaluate_security(int id, const pineforge::Bar& bar, bool complete) override {
+        if (complete) closes_.at(static_cast<std::size_t>(id)) = bar.close;
+    }
+
+    void on_source_bar(const pineforge::Bar&) override {
+        if (pine_bar_index() == 5) {
+            if (fills_ == "throws") fill();
+            if (fills_ == "noexcept") fill_without_throwing();
+            if (fails_) pineforge::pine_runtime_error("the script ends here, limit for work files: '" + work_limit + "'");
+        }
+        // Every requested close is in the size of a trade.
+        double quantity = 1;
+        for (const double close : closes_) quantity += close;
+        const double unset = std::numeric_limits<double>::quiet_NaN();
+        // With step 1 the position turns on every bar, so a trade closes on every bar.
+        const int phase = step_ == 1 ? 1 : pine_bar_index() % step_;
+        if (phase == 1) strategy_entry("all", step_ > 1 || pine_bar_index() % 2 == 1, unset, unset, quantity);
+        if (phase == 3) strategy_close_all();
+    }
+};
+
+MemoryStrategy& host(pf_strategy_t state) {
+    return *static_cast<MemoryStrategy*>(static_cast<pineforge::BacktestEngine*>(state));
+}
+} // namespace
+
+extern "C" {
+PF_API std::uint32_t strategy_settings_api_version() { return PF_SETTINGS_API_VERSION; }
+
+PF_API int strategy_create_checked(const char*, pf_strategy_t* out, char* error, std::size_t size) {
+    return settings::boundary(error, size, [&] {
+        settings::require(out, "null handle");
+        *out = nullptr;
+        settings::require(pf_abi_version() == PF_ABI_VERSION, "incompatible runtime");
+        *out = static_cast<pineforge::BacktestEngine*>(new MemoryStrategy);
+    });
+}
+
+PF_API pf_strategy_t strategy_create(const char*) {
+    pf_strategy_t state = nullptr;
+    strategy_create_checked(nullptr, &state, nullptr, 0);
+    return state;
+}
+
+PF_API void strategy_free(pf_strategy_t state) {
+    delete static_cast<pineforge::BacktestEngine*>(state);
+}
+
+PF_API int strategy_get_effective_settings(pf_strategy_t, char* json, std::size_t capacity,
+                                           std::size_t* required, char* error, std::size_t size) {
+    return settings::boundary(error, size, [&] {
+        settings::receipt(R"({"version":1,"inputs":[],"overrides":[]})", json, capacity, required);
+    });
+}
+
+// The document about the lists of a script, when the test asks for it: one list of numbers.
+PF_API std::uint32_t strategy_memory_sites_api_version() { return given("TEST_LISTS").empty() ? 0 : 1; }
+
+PF_API int strategy_memory_sites_receipt(pf_strategy_t, char* json, std::size_t capacity,
+                                         std::size_t* required, char* error, std::size_t size) {
+    return settings::boundary(error, size, [&] {
+        settings::receipt(R"({"version":1,"recalculates":false,"lists_in_objects":false,)"
+                          R"("longest_label":null,"longest_pattern":null,"session_texts_made":true,)"
+                          R"("lists":[{"bytes":8,"text":false,"var":true,"history":0}]})",
+                          json, capacity, required);
+    });
+}
+
+// The order calls above, stated as a compiled script does it, so that the engine
+// counts places for these calls only.
+PF_API std::uint32_t strategy_order_shapes_api_version() { return 1; }
+PF_API int strategy_order_shapes_receipt(pf_strategy_t, char* json, std::size_t capacity,
+                                         std::size_t* required, char* error, std::size_t size) {
+    return settings::boundary(error, size, [&] {
+        settings::receipt(R"({"version":1,"calls":[{"call":"entry","id":"literal","comment":"absent"},)"
+                          R"({"call":"close_all"}]})", json, capacity, required);
+    });
+}
+
+PF_API void strategy_set_input(pf_strategy_t, const char*, const char*) {}
+PF_API void strategy_set_override(pf_strategy_t, const char*, const char*) {}
+PF_API int strategy_set_input_checked(pf_strategy_t, const char*, const char*, char*, std::size_t) {
+    return PF_SETTINGS_INVALID_ARGUMENT;
+}
+PF_API int strategy_set_override_checked(pf_strategy_t state, const char* key, const char* value,
+                                         char* error, std::size_t size) {
+    return settings::boundary(error, size, [&] {
+        const std::string name = key;
+        pineforge::source::StrategyOverrides overrides;
+        if (name == "pyramiding") overrides.pyramiding = std::stoi(value);
+        else if (name == "commission_value") overrides.commission_value = std::stod(value);
+        else if (name == "calc_on_order_fills") overrides.calc_on_order_fills = std::string(value) == "true";
+        else settings::require(false, "unknown override key");
+        host(state).set_strategy_override(overrides);
+    });
+}
+
+PF_API void run_backtest_full(pf_strategy_t state, pineforge::Bar* bars, int count,
+                              const char* input_tf, const char* script_tf, int magnifier,
+                              int samples, int distribution, pineforge::ReportC* report) {
+    try {
+        host(state).run(bars, count, input_tf, script_tf, magnifier != 0, samples,
+                        static_cast<pineforge::MagnifierDistribution>(distribution));
+        host(state).fill_report(report);
+    } catch (const std::exception& error) {
+        pineforge::note_run_failure(host(state), "run_backtest_full", error);
+    } catch (...) {
+        pineforge::note_run_failure_unknown(host(state), "run_backtest_full");
+    }
+}
+
+PF_API void report_free(pineforge::ReportC* report) {
+    pineforge::BacktestEngine::free_report(report);
+}
+} // extern "C"

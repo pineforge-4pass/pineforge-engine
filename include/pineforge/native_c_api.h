@@ -998,7 +998,7 @@ typedef enum pf_native_reject_reason_e {
     PF_NATIVE_REJECT_INVALID_QUANTITY       = 0,
     PF_NATIVE_REJECT_OFF_GRID               = 1,
     PF_NATIVE_REJECT_INVALID_TRIGGER        = 2,
-    PF_NATIVE_REJECT_INVALID_CAPACITY       = 3,
+    PF_NATIVE_REJECT_INVALID_CAPACITY       = 3, /* Declared; no call answers it. */
     PF_NATIVE_REJECT_INVALID_OWNER          = 4,
     PF_NATIVE_REJECT_INVALID_QUANTITY_BASIS = 5,
     PF_NATIVE_REJECT_INVALID_GROUP          = 6,

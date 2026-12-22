@@ -879,7 +879,8 @@
       "matrix_elements",
       "udt_objects",
       "drawing_ids",
-      "live_drawings"
+      "live_drawings",
+      "array_elements"
      ]
     },
     "max": {
@@ -900,7 +901,9 @@
     "label drawing ID domain exhausted",
     "linefill drawing ID domain exhausted",
     "generic drawing ID domain exhausted",
-    "The script keeps more than {max} live drawings of one type; the configured drawing capacity is exceeded."
+    "The script keeps more than {max} live drawings of one type; the configured drawing capacity is exceeded.",
+    "Matrix is too large. Maximum size of the matrix is {max} elements.",
+    "Array is too large. Maximum size is {max}."
    ],
    "retryable": false,
    "since": "1.4.0"

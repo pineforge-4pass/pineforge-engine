@@ -360,7 +360,8 @@ class CorpusWorkerMapping(unittest.TestCase):
             columns = ["timestamp", "time_close", "open", "high", "low", "close", "volume", "extra"]
             data = (",".join(columns) + "\n1000,61000,1,2,0.5,1.5,NaN,-0\n"
                     "61000,121000,2,3,1.5,2.5,10,NaN\n").encode()
-            bars, closes, count, extras = runner._parse_requests_feed(data, columns, "control", "TEST:OTHER@1")
+            bars, closes, count, extras = runner._parse_requests_feed(
+                io.BytesIO(data), columns, "control", "TEST:OTHER@1")
             requests = {"symbols": [], "recorded": [], "feeds": [dict(symbol="TEST:OTHER", timeframe="1",
                         bar_array=bars, close_ms=closes, bars=count, extras=extras)]}
             runner.Strategy(Path("strategy.so")).run(Path("chart.csv"), probe_requests=requests)

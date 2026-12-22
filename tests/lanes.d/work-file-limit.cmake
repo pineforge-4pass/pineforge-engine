@@ -1,0 +1,8 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    list(APPEND TEST_SOURCES test_work_file_limit)
+    pineforge_add_unit_test(test_work_file_limit NO_DEFAULT_ROW ROWS test_work_file_limit_trades trades test_work_file_limit_sink sink test_work_file_limit_malformed malformed test_work_file_limit_reason reason test_work_file_limit_arena arena test_work_file_limit_quota quota)
+    set_tests_properties(test_work_file_limit_trades test_work_file_limit_sink test_work_file_limit_malformed test_work_file_limit_reason PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
+    list(APPEND TEST_SOURCES test_work_file_calls)
+    pineforge_add_unit_test(test_work_file_calls)
+    set_tests_properties(test_work_file_calls PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
+endif()

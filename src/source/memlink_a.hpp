@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <pineforge/detail/mapped_pages.hpp>
 #include <pineforge/order_machine.hpp>
 #include <pineforge/native_order.hpp>
 #include "../optional_window.hpp"
 
 #include <exception>
-#include <sys/mman.h>
 
 namespace pineforge::source::memlink_a {
 namespace store = order_machine::storage;
@@ -108,7 +108,7 @@ public:
         return ::new (data() + where.offset) QuantityIntent(value);
     }
     void release_pages() const noexcept {
-        if (view_) ::madvise(view_, end_, MADV_DONTNEED);
+        if (view_) ::pineforge::detail::give_back_pages(view_, end_);
     }
 };
 

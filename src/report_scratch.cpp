@@ -170,7 +170,7 @@ struct ScratchCurveWriter::State {
 ScratchCurveWriter::ScratchCurveWriter(const std::string& directory)
     : state_(std::make_unique<State>(directory)) {}
 
-ScratchCurveWriter::~ScratchCurveWriter() = default;
+ScratchCurveWriter::~ScratchCurveWriter() { static_assert(sizeof(State) <= kScratchBlockBytes); }
 
 void ScratchCurveWriter::append(const pf_equity_point_t& point) {
     auto& state = *state_;
@@ -358,7 +358,7 @@ ScratchCurveWindow::ScratchCurveWindow(const metrics::ScratchCurveRegion& region
                                      CacheCapacity capacity, ScratchReadStats* inner_reads)
     : state_(std::make_unique<State>(region, capacity, inner_reads)) {}
 
-ScratchCurveWindow::~ScratchCurveWindow() = default;
+ScratchCurveWindow::~ScratchCurveWindow() { static_assert(sizeof(State) <= kScratchBlockBytes); }
 
 std::int64_t ScratchCurveWindow::size() const noexcept {
     return state_->region.point_count;
