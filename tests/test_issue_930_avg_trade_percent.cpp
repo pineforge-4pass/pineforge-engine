@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <string_view>
 #include <vector>
 
@@ -60,6 +61,8 @@ public:
         const double all = avg_trade_percent();
         const double winning = avg_winning_trade_percent();
         const double losing = avg_losing_trade_percent();
+        const double money[] = {gross_profit(), gross_loss(), avg_trade(),
+                                avg_winning_trade(), avg_losing_trade()};
         const auto after = trades_.read_cache_stats();
         row_reads += (after.hot_hit_count - before.hot_hit_count)
             + (after.cold_miss_count - before.cold_miss_count);
@@ -82,6 +85,15 @@ public:
         if (!matches(all, expected) || !matches(winning, expected_win) || !matches(losing, expected_loss)) {
             std::fprintf(stderr, "FAIL bar %d: averages %.17g, %.17g, %.17g; expected %.17g, %.17g, %.17g\n",
                          bar, all, winning, losing, expected, expected_win, expected_loss);
+            values_ok = false;
+        }
+        // One unit bought at 100 earns or loses as much money as percent.
+        const double expected_money[] = {wins * win_percent, losses * -loss_percent, expected, expected_win,
+                                         losses ? -loss_percent : na<double>()};
+        for (std::size_t i = 0; i < std::size(money); ++i) {
+            if (matches(money[i], expected_money[i])) continue;
+            std::fprintf(stderr, "FAIL bar %d: sum or average %zu in money is %.17g; expected %.17g\n",
+                         bar, i, money[i], expected_money[i]);
             values_ok = false;
         }
     }
@@ -119,7 +131,7 @@ bool check(int count, std::string_view mode) {
         return false;
 
     if (strategy.row_reads != 0 || strategy.cache_probes != 0 || strategy.descriptor_reads != 0) {
-        std::fprintf(stderr, "%s:%d: FAIL %d bars: average getters read %llu ledger rows "
+        std::fprintf(stderr, "%s:%d: FAIL %d bars: the sums and averages read %llu ledger rows "
                      "(%llu cache probes, %llu backing descriptors); expected 0 for all three\n",
                      __FILE__, __LINE__, count,
                      static_cast<unsigned long long>(strategy.row_reads),
@@ -143,6 +155,6 @@ int main(int argc, char** argv) {
     const bool small = check(N, mode);
     const bool large = check(2 * N, mode);
     if (!small || !large) return 1;
-    std::puts("PASS: 133 and 266 bars; all three averages matched on every bar with zero ledger reads");
+    std::puts("PASS: 133 and 266 bars; all sums and averages matched on every bar with zero ledger reads");
     return 0;
 }

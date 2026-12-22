@@ -316,8 +316,8 @@ recovered from resident storage.
 L17c/d and L8c use one report path. `fill_trades_section`
 (`src/engine_report.cpp:657`) keeps the logical global count and copies only
 open rows for a sink. The old scalar profit helper was replaced by
-`report_closed_profit_sums` (`src/engine_report.cpp:714-730`), which loads
-the sealed gains and losses and adds the resident suffix in order.
+`report_closed_profit_sums` (`src/engine_report.cpp:714-718`), which reads
+the gains and losses that the ledger adds up in order with each close.
 `finish_streamed_trade_metrics`
 (`src/native_execution_consumer.cpp:16389`) copies the sealed accumulators
 and folds the remaining closed rows in order. It then folds the presented

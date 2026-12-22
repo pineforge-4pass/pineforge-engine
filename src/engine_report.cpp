@@ -712,21 +712,9 @@ double BacktestEngine::report_net_after_entries(double closed) const {
 }
 
 internal::ProfitSums BacktestEngine::report_closed_profit_sums() const {
-    internal::ProfitSums sums;
-    if (trades_.base() != 0) {
-        const auto* consumer = static_cast<const NativeExecutionConsumer*>(
-            execution_consumer_slot_.ptr.get());
-        if (!consumer || consumer->closed_trade_prefix().base != trades_.base())
-            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                "report trade fold is missing its sealed prefix");
-        const auto& prefix = consumer->closed_trade_prefix();
-        sums = {prefix.source_gains, prefix.source_losses};
-    }
-    for (std::size_t index = trades_.base(); index < trades_.size(); ++index) {
-        const Trade trade = trades_.numeric_at(index);
-        sums.add(trade.pnl);
-    }
-    return sums;
+    // A script can ask for these on every bar, so the list adds them up with each close.
+    const auto& fold = trades_.percent_fold();
+    return {fold.gains, fold.losses};
 }
 
 void BacktestEngine::compute_report_sink_trade_metrics(
