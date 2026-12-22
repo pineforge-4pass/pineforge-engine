@@ -898,8 +898,8 @@ def test_cli_fails_the_probe_when_the_sink_is_lost_before_close(
     library = HarnessLibrary(trade_fixture())
     real_write = rs.write_engine_trades_csv
 
-    def write_then_empty_the_sink(trades, path):
-        real_write(trades, path)
+    def write_then_empty_the_sink(trades, path, **settings):
+        real_write(trades, path, **settings)
         Path(trades.sink.path).write_bytes(b"")
 
     monkeypatch.setattr(rs, "write_engine_trades_csv", write_then_empty_the_sink)
