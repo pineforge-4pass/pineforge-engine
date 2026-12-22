@@ -2142,11 +2142,12 @@ internal::FeedCalendar* feed_calendar(int64_t ms, const std::string& zone,
     fresh.roll = internal::tl_day_roll;
     fresh.trading = has_trading_session(*cal);
     fresh.shift = trading_date_shift(session);
-    // Only parts that open days ahead date a week or month themselves.
-    fresh.split = cal->windows().size() > 1 && (native_calendar::opens_ahead(*cal) || internal::TradingPeriod::has_dates(zone, session));
     fresh.night_first = session_grid_policy::night_leg_first(session, zone, ms);
     fresh.window_mask = native_calendar::window_mask_calendar(session, zone, ms) != nullptr;
     fresh.masked = fresh.window_mask && native_calendar::extends_past_midnight(*cal);
+    // Weeks and months of these hours are dated by TradingPeriod: parts that make
+    // one day over a night, also an evening that closes before midnight, or a list.
+    fresh.split = fresh.masked || (cal->windows().size() > 1 && internal::TradingPeriod::has_dates(zone, session));
     clock = std::move(fresh);
     return &clock;
 }
