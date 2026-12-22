@@ -2103,8 +2103,10 @@ private:
     Outcome::What make(Lot& lot, Exit& exit, Round& round, double at, Steps wanted, Steps units,
                        Ticket target, const Cover* terms);
     std::optional<double> initial_best(const TrailState& trail) const;
+    // A start is compared with the very price the trail is given, to the last bit.
+    // Only at the exit's own call or birth, whose price comes along, does the tick count.
     std::optional<double> next_best(const Lot& lot, const TrailState& trail, double print,
-                                    double price, double tick, bool alone) const;
+                                    std::optional<double> call = std::nullopt) const;
     std::size_t resolve(const Lot& lot, const storage::Slice<Leg>& legs, const Market& market,
                         double chart, PriceSteps grid, const Instruction& terms,
                         const Money* money, TrailState& trail, double& reached,
@@ -2112,6 +2114,8 @@ private:
                         std::array<Working, 2>& work) const;
     void release_start(Ticket cover, const TrailState& old, Ticket kept = 0);
     bool advance(Lot& lot, Exit& exit, Round& round, double print);
+    // At a halt that a start has made, every trail that looks there sees the tick, also
+    // at a print. Only the pass after the second round shows the chart's own price.
     bool trails(Round& round, std::size_t first = 0, std::optional<double> tick = std::nullopt,
                 const Eligible& = {});
     void begin_tick(double price);

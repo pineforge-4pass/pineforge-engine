@@ -145,9 +145,12 @@ void later_print() {
     w.machine.order({"add", "add"}, Side::Buy, 1);
     w.run.open(12.20);
     w.run.move(12.28);
-    // derived from the declared-tick rule: the chart and the start both count 1228.
-    require(w.exit().trail.start == 1228 * 0.01 && w.exit().trail.best == 1228 * 0.01,
-            "the start tick did not supply the first best");
+    // expectation corrected: best 1228 * 0.01 -> none, because away from a start's halt the
+    // chart's own price has to reach the start, which is one bit above this print.
+    // docs/order-machine.md: "At ordinary prints use the raw chart price. Compare it with the
+    // start tick times the tick size, including the last bit."
+    require(w.exit().trail.start == 1228 * 0.01 && !w.exit().trail.best,
+            "a print one bit short of the start started the trail");
     w.run.close(12.281);
     require(w.exit().trail.best == 12.281 && w.exit().work.at(0).level == 1226 * 0.01,
             "the better print did not improve the trail");

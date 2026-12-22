@@ -203,18 +203,18 @@ std::optional<double> Machine::initial_best(const TrailState& trail) const {
     return trail_best_at_call(trail.start);
 }
 
-// A better print earns a review even when it saves the same tick, alone not by a tick's last bit.
+// A better print earns a review even when it saves the same tick, at the call not by its last bit.
 std::optional<double> Machine::next_best(const Lot& lot, const TrailState& trail, double print,
-                                         double price, double tick, bool alone) const {
+                                         std::optional<double> call) const {
     if (!trail.place) return {};
     const auto side = exit_side(lot);
     if (!trail.best) {
         if (trail.waiting_for_print()) return print;
-        if (!Price{Price::Trail, trail.start}.reached(side, price, tick)
+        if (!Price{Price::Trail, trail.start}.reached(side, call ? mark(*call) : print, 0)
             && !initial_best(trail)) return {};
         return side == Side::Buy ? std::min(trail.start, print) : std::max(trail.start, print);
     } else if (sign(side) * (print - *trail.best) >= 0) return {};
-    if (alone && *trail.best == price && std::nextafter(price, print) == print) return {};
+    if (call && *trail.best == *call && std::nextafter(*call, print) == print) return {};
     return print;
 }
 
@@ -300,7 +300,7 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Slice<Leg>& legs, co
         } else if (wanted) next.place = ++tail;
         if (now && start.level) {
             const double seen = next.best ? chart : *now;
-            if (const auto best = next_best(lot, next, seen, *now, tick, true)) {
+            if (const auto best = next_best(lot, next, seen, now)) {
                 reached = *best;
                 next.best = trail_best(money, terms, next, side, reached);
             }
@@ -2894,7 +2894,7 @@ Fills Machine::margin_call(double price, const AtTurn& receive) {
 }
 
 bool Machine::advance(Lot& lot, Exit& x, Round& round, double print) {
-    const auto best = next_best(lot, x.trail, print, round.price, market_.tick, false);
+    const auto best = next_best(lot, x.trail, print);
     if (!best) return false;
     if (lot.spent_exit(x.number)) {
         review(lot, round, round.price);
@@ -2917,7 +2917,7 @@ bool Machine::trails(Round& round, std::size_t first, std::optional<double> tick
     // Only a moving trail needs the original queue order preserved.
     const auto moves = [&](const Lot& lot) {
         return std::any_of(lot.exits.begin(), lot.exits.end(), [&](const Exit& exit) {
-            return next_best(lot, exit.trail, print, round.price, market_.tick, false).has_value();
+            return next_best(lot, exit.trail, print).has_value();
         });
     };
     if (!exits_ || std::none_of(lots().begin() + first, lots().end(), moves)) return false;
@@ -2992,8 +2992,8 @@ void Machine::trade(Round& round, Fills& fills, const AtTurn& receive, const Tie
     const auto start = stands(round.price, first);
     if (round.visit == Visit::OnTheWay && !start) return;
     if (round.from == From::ThisPoint && !traded) return;
-    if (trails(round, first, round.at_print() || round.visit == Visit::Extreme ? std::nullopt : start, eligible))
-        rounds(round, fills, receive, rank, eligible);
+    if (trails(round, first, start, eligible)) rounds(round, fills, receive, rank, eligible);
+    if (start && trails(round, 0, {}, eligible)) rounds(round, fills, receive, rank, eligible);
 }
 
 void Machine::drain(Round& round, Fills& fills, const AtTurn& receive, const TieRank& rank) {
@@ -3016,7 +3016,7 @@ bool Machine::fills_and_trails(Round& round, Fills& fills, const AtTurn& receive
     if (round.later.empty() && !Round::needed(*this, round.price)) return false;
     const auto first = rounds(round, fills, receive, rank, eligible).second;
     const auto start = stands(round.price, first);
-    trails(round, first, round.at_print() || round.visit == Visit::Extreme ? std::nullopt : start, eligible);
+    trails(round, first, start, eligible);
     return start.has_value();
 }
 
