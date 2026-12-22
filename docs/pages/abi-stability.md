@@ -179,7 +179,7 @@ destruction. NULL is returned only for a NULL handle. Collection failure reads
 Warnings do not change values, trades, execution status, failure accessors or
 state hashes. The accessor adds no C struct and changes neither existing C
 layouts nor installed host class layouts. In 1.14.0, the accessor left the
-public ABI and the stream layout at 5.
+public ABI and the stream layout at 5. `strategy_write_run_warnings_v1(s, write, context)`, behind `PINEFORGE_HAS_WRITE_RUN_WARNINGS_V1`, hands out the same text in pieces and keeps none of it; feature-probe the symbol in older modules. Use it for a run whose warnings can be long: `calc_on_every_history_tick` adds a row for each chart bar. It returns 0 when all of the text was written, the first nonzero answer of `write`, or -1 for a NULL argument or a text that can't be read to its end.
 
 `strategy_set_account_currency_fx_scalar(s, rate)` is an additive runtime
 setter; feature-probe the symbol in older modules. It installs the host's
@@ -227,8 +227,8 @@ both remained at 5.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The stable inventory contains 137 compiled-strategy `PF_API` declarations
-(117 implementations in `src/c_abi.cpp` plus twenty generated declarations)
+The stable inventory contains 138 compiled-strategy `PF_API` declarations
+(118 implementations in `src/c_abi.cpp` plus twenty generated declarations)
 and 43 native-host declarations. A module supplies the generated symbols it
 supports; a script that declares
 `use_bar_magnifier = true` also exports `strategy_declares_bar_magnifier`, and a
@@ -275,7 +275,7 @@ not the complete inventory:
 | `strategy_get_last_error` | Diagnostics |
 | `strategy_get_last_error_code` | Diagnostics (@ref run_failure_codes) |
 | `strategy_get_last_error_args` | Diagnostics (@ref run_failure_codes) |
-| `strategy_get_run_warnings` | Observational warnings of the current run |
+| `strategy_get_run_warnings`, `strategy_write_run_warnings_v1` | Observational warnings of the current run, whole or in pieces |
 | `pf_report_cache_stats` | Per-run command-cache and ledger resident bytes and allocation bypasses |
 | `pf_version_get` | @ref pf_version |
 | `pf_abi_version` | @ref pf_version |
@@ -301,6 +301,7 @@ not the complete inventory:
 | `strategy_report_pointvalue` | Effective replay pointvalue |
 | `strategy_set_report_replay_v1` | Separate opt-in replay companion configuration |
 | `strategy_set_trade_totals_fd_v1` | Trade totals in report order |
+| `strategy_memory_plan_v1` | Bytes a run needs, read before it starts (`memory_plan.h`, @ref memory_before) |
 
 The optional metrics group is separate from those stable inventory counts.
 `strategy_set_metrics_streaming_v1` and `strategy_metrics_extent_receipt_v1`
@@ -351,7 +352,7 @@ are unchanged. Uncertified hosts and Off requests do not call admission or
 preparation.
 
 Sixteen per-strategy exports include the five create/run/free lifecycle
-functions. The 117 runtime implementations, including the
+functions. The 118 runtime implementations, including the
 closed-trade incarnation accessor, are force-linked into each strategy library,
 so consumers resolve the same complete ABI from the strategy `.so`. All
 additions remain covered by the minor-version append-only guarantee.
