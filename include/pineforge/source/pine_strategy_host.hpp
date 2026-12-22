@@ -2413,6 +2413,18 @@ protected:
     double open_trade_max_drawdown_percent(int idx) const;
     double closed_trade_max_runup_percent(int idx) const;
     double closed_trade_max_drawdown_percent(int idx) const;
+    // A script asks for these on every bar, so the open lots' fees come from
+    // open_entry_fees_paid(). The engine's own reads walk over the lots, because
+    // a C++ host may change them by hand.
+    double gross_loss() const { return open_entry_fees_paid() - closed_profit_sums().losses; }
+    double grossloss_percent() const {
+        return initial_capital_ > 0.0 ? gross_loss() / initial_capital_ * 100.0 : 0.0;
+    }
+    double marked_equity_at(double price, double fx) const {
+        if (!std::isfinite(price) || !std::isfinite(fx))
+            return std::numeric_limits<double>::quiet_NaN();
+        return closed_trade_equity() + (open_profit_at(price, fx) - open_entry_fees_paid());
+    }
 
 private:
     // Resolve an index before choosing any field. Closed reads must still

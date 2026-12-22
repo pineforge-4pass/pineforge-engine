@@ -1743,9 +1743,9 @@ bool source::PineStrategyHost::closed_trade_exit_id_equals(int idx, std::string_
 }
 
 double source::PineStrategyHost::open_entry_fees_paid() const {
-    double paid = 0.0;
-    for (const auto& lot : pyramid_entries_) paid += open_entry_commission(lot);
-    return paid;
+    // After every fill this is the sum over the open lots, added in their order.
+    // It is minus zero after a first fee of that sign; added to zero it isn't.
+    return 0.0 + open_entry_fee_total_;
 }
 
 double source::PineStrategyHost::signed_position_size() const {

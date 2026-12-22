@@ -513,7 +513,8 @@ of those fees (the private fixture set `open_entry_fee_charged`). A native open 
 `unrealized_pnl` and `native_marked_equity(mark)` deduct its remaining entry
 commission too, so the marked equity is Pine's equity as it stands; to recover
 the gross open profit, add the open lots' `entry_commission` once, at the same
-mark.
+mark. The Pine host has the sum of these fees ready after every fill, so a script
+that reads its equity or its gross loss on every bar reads no open lot for it.
 
 The report's trade statistics (`pf_trade_stats_t` in the all, long and short
 blocks) count **report-only range-end rows** when
