@@ -17,6 +17,10 @@ TAKEN = {"refused_clock_5D": "1", "refused_clock_7": "1", "refused_clock_M": "1"
 STOPPED = {"refused_pooc_empty_entry_id": "The 'strategy.entry' call requires a non-empty 'id'.",
            "refused_pooc_mixed_bracket": "The 'strategy.entry' call already generated an order with the 'S' ID"
                                          " in the 'short' direction, which cannot be changed to 'long'."}
+# With a tick of slippage the second script's short order for all of the equity costs more than there
+# is, so it isn't placed and the long one stands alone (docs/order-machine.md, "Sizing from money" and
+# "Funds at the call").
+RUNS = ("refused_pooc_mixed_bracket", ["--override", "slippage=1"])
 
 
 def main():
@@ -54,7 +58,7 @@ def main():
                     "--script-tf", timeframe, "--symbol", "BINANCE:ETHUSDT.P",
                     "--control-dir", str(controls), "--status-file", str(health)] + options,
                     capture_output=True, text=True)
-                if (mode, timeframe, options) in taken and name in STOPPED:
+                if (mode, timeframe, options) in taken and name in STOPPED and (name, options) != RUNS:
                     assert result.returncode == 1 and STOPPED[name] in result.stderr, (name, result)
                     print(f"confirmed stop {name} script={timeframe} options={options}: the script's own error PASS", flush=True)
                     continue
