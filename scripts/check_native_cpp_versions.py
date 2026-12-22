@@ -223,6 +223,9 @@ BAR_VIEW_READS = {
         # request_rows: the requested timeframe's own rows name the requested bar
         # before the one being read and the row after it; only their times are read.
         'const auto& supplied = native_security_feeds_[static_cast<std::size_t>(feed)].bars;',
+        # begin_requests_at_last_bars: the opening times of another symbol's bars
+        # name the first of the last bars that its request reads; no price, no close.
+        'const auto bars = native_instrument_feed_view(installed_symbol_feed(site.feed), slot).bars;',
         # has_native_daily_feed: asks only whether a bound "D" feed holds bars (a
         # native daily feed makes the chart-only key redundant, #1123); it reads no
         # bar and no close.
