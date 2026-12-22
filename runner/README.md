@@ -938,6 +938,20 @@ settings. The bundled example has no inputs or configurable overrides. It also e
 `run_backtest`/`run_backtest_full`/`report_free`, so the same C++ strategy can
 be loaded by either a batch or native live harness.
 
+A strategy's own arrays, matrices and maps end where these options say:
+
+| Option | Without it, in a converted script | Without it, in a native strategy |
+| --- | --- | --- |
+| `--limit-array-elements N` | 100,000 elements | the runner doesn't bound its containers |
+| `--limit-matrix-elements N` | 100,000 cells | no end |
+| `--limit-map-pairs N` | 50,000 pairs | no end |
+
+`N` is a whole number from 0, and 0 means no end. The strategy takes the numbers
+when it is made and keeps them. A checked strategy names an end other than its
+default in its settings receipt, so it is part of the deployment identity: a
+ledger is resumed with the ends it was started with. A list that goes past its
+end stops the strategy with the errors of the [failure codes](../docs/pages/run-failure-codes.md).
+
 ## Feed format
 
 The feed is a small, broker-neutral JSON contract. Your external feed adapter

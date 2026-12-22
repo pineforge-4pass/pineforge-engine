@@ -5617,6 +5617,7 @@ std::size_t source::PineStrategyHost::adopt_list_limits() {
     auto& consumer = NativeExecutionConsumer::bound(*this);
     consumer.set_usual_list_limits(kScriptListLimits.array_elements,
                                    kScriptListLimits.matrix_elements, kScriptListLimits.map_pairs);
+    ::pineforge::detail::show_list_defaults(consumer.list_limits());
     const auto most = consumer.list_limits().array.maximum();
     return most ? most : std::numeric_limits<std::size_t>::max();
 }

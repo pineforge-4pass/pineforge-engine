@@ -125,6 +125,12 @@ private:
 
 enum class ReportJsonlMode { Off, Delta, Full, DeltaV2 };
 
+// How far a strategy's own arrays, matrices and maps may grow: 0 for no end, unset for the
+// default of its kind of host.
+struct ListEnds {
+    std::optional<std::int64_t> array, matrix, map;
+};
+
 struct Config {
     std::string strategy, warmup, feed = "-", ledger, webhook, mode = "", input_tf, script_tf,
                                   symbol, name = "strategy";
@@ -153,6 +159,7 @@ struct Config {
     bool check = false, allow_http = false, ledger_unbounded = false, order_events = false, feed_complete = false;
     ReportJsonlMode report_jsonl = ReportJsonlMode::Off;
     std::optional<std::int64_t> max_output_series;
+    ListEnds list_ends;
     std::optional<std::uint64_t> memory_limit;
     // The whole process. Auto: the number that the run names for itself.
     std::optional<std::uint64_t> process_limit;
@@ -170,6 +177,8 @@ void help() {
                  "         --input TITLE=VALUE --override KEY=VALUE (repeatable)\n"
                  "         --syminfo KEY=VALUE --chart-timezone UTC\n"
                  "         --limit-output-series N (N >= 0; 0 or absent = unlimited)\n"
+                 "         --limit-array-elements N --limit-matrix-elements N --limit-map-pairs N\n"
+                 "           (the strategy's own lists; N >= 0; 0 = no end; absent = the script's defaults)\n"
                  "         --memory-limit BYTES (overrides PINEFORGE_MEMORY_LIMIT_BYTES)\n"
                  "         --memory-plan (print the memory this run needs as JSON; start nothing)\n"
                  "         --process-memory-limit BYTES|auto (whole process; the plan's minimum_bytes are possible, but slow;\n"
@@ -251,6 +260,11 @@ std::uint64_t memory_bytes(std::string_view value,
     if (result.ec != std::errc{} || result.ptr != last)
         throw std::runtime_error(refusal);
     return bytes;
+}
+std::int64_t list_end(const std::string& option, const std::string& value) {
+    const auto end = Json::number(value).integer<std::int64_t>();
+    if (end < 0) throw std::runtime_error(option.substr(2) + " must not be negative");
+    return end;
 }
 void set_process_limit(Config& c, const std::string& option, std::string_view value) {
     c.process_limit_auto = value == "auto";
@@ -375,6 +389,12 @@ Config args(int argc, char **argv) {
             if (*c.max_output_series < 0)
                 throw std::runtime_error("max-output-series must not be negative");
         }
+        else if (a == "--limit-array-elements")
+            c.list_ends.array = list_end(a, v);
+        else if (a == "--limit-matrix-elements")
+            c.list_ends.matrix = list_end(a, v);
+        else if (a == "--limit-map-pairs")
+            c.list_ends.map = list_end(a, v);
         else if (a == "--ratio-interval") {
             c.ratio_interval = unsigned_arg(v);
             if (!c.ratio_interval) throw std::runtime_error("ratio-interval must be positive");
@@ -587,6 +607,26 @@ public:
     }
 };
 
+// One end of ListEnds. The strategy takes it when it is made.
+class ListEndScope {
+    decltype(&pf_map_pairs_limit_set_checked) setter_;
+public:
+    ListEndScope(void* library, const char* setter, const char* option,
+                 const std::optional<std::int64_t>& end)
+        : setter_(pineforge::runner::lookup<decltype(setter_)>(library, setter)) {
+        if (!setter_ && end)
+            throw std::runtime_error(std::string(option) + ": the strategy lacks " + setter + "; rebuild");
+        char error[512]{};
+        if (setter_ && setter_(end ? &*end : nullptr, error, sizeof(error)) != PF_SETTINGS_OK)
+            throw std::runtime_error(std::string(option) + " refused: " + error);
+    }
+    ListEndScope(const ListEndScope&) = delete;
+    ListEndScope& operator=(const ListEndScope&) = delete;
+    ~ListEndScope() {
+        if (setter_) setter_(nullptr, nullptr, 0);
+    }
+};
+
 class Strategy {
     void *library_ = nullptr;
     decltype(&strategy_stream_begin) begin_ = nullptr;
@@ -696,7 +736,7 @@ class Strategy {
         return plan;
     }
     void load(const std::string &path, const std::optional<std::int64_t>& maximum,
-              const std::optional<std::uint64_t>& memory_limit) {
+              const ListEnds& ends, const std::optional<std::uint64_t>& memory_limit) {
         library_ = dlopen(fs::absolute(path).c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!library_)
             throw std::runtime_error("cannot load compiled strategy library");
@@ -758,6 +798,12 @@ class Strategy {
                              "close-only eligibility cannot be proved (legacy behavior retained)\n";
             }
             OutputSeriesLimitScope series_limit(library_, maximum);
+            const ListEndScope arrays(library_, "pf_array_elements_limit_set_checked",
+                                      "--limit-array-elements", ends.array);
+            const ListEndScope matrices(library_, "pf_matrix_elements_limit_set_checked",
+                                        "--limit-matrix-elements", ends.matrix);
+            const ListEndScope maps(library_, "pf_map_pairs_limit_set_checked",
+                                    "--limit-map-pairs", ends.map);
             auto settings_version = optional_symbol<decltype(&strategy_settings_api_version)>(
                 "strategy_settings_api_version");
             if (settings_version) {
@@ -1418,7 +1464,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
     WarmupFile original;
     if (!counted) original = read_warmup(c.warmup, MAX_ARTIFACT, !pine_minute_input(c));
     ArtifactDigests artifacts{original.sha256, file_sha256(c.strategy, MAX_ARTIFACT)};
-    strategy.load(c.strategy, c.max_output_series, c.memory_limit);
+    strategy.load(c.strategy, c.max_output_series, c.list_ends, c.memory_limit);
     if (file_sha256(c.strategy, MAX_ARTIFACT) != artifacts.library)
         throw std::runtime_error("strategy library changed during initialization");
     // Known at load, so refuse before the run rather than after its stop is recorded.

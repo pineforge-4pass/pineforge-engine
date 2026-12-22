@@ -1,13 +1,33 @@
 #include <pineforge/engine.hpp>
+#include <pineforge/map.hpp>
+#include <pineforge/matrix.hpp>
+#include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <string>
 #include <thread>
 
 class ServiceExample final : public pineforge::source::PineStrategyHost {
+    // Makes a list of the kind and size that the driver names. Generated code asks for the
+    // room of an array like this.
+    void fill(const std::string& kind, int size) const {
+        if (kind == "matrix_elements") {
+            (void)pineforge::NumericMatrix::new_(1, size);
+        } else if (kind == "map_pairs") {
+            auto pairs = pineforge::PineMap<int, int>::new_();
+            for (int i = 0; i < size; ++i) (void)pairs.put(i, i);
+        } else if (const auto most = array_elements_limit(); static_cast<std::size_t>(size) > most) {
+            const auto text = "Array is too large. Maximum size is " + std::to_string(most) + ".";
+            pineforge::pine_limit_stop("array_elements", static_cast<std::int64_t>(most), text.c_str());
+        }
+    }
+
 public:
     ServiceExample() {
         pineforge::source::PineStrategyConfig config;
@@ -18,6 +38,8 @@ public:
     void on_source_bar(const pineforge::Bar&) override {
         if (bar_index_ % 4 == 1) strategy_entry("Long", true);
         if (bar_index_ % 4 == 3) strategy_close_all();
+        if (const auto* kind = std::getenv("PINEFORGE_TEST_LIST"); kind && bar_index_ == 1)
+            fill(kind, std::atoi(std::getenv("PINEFORGE_TEST_LIST_SIZE")));
         const auto* gate = std::getenv("PINEFORGE_TEST_MESSAGE_GATE");
         if (!gate || bar_index_ != 1) return;
         std::ofstream(gate).put('1');

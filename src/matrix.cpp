@@ -55,7 +55,7 @@ struct NumericMatrix::Storage {
             Eigen::MatrixXd* result = nullptr)
         : budget(std::move(owner)), height(dimension(r)), width(dimension(c)) {
         const auto count = detail::matrix_extent(height, width);
-        const auto bytes = detail::matrix_product(count, sizeof(double));
+        const auto bytes = detail::matrix_bytes(count, sizeof(double));
         if (!count || (count <= budget->policy.matrix_cells && charge.acquire(budget, bytes))) {
             if (result) dense.swap(*result);
             else dense.resize(r, c);
@@ -1275,7 +1275,12 @@ NumericMatrix NumericMatrix::kron(const NumericMatrix& other) const {
 // ── Count ───────────────────────────────────────────────────────────────────
 
 int NumericMatrix::elements_count() const {
-    return static_cast<int>(std::int64_t{rows()} * columns());
+    const auto count = std::int64_t{rows()} * columns();
+    if (count > std::numeric_limits<int>::max())
+        throw coded<std::overflow_error>(RunFailureCode::pine_runtime_limit,
+            {{"limit", "matrix_elements"}, {"max", detail::matrix_end()}},
+            "matrix.elements_count: total exceeds int range");
+    return static_cast<int>(count);
 }
 
 // ── Properties ──────────────────────────────────────────────────────────────

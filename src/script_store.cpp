@@ -15,7 +15,8 @@
 namespace pineforge::detail {
 namespace {
 
-thread_local ListLimits limits_in_force{};
+thread_local const ListLimits* limits_of_run = nullptr;  // while a call of a run is on
+thread_local ListLimits limits_between_calls{};
 thread_local MapBarContext map_bar_context{};
 
 // Script pages are working state for one run. Leave disk I/O buffered so
@@ -85,10 +86,25 @@ std::unique_ptr<ScratchBacking> make_script_scratch_backing() {
     return std::make_unique<ScriptScratchBacking>();
 }
 
-const ListLimits& list_limits() noexcept { return limits_in_force; }
+const ListLimits& list_limits() noexcept {
+    return limits_of_run ? *limits_of_run : limits_between_calls;
+}
 
-ListLimits exchange_list_limits(const ListLimits& limits) noexcept {
-    return std::exchange(limits_in_force, limits);
+const ListLimits* exchange_list_limits(const ListLimits* run) noexcept {
+    // A host that is called has been made.
+    if (!limits_of_run) limits_between_calls = limits_between_calls.choices();
+    return std::exchange(limits_of_run, run);
+}
+
+ListLimits newborn_list_limits() noexcept {
+    limits_between_calls = limits_between_calls.choices();
+    return list_limits().choices();
+}
+
+void show_list_defaults(const ListLimits& host) noexcept {
+    limits_between_calls.array.usual = host.array.usual;
+    limits_between_calls.matrix.usual = host.matrix.usual;
+    limits_between_calls.map.usual = host.map.usual;
 }
 
 int set_list_limit_checked(ListLimit ListLimits::*kind, const char* refusal,
@@ -96,7 +112,8 @@ int set_list_limit_checked(ListLimit ListLimits::*kind, const char* refusal,
                            char* error, std::size_t capacity) noexcept {
     return checked_settings::boundary(error, capacity, [&] {
         checked_settings::require(!maximum || *maximum >= 0, refusal);
-        (limits_in_force.*kind).chosen = maximum ? *maximum : -1;
+        limits_between_calls = limits_between_calls.choices();
+        (limits_between_calls.*kind).chosen = maximum ? *maximum : -1;
     });
 }
 

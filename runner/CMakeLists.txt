@@ -300,6 +300,9 @@ if(PINEFORGE_BUILD_TESTS)
         add_test(NAME native_live_service_e2e COMMAND ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/tests/native_live_service_e2e.py $<TARGET_FILE:pineforge-live>
             $<TARGET_FILE:native_live_example> $<TARGET_FILE:native_live_service_example>)
+        add_test(NAME test_native_live_list_limits COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/test_native_live_list_limits.py $<TARGET_FILE:pineforge-live>
+            $<TARGET_FILE:native_live_service_example>)
         target_sources(native_live_example PRIVATE $<TARGET_OBJECTS:native_live_equivalence_observer>)
         set(_pf_report_strategies $<TARGET_FILE:native_live_example>)
         foreach(probe ta-rsi14-cross-50-01 order-entry-implicit-reversal-exit-01 order-tranche-partial-market-close-01 bracket-atr-trailing-stop-state-01)

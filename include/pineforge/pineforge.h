@@ -2431,21 +2431,21 @@ PF_API int pf_output_series_limit_set_checked(const int64_t* maximum,
  *  the default. No exception or allocation crosses the ABI. */
 PF_API int pf_output_series_limit_failure(int64_t* maximum);
 
-/** Set this module's map-pair creation policy on the calling thread.
- *  Call before strategy_create/strategy_create_checked (or C++ construction).
- *  NULL means not set, the start value: the kind of host decides. A converted
- *  script then ends each map at 50,000 pairs; a native host has no limit.
- *  0 means no limit. A positive value is the maximum number of distinct pairs
- *  in EACH map; replacement never consumes a pair.
- *  Each host captures the policy and installs it during script preparation
- *  and callbacks, including maps first created on a later bar. Each map then
- *  retains its own limit through copy, clear and rollback. A state hash names
- *  the limit only when it isn't the default of the kind of host.
- *  Restore NULL after the factory call; existing hosts keep their policy.
- *  Returns a pf_settings_status_t and follows the checked-settings buffer
- *  protocol. A negative maximum returns #PF_SETTINGS_INVALID_ARGUMENT
- *  atomically. A refused put raises RE10070 with maxSize/currSize/bar_index
- *  through the pine_map_capacity_exceeded run-failure catalog entry. */
+/** Set this module's map-pair creation policy on the calling thread, before
+ *  strategy_create/strategy_create_checked (or C++ construction). NULL means not
+ *  set, the start value: the kind of host decides. A converted script then ends
+ *  each map at 50,000 pairs; a native host has no limit. 0 means no limit. A
+ *  positive value is the maximum number of distinct pairs in EACH map;
+ *  replacement never consumes a pair. Each host captures the policy and installs
+ *  it during script preparation and callbacks, including maps first created on a
+ *  later bar. Each map then retains its own limit through copy, clear and
+ *  rollback. A state hash names the limit only when it isn't the default of the
+ *  kind of host. Restore NULL after the factory call; existing hosts keep their
+ *  policy. A call inside a callback has no defined effect. What a native host
+ *  makes while it answers the engine between callbacks has the thread's policy.
+ *  Returns a pf_settings_status_t by the checked-settings buffer protocol; a
+ *  negative maximum returns #PF_SETTINGS_INVALID_ARGUMENT atomically. A refused
+ *  put raises RE10070 with maxSize/currSize/bar_index (pine_map_capacity_exceeded). */
 PF_API int pf_map_pairs_limit_set_checked(const int64_t* maximum,
                                          char* error, size_t error_capacity);
 /** Set this module's array-element creation policy on the calling thread: the

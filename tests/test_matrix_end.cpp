@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -40,6 +41,13 @@ void check(bool ok, const std::string& name, const Parts&... parts) {
     std::ostringstream found;
     (found << ... << parts);
     std::cerr << "FAIL " << name << ": " << found.str() << '\n';
+}
+
+// The code, the arguments and the text of a stop.
+std::string text_of(const std::exception& error) {
+    const auto failure = classify_run_failure(error);
+    return std::string(run_failure_code_name(failure.code)) + ' '
+        + (failure.args ? *failure.args : "{}") + ' ' + error.what();
 }
 
 // `make` gives a matrix of exactly 100,000 cells with these two corners.
@@ -75,9 +83,7 @@ void stops(const std::string& name, Make make, Grow grow) {
             grow(m);
         } catch (const std::exception& error) {
             heap_after = heap::peak_bytes;
-            const auto failure = classify_run_failure(error);
-            found = std::string(run_failure_code_name(failure.code)) + ' '
-                + (failure.args ? *failure.args : "{}") + ' ' + error.what();
+            found = text_of(error);
         }
         check(found == kStop, name, "expected ", kStop, ", got ", found);
         check(heap_after <= heap_before + kStopBytes, name, "highest heap use rose from ",
@@ -191,6 +197,33 @@ void square() {
                   ", expected ", j + 2 * i);
         }
 }
+
+// Without a bound a matrix ends where its cells pass the 2^63 - 1 bytes that one file can
+// hold, and a side where an int ends. Both stop with the same code as a bound does.
+void none() {
+    detail::ListLimits limits;
+    limits.matrix.chosen = 0;
+    const detail::ListLimitsScope in_force(limits);
+    const auto ends_at = [](const std::string& name, const std::string& most, auto call) {
+        std::string found = "the call went on";
+        try {
+            call();
+        } catch (const std::exception& error) {
+            found = text_of(error);
+        }
+        const auto expected = R"(pine_runtime_limit {"limit":"matrix_elements","max":)" + most
+            + "} Matrix is too large. Maximum size of the matrix is " + most + " elements.";
+        check(found == expected, name, "expected ", expected, ", got ", found);
+    };
+    const int widest = std::numeric_limits<int>::max();
+    // A number takes 8 bytes: (2^63 - 1) / 8.
+    ends_at("no bound: new, numbers", "1152921504606846975",
+            [&] { (void)Numbers::new_(widest, widest); });
+    // Two sides of 2^31 - 1 rows each, and no cell.
+    const auto tall = Texts::new_(widest, 0, "");
+    ends_at("no bound: concat of rows, texts", "2147483647",
+            [&] { (void)tall.concat(tall, false); });
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -207,8 +240,10 @@ int main(int argc, char** argv) try {
         derived_numbers();
     } else if (part == "square") {
         square();
+    } else if (part == "none") {
+        none();
     } else {
-        std::cerr << "NOT COMPARED: name recorded, derived or square\n";
+        std::cerr << "NOT COMPARED: name recorded, derived, square or none\n";
         return 2;
     }
     return failures ? 1 : 0;

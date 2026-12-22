@@ -52,8 +52,16 @@ void choose(const Caller& caller) {
     }
 }
 
-// Both hosts do their work on the first of three bars.
-struct Script final : source::PineStrategyHost {
+std::vector<Bar> minutes(int count) {
+    std::vector<Bar> chart;
+    for (int i = 0; i < count; ++i)
+        chart.push_back({100, 101, 99, 100, 1, 1704067200000LL + i * 60000});
+    return chart;
+}
+
+// The two plain hosts do their work on the first of three bars.
+struct Script : source::PineStrategyHost {
+    static constexpr int chart_bars = 3;
     const std::function<void()> work;
     int bars = 0;
 
@@ -73,7 +81,39 @@ struct Script final : source::PineStrategyHost {
     }
 };
 
+// One script that does its work in a request: in the first three-minute bar of its own symbol.
+// The kernel steps the request on a plain chart, the script's host steps it itself when the
+// bars are magnified.
+template <bool magnified>
+struct Request final : Script {
+    static constexpr int chart_bars = 6;
+    int requested = 0;
+    bool by_kernel = false;
+
+    using Script::Script;
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, "3", input_tf_, false, false);
+    }
+    void evaluate_security(int, const Bar&, bool complete) override {
+        if (!complete || requested++ != 0) return;
+        const auto view = native_state();
+        by_kernel = view.spec && !view.spec->subscriptions.empty();
+        work();
+    }
+    void on_source_bar(const Bar&) override { ++bars; }
+    void start(const std::vector<Bar>& chart) {
+        run(chart.data(), static_cast<int>(chart.size()), "1", "1", magnified, 4,
+            MagnifierDistribution::ENDPOINTS);
+        if (!requested || by_kernel == magnified)
+            throw std::runtime_error("NOT COMPARED: the request did not go the way it should");
+    }
+};
+using KernelStep = Request<false>;
+using HostStep = Request<true>;
+
 struct Native final : NativeStrategyHost {
+    static constexpr int chart_bars = 3;
     const std::function<void()> work;
     int bars = 0;
 
@@ -113,9 +153,7 @@ Outcome ran(const Caller& caller, std::function<void()> work, std::size_t* array
     choose(caller);
     Host host(std::move(work));
     choose({});
-    host.start({{100, 101, 99, 100, 1, 1704067200000LL},
-                {100, 101, 99, 100, 1, 1704067260000LL},
-                {100, 101, 99, 100, 1, 1704067320000LL}});
+    host.start(minutes(Host::chart_bars));
     if constexpr (std::is_same_v<Host, Script>)
         if (array_room) *array_room = host.array_elements_limit();
 
@@ -125,7 +163,7 @@ Outcome ran(const Caller& caller, std::function<void()> work, std::size_t* array
     if (const char* code = strategy_get_last_error_code(handle); code && *code)
         end.stop = std::string(code) + ' ' + strategy_get_last_error_args(handle) + ' '
             + strategy_get_last_error(handle);
-    if (host.bars != (end.stop.empty() ? 3 : 1))
+    if (end.stop.empty() != (host.bars == Host::chart_bars))
         throw std::runtime_error("NOT COMPARED: " + std::to_string(host.bars) + " bars, " + end.stop);
     return end;
 }
@@ -143,15 +181,18 @@ std::string map_of(int pairs, const Caller& caller) {
     }).stop;
 }
 
-// The bounds that a list takes which the first bar makes.
+// The bounds of an array, a matrix and a map that are made now.
+std::string bounds() {
+    const auto& limits = detail::list_limits();
+    return std::to_string(limits.array.maximum()) + ' ' + std::to_string(limits.matrix.maximum())
+        + ' ' + std::to_string(limits.map.maximum());
+}
+
+// Those of the first bar.
 template <class Host>
 std::string in_force(const Caller& caller, std::size_t* array_room = nullptr) {
     std::string found;
-    (void)ran<Host>(caller, [&found] {
-        const auto& limits = detail::list_limits();
-        found = std::to_string(limits.array.maximum()) + ' ' + std::to_string(limits.matrix.maximum())
-            + ' ' + std::to_string(limits.map.maximum());
-    }, array_room);
+    (void)ran<Host>(caller, [&found] { found = bounds(); }, array_room);
     return found;
 }
 
@@ -190,6 +231,48 @@ void script() {
     expect("script, map past 3", map_of<Script>(4, {{}, {}, 3}), map_stop(3));
 }
 
+// A script's lists end at the same place whoever steps the request that makes them.
+template <class Step>
+void request(const std::string& step) {
+    expect(step + ", no setting", in_force<Step>({}), std::string("100000 100000 50000"));
+    expect(step + ", numbers", in_force<Step>({60001, 60002, 60003}),
+           std::string("60001 60002 60003"));
+    expect(step + ", matrix past its default", matrix_of<Step>(100001, {}), matrix_stop("100000"));
+    expect(step + ", matrix without an end", matrix_of<Step>(100001, {{}, 0, {}}), goes_on);
+    expect(step + ", map at 3", map_of<Step>(3, {{}, {}, 3}), goes_on);
+    expect(step + ", map past 3", map_of<Step>(4, {{}, {}, 3}), map_stop(3));
+}
+
+// Two hosts that make their lists in the constructor.
+struct EarlyScript final : Script {
+    const std::string found = bounds();
+    EarlyScript() : Script([] {}) {}
+};
+struct EarlyNative final : NativeStrategyHost {
+    const std::string found = bounds();
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+};
+
+// Such a list ends where those of the bars do, and a script leaves its ends to nobody else.
+void constructor() {
+    const std::string usual = "100000 100000 50000", none = "0 0 0";
+    choose({});
+    expect("constructor of a script", EarlyScript().found, usual);
+    expect("constructor of a native host after it", EarlyNative().found, none);
+    choose({0, 0, 0});
+    expect("constructor of a script, zeros", EarlyScript().found, none);
+    choose({1, 2, 3});
+    expect("constructor of a native host, numbers", EarlyNative().found, std::string("1 2 3"));
+
+    choose({});
+    EarlyScript script;
+    choose({});
+    expect("the program after a setting", bounds(), none);
+    EarlyScript second;
+    second.start(minutes(EarlyScript::chart_bars));
+    expect("the program after a run", bounds(), none);
+}
+
 // A native program has only the ends that it sets.
 void native() {
     expect("native, no setting", in_force<Native>({}), std::string("0 0 0"));
@@ -224,10 +307,14 @@ void hash() {
 int main(int argc, char** argv) try {
     const std::string part = argc == 2 ? argv[1] : "";
     if (part == "script") script();
+    else if (part == "request") {
+        request<KernelStep>("request, the kernel's step");
+        request<HostStep>("request, the host's own step");
+    } else if (part == "constructor") constructor();
     else if (part == "native") native();
     else if (part == "hash") hash();
     else {
-        std::cerr << "NOT COMPARED: name script, native or hash\n";
+        std::cerr << "NOT COMPARED: name script, request, constructor, native or hash\n";
         return 2;
     }
     return failures ? 1 : 0;

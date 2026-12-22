@@ -12125,14 +12125,14 @@ bool NativeExecutionConsumer::project_timeframe_subscription(
 bool NativeExecutionConsumer::pump_timeframe_subscriptions(
         NativeStrategyHost& engine, const Bar& bar, int index,
         const native_calendar::NativeInterval& input_interval) {
-    // barmerge.gaps_on for one series: the input delivered nothing of its
-    // own, so the series has no value on it -- on the pull side
-    // (native_series_bar answers nullopt) and on the push side
-    // (clear_security, the counterpart of the evaluate_security the step
-    // dispatches: a bare host's is the base no-op, a source host's reaches
-    // the generated clear_security() of the same sec_id, exactly where the
-    // Pine source host's own step clears a gaps_on site). gaps_off leaves
-    // the delivered bucket standing, which is every established run.
+    detail::ListLimitsScope list_policy(*list_limits_);
+    // barmerge.gaps_on for one series: the input delivered nothing of its own,
+    // so the series has no value on it -- on the pull side (native_series_bar
+    // answers nullopt) and on the push side (clear_security, the counterpart of
+    // the evaluate_security the step dispatches: a bare host's is the base no-op,
+    // a source host's reaches the generated clear_security() of the same sec_id,
+    // exactly where the Pine source host's own step clears a gaps_on site).
+    // gaps_off leaves the delivered bucket standing, which is every established run.
     const auto clear_if_gapped = [&engine](TimeframeSubscription& subscription) {
         if (subscription.gaps) subscription.latest.reset();
         if (subscription.gaps) engine.clear_security(subscription.sec_id);

@@ -150,7 +150,15 @@ int main(int argc, char** argv) {
 
     try {
         cr559::Session session;
+        // expectation corrected: no setting -> 0, because a script's map ends at 50,000 pairs, as
+        // on TradingView, and the map that this host's constructor makes grows past them.
+        const std::int64_t no_end = 0;
+        char refusal[256]{};
+        cr559::require(pf_map_pairs_limit_set_checked(&no_end, refusal, sizeof refusal)
+                           == PF_SETTINGS_OK, refusal);
         GrowthFillHost host(slice);
+        cr559::require(pf_map_pairs_limit_set_checked(nullptr, refusal, sizeof refusal)
+                           == PF_SETTINGS_OK, refusal);
         const auto bars = a5_fixture::bars(12);
         host.run(bars.data(), static_cast<int>(bars.size()));
         cr559::require(host.last_error().empty(), host.last_error().c_str());

@@ -35,17 +35,22 @@ inline int matrix_end() noexcept {
     return static_cast<int>(most ? std::min(most, widest) : widest);
 }
 
-inline std::size_t matrix_product(std::size_t a, std::size_t b) {
-    if (a && b > std::numeric_limits<std::size_t>::max() / a)
-        throw std::length_error("matrix storage extent overflow");
-    return a * b;
+// The bytes of that many cells. One file has to hold them, so a matrix that
+// nothing else ends has its end there.
+inline std::size_t matrix_bytes(std::size_t count, std::size_t cell) {
+    constexpr std::uint64_t widest = std::numeric_limits<std::int64_t>::max();
+    if (count > widest / cell) matrix_too_large(widest / cell);
+    return count * cell;
 }
 
-// The cells of a shape, checked before any memory is taken for them.
+// The cells of a shape, checked before any memory is taken for them. Its
+// sides are ints, so their product fits.
 inline std::size_t matrix_extent(std::size_t rows, std::size_t cols) {
+    constexpr std::size_t widest = std::numeric_limits<int>::max();
     const auto most = list_limits().matrix.maximum();
     if (most && rows && cols > most / rows) matrix_too_large(most);
-    return matrix_product(rows, cols);
+    if (rows > widest || cols > widest) matrix_too_large(matrix_end());
+    return rows * cols;
 }
 
 // A fixed shape has no resident row directory. If a complete plane cannot
@@ -66,7 +71,7 @@ public:
     MatrixBuffer(std::size_t count, std::size_t limit,
                  const std::shared_ptr<ScriptCacheBudget>& budget, const MatrixBuffer* = nullptr) {
         if (!count) return;
-        const auto bytes = matrix_product(count, sizeof(T));
+        const auto bytes = matrix_bytes(count, sizeof(T));
         if constexpr (spillable) {
             if (count > limit || !charge_.acquire(budget, bytes)) {
                 ScratchFile::check_extent(bytes, 0);
@@ -127,6 +132,7 @@ public:
                  const MatrixBuffer* source = nullptr)
         : holder_(source ? source->holder_ : map_current_store()),
           store_(source ? source->store_ : &holder_->elements()), slots(*store_) {
+        (void)matrix_bytes(count, sizeof(T));
         slots.reserve(count);
     }
     MatrixBuffer(const MatrixBuffer&) = default;

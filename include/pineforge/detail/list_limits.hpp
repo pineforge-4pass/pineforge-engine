@@ -37,27 +37,35 @@ struct ListLimits {
     }
 };
 
-// The bounds in force on this thread. Outside a run they are what the caller
-// chose for the hosts it makes next. A host takes them at its birth and puts
-// its own in force around its calls.
+// The bounds in force on this thread: a run's own during its calls. Between
+// them they are what the caller chose for the hosts it makes next.
 const ListLimits& list_limits() noexcept;
-ListLimits exchange_list_limits(const ListLimits& limits) noexcept;
+const ListLimits* exchange_list_limits(const ListLimits* run) noexcept;
+
+// What a host takes at its birth.
+ListLimits newborn_list_limits() noexcept;
+// Puts the defaults of a host beside the caller's choices, for the lists that
+// the rest of its constructor makes. They end with the next birth, the next
+// call of a run or the caller's next choice.
+void show_list_defaults(const ListLimits& host) noexcept;
 
 // The caller's choice for one kind. NULL takes it back.
 int set_list_limit_checked(ListLimit ListLimits::*kind, const char* refusal,
                            const std::int64_t* maximum,
                            char* error, std::size_t capacity) noexcept;
 
+// The limits have to outlive the scope.
 class ListLimitsScope {
 public:
     explicit ListLimitsScope(const ListLimits& limits) noexcept
-        : previous_(exchange_list_limits(limits)) {}
+        : previous_(exchange_list_limits(&limits)) {}
+    explicit ListLimitsScope(ListLimits&&) = delete;
     ListLimitsScope(const ListLimitsScope&) = delete;
     ListLimitsScope& operator=(const ListLimitsScope&) = delete;
     ~ListLimitsScope() { exchange_list_limits(previous_); }
 
 private:
-    ListLimits previous_;
+    const ListLimits* previous_;
 };
 
 } // namespace pineforge::detail

@@ -145,7 +145,7 @@ class NativeExecutionConsumer final : public NativeRunDispatch {
     bool run_warnings_unavailable_ = false;
     // Creation-time run policy, captured before the derived host constructs
     // script state. A run reset never adopts another host's thread default.
-    const std::unique_ptr<detail::ListLimits> list_limits_{new detail::ListLimits(detail::list_limits().choices())};
+    const std::unique_ptr<detail::ListLimits> list_limits_{new detail::ListLimits(detail::newborn_list_limits())};
 public:
     static int report_cache_stats(const BacktestEngine& engine,
                                   std::uint64_t* resident_bytes,
