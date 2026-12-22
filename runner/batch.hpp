@@ -127,8 +127,9 @@ struct Options {
     string metrics;
     bool outputs = false;
     bool jailed = false, capabilities = false, supervised = false;
-    std::optional<std::uint64_t> live_limit, memory_limit;
-    int sink_fd = -1;
+    std::optional<std::uint64_t> live_limit, memory_limit, process_limit;
+    bool memory_plan = false;
+    int sink_fd = -1, output = -1;
     std::shared_ptr<SinkWriter> private_writer;
 };
 

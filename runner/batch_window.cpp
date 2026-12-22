@@ -357,8 +357,8 @@ void check_window(const Value& window, const Value& runtime, const Value& fp, co
 }
 
 Phases::Phases(Clock& source, const Options& o)
-    : clock(source), fd(o.validate_only || o.capabilities ? -1 : o.phase_fd),
-      enabled(!o.validate_only && !o.capabilities && (o.selected || fd >= 0)) {
+    : clock(source), fd(o.validate_only || o.capabilities || o.memory_plan ? -1 : o.phase_fd),
+      enabled(!o.validate_only && !o.capabilities && !o.memory_plan && (o.selected || fd >= 0)) {
     if (fd < 0) return;
     int flags = ::fcntl(fd,F_GETFL);
     int type{};

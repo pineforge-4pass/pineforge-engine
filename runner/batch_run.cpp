@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "batch.hpp"
+#include "batch_memory.hpp"
 #include <pineforge/metrics_fold.hpp>
 #include <filesystem>
 #include <map>
@@ -68,7 +68,7 @@ Value receipt(const Run& run) {
     throw Failure(reason, "setting_rejected", args);
 }
 
-void configure(Run& r, const Options& o, const Inputs& inputs, bool checked, bool body) {
+void install(Run& r, const Options& o, const Inputs& inputs, bool checked) {
     const auto& lib = r.lib;
     {
         auto ta = PF_BATCH_OPTION(lib, pf_ta_lookback_limit_set_checked);
@@ -161,7 +161,55 @@ void configure(Run& r, const Options& o, const Inputs& inputs, bool checked, boo
                           object({{"reason","arena_backing"}}));
         }
     }
-    r.capture.configure(o, lib, r.state, body);
+}
+void configure(Run& r, const Options& o, const Inputs& inputs, bool checked, bool body) {
+    install(r, o, inputs, checked);
+    r.capture.configure(o, r.lib, r.state, body);
+}
+
+// Asks the engine on a handle with the settings of the run, which never runs.
+EngineMemory ask_engine(const Library& lib, const Options& o, const Inputs& inputs, bool checked, int64_t bars) {
+    const auto plan = PF_BATCH_OPTION(lib, strategy_memory_plan_v1);
+    if (!plan && o.process_limit)
+        throw Failure("the process memory limit requires strategy_memory_plan_v1",
+                      "strategy_library_incompatible", object({{"reason","setter_missing"}}));
+    Run asked(lib);
+    install(asked, o, inputs, checked);
+    // The report rows of the run go to a sink. The engine only keeps its name here.
+    if (const auto set = PF_BATCH_OPTION(lib, strategy_set_report_sink_v1)) {
+        const pf_report_sink_v1 sink{sizeof sink, 1, "/dev/null", "", "/tmp"};
+        check(!set(asked.state, &sink), "the fresh strategy refused its report sink");
+    }
+    EngineMemory memory;
+    memory.text = receipt(asked).dump().size();
+    if (o.outputs) {
+        Buffer error{};
+        std::size_t manifest = 0;
+        PF_BATCH_API(lib, strategy_outputs_manifest)(asked.state, nullptr, 0, &manifest, error.data(), error.size());
+        memory.text += manifest;
+        memory.series = std::max(0, PF_BATCH_API(lib, strategy_outputs_series_count)(asked.state));
+    }
+    if (plan) {
+        pf_memory_plan_input_v1 input{};
+        input.struct_size = sizeof input;
+        input.version = 1;
+        input.chart_bars = bars;
+        input.input_tf = o.input_tf.c_str();
+        input.script_tf = o.script_tf.c_str();
+        input.bar_magnifier = *o.magnify;
+        input.magnifier_samples = o.samples;
+        auto& answer = memory.plan.emplace();
+        answer.struct_size = sizeof answer;
+        answer.version = 1;
+        if (plan(asked.state, &input, &answer)) {
+            // Before the bars are read the engine need not have an answer.
+            memory.plan.reset();
+            if (!inputs.chart.count) return memory;
+            const Failure refused("the engine could not count its memory", "engine_unclassified_error");
+            check_engine_status(lib, asked.state, &refused);
+        }
+    }
+    return memory;
 }
 } // namespace
 
@@ -247,12 +295,15 @@ bool accepted_extent(Run& run) {
 }
 } // namespace
 
-static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& phases, Window& window) {
+static void admit_request(Options& o, Inputs& inputs, const Window& window) {
     if (o.selected) window.admit(o);
     resolve_chart(o, inputs);
     if (o.selected && o.binary)
         throw Failure("error: selected-window mode requires a CSV chart","run_request_invalid",
                       object({{"option","ohlcv_bin"}}));
+}
+
+static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& phases, Window& window) {
     phases.advance(0);
     try {
         inputs.chart = load_bars(o.chart, o.binary, o.verify, {}, o.selected);
@@ -286,15 +337,22 @@ static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& 
     return std::nullopt;
 }
 
-Report execute(Options& o, Clock& clock, Phases& phases, Window& window) {
+static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
+                      std::optional<ProcessMemory>& memory) {
+    // To count the memory of a run the library is loaded first and the bars come later.
+    const bool counted = o.memory_plan || o.process_limit;
+    if (counted) steady_allocator();
     Inputs inputs;
     if (!o.capabilities) {
-        auto early = prepare_inputs(o,inputs,phases,window);
-        if (early) return std::move(*early);
+        admit_request(o, inputs, window);
+        if (!counted) {
+            auto early = prepare_inputs(o,inputs,phases,window);
+            if (early) return std::move(*early);
+        }
     }
     if (const auto expected = std::getenv("PINEFORGE_STRATEGY_SO_SHA256")) {
         o.so = std::filesystem::absolute(o.so).string();
-        if (sha(read_file(o.so)) != lowercase(expected))
+        if ((counted ? file_sha(o.so) : sha(read_file(o.so))) != lowercase(expected))
             throw Failure("cannot load the strategy library: SHA-256 mismatch",
                           "strategy_library_incompatible", object({{"reason","load_failed"}}));
     }
@@ -367,6 +425,23 @@ Report execute(Options& o, Clock& clock, Phases& phases, Window& window) {
                           ", the harness reads 1; rebuild.", "strategy_library_incompatible",
                           object({{"reason","outputs_api_mismatch"}}));
     }
+    // The switch comes first: the memory number is asked for the run as it will be.
+    if (!o.magnify) {
+        const auto declares = PF_BATCH_OPTION(lib, strategy_declares_bar_magnifier);
+        o.magnify = declares && declares() == 1;
+    }
+    o.weighted = o.weighted && *o.magnify;
+    if (counted) {
+        if (o.selected) Window::available(); // loads its planner, so that it is counted
+        memory.emplace(o, inputs);
+        memory->add(ask_engine(lib, o, Inputs(), checked, memory->chart_rows()));
+        if (!o.memory_plan) {
+            memory->admit();
+            memory->hold(o.output);
+        }
+        auto early = prepare_inputs(o,inputs,phases,window);
+        if (early) return std::move(*early);
+    }
     if (!o.selected) load_feeds(o, inputs);
     if (!o.aux_feed.empty()) {
         if (!PF_BATCH_OPTION(lib, strategy_set_aux_security_feed))
@@ -376,11 +451,20 @@ Report execute(Options& o, Clock& clock, Phases& phases, Window& window) {
         if (o.selected) before_ms = window.end;
         inputs.aux_security = load_aux_security_bars(o.aux_feed, before_ms);
     }
-    if (!o.magnify) {
-        const auto declares = PF_BATCH_OPTION(lib, strategy_declares_bar_magnifier);
-        o.magnify = declares && declares() == 1;
+    if (counted) {
+        // Every feed is installed for the second answer. This handle takes the smallest stores.
+        auto settings = o;
+        if (const auto stores = memory->smallest_stores()) settings.memory_limit = stores;
+        memory->add(ask_engine(lib, settings, inputs, checked, inputs.chart.count));
+        if (o.memory_plan) {
+            Report result("");
+            result.start = memory->document().dump() + '\n';
+            return result;
+        }
+        memory->admit();
+        memory->hold(o.output);
+        o.memory_limit = memory->stores();
     }
-    o.weighted = o.weighted && *o.magnify;
     const auto batch = PF_BATCH_API(lib, run_backtest_full);
     auto invoke = [&](Run& r) {
         handoff(inputs.chart, false);
@@ -475,5 +559,18 @@ Report execute(Options& o, Clock& clock, Phases& phases, Window& window) {
         if (phases.entered >= 3) throw post_failure("exception");
         throw;
     }
+}
+
+Report execute(Options& o, Clock& clock, Phases& phases, Window& window) {
+    std::optional<ProcessMemory> memory;
+    try {
+        return produce(o, clock, phases, window, memory);
+    } catch (const std::bad_alloc&) {
+        if (!memory || !memory->held()) throw;
+    } catch (const Failure& error) {
+        if (!memory || !memory->held() || error.code != "out_of_memory") throw;
+    }
+    // The run met the limit. All it held is free again.
+    throw memory->failure();
 }
 } // namespace pineforge::batch

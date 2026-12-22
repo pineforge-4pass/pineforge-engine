@@ -283,6 +283,10 @@ Value fingerprint(const Options& o, const Inputs& in, const Run& run, const Valu
                 throw Failure("invalid selected fingerprint", "engine_invariant");
         }
         return fp;
+    } catch (const std::bad_alloc&) {
+        // Under a memory limit a report is complete or it is a failure.
+        if (o.selected || o.process_limit) throw;
+        return {};
     } catch (const std::exception&) {
         if (o.selected) throw;
         // Ordinary reports permit an unavailable fingerprint.

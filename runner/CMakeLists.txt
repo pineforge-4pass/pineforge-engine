@@ -10,7 +10,8 @@ endif()
 if(PINEFORGE_BUILD_BATCH_RUNNER)
     add_executable(pineforge-run
         batch_main.cpp batch_json.cpp batch_run.cpp batch_bars.cpp batch_feeds.cpp
-        batch_sink.cpp batch_scan.cpp batch_report.cpp batch_replay.cpp batch_provenance.cpp batch_window.cpp)
+        batch_sink.cpp batch_scan.cpp batch_report.cpp batch_replay.cpp batch_provenance.cpp batch_window.cpp
+        batch_memory.cpp)
     target_compile_features(pineforge-run PRIVATE cxx_std_17)
     target_compile_options(pineforge-run PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
     target_include_directories(pineforge-run PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -46,6 +47,31 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>
                         $<TARGET_FILE:run_json_stdout_strategy>)
             endforeach()
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                # It holds the whole engine, as a released module does.
+                add_library(batch_process_memory_strategy MODULE
+                    ${PROJECT_SOURCE_DIR}/tests/batch_process_memory_strategy.cpp)
+                target_link_libraries(batch_process_memory_strategy PRIVATE PineForge::pineforge)
+                target_link_options(batch_process_memory_strategy PRIVATE
+                    "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+                target_compile_options(batch_process_memory_strategy PRIVATE -ffp-contract=off)
+                # A row symbols_N_B has N other symbols with B bars each.
+                foreach(case plan_bars plan_only plan_unknown plan_sums plan_refused
+                             limit_refused limit_usage limit_missing limit_parts limit_minimum limit_at_once
+                             limit_throws limit_noexcept trades symbols_1_100000 symbols_2_100000
+                             symbols_5_100000 symbols_10_100000 symbols_10_200000)
+                    add_test(NAME test_batch_process_memory_${case}
+                        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_process_memory.py
+                            ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_process_memory_strategy>
+                            $<TARGET_FILE:run_json_stdout_strategy>)
+                endforeach()
+                if(TARGET outputs_series_fixture_strategy)
+                    add_test(NAME test_batch_process_memory_limit_outputs
+                        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_process_memory.py
+                            limit_outputs $<TARGET_FILE:pineforge-run> $<TARGET_FILE:outputs_series_fixture_strategy>
+                            $<TARGET_FILE:run_json_stdout_strategy>)
+                endif()
+            endif()
             foreach(case magnifier_samples warmup repeats magnifier_not_set magnifier_false)
                 add_test(NAME test_batch_count_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_memory_limit.py

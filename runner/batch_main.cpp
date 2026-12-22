@@ -203,6 +203,7 @@ Options options(int argc, char** argv, int output, bool supervised,
     Options o;
     string profile = env("PINEFORGE_RUN_JSON_PROFILE", "unjailed");
     o.supervised = supervised;
+    o.output = output;
     if (sink) {
         o.private_writer = sink;
         o.sink_fd = sink->fd;
@@ -285,10 +286,11 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--limit-output-series") o.series_limit = integer(key, arg());
         else if (key == "--limit-map-pairs") o.map_limit = integer(key, arg());
         else if (key == "--limit-ta-lookback") o.lookback = integer(key, arg());
-        else if (key == "--memory-limit") {
+        else if (key == "--memory-limit" || key == "--process-memory-limit") {
             if (equals == token.npos && i+1 == argc) invalid_request("error: " + key + " requires a value", 2);
-            o.memory_limit = memory_bytes(key, arg());
+            (key == "--memory-limit" ? o.memory_limit : o.process_limit) = memory_bytes(key, arg());
         }
+        else if (key == "--memory-plan") o.memory_plan = true;
         else if (key == "--profile") profile = arg();
         else if (key == "--bench") o.bench = true;
         else if (key == "--outputs") o.outputs = true;
@@ -374,6 +376,23 @@ Options options(int argc, char** argv, int output, bool supervised,
         !o.index.empty() || !o.sink.empty() ||
         !o.inventory.empty() || o.phase_fd >= 0 || !o.window.keys.empty()))
         throw Unsupported("--metrics-only combination");
+    constexpr auto process_name = "PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES";
+    if (const auto value = std::getenv(process_name); value && !o.process_limit)
+        o.process_limit = memory_bytes(process_name, value);
+    // These two start no run, so there is nothing to limit.
+    if (o.capabilities || o.validate_only) o.process_limit.reset();
+    if (o.memory_plan || o.process_limit) {
+        const std::pair<bool, const char*> uncounted[] = {
+            {o.jailed, "--profile jailed: its scratch arena has a size of its own"},
+            {o.bench, "--bench: it repeats the run"},
+            {o.replay, "--report-replay: the engine keeps rows for it that have no number"},
+            {!o.metrics.empty(), "--metrics-only: the engine keeps the report rows, which have no number"},
+            {o.capabilities, "--capabilities-json"}, {o.validate_only, "--validate-window-only"},
+            {o.memory_plan && o.sink_fd >= 0, "--report-sink-fd: a plan writes no rows"}};
+        for (const auto& [set, reason] : uncounted)
+            if (set) invalid_request(string("error: ") + (o.memory_plan ? "--memory-plan" : "the process memory limit")
+                                     + " cannot be combined with " + reason, 2);
+    }
     o.feed_limit = feed_limit.value_or(o.compat ? 256 : 0);
     if (!o.lookback) o.lookback = env_limit("PINEFORGE_LIMIT_TA_LOOKBACK");
     if (!o.inventory_limit) o.inventory_limit = env_limit("PINEFORGE_MAX_INVENTORY_BYTES");
