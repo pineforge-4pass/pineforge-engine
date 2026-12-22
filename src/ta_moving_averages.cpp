@@ -262,6 +262,12 @@ double EMA::compute(double src) {
 }
 
 double EMA::compute(double src, bool input_ready) {
+    if (settled_) {
+        saved_output_val_ = output_val;
+        if (is_na(src)) return na<double>();
+        output_val = ema_step(alpha, src, output_val);
+        return output_val;
+    }
     save();
     // An instance that named no seeding latches the ambient default once, on
     // its first compute(), so a host that raises the default around one
@@ -271,6 +277,7 @@ double EMA::compute(double src, bool input_ready) {
         na_warmup_ = ema_na_warmup_flag();
         warmup_latched_ = true;
     }
+    settled_ = bar_count > 0 && (!na_warmup_ || bar_count >= length_) && ready_count_ >= length_;
     // Skip missing inputs before counting samples for either seed.
     if (is_na(src)) {
         // An na input neither updates nor resets the recursion: the output is
@@ -555,6 +562,7 @@ double RMA::recompute(double src) {
 // --- EMA ---
 void EMA::save() {
     saved_output_val_ = output_val;
+    if (settled_) return;
     saved_sum_ = sum;
     saved_bar_count_ = bar_count;
     saved_ready_count_ = ready_count_;

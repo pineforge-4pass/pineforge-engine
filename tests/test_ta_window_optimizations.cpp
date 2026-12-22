@@ -769,6 +769,64 @@ void test_bands_middle() {
     }
 }
 
+// ta.ema as it was: every bar asked for the seed and counted the ready inputs.
+struct RefEMA {
+    int length;
+    bool simple;
+    double value = na<double>(), sum = 0.0;
+    int count = 0, ready = 0;
+
+    bool complete() const { return count > 0 && (!simple || count >= length) && ready >= length; }
+    double step(double src, bool counted) {
+        if (is_na(src)) return na<double>();
+        if (counted && ready < length) ++ready;
+        if (count > 0 && (!simple || count >= length)) {
+            value = value + 2.0 / (static_cast<double>(length) + 1.0) * (src - value);
+        } else if (!simple) {
+            value = src;
+        } else {
+            sum += src;
+            if (count + 1 == length) value = sum / length;
+        }
+        ++count;
+        return value;
+    }
+};
+
+// Once both are complete the average only takes its step: played again, over
+// missing values, and after a copy of an earlier state was put back.
+void test_settled_average() {
+    for (int length : {1, 2, 5, 50}) {
+        for (bool simple : {false, true}) {
+            ta::EMA actual(length, simple ? ta::EmaSeeding::SimpleAverage
+                                          : ta::EmaSeeding::FirstValue);
+            RefEMA held{length, simple}, before = held;
+            const int bars = 4 * length + 60;
+            const auto series = rounding_series(4 * bars);
+            for (int bar = 0; bar < bars; ++bar) {
+                if (bar % 7 == 3) {
+                    const ta::EMA kept = actual;
+                    actual.compute(1e6);
+                    actual = kept;
+                }
+                for (int again = 0; again <= bar % 4; ++again) {
+                    // So few digits that the plain sum of a seed is exact.
+                    const double src = std::round(series[4 * bar + again] * 64.0) / 64.0;
+                    const bool counted = (bar + again) % 3 != 0;
+                    if (again) held = before;
+                    before = held;
+                    const double got = again ? actual.recompute(src, counted)
+                                             : actual.compute(src, counted);
+                    check_value(got, held.step(src, counted), "EMA replayed", length, bar);
+                    check_true(actual.ready() == (held.ready >= length), "EMA ready");
+                    check_true(actual.settled() == before.complete(), "EMA settled");
+                }
+            }
+            check_true(actual.settled(), "EMA settled in the end");
+        }
+    }
+}
+
 // Newest first, as many as may be asked for; a missing value is kept too.
 void test_value_when() {
     for (int greatest : {0, 1, 4}) {
@@ -1288,6 +1346,7 @@ int main() {
     test_recompute_paths();
     test_walks();
     test_bands_middle();
+    test_settled_average();
     test_value_when();
     test_median_sorts();
     test_ring_lap();

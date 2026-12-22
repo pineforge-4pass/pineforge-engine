@@ -476,6 +476,9 @@ class EMA {
     // mid-series. Deliberately NOT part of save()/restore().
     bool na_warmup_ = false;
     bool warmup_latched_ = false;
+    // The seed is made and length_ ready inputs are counted, also in the saved
+    // state. From there on a bar changes output_val and nothing else.
+    bool settled_ = false;
 
     // Only SimpleAverage retains sources, through the last replayable seed
     // bar. Each warm-up observation adds one source after save().
@@ -490,6 +493,8 @@ public:
     // availability clock. The one-argument form counts every finite input.
     double compute(double src, bool input_ready);
     bool ready() const noexcept { return ready_count_ >= length_; }
+    // Whether a bar takes the step alone, with no question about the seed.
+    bool settled() const noexcept { return settled_; }
     void save();
     void restore();
     double recompute(double src);
