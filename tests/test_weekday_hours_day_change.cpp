@@ -143,21 +143,25 @@ struct Steps final : source::PineStrategyHost {
     }
 };
 
+bool run_steps(Steps& chart, const char* symbol_hours, const char* timeframe, const std::vector<Bar>& bars) {
+    chart.set_syminfo_timezone("America/New_York");
+    chart.set_syminfo_session(symbol_hours);
+    chart.run(bars.data(), static_cast<int>(bars.size()), timeframe, timeframe);
+    std::cerr << "returned, status " << chart.last_run_status() << ", error '" << chart.last_error()
+              << "', bars " << chart.found.size() << '/' << bars.size() << '\n';
+    return chart.last_run_status() == 0 && chart.last_error().empty() && chart.found.size() == bars.size();
+}
+
 // Wednesday to Friday in New York: one bar at 08:00, before the symbol's hours,
 // then the seven hourly bars of the day.
-bool run_steps(Steps& chart, const char* symbol_hours) {
+std::vector<Bar> three_days() {
     std::vector<Bar> bars;
     for (const int at : {-2, -1, 0}) {
         bars.push_back({50, 51, 49, 50, 1, friday + at * day + 780 * minute});
         for (int hour = 0; hour < 7; ++hour)
             bars.push_back({50, 51, 49, 50, 1, friday + at * day + (870 + 60 * hour) * minute});
     }
-    chart.set_syminfo_timezone("America/New_York");
-    chart.set_syminfo_session(symbol_hours);
-    chart.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
-    std::cerr << "returned, status " << chart.last_run_status() << ", error '" << chart.last_error()
-              << "', bars " << chart.found.size() << '/' << bars.size() << '\n';
-    return chart.last_run_status() == 0 && chart.last_error().empty() && chart.found.size() == bars.size();
+    return bars;
 }
 
 // Only the 08:00 bars lie in the window asked for. From each of them the step
@@ -167,7 +171,7 @@ bool early_bars_step(int back) {
     chart.period = "60";
     chart.window = "0400-0930";
     chart.periods_back = back;
-    if (!run_steps(chart, "0930-1600:23456")) {
+    if (!run_steps(chart, "0930-1600:23456", "60", three_days())) {
         std::cerr << "NOT COMPARED: the run did not finish\n";
         return false;
     }
@@ -188,20 +192,41 @@ bool early_bars_step(int back) {
 bool closed_end_returns() {
     Steps chart;
     chart.bars_back = -1;
-    if (!run_steps(chart, "0930-1600:23456#20240113/x")) {
+    if (!run_steps(chart, "0930-1600:23456#20240113/x", "60", three_days())) {
         std::cerr << "NOT COMPARED: the run did not finish\n";
         return false;
     }
     std::cerr << "after the last bar: " << chart.found.back() << '\n';
     return true;
 }
+
+// Daily bars with a hole of 900 days. One week back from the first bar behind
+// it must be the week of the last bar before it, however far away that is.
+bool week_before_a_hole() {
+    std::vector<Bar> bars;
+    for (const int at : {-2, -1, 0})
+        bars.push_back({50, 51, 49, 50, 1, friday + at * day + 870 * minute});
+    for (const int at : {900, 901})  // a Tuesday and a Wednesday in summer
+        bars.push_back({50, 51, 49, 50, 1, friday + at * day + 810 * minute});
+    Steps own, back;
+    own.period = back.period = "W";
+    back.periods_back = 1;
+    if (!run_steps(own, "0930-1600:23456", "1D", bars) || !run_steps(back, "0930-1600:23456", "1D", bars)
+        || is_na(own.found[2])) {
+        std::cerr << "NOT COMPARED: a run did not finish, or the last bar before the hole has no week\n";
+        return false;
+    }
+    if (back.found[3] == own.found[2]) return true;
+    std::cerr << "FAIL week before the hole: expected " << own.found[2] << ", got " << back.found[3] << '\n';
+    return false;
+}
 }  // namespace
 
 // Runs one row, so that each shows its own endless search.
 int main(int argc, char** argv) {
     ::signal(SIGALRM, stop_waiting);
-    ::alarm(20);
     const std::string row = argc > 1 ? argv[1] : "";
+    ::alarm(row.rfind("time_", 0) == 0 ? 60 : 20);  // the time_ rows ask minute by minute
     if (row == "friday") return search_returns("D", friday + 11 * 60 * minute) ? 0 : 1;
     // November 2026 begins on a Sunday, so the end of October is searched back over it.
     if (row == "month") return search_returns("M", friday + 1007 * day + 11 * 60 * minute) ? 0 : 1;
@@ -211,6 +236,7 @@ int main(int argc, char** argv) {
     if (row == "time_before") return early_bars_step(1) ? 0 : 1;
     if (row == "time_after") return early_bars_step(-1) ? 0 : 1;
     if (row == "time_closed") return closed_end_returns() ? 0 : 1;
+    if (row == "time_hole") return week_before_a_hole() ? 0 : 1;
     std::cerr << "NOT COMPARED: expected friday, month, change, evening, two_days or a time_ row\n";
     return 1;
 }

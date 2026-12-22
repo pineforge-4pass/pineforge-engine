@@ -5332,11 +5332,11 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     // Recorded on TradingView (clock reading).
     const auto adjacent_open = [&](std::int64_t at, const auto& advance, const auto& beyond) {
         std::int64_t previous = open;
-        while (!is_na(at) && beyond(at, previous) && std::llabs(at - open) <= 800LL * 1440 * kTimeOffsetMinuteMs) {
+        while (!is_na(at) && beyond(at, previous)) {
             const auto candidate = tf_open_of(at);
             if (!is_na(candidate) && beyond(candidate, open)) return candidate;
             previous = at;
-            at = advance(at);
+            at = std::llabs(at - open) <= 800LL * 1440 * kTimeOffsetMinuteMs ? advance(at) : na<std::int64_t>();
         }
         return na<std::int64_t>();
     };
