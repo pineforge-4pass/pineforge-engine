@@ -1620,6 +1620,14 @@ static bool session_arg_is_timezone(const std::string& s) {
     return false;
 }
 
+// Hours and lists of days are written in digits: a text without one, such as
+// "extended", is no session. "regular" stands for the symbol's hours, and the
+// calendar reads a blank as the whole day.
+static bool session_arg_without_hours(const std::string& s) {
+    return !s.empty() && s != "regular" && s.find_first_of("0123456789") == std::string::npos
+        && !native_calendar::kept_calendar(s, {});
+}
+
 // Only argument calls surface a malformed entry as a script error.
 static void check_session_argument(const std::string& session, const std::string& tz) {
     if (session.empty() || native_calendar::kept_calendar(session, {})
@@ -1672,7 +1680,8 @@ static SessionTzTriple resolve_session_tz(const std::string& session, const std:
     static const std::string kUtc = "UTC";
     const bool explicit_tz = !tz_in.empty(), regular = symbol_hours && session == "regular";
     return {regular ? *symbol_hours
-                : session == "extended" || (!explicit_tz && session_arg_is_timezone(session)) ? kNoSession : session,
+                : session_arg_without_hours(session) || (!explicit_tz && session_arg_is_timezone(session))
+                    ? kNoSession : session,
             explicit_tz ? tz_in : !syminfo_tz.empty() ? syminfo_tz : kUtc,
             explicit_tz ? tz_in : kUtc};
 }
