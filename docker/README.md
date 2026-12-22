@@ -1318,6 +1318,12 @@ directly (for example `base64 -d | shasum -a 256`).
 |  `4` | Backtest aborted at runtime, a compile guard refused its settings or stopped compilation, or a build-only request or manifest failed |
 |  `5` | Transpile failed (unsupported Pine construct or syntax error) |
 
+When the C++ was written by the converter (from a `strategy.pine`) and the
+compiler names an error, the lines under `[pineforge] compile failed` say that
+this is a fault of PineForge, quote the compiler's first `error: ` line and say
+where to report it. A limit of the host that makes the compiler name an error
+gets the same lines. A mounted `strategy.cpp` gets none of them.
+
 ## Smoke test
 
 The repo's `tutorial/macd/strategy.pine` and
