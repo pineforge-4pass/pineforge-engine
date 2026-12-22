@@ -166,7 +166,8 @@ def file_hash(path):
 def wait_for(predicate, process):
     # The controller owns the runtime limit; keep checking the child.
     while True:
-        assert process.poll() is None, "runner exited before the semantic assertion"
+        assert process.poll() is None, \
+            f"runner exited with {process.returncode} before the semantic assertion"
         try:
             value = predicate()
             if value:
