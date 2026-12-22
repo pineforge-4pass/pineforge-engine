@@ -6525,11 +6525,14 @@ auto NativeExecutionConsumer::receive_turn(
         } else if (live && row->fill.steps) {
             const auto proposed = orders_->allocation(*row, first);
             // The working record can have recovered its ceiling since placement.
-            const auto limit = live->opening_price_limit();
+            const auto working = live->opening_price_limit();
+            const auto limit = working ? working : row->fill.terms.highest;
             const auto settle = [&](auto units, auto price, const auto&, auto, const auto& exits) {
-                return take(units, price, first, limit ? limit : row->fill.terms.highest, exits);
+                return take(units, price, first, limit, exits);
             };
-            deliver_turn(engine, point, from, continuous, activations, &proposed, std::cref(settle));
+            const auto allowed = [&](auto units, auto price, auto) { return take.can_fill(units, price, limit); };
+            deliver_turn(engine, point, from, continuous, activations, &proposed,
+                         {std::cref(settle), std::cref(allowed)});
         } else {
             deliver_turn(engine, point, from, continuous, activations, nullptr, {});
         }
@@ -8050,6 +8053,23 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         view.inspected_opened_units = inspect.opened_units;
         view.inspected_current_ticket = proposal.inspected_current_ticket;
         view.current = current;
+        // The run's own limits judge the whole opening before the hook and
+        // the turn. A refusal spends neither the opposite lots nor any
+        // member of the cancel group.
+        const auto own_limit = [&]() -> std::optional<native_order::MatchRejectReason> {
+            const auto* spec = spec_ptr();
+            if (!inspect.would_open || !spec) return std::nullopt;
+            if (!delivery || take) {
+                native_order::MatchRejectReason reason{};
+                if (!admit_opening_inspect(inspect, &reason)) return reason;
+                if (spec->max_abs_units && order_action::compare_quantity(
+                        inspect.resulting_abs_units, *spec->max_abs_units, requests_.instance_->quantity_step) > 0)
+                    return native_order::MatchRejectReason::MaxAbsUnits;
+            }
+            if (spec->max_open_lots && inspect.resulting_lot_count > *spec->max_open_lots)
+                return native_order::MatchRejectReason::MaxOpenLots;
+            return std::nullopt;
+        }();
         // A host that declared no precommit hook (declare_precommit_hook, R5
         // lane D2-A) is not consulted: its verdict is the default Admit. The
         // preview moves no state and is read by the hook alone, except that
@@ -8057,14 +8077,12 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         // so it is still built for such a host, which is asked exactly as
         // often as before.
         //
-        // A gap or a stop beyond the call ceiling cannot reach the host's
-        // fill hook. The machine still takes the turn and retires its group.
-        const auto& at = evaluation.cursor.point;
-        const bool consulted = precommit_hook_ && !(delivery && (delivery->call
-            || ((delivery->fill.price_order.kind == order_machine::Price::Stop
-                 || at.path_phase == NativePathPhase::Open
-                 || at.provenance == NativePriceProvenance::AfterCalculationClose)
-                && delivery->fill.terms.exceeds_limit(resolved_price))));
+        // A fill that a limit or the machine would refuse cannot reach the
+        // host's fill hook. Asking the machine changes nothing: it still takes
+        // the turn and retires its group. A margin call has already traded.
+        const bool consulted = precommit_hook_ && !own_limit && (delivery
+            ? take && take.can_fill(delivery->fill.steps, resolved_price, {})
+            : orders_->can_fill(take, *live, immediate->fill, resolved_price));
         const auto* span_host = consulted
             ? dynamic_cast<const NativePrecommitRows*>(native_host(engine)) : nullptr;
         detail::ScratchArray<double> profits;
@@ -8137,20 +8155,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
                                 nonidentity_attempt);
             }
         }
-        // Check the whole opening before taking the turn. A refusal spends
-        // neither the opposite lots nor any member of the cancel group.
-        if (inspect.would_open && (!delivery || take)) {
-            native_order::MatchRejectReason reason{};
-            if (!admit_opening_inspect(inspect, &reason))
-                return terminal(reason, nonidentity_attempt);
-            const auto* spec = spec_ptr();
-            if (spec && spec->max_abs_units && order_action::compare_quantity(
-                    inspect.resulting_abs_units, *spec->max_abs_units, requests_.instance_->quantity_step) > 0)
-                return terminal(native_order::MatchRejectReason::MaxAbsUnits, nonidentity_attempt);
-        }
-        if (const auto* spec = spec_ptr(); inspect.would_open && spec && spec->max_open_lots
-            && inspect.resulting_lot_count > *spec->max_open_lots)
-            return terminal(native_order::MatchRejectReason::MaxOpenLots, nonidentity_attempt);
+        if (own_limit) return terminal(*own_limit, nonidentity_attempt);
         // Check waiting distances before booking or publishing their opening.
         // Below half the last double spacing even the largest finite offset
         // rounds to a finite sum, so ordinary prices need no extra book walk.

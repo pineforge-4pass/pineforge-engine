@@ -2509,10 +2509,37 @@ void Machine::as_placed(const Order& order, double, double price,
     if (order.steps) take(order.steps, price, first, order.terms.highest, {}, {});
 }
 
+// The one admission (Money::admits) is asked on this book: what the order
+// would close of the other side, and open. A limit reached inside the bar
+// does not test its price again. Asking changes nothing.
+bool Machine::can_fill(const Order& order, double price, bool at_print) const {
+    const Steps position = held();
+    const Steps against = position != 0 && ((position > 0) == (order.trades() == Side::Sell))
+        ? std::abs(position) : 0;
+    const bool admitted = order.margin || !money_
+        || money_->admits(order, price, std::max<Steps>(0, order.units() - against),
+                          std::min(order.units(), against));
+    return admitted && !((order.margin || at_print || order.working_price().kind == Price::Stop)
+        && order.terms.exceeds_limit(price));
+}
+
+// An order taken at once trades at a print and keeps the price limit it
+// had while waiting.
+std::vector<Order>::iterator Machine::waiting_order(Order& taken) {
+    const auto pending = previous(taken.place);
+    if (pending != state_.orders.end() && !taken.terms.highest)
+        taken.terms.highest = pending->terms.highest;
+    return pending;
+}
+
+bool Machine::can_take_current(Order order, double price) {
+    waiting_order(order);
+    return can_fill(order, price, true);
+}
+
 Fill Machine::take_current(Order order, double price, const Preferred& first) {
-    const auto pending = previous(order.place);
+    const auto pending = waiting_order(order);
     if (pending != state_.orders.end()) {
-        if (!order.terms.highest) order.terms.highest = pending->terms.highest;
         removing(*pending);
         state_.orders.erase(pending);
     } else {
@@ -2598,8 +2625,14 @@ bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
         traded = !settled.refused;
         return settled;
     };
-    // The receiver finishes this turn before either callback leaves scope.
-    receive(order, raw, price, std::cref(first), std::cref(take), pending);
+    const auto allowed = [&](Steps amount, double at, std::optional<double> highest) {
+        auto asked = order;
+        asked.steps = amount;
+        asked.terms.highest = highest;
+        return can_fill(asked, at, round.at_print());
+    };
+    // The receiver finishes this turn before any callback leaves scope.
+    receive(order, raw, price, std::cref(first), {std::cref(take), std::cref(allowed)}, pending);
     if (!traded && !due.exit && kind != Price::Market) {
         // A price that went back as it came waits for another fill.
         const auto back = previous(order.place);
@@ -2614,7 +2647,6 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
                    const Affected& affected) {
     const auto& order = due.order;
     const auto working = order.working_price();
-    const auto kind = working.kind;
     // Each turn takes the whole working order, even when it spends several lots.
     Fill result{order.terms, order.trades(), order.units(), price, {}, 0, 0, due.owner, due.leg,
                 order.margin, false, order.place, 0, working, 0, order.team};
@@ -2646,18 +2678,9 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
         // that still stands has already had its turn at this point.
         round.collected.erase(due.exit);
     }
-    // The one admission (Money::admits) is asked here, before the trade, on
-    // this book: what the order would close of the other side, and open.
-    const Steps position = held();
-    const Steps against = position != 0 && ((position > 0) == (order.trades() == Side::Sell))
-        ? std::abs(position) : 0;
-    const bool admitted = order.margin || !money_
-        || money_->admits(order, price, std::max<Steps>(0, order.units() - against),
-                          std::min(order.units(), against));
     // The order is gone. A refusal leaves its play in the book and
     // spends nothing, even when part of the order could have closed a lot.
-    if (!admitted || ((order.margin || round.at_print() || kind == Price::Stop)
-        && order.terms.exceeds_limit(price))) {
+    if (!can_fill(order, price, round.at_print())) {
         result.left = order.units();
         result.steps = 0;
         result.refused = true;

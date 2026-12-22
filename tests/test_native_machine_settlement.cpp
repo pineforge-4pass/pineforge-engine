@@ -387,8 +387,12 @@ void limited_turn(TermsHost& host, double side, double named) {
     count("limit deductions", cuts.size(), 1);
     CHECK(cuts.front().before.q == named && cuts.front().actual_deduction == 1);
     CHECK(std::get<no::RemainingProjectionUnits>(cuts.front().after).q == named - 1);
-    // Even a refused offer must be measured at the reduced size.
-    count("opening, cut and turn previews", host.precommit_views.size(), 3);
+    // expectation corrected: 3 -> 2 for the turn over the cap, because the hook
+    // is asked "once per execution ready to settle" (docs/pages/native-engine.md,
+    // "Terms, reversal, precommit, FX curve"). Its refusal names the reduced size.
+    const bool fits = named - 1 - 2 <= 3;
+    count("opening, cut and turn previews", host.precommit_views.size(), fits ? 3 : 2);
+    if (!fits) return;
     const auto& turn = host.precommit_views.back();
     CHECK(turn.target == cuts.front().recipient);
     CHECK(std::get<no::Transact>(turn.definition->request.intent).signed_units == -named * side);
@@ -551,8 +555,44 @@ void deferred_stop_keeps_call_money() {
     CHECK(rejected.front().handle() == stop);
     CHECK(rejected.front().reason == no::MatchRejectReason::InitialMargin);
     CHECK(events<no::ExecutionAppliedEvent>(host).size() == 1);
+    // The fill hook hears of the held unit, never of the stop that can't fill.
+    CHECK(host.precommit_views.size() == 1);
     CHECK(host.physical_position().signed_units == 1);
     CHECK(host.native_working_requests().empty());
+}
+
+// The smaller bars end at 104, and the chart's own close is 110. A sale
+// limited to 105 is reached by that jump and would be booked at 110.
+void chart_close_above_call_money() {
+    TermsHost host;
+    auto setup = spec("chart close above call money");
+    setup.input_tf = setup.script_tf = "2";
+    setup.quantity_grid = 1;
+    // 53.5 / .5 = 107: the price up to which the money pays for one unit.
+    setup.initial_capital = 53.5;
+    setup.initial_margin_fraction = .5;
+    IntrabarPath::lower_tf path;
+    path.tf = "1";
+    path.bars = {{100, 100, 100, 100, 1, T}, {100, 100, 100, 100, 1, T + 60000},
+                 {100, 100, 100, 100, 1, T + 120000}, {100, 104, 100, 104, 1, T + 180000}};
+    setup.intrabar.value = path;
+    host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        auto sale = tx(-1, "sale");
+        sale.trigger = no::Limit{105};
+        put(h, sale);
+    };
+    REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
+    const std::vector<Bar> bars{{100, 100, 100, 100, 2, T}, {100, 110, 100, 110, 2, T + 120000}};
+    host.run(bars.data(), static_cast<int>(bars.size()));
+    completed(host);
+    const auto rejected = events<no::MatchRejectedEvent>(host);
+    REQUIRE(rejected.size() == 1);
+    CHECK(rejected.front().reason == no::MatchRejectReason::InitialMargin);
+    CHECK(rejected.front().cursor.point.provenance == NativePriceProvenance::ModeledOHLCClose);
+    CHECK(events<no::ExecutionAppliedEvent>(host).empty());
+    // A fill that can't happen is no question for the hook.
+    CHECK(host.precommit_views.empty());
 }
 
 void preview_independent_limits() {
@@ -768,6 +808,7 @@ int main() {
     test("at-match reduction covers both long lots", [] { reduce_past_two_lots(1, false); });
     test("at-match reduction covers both short lots", [] { reduce_past_two_lots(-1, false); });
     test("an at-match stop cannot spend a later gain", deferred_stop_keeps_call_money);
+    test("a sale at the chart's own close stays within the call money", chart_close_above_call_money);
     test("precommit reports the oldest lot despite a resting limit", preview_independent_limits);
     test("the first reply closes only the first fill", flatten_from_first_notification);
     test("the machine spends a seed without filling it again", trade_through_seed);

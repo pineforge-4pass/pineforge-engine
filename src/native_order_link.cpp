@@ -1286,7 +1286,7 @@ auto NativeOrderLink::receiver(Activations& due, const Receive& receive, std::op
             }
             return fill;
         };
-        receive(due, &quote, std::cref(settle), first, pending);
+        receive(due, &quote, {std::cref(settle), take.can_fill}, first, pending);
     };
 }
 
@@ -1556,14 +1556,22 @@ NativeOrderLink::Delivery NativeOrderLink::settle(const Take& take, const Live& 
                          ceiling(live, quote.opened, quote.steps - quote.opened), {}), price);
 }
 
-NativeOrderLink::Delivery NativeOrderLink::execute(const Live& live, const Fill& quote,
-        double price, const std::vector<Ticket>& selected) {
-    const auto prefer = preference(live, selected);
+om::Order NativeOrderLink::current_order(const Live& live, const Fill& quote) const {
     auto terms = instruction(live);
     terms.from = om::From::ThisPoint;
     terms.highest = ceiling(live, quote.opened, quote.steps - quote.opened);
-    om::Order order{std::move(terms), quote.side, quote.steps, {}, {}, place_of(live.handle().incarnation)};
-    return delivery(machine_.take_current(std::move(order), price, std::cref(prefer)), price);
+    return {std::move(terms), quote.side, quote.steps, {}, {}, place_of(live.handle().incarnation)};
+}
+
+NativeOrderLink::Delivery NativeOrderLink::execute(const Live& live, const Fill& quote,
+        double price, const std::vector<Ticket>& selected) {
+    const auto prefer = preference(live, selected);
+    return delivery(machine_.take_current(current_order(live, quote), price, std::cref(prefer)), price);
+}
+
+bool NativeOrderLink::can_fill(const Take& take, const Live& live, const Fill& quote, double price) {
+    return take ? take.can_fill(quote.steps, price, ceiling(live, quote.opened, quote.steps - quote.opened))
+                : machine_.can_take_current(current_order(live, quote), price);
 }
 
 } // namespace pineforge

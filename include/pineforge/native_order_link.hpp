@@ -169,8 +169,10 @@ public:
         order_machine::Side side;
     };
     using Cuts = order_machine::storage::Slice<order_machine::Taken>;
-    using Take = std::function<Fill(Steps, double, const order_machine::Machine::Preferred&,
-                                    std::optional<double>, const Cuts&)>;
+    struct Take : std::function<Fill(Steps, double, const order_machine::Machine::Preferred&,
+                                     std::optional<double>, const Cuts&)> {
+        std::function<bool(Steps, double, std::optional<double>)> can_fill;
+    };
     using GroupRecipient = std::function<bool(Ticket, Ticket)>;
     using Eligible = std::function<bool(Ticket)>;
     using Activations = order_machine::storage::Rows<Activation>;
@@ -211,6 +213,9 @@ public:
     Delivery settle(const Take&, const Live&, const Fill& quote, double price,
                     const std::vector<Ticket>& selected);
     Delivery execute(const Live&, const Fill& quote, double price, const std::vector<Ticket>& selected);
+    // Whether settle(), or without a turn execute(), would trade this quote.
+    // Asking changes nothing.
+    bool can_fill(const Take&, const Live&, const Fill& quote, double price);
 
 private:
     friend class ::pineforge::NativeExecutionConsumer;
@@ -232,6 +237,7 @@ private:
     void look_at(double price, const NativeCoordinate&);
     Steps steps(double magnitude) const;
     std::optional<double> ceiling(const Live&, Steps opening, Steps closing) const;
+    order_machine::Order current_order(const Live&, const Fill& quote) const;
     Ticket place_of(Ticket incarnation) const;
     static Price trigger(const native_order::Trigger&);
     static order_machine::Instruction instruction(const Live&);
@@ -280,6 +286,7 @@ private:
         using Machine::return_price;
         using Machine::turn_price;
         using Machine::take_current;
+        using Machine::can_take_current;
         using Machine::quote;
         using Machine::submit;
         using Machine::cancel_index;

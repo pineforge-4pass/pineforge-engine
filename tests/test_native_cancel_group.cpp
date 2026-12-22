@@ -199,6 +199,43 @@ void funds_at_call_and_fill(bool direct, double side) {
     CHECK(events<no::ExecutionAppliedEvent>(host).empty());
 }
 
+// The hook would refuse, and so would the money. The fill can't happen, so
+// the hook isn't asked, and the refusal for money ends the peer as always.
+void funds_answer_before_the_hook(bool direct, double side) {
+    r4_terms::TermsHost host;
+    NativeExecutionConsumer::bound(host).set_direct_mutation(direct);
+    host.validator = [](const NativePrecommitView&) { return NativePrecommitVerdict::Refuse; };
+    auto setup = spec("group-funds-hook");
+    setup.initial_capital = 100;
+    setup.initial_margin_fraction = 1;
+    setup.quantity_grid = 1;
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    no::RequestHandle peer, order;
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) {
+            auto resting = member(side, "peer", 90, 1);
+            if (side < 0) resting.trigger = no::Stop{90};
+            peer = put(h, resting);
+            // 200 in cash is two units at 100. The account pays for one.
+            auto next = member(side, "order", 100, 2);
+            next.trigger = no::Stop{100};
+            next.intent = no::Sized{side > 0 ? no::Side::Long : no::Side::Short,
+                                    no::CashValue{200}, no::SizeTime::AtMatch};
+            order = put(h, next);
+        } else if (h.calculations == 2) {
+            const auto rejected = events<no::MatchRejectedEvent>(h);
+            REQUIRE(rejected.size() == 1);
+            CHECK(rejected.front().handle() == order);
+            CHECK(rejected.front().reason == no::MatchRejectReason::InitialMargin);
+            check_peer(h, peer, rejected.front().ordinal);
+        }
+    };
+    run(host, setup, {100, 100, 90});
+    completed(host);
+    CHECK(host.calculations == 3);
+    CHECK(host.precommit_views.empty());
+}
+
 void explicit_targets_and_dependants(bool direct) {
     Host host;
     NativeExecutionConsumer::bound(host).set_direct_mutation(direct);
@@ -307,6 +344,7 @@ int main() {
             test((label + "replace waiting member").c_str(), [&] { replace_waiting_member(direct, side, false); });
             test((label + "reprice waiting member").c_str(), [&] { replace_waiting_member(direct, side, true); });
             test("only a refusal at the fill ends the peer", [&] { funds_at_call_and_fill(direct, side); });
+            test("the money answers before the hook", [&] { funds_answer_before_the_hook(direct, side); });
         }
     }
     return failures == 0 ? 0 : 1;

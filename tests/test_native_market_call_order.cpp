@@ -1912,7 +1912,8 @@ void partial_amounts_share_a_budget() {
         mutable std::vector<std::string> attempts;
         NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView& view) const override {
             attempts.push_back(view.definition->request.label);
-            return NativePrecommitVerdict::Admit;
+            // It would refuse every later order. The refusals still name the lot limit.
+            return attempts.size() == 1 ? NativePrecommitVerdict::Admit : NativePrecommitVerdict::Refuse;
         }
     } explicit_host;
     explicit_host.calculation = [](Host& h) {
@@ -1925,7 +1926,10 @@ void partial_amounts_share_a_budget() {
     // B and the next A both face the lot opened by the first A.
     REQUIRE(actual.size() == 1);
     CHECK(actual[0].request().label == "A" && actual[0].opened_units == 1);
-    CHECK((explicit_host.attempts == std::vector<std::string>{"A", "B", "A"}));
+    // expectation corrected: A, B, A -> A, because the hook is asked "once per
+    // execution ready to settle" (docs/pages/native-engine.md, "Terms, reversal,
+    // precommit, FX curve"), and the lot limit leaves no room for the other two.
+    CHECK((explicit_host.attempts == std::vector<std::string>{"A"}));
     const auto refused = events<no::MatchRejectedEvent>(explicit_host);
     REQUIRE(refused.size() == 2);
     lot_refusal(refused[0], "B");

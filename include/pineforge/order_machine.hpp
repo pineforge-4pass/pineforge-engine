@@ -1666,7 +1666,8 @@ public:
     // once, before anything is spent or booked: price is the fill's price,
     // opening what the fill would open on the order's side, closing what it
     // would close of the other side. A refusal trades nothing, as a price
-    // above Instruction::highest does.
+    // above Instruction::highest does. Take::can_fill asks it ahead of the
+    // fill, so an answer must change nothing.
     virtual bool admits(const Order&, double /*price*/, Steps /*opening*/, Steps /*closing*/) {
         return true;
     }
@@ -1811,8 +1812,12 @@ public:
     // Report affected order keys while the machine still owns the collected
     // turns. The recipient journal need not reconstruct the round.
     using Affected = std::function<bool(const std::string&)>;
-    using Take = std::function<Fill(Steps, double, const Preferred&, std::optional<double>,
-                                    const Affected&, const storage::Slice<Taken>&)>;
+    // Takes the turn on offer. can_fill answers first whether the book and
+    // the price limit would let that size trade; asking changes nothing.
+    struct Take : std::function<Fill(Steps, double, const Preferred&, std::optional<double>,
+                                     const Affected&, const storage::Slice<Taken>&)> {
+        std::function<bool(Steps, double, std::optional<double>)> can_fill;
+    };
     // The final argument counts live peers on either side before Take.
     // A fill can withdraw the rest; pass_ended() follows the last turn.
     using AtTurn = std::function<void(const Order&, double, double, const Preferred&, const Take&,
@@ -1915,6 +1920,7 @@ protected:
     // A synchronous order takes its own place at the supplied execution
     // price. Its peers are not part of this collection.
     Fill take_current(Order order, double price, const Preferred& first);
+    bool can_take_current(Order order, double price); // asks, changes nothing
     // A call whose size will be supplied by the receiver still has a price
     // and a place. Its sender has already counted the working levels on
     // the grid. It makes no projected trade before the terms arrive.
@@ -2141,6 +2147,8 @@ private:
     Fills on_close();
     Fills immediate();
     void open(const Fill& fill, Round& round);
+    std::vector<Order>::iterator waiting_order(Order& taken);
+    bool can_fill(const Order& order, double price, bool at_print) const;
     bool offer(Turn&, Round&, Fills&, const AtTurn&, std::size_t pending, const storage::SavedTerms&);
     Fill fill(const Turn& due, Round& round, double raw, double price, const Preferred&,
               const Affected& = {});
