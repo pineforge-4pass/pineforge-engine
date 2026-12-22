@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
 #include <ctime>
+#include <new>
+#include <sys/resource.h>
 
 namespace pineforge::batch {
 namespace {
@@ -124,139 +126,188 @@ Value diagnostics(const Options& o, const Run& run, const Rows& rows, const Valu
     }
     return d;
 }
+
+Value output_value(const Value& v, const Value& encoding) {
+    if (v.null()) return Value{};
+    if (encoding.value == "rgba-u32") return Value(static_cast<int64_t>(v.numeric()));
+    return Value(v.numeric());
+}
+// Every list has a file. A run with many series needs more of them than a
+// process may open by default.
+void allow_files(std::size_t lists) {
+    struct rlimit limit{};
+    const rlim_t wanted = lists + 256;
+    if (::getrlimit(RLIMIT_NOFILE, &limit) || limit.rlim_cur >= wanted) return;
+    limit.rlim_cur = std::min(wanted, limit.rlim_max);
+    ::setrlimit(RLIMIT_NOFILE, &limit);
+}
 } // namespace
 
-Value outputs_document(const Run& run, const Rows& rows, bool summary) {
-    const auto& lib = run.lib;
-    const auto state = run.state;
-    const auto manifest = PF_BATCH_API(lib,strategy_outputs_manifest);
-    char error[512]{};
-    std::size_t size{};
-    manifest(state,nullptr,0,&size,error,sizeof error);
-    string raw(size,'\0');
-    check(size && !manifest(state,raw.data(),size,&size,error,sizeof error) &&
-          size && size <= raw.size(), "invalid output manifest");
-    raw.resize(size-1);
-    const auto doc = parse(raw);
-    auto result = object({{"schema_version","pineforge-outputs/v1"},
-        {"message_format",doc.has("message_format") ? doc.at("message_format") : Value("pineforge/v1")},
-        {"manifest_sha256",sha(raw)},{"manifest",doc}});
-    auto output_value = [](const Value& v, const Value& encoding) {
-        if (v.null()) return Value{};
-        if (encoding.value == "rgba-u32") return Value(static_cast<int64_t>(v.numeric()));
-        return Value(v.numeric());
-    };
-    auto value = [](double d) { return std::isfinite(d) ? Value(d) : Value{}; };
+Outputs::Outputs(const Run& run, const string& directory, bool lists)
+    : run_(run), lists_(lists), opens_(directory), closes_(directory), events_(directory) {
+    try {
+        const auto manifest = PF_BATCH_API(run.lib,strategy_outputs_manifest);
+        char error[512]{};
+        std::size_t size{};
+        manifest(run.state,nullptr,0,&size,error,sizeof error);
+        string raw(size,'\0');
+        check(size && !manifest(run.state,raw.data(),size,&size,error,sizeof error) &&
+              size && size <= raw.size(), "invalid output manifest");
+        raw.resize(size-1);
+        const auto doc = parse(raw);
+        document_ = object({{"schema_version","pineforge-outputs/v1"},
+            {"message_format",doc.has("message_format") ? doc.at("message_format") : Value("pineforge/v1")},
+            {"manifest_sha256",sha(raw)},{"manifest",doc}});
+        if (!lists) return;
+        auto entries = doc.get("series").items;
+        std::stable_sort(entries.begin(),entries.end(),[](const Value& a,const Value& b) {
+            return a.at("slot").integer() < b.at("slot").integer();
+        });
+        if (!directory.empty()) allow_files(entries.size());
+        for (auto& entry : entries) {
+            const auto slot = entry.at("slot").integer();
+            series_.push_back({std::move(entry),slot,Column(directory)});
+        }
+    } catch (const std::bad_alloc&) {
+        throw;
+    } catch (...) { fault_ = std::current_exception(); }
+}
+
+void Outputs::read(char tag, Value&& row) {
+    if (tag == 'K') {
+        check(record_.null(), "duplicate output constants");
+        record_ = std::move(row);
+    } else if (tag == 'O') check(row.at("row").integer() == rows_++, "output row mismatch");
+    if (!lists_ || fault_) return;
+    try {
+        if (tag == 'V') event(row);
+        if (tag == 'O') {
+            opens_.append(row.at("open_ms").dump());
+            closes_.append(row.at("close_ms").dump());
+            for (auto& s : series_)
+                s.values.append(output_value(row.items.at(3+s.slot),s.entry.get("encoding")).dump());
+        }
+    } catch (const std::bad_alloc&) {
+        throw;
+    } catch (...) { fault_ = std::current_exception(); }
+}
+
+void Outputs::event(const Value& event) {
+    const auto& outputs = document_.at("manifest").get("outputs").items;
+    auto match = std::find_if(outputs.begin(),outputs.end(),[&](const Value& out) {
+        return out.at("index").integer() == event.at("output_index").integer();
+    });
+    check(match != outputs.end(),"missing event output");
+    const auto phase = event.at("phase").integer();
+    const string label = phase == 0 ? "batch" : phase == 1 ? "warmup" : phase == 2 ? "realtime" : std::to_string(phase);
+    auto item = object({{"sequence",event.at("sequence")},{"output",match->at("id")},
+        {"bar_index",event.at("bar_index")},{"bar_open_ms",event.at("bar_open_ms")},
+        {"bar_close_ms",event.at("bar_close_ms")},{"ordinal_in_bar",event.at("ordinal_in_bar")},
+        {"phase",label},{"value",event.at("value")},{"message",event.at("message")}});
+    if (match->get("kind").value == "alert") item["freq"] = match->get("freq");
+    events_.append(item.dump());
+}
+
+void Outputs::finish() {
+    if (document_.null()) std::rethrow_exception(fault_);
+    const auto& lib = run_.lib;
+    const auto state = run_.state;
+    const auto& doc = document_.at("manifest");
     auto timestamp = [](int64_t t) { return t == INT64_MIN ? Value{} : Value(t); };
-    const bool streamed = !rows.constants.null();
-    Value constants = array();
+    const bool streamed = !record_.null();
     auto append_constant = [&](const Value& v) {
         Value encoding;
         for (const auto& e : doc.get("constants").items)
-            if (e.at("index").integer() == static_cast<int64_t>(constants.items.size())) encoding = e.get("encoding");
-        constants.items.push_back(output_value(v,encoding));
+            if (e.at("index").integer() == static_cast<int64_t>(constants_.items.size())) encoding = e.get("encoding");
+        constants_.items.push_back(output_value(v,encoding));
     };
     if (streamed) {
-        for (const auto& v : rows.constants.items) append_constant(v);
+        for (const auto& v : record_.items) append_constant(v);
     } else {
         auto copy = PF_BATCH_API(lib,strategy_outputs_constants_copy);
         int count = copy(state,nullptr,0);
         check(count >= 0,"missing output constants");
         vector<double> values(count);
         check(!count || copy(state,values.data(),count) == count,"incomplete output constants");
-        for (double d : values) append_constant(value(d));
+        for (double d : values) append_constant(reported(d));
     }
-    auto lines = array();
     for (const auto& e : doc.get("outputs").items) {
         if (e.get("kind").value != "hline") continue;
         const auto& k = e.get("price").get("constant");
         Value price;
-        if (k.integral() && k.integer() >= 0 && static_cast<std::size_t>(k.integer()) < constants.items.size())
-            price = constants.items[k.integer()];
-        lines.items.push_back(object({{"output",e.at("id")},{"price",price}}));
+        if (k.integral() && k.integer() >= 0 && static_cast<std::size_t>(k.integer()) < constants_.items.size())
+            price = constants_.items[k.integer()];
+        lines_.items.push_back(object({{"output",e.at("id")},{"price",price}}));
     }
-    const auto n = streamed ? static_cast<int64_t>(rows.recorded.items.size()) :
-                   PF_BATCH_API(lib,strategy_outputs_bars_len)(state);
-    if (!summary) {
-        auto opens = array(), closes = array(), series = array();
-        if (streamed) for (const auto& row : rows.recorded.items) {
-            opens.items.push_back(row.at("open_ms"));
-            closes.items.push_back(row.at("close_ms"));
-        } else {
-            auto copy = PF_BATCH_API(lib,strategy_outputs_bar_times_copy);
-            int64_t open[4096], close[4096];
-            for (int64_t offset = 0; offset < n; offset += 4096) {
-                auto count = std::min<int64_t>(4096,n-offset);
-                int64_t got = 0;
-                check(!copy(state,offset,open,close,count,&got) && got == count, "output time read failed");
-                for (int64_t i = 0; i < got; ++i) {
-                    opens.items.push_back(timestamp(open[i]));
-                    closes.items.push_back(timestamp(close[i]));
-                }
-            }
-        }
-        result["bars"] = object({{"open_ms",opens},{"close_ms",closes}});
-        auto entries = doc.get("series").items;
-        std::stable_sort(entries.begin(),entries.end(),[](const Value& a,const Value& b) {
-            return a.at("slot").integer() < b.at("slot").integer();
-        });
-        int slots = PF_BATCH_API(lib,strategy_outputs_series_count)(state);
-        for (const auto& entry : entries) {
-            const auto slot = entry.at("slot").integer();
-            check(slot >= 0 && slot < slots,"invalid output slot");
-            auto values = array();
-            auto add = [&](const Value& v) { values.items.push_back(output_value(v,entry.get("encoding"))); };
-            if (streamed) {
-                for (const auto& row : rows.recorded.items) add(row.items.at(3+slot));
-            } else {
-                auto copy = PF_BATCH_API(lib,strategy_outputs_series_copy);
-                double buffer[4096];
-                for (int64_t offset = 0; offset < n; offset += 4096) {
-                    auto count = std::min<int64_t>(4096,n-offset);
-                    int64_t got = 0;
-                    check(!copy(state,static_cast<int>(slot),offset,buffer,count,&got) && got == count,
-                          "output series read failed");
-                    for (int64_t i = 0; i < got; ++i) add(value(buffer[i]));
-                }
-            }
-            series.items.push_back(object({{"slot",slot},{"output",entry.at("output")},{"values",values}}));
-        }
-        result["series"] = std::move(series);
-    }
-    result["constants"] = std::move(constants);
-    result["hlines"] = std::move(lines);
-    if (summary) return result;
-    auto events = array();
-    auto append = [&](const Value& event) {
-        const auto& outputs = doc.get("outputs").items;
-        auto match = std::find_if(outputs.begin(),outputs.end(),[&](const Value& out) {
-            return out.at("index").integer() == event.at("output_index").integer();
-        });
-        check(match != outputs.end(),"missing event output");
-        const auto phase = event.at("phase").integer();
-        const string label = phase == 0 ? "batch" : phase == 1 ? "warmup" : phase == 2 ? "realtime" : std::to_string(phase);
-        auto item = object({{"sequence",event.at("sequence")},{"output",match->at("id")},
-            {"bar_index",event.at("bar_index")},{"bar_open_ms",event.at("bar_open_ms")},
-            {"bar_close_ms",event.at("bar_close_ms")},{"ordinal_in_bar",event.at("ordinal_in_bar")},
-            {"phase",label},{"value",event.at("value")},{"message",event.at("message")}});
-        if (match->get("kind").value == "alert") item["freq"] = match->get("freq");
-        events.items.push_back(std::move(item));
+    if (!lists_) return;
+    // Without a sink the library still has the rows. They come in pieces.
+    const auto n = streamed ? 0 : PF_BATCH_API(lib,strategy_outputs_bars_len)(state);
+    const auto pieces = [&](auto&& read) {
+        for (int64_t offset = 0; offset < n; offset += 4096) read(offset,std::min<int64_t>(4096,n-offset));
     };
-    if (streamed) for (const auto& event : rows.events.items) append(event);
-    else {
-        int count = PF_BATCH_API(lib,strategy_outputs_events_len)(state);
-        auto get = PF_BATCH_API(lib,strategy_outputs_event_get);
-        for (int i = 0; i < count; ++i) {
-            pf_output_event_v1_t e{};
-            check(!get(state,i,&e,sizeof e),"output event read failed");
-            append(object({{"sequence",e.sequence},{"output_index",e.output_index},{"bar_index",e.bar_index},
-                {"bar_open_ms",timestamp(e.bar_open_ms)},{"bar_close_ms",timestamp(e.bar_close_ms)},
-                {"ordinal_in_bar",e.ordinal_in_bar},{"phase",e.phase},{"value",value(e.value)},
-                {"message",e.message ? Value(e.message) : Value{}}}));
+    pieces([&](int64_t offset, int64_t count) {
+        int64_t open[4096], close[4096], got = 0;
+        check(!PF_BATCH_API(lib,strategy_outputs_bar_times_copy)(state,offset,open,close,count,&got) &&
+              got == count, "output time read failed");
+        for (int64_t i = 0; i < got; ++i) {
+            opens_.append(timestamp(open[i]).dump());
+            closes_.append(timestamp(close[i]).dump());
         }
+    });
+    int slots = PF_BATCH_API(lib,strategy_outputs_series_count)(state);
+    for (auto& s : series_) {
+        check(s.slot >= 0 && s.slot < slots,"invalid output slot");
+        pieces([&](int64_t offset, int64_t count) {
+            double buffer[4096];
+            int64_t got = 0;
+            check(!PF_BATCH_API(lib,strategy_outputs_series_copy)(state,static_cast<int>(s.slot),offset,
+                  buffer,count,&got) && got == count, "output series read failed");
+            for (int64_t i = 0; i < got; ++i)
+                s.values.append(output_value(reported(buffer[i]),s.entry.get("encoding")).dump());
+        });
+        s.entry.at("output"); // refuses a series without one
     }
-    result["events"] = std::move(events);
-    return result;
+    if (fault_) std::rethrow_exception(fault_);
+    const int count = streamed ? 0 : PF_BATCH_API(lib,strategy_outputs_events_len)(state);
+    for (int i = 0; i < count; ++i) {
+        pf_output_event_v1_t e{};
+        check(!PF_BATCH_API(lib,strategy_outputs_event_get)(state,i,&e,sizeof e),"output event read failed");
+        event(object({{"sequence",e.sequence},{"output_index",e.output_index},{"bar_index",e.bar_index},
+            {"bar_open_ms",timestamp(e.bar_open_ms)},{"bar_close_ms",timestamp(e.bar_close_ms)},
+            {"ordinal_in_bar",e.ordinal_in_bar},{"phase",e.phase},{"value",reported(e.value)},
+            {"message",e.message ? Value(e.message) : Value{}}}));
+    }
+    for (auto* list : {&opens_,&closes_,&events_}) list->rewind();
+    for (auto& s : series_) s.values.rewind();
+}
+
+void Outputs::write(Report& report) {
+    const auto text = [&](const string& s) { report.tail() += s; };
+    const auto list = [&](Column& column) { report.lists.emplace_back(std::move(column),""); };
+    // An object without its last brace, so that a list can follow.
+    const auto open = [](const Value& v) { auto s = v.dump(); s.pop_back(); return s; };
+    text(",\"outputs\":" + open(document_));
+    if (lists_) {
+        text(",\"bars\":{\"open_ms\":[");
+        list(opens_);
+        text("],\"close_ms\":[");
+        list(closes_);
+        text("]},\"series\":[");
+        for (auto& s : series_) {
+            text((&s == &series_.front() ? "" : ",") +
+                 open(object({{"slot",s.slot},{"output",s.entry.at("output")}})) + ",\"values\":[");
+            list(s.values);
+            text("]}");
+        }
+        text("]");
+    }
+    text(",\"constants\":" + constants_.dump() + ",\"hlines\":" + lines_.dump());
+    if (lists_) {
+        text(",\"events\":[");
+        list(events_);
+        text("]");
+    }
+    text("}");
 }
 
 Value Rows::summary(const pf_report_t& r) const {
@@ -276,13 +327,19 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
         {"first_time",first.null() ? Value{} : Value(utc(first.integer()))},
         {"last_time",last.null() ? Value{} : Value(utc(last.integer()))}});
     const auto applied = runtime(o, inputs, run);
-    Report result(o.sink_fd >= 0 || o.jailed ? "" : o.directory);
+    const string directory = o.sink_fd >= 0 || o.jailed ? "" : o.directory;
+    Report result(directory);
     std::unique_ptr<Replay> replay;
     if (o.replay) {
         replay = std::make_unique<Replay>(o.directory);
         replay->verify(run.capture.companion, o, run.lib, run.state);
     }
-    Rows rows(result, replay.get());
+    std::optional<Outputs> outputs;
+    if (o.outputs) {
+        const bool lists = o.sink.empty() && o.sink_fd < 0;
+        outputs.emplace(run, lists ? directory : "", lists);
+    }
+    Rows rows(result, replay.get(), outputs ? &*outputs : nullptr);
     rows.load(run.capture, o, run.lib, run.state, run.report);
     if (run.extent) {
         rows.first.time_ms = run.extent->first;
@@ -297,8 +354,7 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
     if (o.metrics.empty()) doc["elapsed_seconds"] = round4(elapsed);
     doc["summary"] = rows.summary(run.report);
     doc["diagnostics"] = diagnostics(o,run,rows,samples);
-    Value outputs;
-    if (o.outputs) outputs = outputs_document(run,rows,rows.external || !rows.reference.null());
+    if (outputs) outputs->finish();
     auto fp = fingerprint(o,inputs,run,applied);
     if (o.selected) check_window(inputs.window,applied,fp,rows);
     phases.advance(3);
@@ -320,8 +376,8 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
         result.end += ",\"report_window\":" + inputs.window.dump();
         result.end += ",\"report_shape\":" + report_shape(result.equity.size,result.trades.size).dump();
     }
-    if (o.outputs) result.end += ",\"outputs\":" + outputs.dump();
-    result.end += ",\"fingerprint\":" + fp.dump() + "}\n";
+    if (outputs) outputs->write(result);
+    result.tail() += ",\"fingerprint\":" + fp.dump() + "}\n";
     return result;
 }
 } // namespace pineforge::batch

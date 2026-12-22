@@ -204,7 +204,10 @@ public:
 struct Report {
     string start, middle, end;
     Column trades, equity;
+    // The lists of the recorded outputs come behind the end, each with the text after it.
+    vector<std::pair<Column, string>> lists;
     explicit Report(const string& dir) : trades(dir), equity(dir) {}
+    string& tail() { return lists.empty() ? end : lists.back().second; }
     void publish(int fd);
 };
 struct Capture {
@@ -232,17 +235,19 @@ struct Replay {
     void join_trade(Value& trade, std::size_t index);
     void join_equity(Value& point, std::size_t index);
 };
+class Outputs;
 struct Rows {
     Report& report;
     Replay* replay;
+    Outputs* outputs;
     Value reference;
-    Value recorded = array(), events = array(), constants;
     int64_t closed = 0, wins = 0, losses = 0;
     double best = 0, worst = 0, cumulative = 0, peak = 0, drawdown = 0;
     bool early = false;
     bool external = false;
     pf_equity_point_t first{}, last{};
-    Rows(Report& result, Replay* companion) : report(result), replay(companion) {}
+    Rows(Report& result, Replay* companion, Outputs* recorded)
+        : report(result), replay(companion), outputs(recorded) {}
     void trade(Value row);
     void point(Value row);
     void load(const Capture&, const Options&, const Library&, pf_strategy_t, const pf_report_t&);
@@ -260,6 +265,27 @@ struct Run {
     ~Run();
     void release();
     void check_status() const;
+};
+// What a run recorded. Every value goes into the column of its list as soon as
+// its row is read. The manifest, the constants and the horizontal lines stay in
+// memory: they do not grow with the run.
+class Outputs {
+    struct Series { Value entry; int64_t slot; Column values; };
+    const Run& run_;
+    const bool lists_; // no: the rows are in a sink of the caller
+    Value document_, record_, constants_ = array(), lines_ = array();
+    int64_t rows_ = 0;
+    Column opens_, closes_, events_;
+    vector<Series> series_; // in slot order
+    std::exception_ptr fault_; // of a list, told after the checks of the sink
+    void event(const Value& row);
+public:
+    Outputs(const Run&, const string& directory, bool lists);
+    // Takes the rows, events and constants of the sink and leaves other rows alone.
+    void read(char tag, Value&& row);
+    // Every check that can still refuse the run.
+    void finish();
+    void write(Report& report);
 };
 
 struct Phases {
@@ -285,7 +311,6 @@ struct Window {
     void verify(const Run&) const;
 };
 Value report_shape(std::size_t points, std::size_t trades);
-Value outputs_document(const Run&, const Rows&, bool summary);
 void check_window(const Value&, const Value&, const Value&, const Rows&);
 Value fingerprint(const Options&, const Inputs&, const Run&, const Value& runtime);
 Report assemble(const Options&, const Inputs&, const Run&, double elapsed, const Value& samples, Phases&);

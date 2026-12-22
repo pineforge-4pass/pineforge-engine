@@ -97,19 +97,13 @@ BarFile measure(const fs::path& path, bool binary) {
 // copied.
 std::uint64_t reading(const BarFile& file) { return file.binary ? 0 : mib + 8 * file.longest; }
 
-// One recorded row when the report is put together. It is held as parsed
-// values, as the document made from them and as the text of that document.
-std::uint64_t recorded_row(std::uint64_t series) {
-    constexpr std::uint64_t value = sizeof(Value), name = sizeof(string);
-    // A long number has its digits in a block outside the value; a time has not.
-    constexpr std::uint64_t digits = 48, block = 16;
-    const auto parsed = (3 + series) * (value + name) + series * digits + 2 * block + 2 * value;
-    // Both times are in lists with twice the room and in their copy. The last
-    // series is in such a list and in two copies, the ones before it in one.
-    const auto document = 6 * value + (series + 1) * (value + digits) + 2 * value + digits;
-    // The text is in a buffer with twice the room and in the report.
-    const auto text = 3 * (2 * 16 + series * 25);
-    return parsed + document + text;
+// The recorded outputs, for any number of bars. Every list of the report has an
+// open file with its buffer: both times, the events and each series. Beside
+// them there is one row with its text, and one piece on its way out.
+std::uint64_t recorded_lists(std::uint64_t series) {
+    // The file's record and buffer, and one value of the row while it is read.
+    constexpr std::uint64_t file = 9 * kib, value = kib;
+    return (3 + series) * (file + value) + mib + 64 * kib;
 }
 
 // A byte of JSON text takes up to 16 bytes as values, and a report holds the
@@ -184,7 +178,7 @@ void ProcessMemory::add(const EngineMemory& engine) {
     const auto text = std::max(text_, engine.text);
     report_ += json_copies * (text - text_);
     text_ = text;
-    if (recorded_) outputs_ = chart_rows_ * recorded_row(engine.series);
+    if (recorded_) outputs_ = recorded_lists(engine.series);
     if (!engine.plan) return;
     const auto& p = *engine.plan;
     if (!plan_) stores_ = p.store_bytes;

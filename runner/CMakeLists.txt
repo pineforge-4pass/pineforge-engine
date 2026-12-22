@@ -71,6 +71,24 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                             limit_outputs $<TARGET_FILE:pineforge-run> $<TARGET_FILE:outputs_series_fixture_strategy>
                             $<TARGET_FILE:run_json_stdout_strategy>)
                 endif()
+                # One strategy that records outputs, in a library with and in one without a report sink.
+                foreach(module batch_outputs_strategy batch_outputs_without_sink_strategy)
+                    add_library(${module} MODULE ${PROJECT_SOURCE_DIR}/tests/batch_outputs_strategy.cpp)
+                    target_link_libraries(${module} PRIVATE PineForge::pineforge)
+                    target_link_options(${module} PRIVATE
+                        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+                    target_compile_options(${module} PRIVATE -ffp-contract=off)
+                endforeach()
+                target_link_options(batch_outputs_without_sink_strategy PRIVATE
+                    "-Wl,--version-script=${PROJECT_SOURCE_DIR}/tests/batch_outputs_without_sink.exports")
+                foreach(case bytes refusals files open_files limit_without_sink memory number)
+                    add_test(NAME test_batch_outputs_${case}
+                        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_outputs.py
+                            ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_outputs_strategy>
+                            $<TARGET_FILE:batch_outputs_without_sink_strategy>)
+                endforeach()
+                set_tests_properties(test_batch_outputs_memory test_batch_outputs_number PROPERTIES
+                    LABELS "slow;mem")
             endif()
             foreach(case magnifier_samples warmup repeats magnifier_not_set magnifier_false)
                 add_test(NAME test_batch_count_${case}

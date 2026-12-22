@@ -169,14 +169,18 @@ void configure(Run& r, const Options& o, const Inputs& inputs, bool checked, boo
 
 // Asks the engine on a handle with the settings of the run, which never runs.
 EngineMemory ask_engine(const Library& lib, const Options& o, const Inputs& inputs, bool checked, int64_t bars) {
-    const auto plan = PF_BATCH_OPTION(lib, strategy_memory_plan_v1);
-    if (!plan && o.process_limit)
-        throw Failure("the process memory limit requires strategy_memory_plan_v1",
+    auto plan = PF_BATCH_OPTION(lib, strategy_memory_plan_v1);
+    const auto set = PF_BATCH_OPTION(lib, strategy_set_report_sink_v1);
+    if (!(plan && set) && o.process_limit)
+        throw Failure(string("the process memory limit requires ") +
+                      (plan ? "strategy_set_report_sink_v1" : "strategy_memory_plan_v1"),
                       "strategy_library_incompatible", object({{"reason","setter_missing"}}));
+    // Without a sink the engine keeps the report rows, and they have no upper number.
+    if (!set) plan = nullptr;
     Run asked(lib);
     install(asked, o, inputs, checked);
     // The report rows of the run go to a sink. The engine only keeps its name here.
-    if (const auto set = PF_BATCH_OPTION(lib, strategy_set_report_sink_v1)) {
+    if (set) {
         const pf_report_sink_v1 sink{sizeof sink, 1, "/dev/null", "", "/tmp"};
         check(!set(asked.state, &sink), "the fresh strategy refused its report sink");
     }

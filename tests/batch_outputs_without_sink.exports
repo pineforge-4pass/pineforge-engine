@@ -1,0 +1,11 @@
+/* A library as it was before it could write a report into a file: these
+   functions are missing, every other one stays. */
+{
+  local:
+    pf_report_sink_version;
+    strategy_set_report_sink_v1;
+    strategy_set_report_sink_fd_v1;
+    strategy_report_sink_receipt_v1;
+    strategy_report_sink_summary_v1;
+    strategy_report_sink_diagnostics_v1;
+};

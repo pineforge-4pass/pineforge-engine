@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <filesystem>
 #include <limits>
+#include <new>
 #include <unistd.h>
 
 namespace pineforge::batch {
@@ -26,7 +27,9 @@ Column::Column(const string& dir) {
     ::unlink(path.c_str());
     file_.reset(::fdopen(fd, "w+b"));
     if (!file_) {
+        const bool memory = errno == ENOMEM;
         ::close(fd);
+        if (memory) throw std::bad_alloc();
         throw std::runtime_error("cannot open report column");
     }
 }
@@ -78,6 +81,10 @@ void Report::publish(int fd) {
         equity.publish(fd);
     }
     write_all(fd, end);
+    for (auto& [list, after] : lists) {
+        list.publish(fd);
+        write_all(fd, after);
+    }
 }
 
 SinkWriter::~SinkWriter() {
@@ -275,14 +282,7 @@ void Rows::load(const Capture& capture, const Options& o, const Library& lib,
                 row["entry_commission"] = std::move(fee);
                 trade(std::move(row));
             } else if (tag == 'E') point(std::move(row));
-            else if (o.outputs && tag == 'O') {
-                check(row.at("row").integer() == static_cast<int64_t>(recorded.items.size()), "output row mismatch");
-                recorded.items.push_back(std::move(row));
-            } else if (o.outputs && tag == 'V') events.items.push_back(std::move(row));
-            else if (o.outputs && tag == 'K') {
-                check(constants.null(), "duplicate output constants");
-                constants = std::move(row);
-            }
+            else if (outputs) outputs->read(tag, std::move(row));
         });
         pf_report_sink_receipt_v1 receipt{};
         receipt.struct_size = sizeof receipt;
