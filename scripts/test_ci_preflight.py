@@ -5965,6 +5965,15 @@ class PreflightFailures(unittest.TestCase):
                 'foreach(i RANGE 1 2)\n'
                 '  set_tests_properties(test_slice_${i} PROPERTIES LABELS slow)\n'
                 'endforeach()\n', 'test_slice_1'), [missing('test_slice_2', 2)])
+            self.assertEqual(findings(
+                'set(cases quick long)\n'
+                'foreach(case IN LISTS cases)\n'
+                '  set(labels mem)\n'
+                '  if(case MATCHES "^(long|longer)$")\n'
+                '    list(APPEND labels slow)\n'
+                '  endif()\n'
+                '  set_tests_properties(test_${case} PROPERTIES LABELS "${labels}")\n'
+                'endforeach()\n'), [missing('test_long', 7)])
             for name in ('${unknown}', 'test_${unknown}'):
                 with self.subTest(name=name):
                     result = findings('set_tests_properties(test_a ' + name +

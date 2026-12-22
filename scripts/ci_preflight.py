@@ -5995,7 +5995,7 @@ def _loop_condition(args: list[str], loops: dict[str, str]) -> bool | None:
     """Resolve conditions on loop values; a build option can go either way."""
     if len(args) == 3 and args[0] in loops:
         value = loops[args[0]]
-        if '$' not in value and '$' not in args[2]:
+        if '$' not in value and '${' not in args[2]:  # a pattern can end in $
             if args[1] == 'STREQUAL':
                 return value == args[2]
             if args[1] == 'MATCHES':
