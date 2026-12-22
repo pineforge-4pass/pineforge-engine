@@ -580,7 +580,7 @@ struct NativeAnchoredLevelView {
 /// end of the run, the two intraday blocks to the end of their own day.
 /// `day_ordinal` is the risk day the ledger is on (the spec's own day basis),
 /// `fills_today` the applied fills counted in it, `consecutive_loss_days` the
-/// streak of days that closed with a realized loss, `peak_equity` the running
+/// streak of days that closed with less equity than the day before, `peak_equity` the running
 /// peak of the marked equity and `day_open_equity` the equity the current day
 /// opened at. `has_day` is false before the first evaluated point.
 struct NativeRiskState {
@@ -1170,10 +1170,10 @@ public:
     /// malformed handle is InvalidHandle. Every outcome is an event. C spelling:
     /// strategy_native_cancel_v1.
     native_order::CancelResult cancel(const native_order::RequestHandle& target);
-    /// Working-book snapshot and bulk cancellation. cancel_all returns how
-    /// many requests left the book (one CancelledEvent each, dependants
-    /// included); cancel_where cancels exactly the live requests carrying that
-    /// comment and returns how many of them it cancelled.
+    /// Working-book snapshot and bulk cancellation. cancel_all returns how many requests left the
+    /// book (one CancelledEvent each, dependants included); cancel_where cancels the live requests
+    /// carrying that comment and returns how many of them it cancelled. Unselected members of a
+    /// selected order's cancel group end too, each with its own event, and are not counted.
     ///
     /// The second form chooses which identity field the text is compared
     /// against: NativeRequestField::Comment is the one-argument form, and

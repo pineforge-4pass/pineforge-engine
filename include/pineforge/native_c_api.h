@@ -1976,7 +1976,7 @@ typedef struct pf_native_risk_state_v1 {
     uint32_t has_reason;    /**< 0/1: `reason` is meaningful. */
     uint32_t reason;        /**< #pf_native_risk_limit_t that blocked. */
     uint32_t has_day;       /**< 0/1: the ledger has reached a day. */
-    uint32_t consecutive_loss_days; /**< Days that closed with a realized loss. */
+    uint32_t consecutive_loss_days; /**< Days that closed with less equity than the day before. */
     uint32_t reserved0;
     int64_t  day_ordinal;   /**< The risk day, on the spec's day basis. */
     uint64_t fills_today;   /**< Applied fills counted in that day. */
@@ -2701,15 +2701,15 @@ PF_API int strategy_native_cancel_v1(pf_strategy_t s, uint64_t incarnation);
  *  @return The number cancelled (>= 0), or PF_NATIVE_E_STATE. */
 PF_API int strategy_native_cancel_all_v1(pf_strategy_t s);
 
-/** Cancel exactly the live requests whose @p field equals @p text.
+/** Cancel the live requests whose @p field equals @p text.
  *
  *  The C spelling of `NativeStrategyHost::cancel_where`. With
- *  #PF_NATIVE_FIELD_LABEL it is the one call that withdraws every live
- *  request a host issued under one of its own order ids; with
- *  #PF_NATIVE_FIELD_COMMENT it is the established comment predicate. A
- *  dependant of a cancelled owner still leaves the book, but it is counted
- *  only when its own field matched. Text that matches nothing is not a
- *  command.
+ *  #PF_NATIVE_FIELD_LABEL it is the one call that withdraws every live request
+ *  a host issued under one of its own order ids; with #PF_NATIVE_FIELD_COMMENT
+ *  it is the established comment predicate. A dependant of a cancelled owner
+ *  still leaves the book, but it is counted only when its own field matched.
+ *  Unselected members of a selected order's cancel group end too, each with its
+ *  own event, and are not counted. Text that matches nothing is not a command.
  *
  *  @param s      The host this run is driving, from #strategy_create.
  *  @param text   Borrowed for the call only; "" matches the requests that

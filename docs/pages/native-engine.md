@@ -750,9 +750,9 @@ std::size_t gone = cancel_where("entry-7", NativeRequestField::Label);
 `native_working_requests()` copies owning value rows in live order; later
 commands do not invalidate a row already returned. `cancel_all()` answers how
 many requests left the book, dependants of a cancelled owner included;
-`cancel_where(comment)` cancels exactly the live requests carrying that
-comment and answers how many of those it cancelled. An unknown comment is not
-a command.
+`cancel_where(comment)` cancels the live requests carrying that comment and
+counts them. Unselected members of a selected order's cancel group end too, each
+with its own event, and are not counted. An unknown comment is not a command.
 
 `NativeRequestField` chooses which of the two identity texts the predicate
 compares: `Comment` is the one-argument form, `Label` addresses the requests
@@ -1316,41 +1316,41 @@ already refused, not the next bar's.
 
 | limit | breach | block lasts |
 | --- | --- | --- |
-| `max_drawdown` | the marked equity has fallen from its running peak by at least the limit (percent: of that peak) | to the end of the run |
+| `max_drawdown` | the marked equity, open lots included, has fallen from its running peak by at least the limit (percent: of that peak) | to the end of the run |
 | `max_intraday_loss` | the marked equity is below the day's opening equity by at least the limit (percent: of that opening equity) | to the end of that day |
-| `max_consecutive_loss_days` | N consecutive days have each closed with a realized loss | to the end of the run |
+| `max_consecutive_loss_days` | N consecutive days have each closed with less equity than the day before, open lots and fees included | to the end of the run |
 | `max_fills_per_day` | N applied fills within the day | to the end of that day |
 
 A percent limit is out of 100, and is resolved against its own basis at the
-moment of the test. Limits are evaluated in the order above and one point
-reports at most one breach.
+moment of the test. One look reports at most one breach, the first in the order
+above, also when a fill found it on the way. Loss days are tested when a day opens.
 
 **Counting fills.** `max_fills_per_day` counts every applied execution of the
-day as it settles, whatever issued it, and the limit is tested at the
-evaluation points like every other. The fills matched at one point therefore
-all settle — reaching the limit blocks the NEXT admission, not the fill that
-reached it. That is the generic rule; TradingView's intraday order cap, whose
-forced close also withdraws the working orders (its cancel-pending latch),
-stays an adapter quirk on top of it.
+day as it settles, whatever issued it, and the limit is tested at the next look.
+The fills matched at one point therefore all settle — reaching the limit blocks
+the NEXT admission, not the fill that reached it. That is the generic rule;
+TradingView's intraday order cap, whose forced close leaves the waiting orders
+working, stays an adapter quirk on top of it.
 
 **Days.** `SessionDay` keys on the run's own session calendar
 (`native_calendar::session_day_ordinal`), so an overnight session is one day;
 `CalendarDayInTimezone` keys on the plain civil date of the spec's scheduling
 timezone. Every point of a script bar takes the day of that bar's own open, so
-a bar never straddles two risk days. A day's realized result is the change in
-realized balance across it: a finite loss extends the consecutive-loss streak,
-a finite zero or gain resets it, and a non-finite result leaves it as it was.
-The streak is settled when the next day
-opens.
+a bar never straddles two risk days. A day's result is the change in closing
+equity from the day before, or from the initial capital. A loss extends the loss
+streak; any other day resets it. The streak is settled when the next day opens.
 
-**The block.** While it lasts, every opening is refused with
-`MatchRejectReason::RiskLimit`, ahead of the per-opening caps. A reduction is
-never an opening, so exits, brackets and the margin model's own liquidation
-still fill. With `NativeRiskAction::FlattenAndBlock` the kernel additionally
-issues one `Flatten` of its own at the breach point, carrying
-`RequestDefinition::origin == RequestOrigin::KernelRisk`, and executes it
-there; the block is latched before that flatten is submitted, so its fill
-cannot re-enter the same breach.
+**The block.** While it lasts, an order that would open is refused whole when it
+is placed or replaced: `RequestRejectReason::PlacementAdmission`, no handle. One
+that already rests, or has an owner or a group, is refused at its match with
+`MatchRejectReason::RiskLimit`, ahead of the per-opening caps. An order waiting
+for a gap at the open trades before the block begins. A reduction is never an
+opening, so exits, brackets and the margin model's own liquidation still fill.
+`NativeRiskAction::FlattenAndBlock` also sends one `Flatten` for a held position
+(`RequestOrigin::KernelRisk`). It trades at the account's next turn: the same
+halt, the next open after a closing calculation, or the next live print; for the
+fill cap and loss days, the next opening turn. The block is latched before that
+flatten is submitted, so its fill cannot re-enter the same breach.
 
 **The event.** Every breach appends a `NativeRiskEvent` to the command
 history, which `native_events()` returns like any other command event:
@@ -1377,16 +1377,16 @@ adapter.** The adapter never sets `risk`, for a structural
 reason first: Pine's risk calls are per-bar script statements, so the adapter
 learns a limit on the first script bar, after `configure_native` has fixed
 and digested the spec — a begin-time declaration has nowhere to receive it.
-The adapter tests drawdown at fills that close units; the kernel measures at
-the open, the close and after each drain. The adapter's consecutive-loss streak
-settles each exchange risk day's net closed result at the next risk day's open. A net
-loss extends the streak; a zero or gain resets it. The intraday loss
-is checked along the bar's path and closes at the adverse extreme, then
-refuses every placement for the day and withdraws the working book (the
-kernel checks at its three points, closes at that point under its own ticket
-and blocks openings only); the filled-orders cap charges slots, transfers
-quota and closes at the fill or the bar's better extreme. The cap and both
-loss limits share a risk day. It starts at the first open and at each
+The adapter tests drawdown at the first account look after a fill closes units;
+the kernel tests it at every look. The adapter's consecutive-loss streak settles
+each exchange risk day's change in closing equity at the next risk day's open.
+A loss extends the streak; a zero or gain resets it. The intraday loss is
+checked along the bar's path and closes at the adverse extreme, then refuses
+every placement for the day and leaves waiting orders working (the kernel also
+tests it at the price of a closing fill, closes at the account's next turn under
+its own ticket and blocks openings only); the filled-orders cap charges slots,
+transfers quota and closes at the fill or the bar's better extreme. The cap and
+both loss limits share a risk day. It starts at the first open and at each
 open after a comma in `session`; `U` continues the same day. Continuous
 or unset sessions roll at midnight in the exchange time zone.
 The kernel counts settled fills, closes at the evaluation point and uses the
@@ -3836,9 +3836,9 @@ a recalculation, so a `BarClose` run drives zero) and `_continuation_hash_v1`.
 `strategy_native_cancel_where_v1` is `cancel_where()`: it matches the text
 the request carries in the field the third argument names — its **comment**,
 what a group of requests can share, or its **label**, one request's own
-identity — and answers how many left the book. `""` is the text a request
-carrying no such field matches, so it takes the comment-less requests rather
-than all of them; NULL is `PF_NATIVE_E_ARGUMENT`.
+identity — and answers how many of those it cancelled. `""` is the text a
+request carrying no such field matches, so it takes the comment-less requests
+rather than all of them; NULL is `PF_NATIVE_E_ARGUMENT`.
 `strategy_native_declare_subscriptions_v1` is
 `declare_timeframe_subscriptions()`: called from inside `on_run_begin`, it
 replaces the `subscriptions` the extension staged, and anywhere else — or for

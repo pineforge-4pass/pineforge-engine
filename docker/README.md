@@ -249,22 +249,22 @@ The launcher observes the engine's own exit status. The engine step returns
 0, 1 or 2, plus death by a signal: 0 means the report was written and the run
 completed; 1 means a failed run, harness fault or report that could not be
 written whole; 2 means argparse refused the command line or explicit request
-validation failed. The module describes failures and incomplete publication
-at `docker/run_json.py:117` and `docker/run_json.py:136`. `main()` documents
-the exit codes at `docker/run_json.py:5544-5552` and returns
-`failure.exit_status` at `docker/run_json.py:5566` or `typed.exit_status`
-at `docker/run_json.py:5575`.
+validation failed. The module docstring of `docker/run_json.py` describes
+failures and incomplete publication. The docstring of `main()` in the same
+file documents the exit codes. `main()` returns `failure.exit_status` for a
+`RunFailure`, or `typed.exit_status` for an error that `_typed_failure()`
+recognizes.
 
-The argument parser calls `self.exit()` with status 2 at `docker/run_json.py:4810`.
-An out-of-range `--report-sink-fd` also sets `exit_status` to 2 at
-`docker/run_json.py:6289`. The standalone `csv2bin` subcommand returns 2 on
-`BarsError` or `RunFailure` (`docker/run_json.py:5531-5534`), but the
+The argument parser calls `self.exit()` with status 2 in `_ArgumentParser.error()`.
+An out-of-range `--report-sink-fd` also sets `exit_status` to 2, in
+`_validate_sink_options()`. The standalone `csv2bin` subcommand returns 2 on
+`BarsError` or `RunFailure`, in `_csv2bin_main()`, but the
 entrypoint never selects it.
 
-If report-channel setup fails, `_host_main()` writes to `stderr` and returns
-1 (`docker/run_json.py:8964-8967`). Otherwise it returns the run's `status`
-at `docker/run_json.py:9000`. The process exits through `sys.exit(_host_main())`
-at `docker/run_json.py:9960`.
+If report-channel setup fails, `_host_main()` writes to `stderr` and returns 1.
+Otherwise it returns the run's `status`. The process exits through
+`sys.exit(_host_main())` in the `if __name__ == "__main__":` block at the end
+of `docker/run_json.py`.
 
 Statuses 3 (compile or bind failure) and 5 (transpile failure) are
 build-phase-only; the engine step never returns them. Status 4 is only the

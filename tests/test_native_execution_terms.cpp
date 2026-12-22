@@ -353,8 +353,8 @@ void current_market_orders_ignore_reduce_group() {
         const auto first_target = put(h, first);
         const auto second_target = put(h, second);
         // expectation corrected: group cancellation -> two independent fills,
-        // because Market orders never join a group (_inputs/rules-o.md :179,
-        // include/pineforge/native_order.hpp:594-595).
+        // because Market orders never join a group
+        // (include/pineforge/native_order.hpp:594-595).
         const auto first_fill = apply(h, first_target);
         CHECK(first_fill.handle() == first_target);
         CHECK(first_fill.opened_units == 1.0);
@@ -410,8 +410,8 @@ void a_t4c_nonpositive_group_terminal_matches_preview() {
         const auto first_target = put(h, first);
         const auto second_target = put(h, second);
         // expectation corrected: group cancellation -> NonpositivePrice, because
-        // Market requests never join a group (_inputs/rules-o.md :179,
-        // include/pineforge/native_order.hpp :594-:595). The second still asks
+        // Market requests never join a group
+        // (include/pineforge/native_order.hpp :594-:595). The second still asks
         // to open one unit, so its host price must pass opening admission.
         const auto first_fill = apply(h, first_target);
         CHECK(first_fill.handle() == first_target);
@@ -497,8 +497,8 @@ void a_t4b_queued_market_orders_fill_independently() {
     run(host, spec("terms-queued-group"), {100});
     completed(host);
     // expectation corrected: one fill and a group cancellation -> two fills,
-    // because Market requests never join a group (_inputs/rules-o.md :179,
-    // include/pineforge/native_order.hpp :594-:595).
+    // because Market requests never join a group
+    // (include/pineforge/native_order.hpp :594-:595).
     CHECK(events<no::DeferredGroupAdjustmentEvent>(host).empty());
     CHECK(events<no::CancelledEvent>(host).empty());
     const auto receipt = last_event<no::TermsResolvedEvent>(host);

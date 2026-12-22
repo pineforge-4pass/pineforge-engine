@@ -50,20 +50,20 @@ std::string history_tick_coverage_json(const std::vector<HistoryTickCoverage>&);
 /// counts from 09:00 but opens its first bar at 09:30. Slots are cut at
 /// the session close and owned by the chart bar that holds their LAST minute,
 /// so on a 15-minute chart a 2-minute intrabar across a boundary belongs to the later
-/// bar. A chart bar's path is its own open, its owned intrabars (each open a
-/// discrete point, then its extremes and close), then its own close. Here
-/// that is:
-///   - a one-price chart open at its first input, if the first owned
-///     intrabar straddles that input and opens at a different price;
-///   - owned intrabars at their first inputs, with the straddler stamped at
-///     the chart's first input or one millisecond after a separate open;
-///   - a one-price chart close at its last input, if that input belongs to
-///     a later slot and its close differs from the last owned slot's close.
+/// bar. A chart bar's path is its owned intrabars in order, each open a
+/// discrete point, then its extremes and close. The chart bar's own open and
+/// close add no point. Here that is:
+///   - each owned intrabar at its first input, the first one no earlier than
+///     the chart bar's own open and first input, each later one at least one
+///     millisecond after the one before;
+///   - nothing for a chart bar that owns no intrabar: the run walks that
+///     bar's own open, high, low and close.
 ///
-/// The input bars come back unchanged when the table's intrabar is the input
-/// timeframe itself (a 10-minute chart on 1-minute bars), cannot be built
-/// from it (a 1- or 5-minute chart needs 10- or 30-second bars), or when a
-/// bar's calendar interval cannot be resolved.
+/// The input bars come back unchanged when they are the table's intrabars and
+/// divide the chart timeframe (a 10-minute chart on 1-minute bars), when they
+/// are coarser (a 1- or 5-minute chart needs 10- or 30-second bars), when their
+/// times do not rise, or when a timeframe, the session or a bar's calendar
+/// interval outside a session break cannot be resolved.
 std::vector<Bar> tradingview_magnifier_bars(const Bar* bars, int n,
                                             const std::string& input_tf,
                                             const std::string& script_tf,
