@@ -1989,16 +1989,16 @@ source::PineStrategyHost::source_pending_view() const {
         row.qty = order.units;
         row.qty_percent = order.percent;
         row.created_bar = order.created_bar;
-        // The fixture separates a default percent stop's placement from
-        // other frozen sizes. The C mirror exposes both names for the size.
+        // The units made at the call stand in one field for every order.
+        // Only a default percent stop also shows the equity and the close
+        // of that call.
         const bool default_stop = order.family == PineOrderFamily::Entry
             && std::isfinite(order.stop) && !std::isfinite(order.limit)
             && std::isfinite(order.frozen_units)
             && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
             && config_.default_qty_value <= 100.0;
         constexpr double absent = OrderLink::StandingOrder::absent;
-        row.frozen_default_qty = default_stop ? absent : order.frozen_units;
-        row.default_stop_placement_qty = default_stop ? order.frozen_units : absent;
+        row.frozen_default_qty = order.frozen_units;
         row.default_stop_placement_equity = default_stop ? order.sizing_equity : absent;
         row.default_stop_placement_signal_close = default_stop ? order.sizing_mark : absent;
         row.default_stop_sizing_price = order.sizing_price;

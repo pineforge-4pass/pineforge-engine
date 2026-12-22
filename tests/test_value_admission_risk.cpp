@@ -8,6 +8,7 @@
 #include "../src/source/pine_intent_state.hpp"
 #include "../src/source/pine_value_admit_risk.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -107,6 +108,10 @@ public:
         script_(*this, bar);
     }
 
+    void prepare_script_run(const Bar*, int, bool) override {
+        if (prepare) prepare(*this);
+    }
+
     source::PineReplayRiskConfig risk() const {
         return adapter_.capture_replay_risk_config();
     }
@@ -116,6 +121,7 @@ public:
     }
 
     std::vector<std::int64_t> callbacks;
+    std::function<void(Fixture&)> prepare;
 
 private:
     Script script_;
@@ -897,6 +903,120 @@ void unbounded_limits() {
     trading_past_limit(drawdown, infinity, "cut", "done", 3);
 }
 
+struct Exit {
+    double qty;
+    std::string comment;
+};
+struct ReplayCase {
+    const char* label;
+    void (*set)(Fixture&, double);
+    double limit, looser;
+    std::vector<Exit> exits;
+};
+// Buy 2 at 40,000. At 30,000 the day has lost 2 * 10,000 = 20,000. The script
+// sells one at 10,000, which makes the drawdown 2 * 30,000 = 60,000, and the
+// other one bar later: three fills and one losing day. Three days later it
+// sells 3 short and buys them back. Each limit changes one step of this, and
+// its looser value changes none.
+const std::vector<Exit> kNoLimit{{1, "cut"}, {1, "balance"}, {3, "done"}};
+const ReplayCase kReplays[] = {
+    {"DRAWDOWN", [](Fixture& s, double v) { s.set_pine_risk_max_drawdown(v, false); },
+     50'000, 70'000, {{1, "cut"}, {1, source::kMaxDrawdownComment}}},
+    {"DAILY-LOSS", [](Fixture& s, double v) { s.set_pine_risk_max_intraday_loss(v, false); },
+     15'000, 70'000, {{2, source::kIntradayLossComment}, {3, "done"}}},
+    {"LOSING-DAYS", [](Fixture& s, double v) { s.set_pine_risk_max_cons_loss_days(v); },
+     1, 3, {{1, "cut"}, {1, "balance"}}},
+    {"FILLS", [](Fixture& s, double v) {
+         s.set_pine_risk_max_intraday_filled_orders(static_cast<int>(v)); },
+     2, 5, {{1, "cut"}, {1, "Close Position (Max number of filled orders in one day)"}, {3, "done"}}},
+    {"POSITION-SIZE", [](Fixture& s, double v) { s.set_pine_risk_max_position_size(v); },
+     2, 5, {{1, "cut"}, {1, "balance"}, {2, "done"}}},
+    {"LONG-ONLY", [](Fixture& s, double v) { s.set_pine_risk_direction(static_cast<int>(v)); },
+     1, 0, {{1, "cut"}, {1, "balance"}}},
+};
+
+// "Exact capture/restore of the source-risk configuration (replay seam).
+// Restore replaces the declarations, including empty slots" (pine_adapter.hpp).
+// The first run sets a limit and then the looser one, which leaves the first. It
+// takes its limits while it is prepared, or on its second bar. The replay sets
+// none and puts them back there, so its limits and trades are the first run's.
+// "A limit declared during preparation or calculation belongs to this run only"
+// (pine_strategy_host.cpp), so the run after the replay has none.
+void replayed_limit(const ReplayCase& row, bool preparing, bool second_host) {
+    enum Run { First, Replay, After } run = First;
+    source::PineReplayRiskConfig none, taken;
+    source::PineExecutionAdapter* adapter = nullptr;
+    const auto declare = [&](Fixture& s) {
+        if (run != First) return;
+        row.set(s, row.limit);
+        row.set(s, row.looser);
+    };
+    const auto at_point = [&](Fixture& s) {
+        if (run == First) taken = s.risk();
+        if (run != Replay) return;
+        if (adapter) adapter->restore_replay_risk_config(taken);
+        else s.restore_risk(taken);
+    };
+    const auto script = [&](Fixture& s, const Bar&) {
+        const int bar = s.pine_bar_index();
+        if (bar == 0 && !preparing) declare(s);
+        if (bar == 0) s.strategy_entry("pair", true, market_price, market_price, 2);
+        if (bar == 1 && !preparing) at_point(s);
+        if (bar == 2) s.strategy_close("pair", "cut", 1);
+        if (bar == 3) s.strategy_close_all("balance");
+        if (bar == 5) s.strategy_entry("later", false, market_price, market_price, 3);
+        if (bar == 6) s.strategy_close_all("done");
+        if (run == After) check_same_risk(s.risk(), none);
+        else if (preparing || bar > 0) check_same_risk(s.risk(), taken);
+        if (adapter && run != First) check_same_risk(adapter->capture_replay_risk_config(), s.risk());
+    };
+    Fixture host(script, 1'000'000), second(script, 1'000'000);
+    for (Fixture* s : {&host, &second}) {
+        s->set_syminfo_session("24x7");
+        s->set_syminfo_timezone("UTC");
+        s->prepare = [&](Fixture& self) {
+            if (!preparing) return;
+            declare(self);
+            at_point(self);
+        };
+    }
+    none = host.risk();
+    source::PineExecutionAdapter own(second);
+    if (second_host) adapter = &own;
+    Fixture& replayed = second_host ? second : host;
+
+    const double prices[] = {40'000, 40'000, 30'000, 10'000, 10'000, 10'000, 10'000, 10'000};
+    std::vector<Bar> bars;
+    for (int i = 0; i < 8; ++i) {
+        const double price = prices[i];
+        const int minute = i < 5 ? i : 3 * 1440 + i - 5;
+        bars.push_back({price, price, price, price, 1, kT0 + minute * kMinute});
+    }
+    const auto play = [&](Fixture& s, Run next, const std::vector<Exit>& exits) {
+        run = next;
+        s.callbacks.clear();
+        s.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+        check_completed(s, static_cast<int>(exits.size()));
+        CHECK(s.callbacks.size() == bars.size());
+        std::vector<Trade> trades;
+        for (int i = 0; i < s.trade_count(); ++i) trades.push_back(s.get_trade(i));
+        for (std::size_t i = 0; i < std::min(trades.size(), exits.size()); ++i) {
+            CHECK(trades[i].qty == exits[i].qty);
+            CHECK(trades[i].exit_comment == exits[i].comment);
+        }
+        return trades;
+    };
+    const auto first = play(host, First, row.exits);
+    const auto again = play(replayed, Replay, row.exits);
+    for (std::size_t i = 0; i < std::min(first.size(), again.size()); ++i) {
+        CHECK(again[i].entry_bar_index == first[i].entry_bar_index);
+        CHECK(again[i].exit_bar_index == first[i].exit_bar_index);
+        CHECK(again[i].entry_price == first[i].entry_price);
+        CHECK(again[i].exit_price == first[i].exit_price);
+    }
+    play(replayed, After, kNoLimit);
+}
+
 void run_row(const std::string& label, const std::function<void()>& body) {
     if (only_row && label != only_row) return;
     current_row = label.c_str();
@@ -967,6 +1087,15 @@ int main(int argc, char** argv) {
     run_row("POSITION-SIZE-ACROSS-RUNS", position_cap_across_runs);
     run_row("POSITION-SIZE-RESTORE", restore_position_cap);
     run_row("TRADING-PAST-INFINITE-LIMITS", unbounded_limits);
+    for (const auto& row : kReplays) {
+        for (bool preparing : {false, true}) {
+            for (bool second_host : {false, true}) {
+                run_row(std::string("REPLAY-") + row.label + (preparing ? "-PREPARED" : "-MIDDLE")
+                            + (second_host ? "-SECOND-HOST" : "-SCRIPT-HOST"),
+                        [&] { replayed_limit(row, preparing, second_host); });
+            }
+        }
+    }
     for (const auto& limit : kLimits) {
         for (const auto& value : kValues) {
             const std::string key = std::string(limit.label) + "-" + value.label;

@@ -479,6 +479,7 @@ Rebuild first. Then look for these names; the compiler does not find the ones ma
 - `WindowCacheCapacity::pages` and `CacheDefaults::ta_history_pages` now have a limit by default. Set `kKeepResident` to keep everything in memory (same name).
 - `TimeframeAggregator::feed` takes the next input time as `std::optional<int64_t>`; pass `std::nullopt` when it isn't known.
 - `WorkingRequestCore::issued_incarnations()` returns a view by value. `AuxFinerFeed::bars()` can allocate and is no longer `noexcept`; `rows()` reads without copying.
+- `restore_replay_risk_config` puts back every risk limit of a script's run, also the sides that may open, at any point of the run. A restore during a run ends with it. It can allocate and is no longer `noexcept`.
 - `kRunFailureCodeCount` is 91 (1.16.0: 90).
 - The run settings live in the inline namespace `native_run_spec_v4` (1.16.0: `native_run_spec_v3`).
 - Removed without a replacement: `BacktestEngine::runtime_context_early_close_completes`, `BacktestEngine::settle_execution_selected_with_lifecycle`, `PineStrategyHost::sort_same_bar_exit_trades`, `PriceTickTable::on_finest_grid`, `SymInfo::tick_scale` and `count_selected_executed_primary`. `TradeLedger::sampled_max_runup_at` and `sampled_max_drawdown_at` are removed too; read these figures from the trade row.

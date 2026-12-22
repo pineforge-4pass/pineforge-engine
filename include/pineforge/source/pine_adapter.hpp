@@ -1549,7 +1549,7 @@ public:
     // Restore replaces the declarations, including empty slots, without
     // rewinding risk or cap accounting.
     PineReplayRiskConfig capture_replay_risk_config() const noexcept;
-    void restore_replay_risk_config(const PineReplayRiskConfig&) noexcept;
+    void restore_replay_risk_config(const PineReplayRiskConfig&);
     bool max_drawdown_is_percent() const noexcept {
         return capture_replay_risk_config().drawdown.amounts[1].has_value();
     }

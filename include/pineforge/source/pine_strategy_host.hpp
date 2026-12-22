@@ -674,7 +674,6 @@ public:
     struct FixtureIntentRow {
         std::string id;
         FixtureIntentKind type = FixtureIntentKind::MARKET;
-        double default_stop_placement_qty = std::numeric_limits<double>::quiet_NaN();
         double default_stop_sizing_price = std::numeric_limits<double>::quiet_NaN();
         double frozen_market_own_units = std::numeric_limits<double>::quiet_NaN();
         double frozen_market_transaction_units = std::numeric_limits<double>::quiet_NaN();
@@ -690,6 +689,7 @@ public:
         bool over_pyramiding_cap_at_placement = false;
         std::int64_t paired_flat_market_peer_seq = 0;
         double paired_flat_market_transaction_qty = std::numeric_limits<double>::quiet_NaN();
+        // Units a cash or equity default bought at the call, for every order.
         double frozen_default_qty = std::numeric_limits<double>::quiet_NaN();
         double default_stop_placement_equity = std::numeric_limits<double>::quiet_NaN();
         double default_stop_placement_signal_close = std::numeric_limits<double>::quiet_NaN();

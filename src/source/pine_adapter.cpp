@@ -1416,16 +1416,21 @@ void PineExecutionAdapter::set_risk_max_intraday_loss(double value, bool percent
 }
 void PineExecutionAdapter::set_risk_max_position_size(double value) noexcept { risk_.max_position_size = value; }
 
-// Begin resets the callback count before seeding a fresh link from the host.
-// From the first calculation through the final report the link owns the
-// effective declarations, including empty slots in a restored snapshot.
+// The limits in force belong to the script's host. Its adapter and its link
+// agree until a run changes one, which first sets the host's own limits aside.
+// From then on the link holds them. The count keeps only a finished run's two
+// losses readable until the next begin.
 OrderLink::Run* PineExecutionAdapter::loss_limit_run() const noexcept {
     auto* host = pine_view_of(host_);
-    return host && &host->adapter_ == this && host->source_callback_count_
+    const auto* held = host ? detail::held_host_run(*host) : nullptr;
+    return host && (host->source_callback_count_ || (held && held->initial_limits))
         ? host->link_.run_.get() : nullptr;
 }
 
+// Every adapter bound to a script's host takes and restores that host's limits.
 PineReplayRiskConfig PineExecutionAdapter::capture_replay_risk_config() const noexcept {
+    const auto* host = pine_view_of(host_);
+    if (host && &host->adapter_ != this) return host->adapter_.capture_replay_risk_config();
     PineReplayRiskConfig snapshot;
     snapshot.direction = risk_.direction;
     snapshot.max_cons_loss_days = risk_.max_cons_loss_days;
@@ -1462,14 +1467,22 @@ PineReplayRiskConfig PineExecutionAdapter::capture_replay_risk_config() const no
     snapshot.max_intraday_loss_percent = snapshot.intraday_loss.amounts[1].value_or(0.0);
     return snapshot;
 }
-void PineExecutionAdapter::restore_replay_risk_config(
-    const PineReplayRiskConfig& snapshot) noexcept {
+void PineExecutionAdapter::restore_replay_risk_config(const PineReplayRiskConfig& snapshot) {
+    auto* host = pine_view_of(host_);
+    if (host && &host->adapter_ != this) return host->adapter_.restore_replay_risk_config(snapshot);
+    // Like a script's statement, a restore during a run belongs to this run only.
+    if (host && host->settings_in_use()) {
+        auto& initial = detail::timeframe_change_state(*host)->initial_limits;
+        if (!initial) initial = capture_replay_risk_config();
+    }
     risk_.direction = snapshot.direction;
     risk_.max_cons_loss_days = snapshot.max_cons_loss_days;
     if (auto* run = loss_limit_run()) {
         auto& limits = run->risk.limits;
         // Restoring a snapshot replaces even a tighter limit. An empty
         // setting leaves all the room available.
+        run->settings.longs = allows_long(snapshot.direction);
+        run->settings.shorts = allows_short(snapshot.direction);
         limits.fills_per_day = snapshot.cap_configuration.limit;
         limits.losing_days = snapshot.max_cons_loss_days == 0
             ? pine::orders::infinity : ta_number(snapshot.max_cons_loss_days);

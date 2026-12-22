@@ -424,7 +424,7 @@ protected:
             view.over_pyramiding_cap_at_placement =
                 fixture.over_pyramiding_cap_at_placement;
             view.frozen_default_qty = fixture.frozen_default_qty;
-            view.default_stop_placement_qty = fixture.default_stop_placement_qty;
+            view.default_stop_placement_qty = fixture.frozen_default_qty;
             view.default_stop_sizing_price = fixture.default_stop_sizing_price;
             view.sizing_equity = fixture.default_stop_placement_equity;
             view.market_admission = fixture.market_admission;
