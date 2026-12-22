@@ -183,6 +183,15 @@ void flow_gaps() {
     flows(2, {3, n, 6, 2}, {n, n, 50, 600.0/14});
     // A zero lower sum still gives 100 if the upper flow overflows.
     flows(2, {0, 1e308}, {n, 100}, 3);
+    // Above any other lower sum an overflow leaves no value (TradingView).
+    // The first flow counts on both sides: 1e308 + 9e307 overflows below
+    // when the price falls and above when it rises.
+    flows(2, {1e308, 9e307}, {n, n});
+    flows(2, {9e307, 1e308}, {n, n});
+    // The same rule in a later window: 1e308 + 1.1e308 above a fall of 1,
+    // then 1e308 + 9e307 below a rise of 1.1e308.
+    flows(3, {1, 2, 1, 1e308, 1.1e308}, {n, n, 60, 100, n});
+    flows(3, {1, 2, 1.1e308, 1e308, 9e307}, {n, n, 100, 1100.0/21, n});
 }
 
 }  // namespace

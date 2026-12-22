@@ -903,8 +903,11 @@ class PineMfi {
         warmup_.prev_src = src;
         if (warmup_.calls < length_) return kernel;
         // A missing volume can make a sum NaN; a large flow can be infinite.
+        // TradingView gives 100 for an infinite upper sum when the lower sum
+        // is zero, and na when the lower sum is not zero.
         if (std::isnan(warmup_.upper) || std::isnan(warmup_.lower)) return na<double>();
         if (warmup_.lower == 0) return 100.0;
+        if (is_na(warmup_.upper) || is_na(warmup_.lower)) return na<double>();
         return 100.0 - 100.0 / (1.0 + warmup_.upper / warmup_.lower);
     }
 

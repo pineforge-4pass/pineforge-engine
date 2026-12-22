@@ -466,6 +466,8 @@ double MFI::compute(double src, double vol) {
     }
     // Zero negative flow gives 100 even when positive flow is also zero.
     if (neg_sum == 0) return 100.0;
+    // A sum too large for a double is a missing one.
+    if (is_na(pos_sum) || is_na(neg_sum)) return na<double>();
     return 100.0 - 100.0 / (1.0 + pos_sum / neg_sum);
 }
 

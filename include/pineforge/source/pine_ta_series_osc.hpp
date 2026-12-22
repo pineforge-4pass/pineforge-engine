@@ -420,6 +420,8 @@ private:
         // PineMfi propagates a missing volume on its first complete window.
         if (calls_ == n && (std::isnan(upper) || std::isnan(lower))) return na<double>();
         if (lower == 0) return 100.0;
+        // An infinite sum is a missing one, as in PineMfi.
+        if (is_na(upper) || is_na(lower)) return na<double>();
         return 100.0 - 100.0 / (1.0 + upper / lower);
     }
 
