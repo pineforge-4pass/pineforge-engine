@@ -155,7 +155,7 @@ void test_tostring() {
 
     // volume abbreviations. Expectation corrected: "1.50M", "2.50K", "3.00B",
     // "500.00" -> "1.5M", "2.5K", "3B", "500", because lane B-ENGINE put the
-    // volume mode on TradingView's rule: at most two fraction digits, no
+    // volume mode on TradingView's rule: at most three fraction digits, no
     // trailing zeros, none below a thousand ("2.5K", "1K" and "12" on the C6
     // tape).
     CHECK_EQ(pine_str_tostring(1500000.0, "volume"),

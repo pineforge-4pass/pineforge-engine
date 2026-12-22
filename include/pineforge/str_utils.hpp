@@ -56,7 +56,9 @@ struct ScriptStrFormatValue {
 // a number argument is rendered by `{i}` as the grouped "#,###.###" pattern
 // and by `{i,number,<style>}` in the style -- none (the same pattern),
 // `integer`, `percent` (x100, no fraction), `currency` ("$", two decimals,
-// grouped) or a decimal pattern (see str_tostring). Text between single
+// grouped) or a pattern (see str_tostring). The exact value is rounded, a half
+// to the even digit, and a negative number that rounds to zero keeps its sign
+// ("-0"). Text between single
 // quotes is literal and `''` is one quote. Missing arguments and unknown
 // formats for numeric values leave their placeholders intact. Nondecimal or
 // overflowing indices, unmatched braces and incompatible formats raise
@@ -110,21 +112,30 @@ void visit_str_split(std::string_view source, std::string_view separator,
                      std::size_t window = ScriptCachePolicy{}.string_chars);
 
 // A number's text, from its shortest round-trip decimal spelling, every
-// scaling and rounding (half-up) done on those digits. Any non-finite
-// value prints as "NaN" in every format. Only tick rounding preserves
-// the sign of zero. format_mode:
+// scaling and rounding (half-up) done on those digits; the default rounds by
+// the exact value, an exact half to the even digit. A whole number has all its
+// digits below 2^58; from there to 2^63 its last digit or two are zeros. Any
+// non-finite value prints as "NaN" in every format. A zero has no sign.
+// format_mode:
 //   ""         up to ten fraction digits, trailing zeros dropped
-//              (0.1234567890123 -> "0.123456789", 1234.5 -> "1234.5")
-//   "percent"  up to two fraction digits and a "%": the value is not scaled
-//              (1.005 -> "1.01%")
-//   "volume"   up to two fraction digits of the value in thousands,
+//              (0.1234567890123 -> "0.123456789", 1234.5 -> "1234.5"), with
+//              an exponent from 10^21 on (1e21 -> "1E21")
+//   "percent"  two fraction digits and a "%": the value is not scaled
+//              (1.005 -> "1.01%", 50 -> "50.00%"; a missing one is "NaN%")
+//   "volume"   up to three fraction digits of the value in thousands,
 //              millions, billions or trillions with a "K", "M", "B" or "T",
-//              none below a thousand (1005 -> "1.01K", 12.34 -> "12")
+//              none below a thousand (1005 -> "1.005K", 12.34 -> "12")
 //   "mintick"  nearest tick, ties away from zero, with all the tick's places
 //              (1.5 at 0.25 -> "1.50"); a non-positive tick is the default
-//   otherwise  a decimal pattern: '0' a required and '#' an optional
-//              fraction digit, ',' before the point groups by thousands,
-//              '%' scales by 100 (0.1234 at "#.##%" -> "12.34%")
+//   otherwise  a pattern as Java's DecimalFormat reads it: a text, the places
+//              for the digits and a text again (0.5 at "0.00 USD" -> "0.50
+//              USD"), and behind a ';' the two texts of a number below zero
+//              (-0.5 at "#.##;(#.##)" -> "(0.5)"). A '0' is always written, a
+//              '#' only for a digit (0.5 at "#.00" -> ".50"); the places behind
+//              the last ',' are a group, "E0" writes an exponent, and quotes
+//              hide a sign. '%' multiplies by 100 (0.1234 at "#.##%" ->
+//              "12.34%"): then the exact value is rounded, a half up, and a
+//              negative number that rounds to zero keeps its sign ("-0.00%")
 std::string str_tostring(double value,
                          const std::string& format_mode = "",
                          double mintick = 0.0);

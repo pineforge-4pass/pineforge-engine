@@ -25,9 +25,10 @@ namespace pineforge {
 //
 // The published rendering of Pine's str.tostring / str.format numbers, which
 // TradingView's exported tapes pin (the codegen formatter's rule, lane C6b).
-// Decimal widths normally round half-up on the shortest round-trip spelling.
-// Wide number patterns round the binary value to nearest at their precision
-// limit. Kernel order, fill and settlement code never calls these.
+// A number has all the digits of its shortest round-trip spelling. Under a
+// pattern str.tostring rounds those digits, a half up; without one, under a
+// percent sign and in str.format the exact value is rounded. Kernel order,
+// fill and settlement code never calls these.
 
 namespace {
 
@@ -56,110 +57,6 @@ std::string_view trim_blanks(std::string_view value) {
     return value.substr(first, last - first + 1);
 }
 
-void increment_digits(std::string& digits) {
-    for (size_t i = digits.size(); i > 0; --i) {
-        if (digits[i - 1] != '9') {
-            ++digits[i - 1];
-            return;
-        }
-        digits[i - 1] = '0';
-    }
-    digits.insert(digits.begin(), '1');
-}
-
-// `value` times 10^decimal_shift with between min_fraction and max_fraction
-// fraction digits, grouped by thousands when asked. A missing value prints
-// as NaN; a value that rounds to zero has no sign.
-std::string decimal_text(double value, int min_fraction, int max_fraction,
-                         bool grouping, int decimal_shift = 0) {
-    if (is_na(value)) return "NaN";
-    max_fraction = std::max(0, max_fraction);
-    min_fraction = std::max(0, std::min(min_fraction, max_fraction));
-
-    char buffer[128];
-    const auto converted = std::to_chars(buffer, buffer + sizeof buffer, value);
-    if (converted.ec != std::errc{})
-        throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {},
-                                        "shortest-decimal conversion failed");
-    std::string spelling(buffer, converted.ptr);
-    const bool negative = !spelling.empty() && spelling[0] == '-';
-    if (negative) spelling.erase(0, 1);
-
-    const size_t exponent_pos = spelling.find_first_of("eE");
-    const std::string mantissa = spelling.substr(0, exponent_pos);
-    int exponent = 0;
-    if (exponent_pos != std::string::npos) {
-        size_t i = exponent_pos + 1;
-        bool exponent_negative = false;
-        if (i < spelling.size() && (spelling[i] == '+' || spelling[i] == '-')) {
-            exponent_negative = spelling[i] == '-';
-            ++i;
-        }
-        for (; i < spelling.size(); ++i)
-            exponent = exponent * 10 + (spelling[i] - '0');
-        if (exponent_negative) exponent = -exponent;
-    }
-
-    std::string digits;
-    int decimal_point = 0;
-    bool after_point = false;
-    for (char ch : mantissa) {
-        if (ch == '.') {
-            after_point = true;
-        } else {
-            digits += ch;
-            if (!after_point) ++decimal_point;
-        }
-    }
-    decimal_point += exponent + decimal_shift;
-    const size_t leading_zeroes = digits.find_first_not_of('0');
-    if (leading_zeroes == std::string::npos) {
-        digits = "0";
-        decimal_point = 1;
-    } else {
-        digits.erase(0, leading_zeroes);
-        decimal_point -= static_cast<int>(leading_zeroes);
-    }
-    // Optional places beyond the shortest spelling cannot add digits.
-    max_fraction = std::max(min_fraction, std::min(
-        max_fraction, static_cast<int>(digits.size()) - decimal_point));
-    std::string units;
-    if (digits == "0") {
-        units = "0";
-    } else {
-        const auto keep = static_cast<std::int64_t>(decimal_point) + max_fraction;
-        if (keep < 0) {
-            units = "0";
-        } else if (keep == 0) {
-            units = digits[0] >= '5' ? "1" : "0";
-        } else if (keep >= static_cast<int>(digits.size())) {
-            units = digits;
-            units.append(static_cast<size_t>(keep) - digits.size(), '0');
-        } else {
-            units = digits.substr(0, static_cast<size_t>(keep));
-            if (digits[static_cast<size_t>(keep)] >= '5') increment_digits(units);
-        }
-    }
-    const bool nonzero = units.find_first_not_of('0') != std::string::npos;
-    if (!nonzero) units = "0";
-    if (units.size() <= static_cast<size_t>(max_fraction))
-        units.insert(0, static_cast<size_t>(max_fraction) + 1 - units.size(), '0');
-    const size_t integer_size = units.size() - static_cast<size_t>(max_fraction);
-    std::string integer = units.substr(0, integer_size);
-    std::string fraction = units.substr(integer_size);
-    while (fraction.size() > static_cast<size_t>(min_fraction) && fraction.back() == '0')
-        fraction.pop_back();
-    if (grouping) {
-        std::string grouped;
-        for (size_t i = 0; i < integer_size; ++i) {
-            if (i && (integer_size - i) % 3 == 0) grouped += ',';
-            grouped += integer[i];
-        }
-        integer = grouped;
-    }
-    return (negative && nonzero ? "-" : "") + integer + (fraction.empty() ? "" : "." + fraction);
-}
-
 DiagnosticCode format_code(std::string_view text) {
     return detail::input_code(text);
 }
@@ -178,223 +75,324 @@ ScriptString trim_blanks(const ScriptString& value) {
     return value.substr(first, last - first);
 }
 
-// Fixed storage for the binary64 spelling, rounding carry, sign, point,
-// grouping and affixes. The fraction bound allows subnormal exponents,
-// significant digits and the twelve-place volume shift. Required zeros
-// beyond that bound are written directly to the output.
-struct NumberText {
-    static constexpr std::size_t integer_digits =
-        static_cast<std::size_t>(std::numeric_limits<double>::max_exponent10) + 4;
-    static constexpr std::uint64_t fraction_digits = -std::numeric_limits<double>::min_exponent10
-        + 2 * std::numeric_limits<double>::max_digits10 + 12;
-    static constexpr std::size_t capacity = integer_digits + integer_digits / 3 + fraction_digits + 4;
-    std::array<char, capacity> data{};
-    std::size_t size = 0;
-    std::uint64_t zero_padding = 0;
-    bool deferred_percent() const noexcept { return zero_padding != 0 && data[size - 1] == '%'; }
-    std::string_view view() const noexcept { return {data.data(), size - deferred_percent()}; }
-    void append(char ch) { data[size++] = ch; }
-    void append(std::string_view text);
-    template<class Output> void append_padding(Output& output) const;
-    ScriptString to_script_string(detail::o1::Store& store) const;
+// Collects a text in pieces, so that a long one needs no storage of its own.
+template <class Output> class TextPieces {
+public:
+    explicit TextPieces(Output& output) : output_(output) {}
+    void operator+=(char c) {
+        if (size_ == data_.size()) flush();
+        data_[size_++] = c;
+    }
+    void operator+=(std::string_view text) { for (const char c : text) *this += c; }
+    void flush() {
+        output_ += std::string_view(data_.data(), size_);
+        size_ = 0;
+    }
+private:
+    Output& output_;
+    std::array<char, 256> data_{};
+    std::size_t size_ = 0;
 };
-NumberText script_decimal_text(double value, int min_fraction, int max_fraction,
-                               bool grouping, int decimal_shift = 0,
-                               int significant_digits = std::numeric_limits<int>::max()) {
-    NumberText result;
-    if (is_na(value)) { result.append("NaN"); return result; }
-    max_fraction = std::clamp(max_fraction, 0, static_cast<int>(NumberText::fraction_digits));
-    min_fraction = std::max(0, std::min(min_fraction, max_fraction));
-    std::array<char, std::numeric_limits<double>::max_digits10 + 8> spelling{};
-    const auto converted = std::to_chars(spelling.data(), spelling.data() + spelling.size(), value);
-    if (converted.ec != std::errc{})
+
+// Spells a number that isn't negative with the digits its text has. A whole number has all
+// of them below 2^58. From there on its last digit is rounded to a zero, from 2^61 on its
+// last two. From 2^63 on it has the fewest digits that lie closer to it than half the way
+// to the next number.
+std::to_chars_result spell_digits(char* first, char* last, double size) {
+    if (size < 0x1p58) return std::to_chars(first, last, size);
+    if (size < 0x1p63) {
+        const std::uint64_t cut = size < 0x1p61 ? 10 : 100;
+        return std::to_chars(first, last, (static_cast<std::uint64_t>(size) + cut / 2) / cut * cut);
+    }
+    const auto shortest = std::to_chars(first, last, size, std::chars_format::scientific);
+    // The shortest spelling reads back, but it can lie exactly half-way. Without its factors
+    // of two it then has 54 bits, one more than a number holds.
+    const char* const exponent = std::find(first, shortest.ptr, 'e');
+    std::uint64_t bits = 0;
+    int places = -1;
+    for (const char* at = first; at != exponent; ++at) {
+        if (*at == '.') continue;
+        bits = bits * 10 + static_cast<std::uint64_t>(*at - '0');
+        ++places;
+    }
+    int zeros = 0;
+    std::from_chars(exponent + 2, shortest.ptr, zeros);
+    zeros -= places;
+    while (bits % 2 == 0) bits /= 2;
+    for (; zeros > 0 && bits >> 54 == 0; --zeros) bits *= 5;
+    if (zeros != 0 || bits >> 53 != 1) return shortest;
+    // Add digits until the spelling moves.
+    std::to_chars_result longer{};
+    do longer = std::to_chars(first, last, size, std::chars_format::scientific, ++places);
+    while (*(std::find(first, longer.ptr, 'e') - 1) == '0');
+    return longer;
+}
+
+// The digits of a number's text without the zeros at both ends, and the place of the
+// decimal point in them. A zero has none.
+struct NumberDigits {
+    std::array<char, std::numeric_limits<double>::max_digits10 + 8> data{};
+    std::int64_t count = 0, point = 0;
+    // On both sides of the digits stand zeros.
+    char operator[](std::int64_t at) const {
+        return at >= 0 && at < count ? data[static_cast<std::size_t>(at)] : '0';
+    }
+};
+
+NumberDigits number_digits(double size) {
+    NumberDigits digits;
+    char spelling[std::tuple_size_v<decltype(digits.data)>];
+    const auto written = spell_digits(spelling, spelling + sizeof spelling, size);
+    if (written.ec != std::errc{})
         throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {},
                                         "shortest-decimal conversion failed");
-    const auto spelling_size = static_cast<std::size_t>(converted.ptr - spelling.data());
-    const bool negative = spelling[0] == '-';
-    std::size_t exponent_at = negative ? 1 : 0;
-    while (exponent_at < spelling_size && spelling[exponent_at] != 'e' &&
-           spelling[exponent_at] != 'E') ++exponent_at;
-    int exponent = 0;
-    if (exponent_at != spelling_size) {
-        auto at = exponent_at + 1;
-        const bool minus = at < spelling_size && spelling[at] == '-';
-        if (at < spelling_size && (spelling[at] == '-' || spelling[at] == '+')) ++at;
-        for (; at < spelling_size; ++at) exponent = exponent * 10 + spelling[at] - '0';
-        if (minus) exponent = -exponent;
+    const char* const exponent = std::find(spelling, written.ptr, 'e');
+    bool fraction = false;
+    for (const char* at = spelling; at != exponent; ++at) {
+        if (*at == '.') { fraction = true; continue; }
+        const bool leading = digits.count == 0 && *at == '0';
+        if (!leading) digits.data[static_cast<std::size_t>(digits.count++)] = *at;
+        if (!fraction) ++digits.point;
+        if (leading) --digits.point;
     }
-    // A shortest FIXED spelling can contain more digits than max_digits10
-    // (e.g. an exactly representable 18-digit integer). It is still no longer
-    // than the scientific alternative bounded by the spelling buffer.
-    std::array<char, std::numeric_limits<double>::max_digits10 + 8> digits{};
-    std::size_t digit_count = 0;
-    int decimal_point = 0;
-    bool after_point = false;
-    for (std::size_t at = negative ? 1 : 0; at < exponent_at; ++at) {
-        const auto ch = spelling[at];
-        if (ch == '.') after_point = true;
-        else {
-            digits[digit_count++] = ch;
-            if (!after_point) ++decimal_point;
+    if (exponent != written.ptr) {
+        int power = 0;
+        std::from_chars(exponent + 2, written.ptr, power);
+        digits.point += exponent[1] == '-' ? -power : power;
+    }
+    while (digits.count > 0 && digits[digits.count - 1] == '0') --digits.count;
+    return digits;
+}
+
+// Cuts the digits behind the first `keep` of them. With `exact` the number itself decides
+// about a single 5, for it can be less than the half or more. An exact half goes up; with
+// `even` it goes to the even digit, unless the number is whole.
+void cut_digits(NumberDigits& digits, std::int64_t keep, double size, bool exact, bool even) {
+    if (keep >= digits.count) return;
+    bool up = keep >= 0 && digits[keep] >= '5';
+    if (up && exact && keep + 1 == digits.count && digits[keep] == '5') {
+        char all[80];
+        std::to_chars(all, all + sizeof all, size, std::chars_format::scientific, 60);
+        all[1] = all[0]; // The point stood there.
+        int side = 0;
+        for (std::int64_t at = 0; at <= 60 && side == 0; ++at) side = all[at + 1] - digits[at];
+        up = side > 0 || (side == 0 && (!even || size == std::floor(size)
+                                        || digits[keep - 1] % 2 != 0));
+    }
+    digits.count = std::max<std::int64_t>(keep, 0);
+    if (up) {
+        while (digits.count > 0 && digits[digits.count - 1] == '9') --digits.count;
+        if (digits.count > 0) {
+            ++digits.data[static_cast<std::size_t>(digits.count - 1)];
+        } else {
+            digits.data[static_cast<std::size_t>(digits.count++)] = '1';
+            ++digits.point;
         }
     }
-    decimal_point += exponent + decimal_shift;
-    std::size_t leading = 0;
-    while (leading < digit_count && digits[leading] == '0') ++leading;
-    if (leading == digit_count) {
-        digits[0] = '0'; digit_count = 1; decimal_point = 1;
-    } else {
-        std::memmove(digits.data(), digits.data() + leading, digit_count - leading);
-        digit_count -= leading;
-        decimal_point -= static_cast<int>(leading);
-    }
-    std::array<char, NumberText::integer_digits + NumberText::fraction_digits> units{};
-    std::size_t unit_count = 0;
-    int keep = decimal_point + max_fraction;
-    if (keep > significant_digits && decimal_point < significant_digits) {
-        const auto rounded = std::to_chars(spelling.data(), spelling.data() + spelling.size(),
-            value, std::chars_format::scientific, significant_digits - 1);
-        if (rounded.ec != std::errc{})
-            throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {},
-                                            "scientific decimal conversion failed");
-        const char* at = spelling.data() + (negative ? 1 : 0);
-        digit_count = 0;
-        while (*at != 'e') {
-            if (*at != '.') digits[digit_count++] = *at;
-            ++at;
-        }
+    while (digits.count > 0 && digits[digits.count - 1] == '0') --digits.count;
+    if (digits.count == 0) digits.point = 0;
+}
+
+template <class Text>
+bool stands_at(const Text& text, typename Text::size_type at, std::string_view sign) {
+    for (const char c : sign) {
+        if (at >= text.size() || text[at] != c) return false;
         ++at;
-        const bool negative_exponent = *at++ == '-';
-        int rounded_exponent = 0;
-        while (at != rounded.ptr) rounded_exponent = rounded_exponent * 10 + (*at++ - '0');
-        // Rounding can carry into a new power of ten before the pattern shift.
-        decimal_point = 1 + (negative_exponent ? -rounded_exponent : rounded_exponent) + decimal_shift;
-        keep = decimal_point + max_fraction;
     }
-    if ((digit_count == 1 && digits[0] == '0') || keep < 0) {
-        units[unit_count++] = '0';
-    } else if (keep == 0) {
-        units[unit_count++] = digits[0] >= '5' ? '1' : '0';
-    } else {
-        const auto kept = static_cast<std::size_t>(keep);
-        const auto copied = std::min(kept, digit_count);
-        std::memcpy(units.data(), digits.data(), copied);
-        unit_count = kept;
-        std::fill(units.begin() + static_cast<std::ptrdiff_t>(copied),
-                  units.begin() + static_cast<std::ptrdiff_t>(unit_count), '0');
-        if (kept < digit_count && digits[kept] >= '5') {
-            std::size_t at = unit_count;
-            while (at != 0 && units[at - 1] == '9') units[--at] = '0';
-            if (at != 0) ++units[at - 1];
-            else {
-                std::memmove(units.data() + 1, units.data(), unit_count);
-                units[0] = '1'; ++unit_count;
+    return true;
+}
+
+// The characters of a text in a number pattern, from `at` to one of the signs in `end`.
+// Quotes hide a sign, and two of them are one.
+template <class Text> struct PatternText {
+    const Text& pattern;
+    typename Text::size_type at;
+    std::string_view end;
+    bool quoted;
+    char letter;
+    // Takes the next character, if there is one.
+    bool next() {
+        for (; at < pattern.size(); ++at) {
+            letter = pattern[at];
+            if (letter != '\'') {
+                if (!quoted && end.find(letter) != end.npos) return false;
+            } else if (at + 1 < pattern.size() && pattern[at + 1] == letter) {
+                ++at;
+            } else {
+                quoted = !quoted;
+                continue;
+            }
+            ++at;
+            return true;
+        }
+        return false;
+    }
+};
+
+// A number pattern, read as Java's DecimalFormat reads it: a text, the places for the
+// digits and a text again, and behind a ; the two texts of a number below zero. The texts
+// stay in the pattern.
+template <class Text> struct NumberPattern {
+    using Index = typename Text::size_type;
+    const Text& pattern;
+    Index back_at = 0, below_front_at = 0, below_back_at = 0;
+    bool own_below = false;                // A number below zero has two texts of its own.
+    std::int64_t whole = 0, zeros = 0;     // The places in front of the point; those always written.
+    std::int64_t places = 0, required = 0; // The same behind the point.
+    bool point = false;
+    std::int64_t group = -1;               // The places behind the last comma.
+    std::int64_t power = 0;                // The digits an exponent has at least.
+    double factor = 1;
+
+    PatternText<Text> front() const { return {pattern, 0, "#0,.;", false, '\0'}; }
+    PatternText<Text> back() const { return {pattern, back_at, ";", false, '\0'}; }
+    PatternText<Text> below_front() const { return {pattern, below_front_at, "#0,.", false, '\0'}; }
+    PatternText<Text> below_back() const { return {pattern, below_back_at, ";", false, '\0'}; }
+
+    explicit NumberPattern(const Text& source) : pattern(source) {
+        Index at = read_factor(front());
+        for (; at < pattern.size(); ++at) {
+            const char c = pattern[at];
+            if (c == '0' || c == '#') {
+                ++(point ? places : whole);
+                if (c == '0') ++(point ? required : zeros);
+                if (!point && group >= 0) ++group;
+            } else if (c == ',') {
+                if (!point) group = 0;
+            } else if (c == '.') {
+                point = true;
+            } else {
+                break;
+            }
+        }
+        // Without any 0 the place in front of the point is written all the same, or else
+        // the first one behind it.
+        if (point && zeros + required == 0) {
+            zeros = std::min<std::int64_t>(whole, 1);
+            required = std::min<std::int64_t>(places, 1 - zeros);
+        }
+        if (whole + places > 0 && stands_at(pattern, at, "E0"))
+            while (++at < pattern.size() && pattern[at] == '0') ++power;
+        back_at = at;
+        at = read_factor(back());
+        if (at + 1 >= pattern.size()) return;
+        below_front_at = at + 1;
+        auto other = below_front();
+        while (other.next()) {}
+        for (at = other.at; at < pattern.size(); ++at)
+            if (std::string_view("#0,.E").find(pattern[at]) == std::string_view::npos) break;
+        below_back_at = at;
+        own_below = !same(front(), below_front()) || !same(back(), below_back());
+    }
+
+    // Reads a text to its end. A % in it multiplies the number by 100, a ‰ by 1000.
+    Index read_factor(PatternText<Text> text) {
+        while (text.next()) {
+            if (text.quoted) continue;
+            if (text.letter == '%') factor = 100;
+            if (stands_at(pattern, text.at - 1, "‰")) factor = 1000;
+        }
+        return text.at;
+    }
+
+    static bool same(PatternText<Text> a, PatternText<Text> b) {
+        for (;;) {
+            const bool more = a.next();
+            if (more != b.next()) return false;
+            if (!more) return true;
+            if (a.letter != b.letter) return false;
+        }
+    }
+
+    // In str.format the sign for a currency stands for the dollar.
+    template <class Output>
+    void write_text(PatternText<Text> text, bool message, Output& out) const {
+        while (text.next()) {
+            if (message && !text.quoted && stands_at(pattern, text.at - 1, "¤")) {
+                text.next();
+                out += '$';
+            } else {
+                out += text.letter;
             }
         }
     }
-    bool nonzero = false;
-    for (std::size_t at = 0; at < unit_count; ++at) nonzero = nonzero || units[at] != '0';
-    if (!nonzero) { units[0] = '0'; unit_count = 1; }
-    const auto max_digits = static_cast<std::size_t>(max_fraction);
-    if (unit_count <= max_digits) {
-        const auto padding = max_digits + 1 - unit_count;
-        std::memmove(units.data() + padding, units.data(), unit_count);
-        std::fill_n(units.data(), padding, '0');
-        unit_count += padding;
-    }
-    const auto integer_size = unit_count - max_digits;
-    auto fraction_size = max_digits;
-    while (fraction_size > static_cast<std::size_t>(min_fraction) &&
-           units[integer_size + fraction_size - 1] == '0') --fraction_size;
-    if (negative && nonzero) result.append('-');
-    for (std::size_t at = 0; at < integer_size; ++at) {
-        if (grouping && at != 0 && (integer_size - at) % 3 == 0) result.append(',');
-        result.append(units[at]);
-    }
-    if (fraction_size != 0) {
-        result.append('.');
-        result.append(std::string_view(units.data() + integer_size, fraction_size));
-    }
-    return result;
-}
 
-NumberText render_number_pattern(double value, std::uint64_t required, std::uint64_t places,
-                                 bool grouping, bool percent) {
-    // Wide patterns round the exact binary value to the nearest 16 significant
-    // digits only when the integer part has fewer digits than that limit.
-    constexpr int pattern_significant_digits = 16;
-    const auto required_here = std::min(required, NumberText::fraction_digits);
-    auto result = script_decimal_text(value, static_cast<int>(required_here),
-        static_cast<int>(std::min(places, NumberText::fraction_digits)), grouping,
-        percent ? 2 : 0, pattern_significant_digits);
-    if (percent) result.append('%');
-    result.zero_padding = required - required_here;
-    return result;
-}
-
-// A decimal pattern: '0' is a required fraction digit and '#' an optional
-// one, a ',' before the point groups by thousands, and a '%' anywhere scales
-// by 100 and appends the sign.
-NumberText script_pattern_text(double value, std::string_view pattern) {
-    if (is_na(value)) return script_decimal_text(value, 0, 0, false);
-    const auto fmt = trim_blanks(pattern);
-    const size_t dot = fmt.find('.');
-    const auto integer = fmt.substr(0, dot);
-    const auto fraction = dot == std::string::npos ? std::string_view{} : fmt.substr(dot + 1);
-    const auto places = std::count_if(fraction.begin(), fraction.end(),
-        [](char c) { return c == '0' || c == '#'; });
-    const auto required = std::count(fraction.begin(), fraction.end(), '0');
-    const bool grouping = integer.find(',') != std::string::npos;
-    const bool percent = fmt.find('%') != std::string::npos;
-    return render_number_pattern(value, required, places, grouping, percent);
-}
-
-NumberText script_pattern_text(double value, const ScriptString& pattern) {
-    if (is_na(value)) return script_decimal_text(value, 0, 0, false);
-    const auto fmt = trim_blanks(pattern);
-    std::uint64_t required = 0, optional = 0;
-    bool fraction = false, grouping = false, percent = false;
-    std::array<char, ScriptString::chunk_bytes> buffer{};
-    for (ScriptString::size_type offset = 0; offset < fmt.size();) {
-        const auto n = fmt.read(offset, buffer.data(), buffer.size());
-        for (std::size_t i = 0; i < n; ++i) {
-            const char ch = buffer[i];
-            if (ch == '.' && !fraction) { fraction = true; continue; }
-            grouping = grouping || (!fraction && ch == ',');
-            percent = percent || ch == '%';
-            if (fraction) { required += ch == '0'; optional += ch == '#'; }
+    template <class Output> void write_digits(const NumberDigits& digits, Output& out) const {
+        std::int64_t first = digits.point, left = std::max(first, zeros);
+        std::int64_t behind = required, exponent = 0;
+        if (power > 0) {
+            // With more places than zeros in front of the point the exponent is a multiple
+            // of the places.
+            const std::int64_t step = whole > std::max<std::int64_t>(zeros, 1) ? whole : 0;
+            left = step ? 1 : zeros;
+            if (digits.count > 0) {
+                exponent = !step ? first - zeros
+                    : (first > 0 ? first - 1 : first - step) / step * step;
+                left = first = first - exponent;
+            }
+            behind = std::max<std::int64_t>(0, zeros + required - left);
         }
-        offset += n;
+        const std::int64_t end = std::max(digits.count, first + behind);
+        if (left <= 0 && end <= first) out += '0';
+        for (; left > 0; --left) {
+            out += digits[first - left];
+            if (power == 0 && group > 0 && left > 1 && (left - 1) % group == 0) out += ',';
+        }
+        if (end > first || (point && places == 0)) out += '.';
+        for (std::int64_t at = first; at < end; ++at) out += digits[at];
+        if (power > 0) {
+            char size[24];
+            const char* const last = std::to_chars(size, size + sizeof size, std::abs(exponent)).ptr;
+            out += exponent < 0 ? "E-" : "E";
+            for (std::int64_t filled = last - size; filled < power; ++filled) out += '0';
+            out += std::string_view(size, static_cast<std::size_t>(last - size));
+        }
     }
-    return render_number_pattern(value, required, required + optional, grouping, percent);
+};
+
+// A number under a pattern. `message`: the pattern stands in str.format.
+template <class Text, class Output>
+void write_number(double value, const Text& pattern, bool message, Output& out) {
+    if (std::isnan(value) || (!message && std::isinf(value))) {
+        out += "NaN";
+        return;
+    }
+    const NumberPattern<Text> form(pattern);
+    // str.tostring rounds a number to the places of its pattern before it writes it: a 5
+    // goes up by the written digits, and a zero has no sign. With a percent sign or without
+    // a place it leaves that out.
+    const bool written = !message && form.whole + form.places > 0
+        && pattern.find('%') == Text::npos;
+    if (!message) value += 0.0; // A zero given to str.tostring has no sign either.
+    value *= form.factor;
+    const double size = std::fabs(value);
+    NumberDigits digits;
+    if (!std::isinf(size)) {
+        digits = number_digits(size);
+        if (written || form.power == 0)
+            cut_digits(digits, digits.point + form.places, size, !written, message);
+        if (form.power > 0) cut_digits(digits, form.whole + form.places, size, true, message);
+    }
+    const bool below = std::signbit(value) && !(written && digits.count == 0);
+    const bool own = below && form.own_below;
+    if (below && !own) out += '-';
+    form.write_text(own ? form.below_front() : form.front(), message, out);
+    if (std::isinf(size)) out += "∞";
+    else form.write_digits(digits, out);
+    form.write_text(own ? form.below_back() : form.back(), message, out);
 }
 
-template<class Text>
-NumberText number_style_text(double value, const Text& style) {
-    // Unlike str.tostring, numeric placeholders distinguish infinity from NaN.
-    if (is_na(value)) {
-        NumberText result;
-        if (std::isinf(value)) result.append(value < 0 ? "-∞" : "∞");
-        else result.append("NaN");
-        return result;
-    }
-    const auto fmt = trim_blanks(style);
-    if (fmt.empty()) return script_decimal_text(value, 0, 3, true);
-    const auto code = format_code(fmt);
-    if (code == DiagnosticCode::whole) return script_decimal_text(value, 0, 0, true);
-    if (code == DiagnosticCode::percentage) {
-        auto result = script_decimal_text(value, 0, 0, true, 2);
-        result.append('%');
-        return result;
-    }
-    if (code == DiagnosticCode::denomination) {
-        auto result = script_decimal_text(value, 2, 2, true);
-        const auto at = result.data[0] == '-' ? std::size_t{1} : std::size_t{0};
-        std::memmove(result.data.data() + at + 1, result.data.data() + at, result.size - at);
-        result.data[at] = '$'; ++result.size;
-        return result;
-    }
-    return script_pattern_text(value, fmt);
+// A number in str.format, with the words for a style as patterns.
+template <class Text, class Output>
+void write_number_style(double value, const Text& style, Output& out) {
+    const auto name = trim_blanks(style);
+    const auto code = format_code(name);
+    const std::string_view pattern = name.empty() ? "#,##0.###"
+        : code == DiagnosticCode::whole ? "#,##0"
+        : code == DiagnosticCode::percentage ? "#,##0%"
+        : code == DiagnosticCode::denomination ? "¤#,##0.00" : "";
+    if (pattern.empty()) write_number(value, style, true, out);
+    else write_number(value, pattern, true, out);
 }
 
 template <class TextType> struct TextOnlyArg {
@@ -503,9 +501,9 @@ void format_values(const Text& fmt, const Args& args, Output& result) {
         } else {
             const Text style = second_comma == Text::npos
                 ? Text{} : inside.substr(second_comma + 1);
-            const auto rendered = number_style_text(arg.number, style);
-            result += rendered.view();
-            rendered.append_padding(result);
+            TextPieces<Output> pieces(result);
+            write_number_style(arg.number, style, pieces);
+            pieces.flush();
         }
         i = end + 1;
     }
@@ -549,8 +547,9 @@ ScriptString script_str_format(const ScriptString& fmt, const std::vector<Script
 
 static std::string tick_text(double value, double mintick) {
     // Round to the nearest tick, with ties away from zero. Keep every
-    // decimal place of the tick, even when the price ends in zeros.
-    const double rounded = std::round(value / mintick) * mintick;
+    // decimal place of the tick, even when the price ends in zeros. A zero
+    // has no sign: -0.0 + 0.0 is 0.0.
+    const double rounded = std::round(value / mintick) * mintick + 0.0;
     const int decimals = std::isfinite(mintick)
         ? order_action::SizeDecimal(mintick).decimal_places() : 0;
     std::ostringstream oss;
@@ -559,41 +558,48 @@ static std::string tick_text(double value, double mintick) {
     return oss.str();
 }
 
-ScriptString str_tostring(detail::o1::Store& store, double value,
-                          const ScriptString& mode, double mintick) {
-    if (is_na(value) || mode.empty()) {
-        const auto rendered = script_decimal_text(value, 0, 10, false);
-        return ScriptString(store, rendered.view());
-    }
+// str.tostring into an empty `output`.
+template <class Text, class Output>
+static Output number_text(double value, const Text& mode, double mintick, Output output) {
     const auto code = format_code(mode);
-    if (code == DiagnosticCode::price_grid && mintick > 0) {
+    TextPieces<Output> out(output);
+    if (code == DiagnosticCode::percentage) {
+        write_number(value, std::string_view("0.00"), false, out);
+        out += '%'; // The sign stands behind a missing number too.
+    } else if (is_na(value)) {
+        out += "NaN";
+    } else if (code == DiagnosticCode::price_grid && mintick > 0) {
         // Keep the legacy stream's locale and binary tick-rounding behavior
         // at this explicit bounded numeric boundary.
-        return ScriptString(store, tick_text(value, mintick));
-    }
-    if (code == DiagnosticCode::price_grid) {
-        const auto rendered = script_decimal_text(value, 0, 10, false);
-        return ScriptString(store, rendered.view());
-    }
-    if (code == DiagnosticCode::percentage) {
-        auto rendered = script_decimal_text(value, 0, 2, false);
-        rendered.append('%');
-        return ScriptString(store, rendered.view());
-    }
-    if (code == DiagnosticCode::scaled) {
+        out += tick_text(value, mintick);
+    } else if (code == DiagnosticCode::scaled) {
         const double magnitude = std::fabs(value);
-        int shift = 0;
-        char unit = '\0';
-        if (magnitude >= 1e12) { shift = -12; unit = 'T'; }
-        else if (magnitude >= 1e9) { shift = -9; unit = 'B'; }
-        else if (magnitude >= 1e6) { shift = -6; unit = 'M'; }
-        else if (magnitude >= 1e3) { shift = -3; unit = 'K'; }
-        auto rendered = script_decimal_text(value, 0, shift ? 2 : 0, false, shift);
-        if (unit) rendered.append(unit);
-        return ScriptString(store, rendered.view());
+        double scale = 1;
+        std::string_view unit;
+        if (magnitude >= 1e12) { scale = 1e12; unit = "T"; }
+        else if (magnitude >= 1e9) { scale = 1e9; unit = "B"; }
+        else if (magnitude >= 1e6) { scale = 1e6; unit = "M"; }
+        else if (magnitude >= 1e3) { scale = 1e3; unit = "K"; }
+        write_number(value / scale, std::string_view(unit.empty() ? "#" : "#.###"), false, out);
+        out += unit;
+    } else if (mode.empty() || code == DiagnosticCode::price_grid) {
+        // Without a pattern, or a positive tick: up to ten places, by the exact value, and
+        // from 10^21 on an exponent. A zero has no sign.
+        write_number(value, std::string_view(std::fabs(value) < 1e21 ? "#.##########"
+                                                                     : "0.##########E0"), true, out);
+        out.flush();
+        if (output.compare("-0") == 0) output = output.substr(1);
+        return output;
+    } else {
+        write_number(value, mode, false, out);
     }
-    const auto rendered = script_pattern_text(value, mode);
-    return rendered.to_script_string(store);
+    out.flush();
+    return output;
+}
+
+ScriptString str_tostring(detail::o1::Store& store, double value,
+                          const ScriptString& mode, double mintick) {
+    return number_text(value, mode, mintick, ScriptString(store));
 }
 
 // ---------- str.format_time ----------
@@ -859,63 +865,7 @@ std::vector<std::string> str_split(const std::string& source,
 std::string str_tostring(double value,
                               const std::string& format_mode,
                               double mintick) {
-    if (is_na(value) || format_mode.empty()) return decimal_text(value, 0, 10, false);
-    const auto code = format_code(std::string_view(format_mode));
-    if (code == DiagnosticCode::price_grid && mintick > 0.0) {
-        return tick_text(value, mintick);
-    }
-
-    if (code == DiagnosticCode::percentage) {
-        return decimal_text(value, 0, 2, false) + "%";
-    }
-
-    if (code == DiagnosticCode::scaled) {
-        // The unit only chooses the shift; the digits are the value's own.
-        const double magnitude = std::fabs(value);
-        int decimal_shift = 0;
-        const char* unit = "";
-        if (magnitude >= 1.0e12) { decimal_shift = -12; unit = "T"; }
-        else if (magnitude >= 1.0e9) { decimal_shift = -9; unit = "B"; }
-        else if (magnitude >= 1.0e6) { decimal_shift = -6; unit = "M"; }
-        else if (magnitude >= 1.0e3) { decimal_shift = -3; unit = "K"; }
-        return decimal_text(value, 0, decimal_shift ? 2 : 0, false, decimal_shift) + unit;
-    }
-
-    // A mintick request without a positive tick also uses the default.
-    if (code == DiagnosticCode::price_grid) {
-        return decimal_text(value, 0, 10, false);
-    }
-    const auto rendered = script_pattern_text(value, std::string_view(format_mode));
-    std::string result(rendered.view());
-    rendered.append_padding(result);
-    return result;
+    return number_text(value, std::string_view(format_mode), mintick, std::string());
 }
-
-namespace {
-
-void NumberText::append(std::string_view text) {
-    std::memcpy(data.data() + size, text.data(), text.size());
-    size += text.size();
-}
-
-template<class Output> void NumberText::append_padding(Output& output) const {
-    if (zero_padding == 0) return;
-    std::array<char, ScriptString::chunk_bytes> zeroes;
-    zeroes.fill('0');
-    for (auto left = zero_padding; left != 0;) {
-        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(left, zeroes.size()));
-        output += std::string_view(zeroes.data(), count);
-        left -= count;
-    }
-    if (deferred_percent()) output += '%';
-}
-
-ScriptString NumberText::to_script_string(detail::o1::Store& store) const {
-    ScriptString output(store, view());
-    append_padding(output);
-    return output;
-}
-
-} // namespace
 
 } // namespace pineforge
