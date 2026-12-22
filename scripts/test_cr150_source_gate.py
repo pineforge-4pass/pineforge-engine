@@ -2241,7 +2241,9 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1844 -> 1846, because U2899 leaves with the warning about hours
         # that name no days, and U2928 to U2930 enter: the openings that the bars show. They
         # remain OPEN.
-        expected_open = 1846
+        # expectation corrected: 1846 -> 1854, because U2931 to U2938 enter with the limit on a
+        # run's work files. They remain OPEN.
+        expected_open = 1854
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

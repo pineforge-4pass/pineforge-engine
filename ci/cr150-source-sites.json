@@ -3299,7 +3299,7 @@
    "scope": [
     "namespace pineforge :: detail #1",
     "class ScratchFile #1",
-    "void open ( const char * prefix ) #1",
+    "void open ( const char * prefix , const std :: shared_ptr < WorkFiles > * files = nullptr ) #1",
     "if ( auto run = ScratchRun :: current ( ) ) #1"
    ],
    "cls": "alloc",
@@ -3312,7 +3312,7 @@
    "scope": [
     "namespace pineforge :: detail #1",
     "class ScratchFile #1",
-    "void open ( const char * prefix ) #1"
+    "void open ( const char * prefix , const std :: shared_ptr < WorkFiles > * files = nullptr ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: string",
@@ -3324,7 +3324,7 @@
    "scope": [
     "namespace pineforge :: detail #1",
     "class ScratchFile #1",
-    "void open ( const char * prefix ) #1"
+    "void open ( const char * prefix , const std :: shared_ptr < WorkFiles > * files = nullptr ) #1"
    ],
    "cls": "assign",
    "spelling": "directory = . . .",
@@ -3336,7 +3336,7 @@
    "scope": [
     "namespace pineforge :: detail #1",
     "class ScratchFile #1",
-    "void open ( const char * prefix ) #1",
+    "void open ( const char * prefix , const std :: shared_ptr < WorkFiles > * files = nullptr ) #1",
     "const auto directory = visit_scratch_directory ( directory_ , directory_error , memory , scratch_directory_filesystem_type , [ & ] ( std :: string_view part ) #1"
    ],
    "cls": "append",
@@ -3349,7 +3349,7 @@
    "scope": [
     "namespace pineforge :: detail #1",
     "class ScratchFile #1",
-    "void open ( const char * prefix ) #1",
+    "void open ( const char * prefix , const std :: shared_ptr < WorkFiles > * files = nullptr ) #1",
     "if ( mode ( ) = = QuotaMode :: managed ) #1"
    ],
    "cls": "alloc",
@@ -3362,8 +3362,34 @@
    "scope": [
     "namespace pineforge :: detail #1",
     "class ScratchFile #1",
-    "void open ( const char * prefix ) #1",
+    "void open ( const char * prefix , const std :: shared_ptr < WorkFiles > * files = nullptr ) #1",
     "if ( mode ( ) = = QuotaMode :: managed ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/scratch_file.hpp",
+   "symbol": "disk_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "class ScratchFile #1",
+    "void open ( const char * prefix , const std :: shared_ptr < WorkFiles > * files = nullptr ) #1",
+    "else if ( auto counted = files ? * files : WorkFiles :: next ( ) ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/scratch_file.hpp",
+   "symbol": "counted",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "class ScratchFile #1",
+    "void open ( const char * prefix , const std :: shared_ptr < WorkFiles > * files = nullptr ) #1",
+    "else if ( auto counted = files ? * files : WorkFiles :: next ( ) ) #1"
    ],
    "cls": "alloc",
    "spelling": "make_unique",
@@ -3375,7 +3401,7 @@
    "scope": [
     "namespace pineforge :: detail #1",
     "class ScratchFile #1",
-    "void open ( const char * prefix ) #1",
+    "void open ( const char * prefix , const std :: shared_ptr < WorkFiles > * files = nullptr ) #1",
     "if ( opened < 0 ) #1"
    ],
    "cls": "temp",
@@ -3558,6 +3584,37 @@
    ],
    "cls": "grow",
    "spelling": "lines_ . insert ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/scratch_file.hpp",
+   "symbol": "work_file_reason",
+   "scope": [
+    "namespace pineforge :: detail #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/scratch_file.hpp",
+   "symbol": "text",
+   "scope": [
+    "namespace pineforge :: detail #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/scratch_file.hpp",
+   "symbol": "refusal",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "inline std :: string work_file_reason ( std :: string text , RunFailureValue & value , const std :: shared_ptr < ScratchRun > & last ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "refusal = . . .",
    "ordinal": 1
   },
   {
@@ -4028,6 +4085,41 @@
    ],
    "cls": "grow",
    "spelling": "flat_ . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/work_files.hpp",
+   "symbol": "files",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "class WorkFiles #1",
+    "static std :: shared_ptr < WorkFiles > start ( ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/work_files.hpp",
+   "symbol": "message",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "class WorkFiles #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/work_files.hpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "class WorkFiles #1",
+    "std :: string message ( ) const #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
    "ordinal": 1
   },
   {
@@ -18571,6 +18663,19 @@
   {
    "file": "src/command_scratch_production.cpp",
    "symbol": "quota_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "namespace #2",
+    "class CommandScratchFile final : public ScratchBacking #1",
+    "public : CommandScratchFile ( std :: size_t size , ScratchIoObserver observer ) : ScratchBacking ( ScratchBackingKind :: disk , size , observer ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "src/command_scratch_production.cpp",
+   "symbol": "counted_",
    "scope": [
     "namespace pineforge :: detail #1",
     "namespace #2",
@@ -35859,6 +35964,19 @@
    "cls": "grow",
    "spelling": "line . append ( . . . )",
    "ordinal": 2
+  },
+  {
+   "file": "src/report_sink_writer.cpp",
+   "symbol": "counted",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace report_sink #1",
+    "std :: size_t LineWriter :: State :: admit ( std :: size_t bytes ) #1",
+    "if ( ! counted ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
+   "ordinal": 1
   },
   {
    "file": "src/report_sink_writer.hpp",
