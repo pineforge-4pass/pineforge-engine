@@ -9540,6 +9540,9 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
     target_compile_options(tick_list_whole_text_strategy PRIVATE -ffp-contract=off)
 endif()
 # --- lane tick-list-report end ---
+# --- lane live-memory begin ---
+target_link_libraries(test_live_memory PRIVATE Threads::Threads)
+# --- lane live-memory end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

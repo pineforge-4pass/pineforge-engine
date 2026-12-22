@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pineforge/cache_policy.hpp>
+#include <pineforge/detail/live_memory.hpp>
 #include <pineforge/detail/store_memory.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
 #include <pineforge/detail/scratch_arena.hpp>
@@ -278,8 +279,10 @@ public:
     public:
         explicit Scope(std::shared_ptr<ScratchRun> run) noexcept
             : previous_(std::exchange(active(), std::move(run))),
-              prior_memory_(std::exchange(StoreMemory::current(), active() ? active()->memory_ : nullptr)) {}
+              prior_memory_(std::exchange(StoreMemory::current(), active() ? active()->memory_ : nullptr)),
+              prior_living_(std::exchange(LiveMemory::current(), active() ? &active()->living_ : nullptr)) {}
         ~Scope() {
+            LiveMemory::current() = prior_living_;
             StoreMemory::current() = std::move(prior_memory_);
             active() = std::move(previous_);
         }
@@ -288,6 +291,7 @@ public:
     private:
         std::shared_ptr<ScratchRun> previous_;
         std::shared_ptr<StoreMemory> prior_memory_;
+        LiveMemory* prior_living_;
     };
     bool has_directory() const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -424,6 +428,7 @@ private:
     Part* head_ = nullptr;
     const std::size_t budget_;
     std::shared_ptr<StoreMemory> memory_;
+    LiveMemory living_;
     StoreLease page_charge_;
     std::size_t data_held_ = 0; // taken off the process's data limit for the views
     bool hold_data_limit(std::size_t views) noexcept;
