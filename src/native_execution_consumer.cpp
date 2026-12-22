@@ -4378,6 +4378,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     // on_native_run_begin or later survives this run. A begin that returns before
     // this line never reaches it. Not hashed; no switch.
     host_state_.reset();
+    hours_end_series_bars_ = true; // The host can say otherwise in on_native_run_begin.
     provision_run_command_scratch_for_run(); // Both command stores are run-owned before the callback.
     if (auto* host = native_host(engine)) {
         in_callback_ = true;
@@ -11626,6 +11627,7 @@ bool NativeExecutionConsumer::begin_timeframe_subscriptions(
             // timeframe; every other series keeps the input's.
             if (from_feed) engine.security_input_tf_ = spec.auxiliary_feed->tf;
             engine.register_security_eval(sec_id, declared.tf, spec.input_tf);
+            engine.security_eval_states_.back().aggregator.set_hours_end_bars(hours_end_series_bars_);
             if (from_feed) engine.security_input_tf_ = spec.input_tf;
             if (declared.authoritative_bars.empty()) continue;
             if (!engine.set_native_security_feed(

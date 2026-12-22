@@ -730,6 +730,9 @@ public:
     void declare_bar_open_hook(bool implemented) noexcept { bar_open_hook_ = implemented; }
     void declare_precommit_hook(bool implemented) noexcept { precommit_hook_ = implemented; }
     bool has_bar_open_hook() const noexcept { return bar_open_hook_; }
+    // For the run that begins, from inside on_native_run_begin. A host that says
+    // nothing gets the default, in every run.
+    void set_hours_end_series_bars(bool ends) noexcept { hours_end_series_bars_ = ends; }
     // The broker-state hash's closed-row half (pineforge-broker-state/v21,
     // NativeStrategyHost::broker_state_hash_from_execution_hash): a running digest
     // of `rows`' six folded fields, each final row folded once. See the
@@ -2263,6 +2266,12 @@ private:
     // True only inside on_native_run_begin, where
     // declare_timeframe_subscriptions() is legal.
     bool in_run_begin_ = false;
+    // Whether the trading hours end the bar of a declared series that they cut
+    // (TimeframeAggregator::set_hours_end_bars). True: it comes with the last
+    // input of the hours and holds nothing from behind the close. False: a bar
+    // behind the close belongs to its cell of the grid. It stands before the
+    // run's first input, so no hash folds it.
+    bool hours_end_series_bars_ = true;
     // Borrowed begin arguments, valid only inside one public begin call.
     const Bar* begin_bars_ = nullptr;
     int begin_n_ = 0;

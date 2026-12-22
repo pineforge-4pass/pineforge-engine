@@ -661,6 +661,8 @@ void source::PineStrategyHost::on_native_run_begin() {
     // The spec facts the per-bar callbacks read, once for the run (the
     // per-pump state cache, pine_host_reads.hpp).
     detail::take_run_facts(detail::run_consumer(*this), adapter_, adapter_.run_counter_);
+    // A requested bar within the day holds every bar of its cell, also behind the close.
+    detail::run_consumer(*this).set_hours_end_series_bars(false);
     // A selected window's pre-roll capture state is parked for this run alone
     // (pine_intent_state.hpp). It sits outside the try below on purpose: an
     // allocation failure fails the begin instead of becoming a script preparation

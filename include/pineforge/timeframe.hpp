@@ -966,6 +966,15 @@ public:
     void set_early_close_completes(bool on) { early_close_completes_ = on; }
     bool early_close_completes() const { return early_close_completes_; }
 
+    /// What becomes of a bar within the day when trading stops inside its cell
+    /// of the grid, for the day or for a break that outlasts the cell. True: it
+    /// completes on the last input of the hours, whatever prints next, and what
+    /// is left of the cell is a bar of its own, dated by the close. False: an
+    /// input behind the close still belongs to the bar of its cell. Set it
+    /// before the first input.
+    void set_hours_end_bars(bool on) { hours_end_bars_ = on; }
+    bool hours_end_bars() const { return hours_end_bars_; }
+
     /// Whether the day, week or month of the input at `ms` still has a
     /// scheduled close after `end_ms`, the end of the chart bar that holds
     /// the input. The symbol's lists give the close of the days they name,
@@ -1066,6 +1075,7 @@ private:
     internal::PeriodStamps native_late_opens_;
     // set_early_close_completes: the next-input-bar completion applies.
     bool early_close_completes_ = true;
+    bool hours_end_bars_ = false;  // set_hours_end_bars
     internal::WeekCount week_count_ = internal::WeekCount::from_1969;
 
     Bar current_bar_{};

@@ -344,6 +344,7 @@ struct IntradayClock {
     const std::string& zone;
     const std::string& session;
     const native_calendar::SessionCalendar* schedule = nullptr;
+    bool hours_end_bars = false;  // TimeframeAggregator::set_hours_end_bars
 
     const native_calendar::SessionCalendar* calendar() {
         if (!schedule) schedule = native_calendar::kept_calendar(session, zone);
@@ -494,12 +495,29 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
     // retained observation's day/bucket has only its own point context, like a stamp-only caller.
     const bool observed_prefix = ordinal == 0 && origin > grid_start
         && prefix_open_ms >= grid_start && prefix_open_ms < origin && prefix_open_ms <= ms;
-    const int64_t actual_open = observed_prefix ? prefix_open_ms : std::min(ms, grid_open);
+    // Where trading stops inside this cell, for the day or for a break that
+    // outlasts the cell. With hours that end their bars the cell is cut there,
+    // and what is left of it is a bar of its own.
+    std::optional<int64_t> stop;
+    if (anchor.hours_end_bars && cal && grid_open < grid_end && grid_end < cell_end) {
+        stop = grid_end;
+    } else if (anchor.hours_end_bars && window_grid) {
+        for (const auto& window : cal->windows()) {
+            const int start = session_grid_policy::offset(*cal, window.start_minutes());
+            if (start < group.open || start >= group.close) continue;
+            if (at_minute(start) >= cell_end) break;
+            stop = at_minute(start + session_grid_policy::duration(
+                window.start_minutes(), window.extended_end_minutes()));
+            if (*stop <= grid_open || *stop >= cell_end) stop.reset();
+        }
+    }
+    const bool behind = stop && ms >= *stop;
+    const int64_t actual_open = behind ? *stop : observed_prefix ? prefix_open_ms : std::min(ms, grid_open);
     // A cell inside the session ends by its close. Only a later input needs
     // the next restart, which can be beyond the timestamp range.
     const int64_t limit = ms < grid_end ? grid_end : std::max(grid_end, at_minute(group.next));
     const int64_t end = window_grid && grid_at < regular_end && cell_end >= regular_end
-        ? grid_end : std::min(cell_end, limit);
+        ? grid_end : std::min(stop && !behind ? *stop : cell_end, limit);
     const int64_t completion_end = clip_intraday_end(ms, end, regular_end);
     if (cell && cal && origin <= grid_start && grid_open <= ms &&
         ms <= std::numeric_limits<int64_t>::max() - kMsPerDay) {
@@ -526,7 +544,8 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
         }
         cell->until = until;
     }
-    if (grid && listed && !early && ms >= std::max(origin, grid_start) && ms < grid_end
+    // A cell that is cut has not the width of the others: it is no cell of a grid.
+    if (grid && listed && !early && !stop && ms >= std::max(origin, grid_start) && ms < grid_end
         && grid_end <= std::numeric_limits<int64_t>::max() - std::max(bucket_ms, kMsPerDay)) {
         auto until = entry ? std::min(grid_end, entry->until_ms) : grid_end;
         // Hours of one window take all their cells from the listed day. Others
@@ -545,7 +564,8 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
         else *grid = {ms, until, origin, bucket_ms, grid_start,
                       window_grid ? std::min(regular_end, grid_end) : grid_end, grid_end};
     }
-    return {{entry ? entry->date : day, window_grid || entry ? grid_open : ordinal}, actual_open,
+    const int64_t place = window_grid || entry ? grid_open : ordinal;
+    return {{entry ? entry->date : day, behind ? ~place : place}, actual_open,
             end, completion_end, grid_end, origin > grid_start};
 }
 
@@ -1840,7 +1860,7 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
     const std::string& atz = s.anchor_tz ? *s.anchor_tz : anchor_utc();
     const std::string& asess = s.anchor_session ? *s.anchor_session : empty_session();
     const auto generation = binding.generation;
-    IntradayClock anchor{atz, asess, binding.zoned};
+    IntradayClock anchor{atz, asess, binding.zoned, s.agg && s.agg->hours_end_bars()};
     const bool has_later_input = next_input_ms && *next_input_ms > input_bar.timestamp;
     const bool has_close_hint = input_seconds > 0 && calling_close_ms && has_later_input && s.agg;
     const auto leaves_bucket = [&](const IntradayBucket& bucket, int64_t ms) {
@@ -2844,14 +2864,15 @@ int64_t TimeframeAggregator::bucket_open_ms(int64_t ms) const {
             return session_period_open_ms(ms, anchor_tz_, anchor_session_,
                                           cal_period_);
         }
-        case Mode::RATIO:
+        case Mode::RATIO: {
             // Supply the retained RAW first input, never current_bar_'s
             // grid label. The writer uses it only in its own late prefix.
             // Before feed(), the query is the sole available observation.
-            return intraday_bucket_open_ms(ms, target_seconds_, anchor_tz_,
-                                           anchor_session_, &native_late_opens_,
-                                           sub_bar_count_ > 0 && observed_first_ms_ <= ms
-                                               ? observed_first_ms_ : ms);
+            IntradayClock anchor{anchor_tz_, anchor_session_, nullptr, hours_end_bars_};
+            return intraday_bucket(ms, target_seconds_, anchor, &native_late_opens_,
+                                   sub_bar_count_ > 0 && observed_first_ms_ <= ms
+                                       ? observed_first_ms_ : ms).open_ms;
+        }
         case Mode::PASSTHROUGH:
             return ms;
     }

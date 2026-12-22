@@ -2244,7 +2244,12 @@ and the input's `on_native_bar` follows it.
   included: the calendar knows that bar is its window's last), or, for a
   bucket only a later input reveals as complete (a hole over its last slot),
   the next period's **first** input bar (`LazyComplete`), which contributes
-  nothing to it.
+  nothing to it. A bucket within the day that is clipped this way holds
+  nothing from behind that close, in a batch as in a stream: what prints
+  there is a bucket of its own, dated by the close. With the hours
+  `0930-1600` and bars of 30 minutes, the `"60"` bucket of 15:30 comes on the
+  bar of 15:30 and the bar of 16:00 is the next bucket; with `"240"` the bars
+  of 16:00, 16:30 and 17:00 are one bucket.
 - `lookahead = true` (`barmerge.lookahead_on`): the completed bucket's final
   OHLCV is delivered at its **first** contributing input bar, and
   `native_series_bar` answers with it from then on.
