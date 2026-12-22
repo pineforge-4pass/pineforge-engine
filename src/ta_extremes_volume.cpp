@@ -1116,6 +1116,8 @@ WindowCacheStats ExtremeCallWindow::cache_stats() const {
     total.resident_payload_bytes += bars.resident_payload_bytes;
     total.resident_metadata_bytes += bars.resident_metadata_bytes;
     total.workspace_bytes += bars.workspace_bytes;
+    total.page_looks += bars.page_looks;
+    total.copied_values += bars.copied_values;
     return total;
 }
 
@@ -1210,6 +1212,8 @@ WindowCacheStats SeriesCallWindow::cache_stats() const {
     total.resident_payload_bytes += bars.resident_payload_bytes;
     total.resident_metadata_bytes += bars.resident_metadata_bytes;
     total.workspace_bytes += bars.workspace_bytes;
+    total.page_looks += bars.page_looks;
+    total.copied_values += bars.copied_values;
     return total;
 }
 

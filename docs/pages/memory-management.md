@@ -1666,8 +1666,10 @@ last page and replaces the least recently used page. Closing a run does
 not invalidate a mapped report still owned by its caller. Temporary writes
 need no durability sync. The final sync of the published report is separate.
 
-Standalone windows can use the entire `default_history_bytes`. The in-memory
-representation reserves 256 bytes per page for ownership metadata. The same
+Standalone windows can use the entire `default_history_bytes`. From its first
+write a numeric window of up to 1,024 values lies in one block with a head of
+16 bytes. The in-memory representation of a longer one reserves 256 bytes per
+page for ownership metadata. The same
 shared cache serves spilled numeric windows. Even a longer window starts with
 space for the first and last pages: a few thousand sequential appends or
 newest-first pushes need no numeric scratch. The first write outside these

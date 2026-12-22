@@ -1,0 +1,3 @@
+list(APPEND TEST_SOURCES test_flat_window test_flat_window_work)
+pineforge_add_unit_test(test_flat_window)
+pineforge_add_unit_test(test_flat_window_work)

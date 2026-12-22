@@ -13,6 +13,12 @@ capacity large enough to hold the logical window keeps the owning memory
 representation. No setting introduces a maximum number of values or backing
 bytes.
 
+A numeric window of up to 1024 values lies in one block with a place for every
+value when the run's history allowance has room for it (`detail::FlatBlock`).
+The first write asks once; a window that is never written holds nothing. A read
+is then one comparison and one load. Without room the values lie on scratch
+backing. A longer window lies in pages and holds only those that were written.
+
 Scratch-backed numeric reads use `detail::ReadThroughCache`. The page-count
 parameter converts to an inclusive optional allocation of
 `pages * ReadThroughCache::line_bytes(1024 * sizeof(T))`, including every
@@ -46,10 +52,20 @@ the default `SIZE_MAX` retains the owning representation. The standalone
 page-count constructors remain available.
 
 Reads return copies. In-memory pages are shared between checkpoints until
-written. Scratch-backed checkpoints share immutable backing until the next
-write clones it through a fixed 1024-value transfer buffer. Cache lines and
-statistics belong to an object and are discarded on copy construction or
-copy assignment; they do not enter the logical series or continuation state. The history ring
+written; a window in one block gives each checkpoint a block of its own.
+Scratch-backed checkpoints share immutable backing until the next
+write clones it through a fixed 1024-value transfer buffer.
+
+An assignment between two windows that once held the same values keeps the
+destination's own memory. Each window lists the last eight places it wrote
+(`detail::WindowNotes`). While both lists reach back to the moment the two were
+equal, only the listed places are copied, for a window of any length. Else a
+window in one block takes all values of another one of its length into the
+block it has, and any other destination takes a copy as before.
+
+Cache lines and statistics belong to an object. They are discarded on copy
+construction and when an assignment takes such a copy, and stay when the
+destination keeps its memory; they do not enter the logical series or continuation state. The history ring
 still retires only complete 1024-value chunks according to the existing
 retention rule. Each window/cache instance has one executing owner; distinct
 checkpoint copies serialize shared ScratchFile access to protect its I/O state.
@@ -80,9 +96,13 @@ and are not operating-system syscall counts when the provider uses an arena
 or retries a partial transfer. The Linux fault fixture also observes actual
 `pread`/`pwrite` attempts. Payload, known metadata and maximum transient transfer
 workspace are reported separately. The known metadata figure includes inline
-control state, page pointers, vectors, cache tags and the backing wrapper; it
-excludes allocator and shared-ownership control-block overhead and any
-provider-owned arena directory. It is not a whole-process heap measurement.
+control state, the head of a window's block, page pointers, vectors, cache tags and
+the backing wrapper; it excludes allocator and shared-ownership control-block
+overhead and any provider-owned arena directory. It is not a whole-process
+heap measurement.
+`page_looks` counts the reads and writes that went through the page table, none
+while a window lies in one block. `copied_values` counts the values copied so
+that two windows each have their own.
 
 `WindowValues::read_cache_policy()` and `read_cache_stats()` expose the actual
 shared policy and statistics for adapter verification.
