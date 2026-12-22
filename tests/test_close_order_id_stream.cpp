@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cstdint>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
@@ -38,11 +39,14 @@ struct Book final : Host {
     Submit submit, limit;
 };
 
+// Four bars, a minute apart from `first` on: two at 100, then two at `open`.
 bool check(const char* name, std::initializer_list<Close> expected,
-           Book::Submit submit, Book::Submit limit = nullptr, double units = 1, double open = 90) {
+           Book::Submit submit, Book::Submit limit = nullptr, double units = 1, double open = 90,
+           std::int64_t first = 60000) {
     Book book(units, submit, limit);
-    const Bar bars[] = {{100, 100, 100, 100, 1, 60000}, {100, 100, 100, 100, 1, 120000},
-                        {open, open, open, open, 1, 180000}, {open, open, open, open, 1, 240000}};
+    const Bar bars[] = {{100, 100, 100, 100, 1, first}, {100, 100, 100, 100, 1, first + 60000},
+                        {open, open, open, open, 1, first + 120000},
+                        {open, open, open, open, 1, first + 180000}};
     bool fed = book.stream_begin(bars, 1, "1", "1");
     for (int i = 1; fed && i < 4; ++i) fed = book.stream_push_bar(bars[i]);
     const bool ended = fed && book.stream_end();
@@ -84,13 +88,20 @@ bool check(const char* name, std::initializer_list<Close> expected,
 }
 } // namespace
 
+// These names stand in the change log and in runner/README.md: change all three together.
 int main() {
     constexpr auto position = "Close position order";
     constexpr auto drawdown = "Close Position (Max Drawdown)";
     constexpr auto loss = "Close Position (Max intraday Loss)";
     constexpr auto cap = "Close Position (Max number of filled orders in one day)";
+    constexpr auto losing = "Close Position (Max consecutive loss days)";
     bool ok = check("one entry", {{"Close entry(s) order strategy.close_2", "Close entry(s) order lot"}},
         [](Host& h) { h.strategy_close("lot", "sold", missing, missing, false, 3); });
+    ok &= check("half an entry", {{"Close entry(s) order strategy.close_0", "Close entry(s) order lot"}},
+        [](Host& h) { h.strategy_close("lot", "", missing, 50, false, 1); }, nullptr, 4);
+    // Without a name the call closes every lot. The order still has the call's own name.
+    ok &= check("no name", {{"Close entry(s) order strategy.close_1", position}},
+        [](Host& h) { h.strategy_close("", "", missing, missing, false, 2); });
     ok &= check("whole position", {{position, position}}, [](Host& h) { h.strategy_close_all(); });
     ok &= check("exit order", {{"stop", "stop"}},
         [](Host& h) { h.strategy_exit("stop", "lot", missing, 95); });
@@ -102,6 +113,12 @@ int main() {
         [](Host& h) { h.set_pine_risk_max_intraday_loss(5, false); });
     ok &= check("fill cap", {{cap, cap}}, nullptr,
         [](Host& h) { h.set_pine_risk_max_intraday_filled_orders(1); });
+    // The third bar is the last of its day. Its loss makes the limit close at the next day's open.
+    ok &= check("losing days", {{losing, losing}}, nullptr,
+        [](Host& h) { h.set_pine_risk_max_cons_loss_days(1); }, 1, 90, 86400000 - 3 * 60000);
+    // This limit cuts the entry from four units to two and closes nothing.
+    ok &= check("position size", {}, nullptr,
+        [](Host& h) { h.set_pine_risk_max_position_size(2); }, 4);
     // It gets its number, counted through the whole script, also for calls that never trade; the first one is `Margin call 0`.
     ok &= check("margin call", {{"Margin call 0", position}}, nullptr, nullptr, 10, 80);
     return ok ? 0 : 1;

@@ -313,9 +313,10 @@ other side, `strategy_closed_trade_entry_id` returns that close's displayed name
 
 A caller matching exit ids back to its own `strategy.close` calls should
 compare with `"Close entry(s) order " + id`. Versions before 2.0.0 returned
-`"__close__" + id` for a named close, `"__close__"` for a position close,
-`"__margin_call__"` for a margin call and `""` for the daily loss and order limits.
-From 2.0.0 on, `"__close__"` is only an internal label.
+`"__close__" + id` for a named close, `"__pine_close_all"` for a position close
+(`"__close__"` where a C++ host called `strategy_close_all()` itself),
+`"__margin_call__"` for a margin call and `""` for the drawdown, daily loss and
+order limits. From 2.0.0 on, `"__close__"` is only an internal label.
 
 `pf_pending_order_v1_t` string fields (`id`, `from_entry`, `oca_name`,
 `comment`) are copied into fixed `char[64]` (`PF_PENDING_ORDER_STR_CAP`)

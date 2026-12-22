@@ -87,6 +87,10 @@ def main():
     ordinary = checked(command("ordinary.sqlite3"))
     # The only JSONL artifact after the default run is the input feed.
     assert sorted(path.name for path in root.glob("*.jsonl")) == ["feed.jsonl"]
+    # A message carries the name of the close order; the trade below names the entry it closed.
+    actions = checked([runner, "actions", "--ledger", str(root / "ordinary.sqlite3")])
+    assert [json.loads(line)["order"]["id"] for line in actions.stdout.splitlines()] == [
+        "L", "Close entry(s) order strategy.close_0"]
     companion = root / "texts.jsonl"
     enabled = checked(command("enabled.sqlite3", "--trade-text", str(companion)))
     # The separate option adds no bytes to the existing summary stream.

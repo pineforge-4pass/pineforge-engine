@@ -1161,6 +1161,22 @@ Units below zero go out as that many contracts the other way.
 The exit of such a lot has `reduce_only` false, since it can make the position larger.
 Pending-order create/replace/cancel operations are not fill actions.
 
+`order.id` is the id the script gave to `strategy.entry`, `strategy.exit` or
+`strategy.order`. A close has the name of its own order:
+
+| Close | `order.id` |
+|---|---|
+| `strategy.close("L")`, whole or partial, and `strategy.close("")` | `Close entry(s) order strategy.close_<k>`, where `<k>` is the place of that call in the script, counted from 0 |
+| `strategy.close_all()` | `Close position order` |
+| Margin call | `Margin call <n>`, numbered from 0 |
+| Limit `strategy.risk.max_drawdown` | `Close Position (Max Drawdown)` |
+| Limit `strategy.risk.max_intraday_loss` | `Close Position (Max intraday Loss)` |
+| Limit `strategy.risk.max_intraday_filled_orders` | `Close Position (Max number of filled orders in one day)` |
+| Limit `strategy.risk.max_cons_loss_days` | `Close Position (Max consecutive loss days)` |
+
+1.16.0 sent other names. The [change log](../CHANGELOG.md) lists both, under
+"breaking for webhook alerts".
+
 Delivery runs independently of computation, in commit order with bounded
 per-target concurrency. A receiver can accept a request before its result is
 durable, so it must deduplicate the idempotency key. HTTP errors are final;
@@ -1212,7 +1228,7 @@ your own applications, never exchanges or fill-ingestion endpoints.
 - Rules are checked in file order and the **first match wins**; with no match, the default target is used. Every predicate given must match; an omitted predicate matches anything. Matching is exact and case-sensitive.
 - **One target per action** (no fan-out), so the same action is never sent to two venues by accident.
 - Selectors:
-  - **B1:** `order_id` (the `strategy.entry` / `strategy.exit` / `strategy.order` id), `kind` (`entry` / `exit`) and `side` (the position side: long / short). These are available today.
+  - **B1:** `order_id` (the `strategy.entry` / `strategy.exit` / `strategy.order` id, or the name of a close as in the table [above](#durable-orders-and-recovery)), `kind` (`entry` / `exit`) and `side` (the position side: long / short). These are available today.
   - **B2 (planned):** `alert_message` and `kind: "close"`. These need a small additive engine + codegen extension that carries Pine's `alert_message` and a distinct close provenance with each action. Until a strategy library provides it, a rule using these selectors is refused at startup, never guessed.
 
 ### 3. Webhooks are optional

@@ -86,24 +86,31 @@ version number follows semantic versioning over the surfaces the
 - Documented: the native guide explains why an empty interval on live input cannot fill an order.
 - Fixed: `scripts/run_strategy.py` now leaves a position still open at the end of a graded range out of the trade list when the reference list was cut from a run that went past the range (`trimmed-chart-window`), and writes it when the reference run stopped at the range's end (`computation-chart-window`); before, it did the opposite.
 - Changed: A pending close now shows its own order id. The closed trade still names the entry or position it closed.
-- 2.0.0, breaking for webhook alerts: the id a webhook alert carries for a close (the payload field `order.id`) is now the close order's own name, the name the order list shows, instead of the 1.16.0 label. Update any alert receiver that matches on the old value.
+- 2.0.0, breaking for webhook alerts: the id a webhook alert carries for a close (the payload field `order.id`) is now the close order's own name, the name the order list shows, instead of the 1.16.0 label. Update any alert receiver that matches on the old value. A rule with `"match": {"order_id": ...}` in a `--webhook-routes` file matches on the same name, so update it too: a rule with an old name no longer matches, and the close goes on to the next rules and the default target.
 
-  | Close | `order.id` in 2.0.0 |
-  |---|---|
-  | Close of the entry `L`, whole or partial (`strategy.close("L")`, `strategy.close("L", qty_percent = 50)`) | `Close entry(s) order strategy.close_<k>`, where `<k>` is the place of that close call in the script, counted from 0 |
-  | Close of the whole position (`strategy.close_all()`) | `Close position order` |
-  | Margin call | `Margin call <n>`, numbered from 0 |
+  | Close | `order.id` in 1.16.0 | `order.id` in 2.0.0 |
+  |---|---|---|
+  | Close of the entry `L`, whole or partial (`strategy.close("L")`, `strategy.close("L", qty_percent = 50)`) | `__close__L` | `Close entry(s) order strategy.close_<k>`, where `<k>` is the place of that close call in the script, counted from 0 |
+  | Close without the name of an entry (`strategy.close("")`) | `__pine_close_all` | `Close entry(s) order strategy.close_<k>`, counted the same way |
+  | Close of the whole position (`strategy.close_all()`) | `__pine_close_all` | `Close position order` |
+  | Margin call | `__margin_call__` | `Margin call <n>`, numbered from 0 |
+  | Limit `strategy.risk.max_drawdown` | empty | `Close Position (Max Drawdown)` |
+  | Limit `strategy.risk.max_intraday_loss` | empty | `Close Position (Max intraday Loss)` |
+  | Limit `strategy.risk.max_intraday_filled_orders` | empty | `Close Position (Max number of filled orders in one day)` |
+  | Limit `strategy.risk.max_cons_loss_days` | no alert, the position stayed open | `Close Position (Max consecutive loss days)` |
 
-  What a script reads as a closed trade's exit id (`strategy.closedtrades.exit_id`) is unchanged: the closed trade still names the entry it closed (`Close entry(s) order L`).
-- 2.0.0, breaking for C readers of closed trades: in a Pine program, `strategy_closed_trade_exit_id` now returns the exit name that the trade list shows, where 1.16.0 returned the engine's own id. Update any reader that compares with an old value or strips the `__close__` prefix. An exit from `strategy.exit` keeps the id the script gave it.
+  An order from `strategy.entry`, `strategy.exit` or `strategy.order` keeps the id the script gave it, also when it closes a position. `strategy.risk.max_position_size` cuts an entry and closes nothing. Where the script gives no comment, `order.comment` was empty in 1.16.0; it now carries the text the trade list shows: the order's id or, for a close, `Close entry(s) order L` or `Close position order`.
+
+  A closed trade's exit id says what was closed, not which order closed it. It has the names of the next entry, also where a script reads it (`strategy.closedtrades.exit_id`). For a close of the entry `L` a script read `Close entry(s) order L` in 1.16.0 already.
+- 2.0.0, breaking for C readers of closed trades: in a Pine program, `strategy_closed_trade_exit_id` now returns the exit name that the trade list shows, where 1.16.0 returned the engine's own id. The trade rows of the report, the live runner's `--trade-text` file and `scripts/run_strategy.py` carry the same names. Update any reader that compares with an old value or strips the `__close__` prefix. An exit from `strategy.exit` keeps the id the script gave it.
 
   | Close | Exit id in 1.16.0 | Exit id in 2.0.0 |
   |---|---|---|
   | Close of the entry `L` (`strategy.close("L")`) | `__close__L` | `Close entry(s) order L` |
-  | Close of the whole position (`strategy.close_all()`) or a close with an empty target | `__close__` | `Close position order` |
+  | Close of the whole position (`strategy.close_all()`) or a close with an empty target | `__pine_close_all`, or `__close__` where a C++ host called `strategy_close_all()` itself | `Close position order` |
   | Margin call | `__margin_call__` | `Close position order`, with the exit comment `Margin call` |
 
-  A risk-limit close now shows its reason as the exit ID, for example `Close Position (Max Drawdown)` or `Close Position (Max number of filled orders in one day)`; in 1.x the intraday-loss and filled-order caps returned an empty exit ID.
+  A risk-limit close now shows its reason as the exit ID, for example `Close Position (Max Drawdown)` or `Close Position (Max number of filled orders in one day)`; in 1.x the drawdown, intraday-loss and filled-order limits returned an empty exit ID. Where the script gives no comment, `strategy_closed_trade_exit_comment` returned an empty text in 1.16.0 and now returns the exit ID.
 - Changed: in the pending order view, `qty` is the quantity at work, and an exit that waits for its entry shows the quantity asked for. Exit prices with different quantities get a row each. `tv_carry_qty` holds the position at the call, also while the calculation that sends the order is running. `market_admission_observation_requested_quantity` keeps the quantity asked for, before any cut.
 - Documented: the native engine guide names three native-only behaviours, sizing at the match, the price callback and reversal to an exact target.
 - A request of another symbol written as a bare ticker in its listing's own letter case now reads that ticker's pro_name listing: the installed key whose new `pro_name` fact (`strategy_set_symbol_facts(s, key, "pro_name", id)`) is the key itself. syminfo keeps the spelling as written, and the exact installed key still comes first. Two such keys of one ticker refuse the request at its site (`symbol_feeds_refused`, reason `pro_name_listing_duplicate`); installing both is allowed. The chart's own pro_name is set with `strategy_set_syminfo_string(s, "pro_name", id)`, and generated code asks `chart_reads_bare_ticker()` under `PINEFORGE_HAS_SYMBOL_PRO_NAME_V1`. The docker harness installs `pro_name` from each listing's and the chart's syminfo object. A host that sets no `pro_name` runs and hashes as before.
