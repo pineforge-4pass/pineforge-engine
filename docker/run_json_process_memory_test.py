@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import resource
 import sys
+import tempfile
 import types
 
 import pytest
@@ -751,6 +752,34 @@ def test_the_closed_profile_takes_no_limit_for_work_files(tmp_path, monkeypatch,
     assert (status, failure["code"], failure["args"]) == (2, *ARGUMENTS)
     assert "--work-file-limit is not for --profile jailed" in failure["error"]
     assert library.calls == []
+
+
+def test_a_write_of_the_program_sums_all_files_of_the_run_and_no_others(tmp_path):
+    """The host's file is open before the library is loaded, and a memory file holds rows of the
+    stores. The engine's file is open twice. After the refusal no write goes through."""
+    def unnamed(file=None):
+        file = files.enter_context(file or tempfile.TemporaryFile(dir=tmp_path))
+        file.write(b"x" * MIB)
+        file.flush()
+        return file.fileno()
+
+    with contextlib.ExitStack() as files, run_json._ProcessMemory() as memory:
+        unnamed()
+        memory.limit_work_files(2 * MIB)
+        engine = unnamed()
+        files.callback(os.close, os.dup(engine))
+        if hasattr(os, "memfd_create"):
+            unnamed(os.fdopen(os.memfd_create("rows"), "wb"))
+        own, refused = run_json._json_temporary(files, str(tmp_path)), []
+        for _ in range(2):
+            with pytest.raises(run_json.RunFailure) as caught:
+                own.write("1" * 3 * MIB)
+            refused.append((caught.value.code, caught.value.code_args))
+        used = sum(os.fstat(number).st_blocks * 512 for number in (engine, own.fileno()))
+    assert 2 * MIB < used <= 3 * MIB  # at most 1 MiB above the limit, as in the engine
+    assert refused == 2 * [("run_resource_quota_exceeded", {
+        "resource": "scratch_bytes", "stage": "assembly", "artifact": "json", "limit": 2 * MIB,
+        "used": used, "requested": own.window, "peak": used})]
 
 
 @pytest.mark.parametrize("by_flag", [True, False], ids=["flags", "environment"])

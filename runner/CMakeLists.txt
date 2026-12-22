@@ -62,7 +62,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                 # library of limit_outputs.
                 foreach(case plan_bars plan_only plan_unknown plan_sums plan_refused counts_grid counts_symbols counts_refused
                              number_starts number_settings number_targets limit_refused limit_usage limit_missing limit_parts
-                             limit_minimum limit_at_once limit_throws limit_noexcept limit_files record entrypoint
+                             limit_minimum limit_at_once limit_throws limit_noexcept limit_files limit_own_files record entrypoint
                              trades_25000 files_20000_2 symbols_0_100000 symbols_1_100000 symbols_2_100000
                              symbols_5_100000 symbols_10_100000 symbols_10_200000
                              jailed_grid jailed_area jailed_small_area jailed_report jailed_trades_20000

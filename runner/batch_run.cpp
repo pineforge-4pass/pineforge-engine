@@ -224,11 +224,13 @@ EngineMemory ask_engine(const Library& lib, const Options& o, bool checked, int6
     return memory;
 }
 
-// Puts the limit for work files where the engine reads it.
+// Puts the limit for work files where the engine reads it, and keeps it for the program's own.
 void hand_over_work_limit(const Options& o, const std::optional<BarFiles>& files, std::uint64_t series) {
     if (!o.work_limited()) return;
-    const auto bytes = std::to_string(o.work_limit_auto ? files->file_limit(series) : *o.work_limit);
-    check(!::setenv(work_limit_variable, bytes.c_str(), 1), "cannot hand over the limit for work files");
+    const auto bytes = o.work_limit_auto ? files->file_limit(series) : *o.work_limit;
+    check(!::setenv(work_limit_variable, std::to_string(bytes).c_str(), 1),
+          "cannot hand over the limit for work files");
+    limit_own_files(bytes);
 }
 
 // What the list in the run's warnings takes for each bar. The question reads only.

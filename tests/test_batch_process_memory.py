@@ -634,6 +634,33 @@ def limit_for_files(command, work):
         assert f"limit for work files: '{wanted}'" in text, (options, variable, wanted, text)
 
 
+def limit_for_all_files(script, work, rows):
+    """The limit counts every file of a run, also the lists that the program makes for the
+    report: a run whose library alone stays under it still ends there."""
+    command = [*script, "--ohlcv", long_prices(work / "minutes.csv", rows, 1), "--input-tf", "1", "--script-tf", "1"]
+    settings, record = {"TEST_TRADE_STEP": "1"}, work / "run.memory"
+    (library, every, _), closed, _ = left_in_files(command, work, rows, settings)
+    figures = f"{closed} closed trades: {library} bytes in the library's files, {every} in all"
+    # The program adds up its files again after less than 1 MiB, so one sum lies above the middle.
+    assert every - library > 2 * MIB, f"NOT COMPARED: {figures}"
+    limit = (library + every) // 2
+    command += ["--spill-dir", work / "spill", LIMIT, str(plan(command, settings)["minimum_bytes"])]
+    usual, code, _ = measured(command, work, settings)
+    assert code == 0, usual[:2000]
+    output, code, _ = measured([*command, WORK_LIMIT, str(limit), RECORD, record], work, settings)
+    assert code == 1, f"exit {code} with a limit of {limit}; {figures}"
+    told = json.loads(output)
+    used = told["args"]["used"]
+    print(f"{figures}; limit {limit}, used {used}", flush=True)
+    assert told["error"] == f"the run's work files need more than their limit of {limit} bytes; raise {WORK_LIMIT}", told
+    assert (told["code"], told["args"]) == ("run_resource_quota_exceeded", {
+        "resource": "scratch_bytes", "stage": "assembly", "artifact": "json", "limit": limit, "used": used,
+        "requested": told["args"]["requested"], "peak": used}), told
+    assert limit < used <= limit + MIB, told
+    assert recorded(record)["code"] == told["code"]
+    assert measured([*command, WORK_LIMIT, str(every + 2 * MIB)], work, settings)[:2] == (usual, 0)
+
+
 def memory_used_up(command, work, how):
     document = plan(command)
     limit, record = document["minimum_bytes"] + 16 * MIB, work / "run.memory"
@@ -805,6 +832,8 @@ def run(case, runner, module, missing, work):
         memory_used_up(command, work, case[len("limit_"):])
     elif case == "limit_files":
         limit_for_files(command, work)
+    elif case == "limit_own_files":
+        limit_for_all_files(script, work, 8_000)
     elif case == "limit_outputs":
         bars(chart, 20_000, 5)
         settings = {"PINEFORGE_TEST_DECLARED_SERIES": "8"}

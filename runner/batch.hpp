@@ -143,6 +143,8 @@ struct Options {
 };
 // The engine reads its limit for work files here, always as a plain number.
 constexpr auto work_limit_variable = "PINEFORGE_WORK_FILE_LIMIT_BYTES";
+// The same limit for the files of this program. What is open at the first call is the caller's.
+void limit_own_files(std::uint64_t bytes);
 
 // A script holds tagged absolute readings, never durations or report fields.
 class Clock {
@@ -205,6 +207,7 @@ class Column {
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file_{nullptr, &std::fclose};
     // Without a file. A full piece stays where it is, so the text is there once.
     vector<string> pieces_;
+    std::uint64_t bytes_ = 0; // in the file, counted only beside a limit
 public:
     static constexpr std::size_t piece_bytes = 16 * 1024;
     std::size_t size = 0;

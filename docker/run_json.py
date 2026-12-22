@@ -7422,7 +7422,7 @@ class _ReportSink:
         try:
             if not self.named:
                 os.close(handle)  # the engine and every reader open the path themselves
-            descriptor = ReportSinkC(ctypes.sizeof(ReportSinkC), 1, os.fsencode(self.path),
+            descriptor = ReportSinkC(ctypes.sizeof(ReportSinkC), 1, os.fsencode(_own_file(self.path)),
                                      run_id.encode("utf-8"), os.fsencode(self.directory))
             if lib.strategy_set_report_sink_v1(state, ctypes.byref(descriptor)) != 0:
                 failure = run_failure(lib, state)
@@ -8020,16 +8020,16 @@ class _BoundedJSONFile:
         # Only the final disk block is padded. Truncation removes the padding
         # before any reader can publish it. A partial window stays available
         # for append, e.g. a flush before the trailer/last delimiter.
-        aligned = (self.used + 4095) & ~4095
+        aligned, done = (self.used + 4095) & ~4095, 0
         self.buffer[self.used:aligned] = b"\0" * (aligned - self.used)
-        while True:
-            written = self.libc.pwrite(self.file.fileno(), self.address, aligned, self.base)
-            if written >= 0 or ctypes.get_errno() != 4:  # EINTR
-                break
-        if written < 0:
-            self._io_error()
-        if written != aligned:
-            raise OSError("short report artifact write")
+        while done < aligned:
+            count = _may_write(aligned - done)  # all of it without --work-file-limit
+            written = self.libc.pwrite(self.file.fileno(), self.address + done, count, self.base + done)
+            if written < 0 and ctypes.get_errno() != 4:  # EINTR
+                self._io_error()
+            if 0 <= written != count:
+                raise OSError("short report artifact write")
+            done += max(written, 0)
         if aligned != self.used:
             os.ftruncate(self.file.fileno(), self.size)
         if self.used == self.window:
@@ -9703,7 +9703,7 @@ class _ReplayCapture:
                         and os.path.samefile(self.path, self.primary_path))):
                 raise _request_invalid("primary and replay sinks must be separate files", "arguments")
             if lib.strategy_set_report_replay_v1(
-                    state, os.fsencode(self.path), self.run_id.encode("utf-8")) != 0:
+                    state, os.fsencode(_own_file(self.path)), self.run_id.encode("utf-8")) != 0:
                 _check_bench_run(lib, state)
                 raise _engine_invariant("the fresh strategy refused report replay")
         except BaseException:
@@ -10504,7 +10504,8 @@ def _strategy_load_path(so_path: Path) -> str:
 # caller makes, and its report goes out in pieces. So the area is a part of the number, and
 # the plan names the size that it should have as scratch_area_bytes.
 #
-# --work-file-limit hands the engine the most bytes that a run's work files may hold.
+# --work-file-limit hands the engine the most bytes that a run's work files may hold. The engine
+# sums only its own files, so this program sums all of them before it writes to one of its own.
 # --memory-record leaves one line about the run in a file, with or without a limit.
 
 _MEMORY_OPTIONS = ("--memory-plan", "--process-memory-limit", "--memory-record", "--chart-bars",
@@ -10560,6 +10561,7 @@ _SERIES_WORK_BYTES = 3 * _SERIES_REPORT_BYTES
 _FEED_BAR_ROOM_BYTES = 8
 _AUX_BAR_ROOM_BYTES = 8 + 48
 _WORK_FILE_VARIABLE = "PINEFORGE_WORK_FILE_LIMIT_BYTES"
+_WORK_FILE_STEP_BYTES = 15 * 64 * 1024  # WorkFiles::step in include/pineforge/detail/work_files.hpp
 # The bits of open_places in src/memory_plan.hpp: where a run can go above the count.
 _OPEN_PLACES = {
     0: "exit names", 1: "exits on open lots", 2: "session texts", 3: "text patterns",
@@ -10610,6 +10612,9 @@ class _ProcessMemory:
         self.arena = self.report = self.windows = self.outputs = 0
         self.warning_text = self.warning_rows = self.held_text = 0
         self.host_limits, self.host_files = [], os.environ.get(_WORK_FILE_VARIABLE)
+        self.file_most = self.files_refused = None
+        self.named_files, self.files_before = [], {}
+        self.files_peak, self.files_unseen = 0, _WORK_FILE_STEP_BYTES  # the engine writes first
         return self
 
     def __exit__(self, kind, error, tb):
@@ -10876,8 +10881,43 @@ class _ProcessMemory:
 
     def limit_work_files(self, most):
         """The engine finds its limit as a plain number in the environment. It has to stand there
-        before the library is loaded."""
+        before the library is loaded. A file without a name that is open by then is the host's."""
         os.environ[_WORK_FILE_VARIABLE] = str(most)
+        if self.file_most is None:
+            self.files_before = self.open_files()
+        self.file_most = most
+
+    def open_files(self):
+        """The bytes in use of each work file: those open here that have no name any more, and the
+        sinks by their name. A memory file is none, it holds rows that count with the stores."""
+        found = []
+        for path in self.named_files:
+            with suppress(OSError):
+                found.append(os.stat(path))
+        for number in os.listdir("/dev/fd"):
+            with suppress(OSError):  # the one that the listing itself had open
+                file = os.fstat(int(number))
+                if not file.st_nlink and not os.path.realpath(f"/dev/fd/{number}").startswith("/memfd:"):
+                    found.append(file)
+        return {(file.st_dev, file.st_ino): file.st_blocks * 512
+                for file in found if stat.S_ISREG(file.st_mode)}
+
+    def admit(self, count):
+        """How much of a write to a file of this program may go in one piece. The run's files are
+        summed again before more than one step could have been added to them."""
+        count = min(count, _WORK_FILE_STEP_BYTES)
+        if self.files_refused is None and self.files_unseen + count > _WORK_FILE_STEP_BYTES:
+            used = sum(size for file, size in self.open_files().items() if file not in self.files_before)
+            self.files_peak, self.files_unseen = max(self.files_peak, used), 0
+            if used > self.file_most:
+                self.files_refused = {
+                    "resource": "scratch_bytes", "stage": "assembly", "artifact": "json",
+                    "limit": self.file_most, "used": used, "requested": count, "peak": self.files_peak}
+        if self.files_refused is not None:  # it stays: no later write of the run goes through
+            raise RunFailure(f"the run's work files need more than their limit of {self.file_most} bytes; "
+                             "raise --work-file-limit", "run_resource_quota_exceeded", self.files_refused)
+        self.files_unseen += count
+        return count
 
     def share_out(self, args):
         """Give the stores half of what the limit leaves above the minimum, or all but the
@@ -11166,6 +11206,20 @@ def _noted_trades(document):
     if _PROCESS_MEMORY is not None and _PROCESS_MEMORY.record is not None:
         _PROCESS_MEMORY.trades = document["summary"]["total_trades"]
     return document
+
+
+def _own_file(path):
+    """The path of a report file, which counts with the run's work files."""
+    if _PROCESS_MEMORY is not None:
+        _PROCESS_MEMORY.named_files.append(path)
+    return path
+
+
+def _may_write(count):
+    """How many of these bytes may go into a work file in one piece."""
+    if _PROCESS_MEMORY is None or _PROCESS_MEMORY.file_most is None:
+        return count
+    return _PROCESS_MEMORY.admit(count)
 
 
 def _memory_limited():

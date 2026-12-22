@@ -292,23 +292,28 @@ def limited(files, name, options, *above_minimum, closed=False):
     return plan, runs[0][1]
 
 
-def size_of_work_files(process, folder):
+def size_of_work_files(process, folder, left_out):
     """The files of the work folder that the program has open, removed ones too, and those that
-    stand there by name, each of them once."""
+    stand there by name, each of them once. Names that begin like these are left out."""
     sizes = {}
     for place in (f"/proc/{process}/fd", folder):
         with contextlib.suppress(OSError):  # the program has ended
             for name in os.listdir(place):
                 path = os.path.join(place, name)
                 with contextlib.suppress(OSError):  # closed or removed in the meantime
-                    if place == folder or os.readlink(path).startswith(f"{folder}/"):
+                    known = path if place == folder else os.readlink(path)
+                    if known.startswith(f"{folder}/") and not known[len(folder) + 1:].startswith(left_out):
                         info = os.stat(path)
                         sizes[info.st_dev, info.st_ino] = info.st_blocks * 512
     return sum(sizes.values())
 
 
-def left_in_files(files, options):
-    """The highest size of a run's work files at one time, and the size of its report."""
+OWN_FILES = ("#", "tmp")  # what Linux and Python call a temporary file that never had a name
+
+
+def left_in_files(files, options, left_out=()):
+    """The highest size of a run's work files at one time, and the size of its report. Without the
+    program's own files that is the share of the library."""
     folder, report, highest = files.folder / "work", files.folder / "report.json", 0
     folder.mkdir(exist_ok=True)
     settings = {"PYTHONPATH": str(files.folder), "TMPDIR": str(folder)}
@@ -316,7 +321,7 @@ def left_in_files(files, options):
             [sys.executable, "-B", str(RUNNER), *options], env=with_settings(settings),
             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL) as run:
         while run.poll() is None:
-            highest = max(highest, size_of_work_files(run.pid, str(folder)))
+            highest = max(highest, size_of_work_files(run.pid, str(folder), left_out))
     assert run.returncode == 0, report.read_text()[-4000:]
     return highest, report.stat().st_size
 
@@ -490,6 +495,30 @@ def test_the_library_is_loaded_with_the_limit_of_its_work_files(files):
     room = work_room(plan, 1_666, others) + plan["formula"]["chart_bar_report_bytes"] * 1_666
     run = start(files, [*options, "--work-file-limit", "auto"])
     assert f"its work files may hold {room} bytes" in json.loads(run.text)["error"]
+
+
+def test_the_limit_of_the_work_files_counts_the_program_s_own_too(files, monkeypatch):
+    """The library sums only the files that it writes. A limit with room for those, but not for all
+    files of the run, ends the run while the program puts the report together."""
+    options = files.run(chart=10_010, minutes=1, kind="binary", trades=10_000)
+    everything, _ = left_in_files(files, [*options, LIMIT, "auto"])
+    library, _ = left_in_files(files, [*options, LIMIT, "auto"], OWN_FILES)
+    between, enough = (library + everything) // 2, everything + 2 * MIB
+    monkeypatch.setenv("TMPDIR", str(files.folder / "work"))  # the same disk as above
+    plain, stopped, whole = (start(files, [*options, *limit], limit="auto") for limit in (
+        [], ["--work-file-limit", str(between)], ["--work-file-limit", str(enough)]))
+    line = json.loads(stopped.text)
+    print(f"10,000 closed trades: the library's files {library}, all files {everything}; with a limit "
+          f"of {between}: {line.get('code')} {line.get('args')}", flush=True)
+    assert everything - library > 2 * MIB  # so that a sum is taken above the limit
+    assert (stopped.status, line.get("code")) == (1, "run_resource_quota_exceeded"), stopped.text[-4000:]
+    assert stopped.record["code"] == line["code"]
+    assert line["error"] == (f"the run's work files need more than their limit of {between} bytes; "
+                             "raise --work-file-limit")
+    assert [line["args"][name] for name in ("stage", "artifact", "limit")] == ["assembly", "json", between]
+    assert between < line["args"]["used"] <= between + MIB
+    assert (plain.status, whole.status) == (0, 0), whole.text[-4000:]
+    assert same_report(whole.text, plain.text)
 
 
 def test_twenty_starts_print_one_plan(files):
