@@ -318,8 +318,8 @@ bool night_and_day() {
         {"a holiday Monday, hours by weekday", by_weekday, 15, {{monday15}}, from_friday_evening},
         {"a holiday Monday, hours in one entry", in_one_entry, 15, {{monday15}}, from_friday_evening},
     });
-    // The same where the hours name no days. Both holidays belong to Friday, and
-    // the nights after them go on with its session: derived in the same way.
+    // The same where the hours name no days. Both holidays belong to Friday, and the
+    // nights after them go on with its session, as recorded for two and three holidays.
     ok &= check_all({
         {"two holidays in the week, no named days", joined, 15, {{wednesday17}, {thursday18}},
          {{at(Tue16, 830), at(Tue16, 1315), at(Mon15, 1900), at(Tue16, 1320), Tue16, Day, Last},
