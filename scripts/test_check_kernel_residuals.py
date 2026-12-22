@@ -390,8 +390,8 @@ class SanitizerAndDebugBuildTests(unittest.TestCase):
         self.assertEqual(findings, [], [str(f) for f in findings])
         findings, summary = evaluate_table(strings + [text], nm)   # a debug archive: covered
         self.assertEqual(findings, [], [str(f) for f in findings])
-        # The 32 matching archive lines include the debug assertion and three format texts.
-        self.assertEqual(summary["phraseHits"], 32)
+        # The 33 matching archive lines include the debug assertion, three format texts and matrix.sort's.
+        self.assertEqual(summary["phraseHits"], 33)
 
     def test_only_a_marked_row_may_be_absent(self) -> None:
         adr = guard.ADR.read_text(encoding="utf-8")
@@ -491,8 +491,8 @@ class EvaluatorTests(unittest.TestCase):
                          sum(1 for n in RULED.identifiers
                              if any(p.search(n) for _, p in guard.IDENTIFIER_PATTERNS)
                              or guard.SENTINEL[1].match(n)))
-        # The 31 matching archive lines include the three format texts.
-        self.assertEqual(summary["phraseHits"], 31)
+        # The 32 matching archive lines include the three format texts and matrix.sort's.
+        self.assertEqual(summary["phraseHits"], 32)
 
     def test_a_name_outside_the_table_fails(self) -> None:
         for intruder in ("market_admission_observation_bogus", "coof_bogus", "pooc_bogus",
