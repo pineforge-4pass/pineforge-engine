@@ -81,6 +81,19 @@ bool piece_edges() {
     return false;
 }
 
+bool piece_day() {
+    Chart chart;
+    const auto result = strategy_add_syminfo_session_holiday(static_cast<BacktestEngine*>(&chart), 20300103);
+    if (!read(chart, result, {start, start + 5 * step, start + day, start + day + 2 * step,
+                              start + 2 * day, start + 2 * day + 5 * step})) return false;
+    // Rule: a holiday's piece and the next session are one trading day; made-up dates and prices
+    const auto& rows = chart.rows;
+    if (rows[2].change && !rows[4].change && rows[4].open == rows[2].open) return true;
+    std::cerr << "FAIL: expected day changes 1/0 and one daily open, got " << rows[2].change << '/'
+              << rows[4].change << " and opens " << rows[2].open << '/' << rows[4].open << '\n';
+    return false;
+}
+
 bool missing_day() {
     Chart chart;
     const auto result = strategy_add_syminfo_session_correction(
@@ -100,6 +113,7 @@ bool missing_day() {
 
 int main() {
     bool ok = piece_edges();
+    ok &= piece_day();
     ok &= missing_day();
     return ok ? 0 : 1;
 }
