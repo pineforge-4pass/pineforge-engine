@@ -2657,7 +2657,7 @@ bool NativeExecutionConsumer::prepare_public_begin(
     attempt_->link = plan ? plan->link : static_cast<const CacheDefaults::LinkWindows&>(*link_config_);
     // When rows stream out, the order and matching pools must spill too.
     // Keep at most one scratch window in each, respecting smaller budgets.
-    if (!plan && engine.report_sink_state_.enabled) {
+    if (engine.report_sink_state_.enabled) {
         for (auto* bytes : {&attempt_->cache.order_cache_bytes, &attempt_->cache.match_cache_bytes,
                             &attempt_->link.order_window_bytes})
             *bytes = std::min(*bytes, report_sink::kScratchWindowBytes);

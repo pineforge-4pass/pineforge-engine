@@ -2,6 +2,7 @@
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/detail/scratch_file.hpp>
+#include <pineforge/detail/script_store.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -34,10 +35,10 @@ public:
         set_broker_state_hash_recording(true);
     }
     pf_strategy_t handle() { return static_cast<BacktestEngine*>(this); }
-    int set(std::uint64_t bytes, bool override_trade = false) {
+    int set(std::uint64_t bytes, std::uint64_t trade = 0) {
         const pf_cache_policy_entry_v1 entries[] = {
-            {total_kind, 0, bytes}, {PF_CACHE_KIND_TRADE_PAGES, 0, 8192}};
-        const pf_cache_policy_v1 policy{sizeof(policy), 1, override_trade ? 2u : 1u, entries, {}};
+            {total_kind, 0, bytes}, {PF_CACHE_KIND_TRADE_PAGES, 0, trade}};
+        const pf_cache_policy_v1 policy{sizeof(policy), 1, trade ? 2u : 1u, entries, {}};
         return strategy_set_cache_policy_v1(handle(), &policy);
     }
     void on_source_bar(const Bar& bar) override {
@@ -71,6 +72,119 @@ public:
     ~Result() { BacktestEngine::free_report(&report); }
     Result(const Result&) = delete;
 };
+
+// The stores a total is divided between: default size, then smallest size.
+struct Share {
+    detail::Store store;
+    std::size_t usual, least = 0;
+};
+
+std::vector<Share> shares() {
+    using S = detail::Store;
+    using Memory = detail::StoreMemory;
+    const CacheDefaults c{};
+    const TradeCachePolicy t{};
+    const CacheDefaults::NativeWindows n{};
+    const CacheDefaults::LinkWindows l{};
+    return {
+        {S::ledger, c.ledger_cache_max_bytes},
+        {S::trade, c.trade_pages.capacity_bytes},
+        {S::dependency, c.dependency_pages.capacity_bytes},
+        {S::exit, c.exit_pages.capacity_bytes},
+        {S::book, c.book_pages.capacity_bytes},
+        {S::position, c.position_tail_pages.capacity_bytes},
+        {S::roots, c.successor_root_pages.capacity_bytes},
+        {S::receipts, c.receipt_tail_pages.capacity_bytes},
+        {S::segments, c.chain_segment_pages.capacity_bytes},
+        {S::equity, c.equity_curve_pages.capacity_bytes},
+        {S::history, CacheDefaults::default_history_owner_bytes},
+        {S::calendar, c.feed_calendar_pages.capacity_bytes},
+        {S::recorded, c.recorded_series_pages.capacity_bytes},
+        {S::projection, c.projection_exit_pages.capacity_bytes},
+        {S::orders, c.order_cache_bytes},
+        {S::names, c.name_cache_bytes},
+        {S::matches, c.match_cache_bytes},
+        {S::output, c.output_cache_bytes},
+        {S::lots, c.lot_cache_bytes},
+        {S::materialized, c.materialized_cache_bytes},
+        {S::fill, t.fill_bar_pages.capacity_bytes},
+        {S::opening, t.opening_pages.capacity_bytes},
+        {S::report, t.report_trade_pages.capacity_bytes},
+        {S::desk, CacheDefaults::DeskWindows{}.desk_owned_bytes},
+        {S::events, n.event_cache_bytes, Memory::journal_minimum},
+        {S::match, n.match_cache_bytes},
+        {S::order, n.order_cache_bytes},
+        {S::lot, n.lot_cache_bytes},
+        {S::subscriptions, n.subscription_cache_bytes},
+        {S::spans, n.calendar_cache_bytes},
+        {S::diagnostics, n.diagnostic_cache_bytes},
+        {S::feeds, n.feed_cache_bytes},
+        {S::ticks, n.tick_chunk_bytes},
+        {S::snapshots, n.snapshot_window_bytes},
+        {S::points, n.output_chunk_bytes},
+        {S::requests, n.request_window_bytes},
+        {S::instruments, n.feed_window_bytes},
+        {S::sites, n.site_window_bytes},
+        {S::delivery, n.delivery_window_bytes},
+        {S::callers, n.caller_window_runs * Memory::caller_bytes, 2 * Memory::caller_bytes},
+        {S::days, n.calendar_window_bytes},
+        {S::notes, l.note_window_bytes},
+        {S::definitions, l.order_window_bytes},
+        {S::tickets, l.lot_window_bytes},
+        {S::settlement, l.settlement_window_bytes},
+        {S::inputs, l.input_window_bytes},
+        {S::rates, l.fx_window_bytes},
+        {S::pending, l.snapshot_window_bytes},
+        {S::roster, l.roster_window_bytes},
+        {S::intent, l.intent_window_bytes},
+        {S::partitions, l.partition_cache_bytes},
+        {S::owners, l.owner_window_bytes},
+        {S::script, ScriptCachePolicy{}.resident_bytes, detail::script_store_minimum},
+        {S::pages, CacheDefaults::default_spill_bytes, detail::ScratchRun::page_bytes + 32},
+        {S::rows, Memory::row_shares * 64 * 1024},
+    };
+}
+
+// Each store gets its smallest size and a share of the rest by its default
+// size, until it has its default. Bytes beyond that go to no other store.
+void check_split(std::uint64_t floor) {
+    using S = detail::Store;
+    const auto stores = shares();
+    require(stores.size() + 2 == detail::StoreMemory::count, // descriptors and journal are fixed
+            "NOT COMPARED listed stores=" + std::to_string(stores.size()));
+    std::uint64_t usual = 0;
+    for (const auto& share : stores) usual += share.usual;
+    constexpr std::uint64_t mib = 1024 * 1024;
+    // floor + usual is the first total that covers every default.
+    const std::uint64_t totals[] = {floor, 2 * floor, mib, 64 * mib, 256 * mib, floor + usual - 1,
+                                    floor + usual, 1024 * mib, 8 * 1024 * mib, 64 * 1024 * mib};
+    const std::vector<Bar> bar{{80, 81, 79, 80, 10, 1704067200000LL}};
+    for (const auto total : totals) {
+        Example engine;
+        require(engine.set(total) == 0, "NOT COMPARED refused total=" + std::to_string(total));
+        const Result result(engine, bar);
+        require(engine.run_store && engine.run_store->memory(), "NOT COMPARED missing run limits");
+        const auto& memory = *engine.run_store->memory();
+        const auto journal = memory.limit(S::journal);
+        auto given = memory.limit(S::descriptors) + journal;
+        const auto rest = total - floor;
+        for (const auto& share : stores) {
+            const auto part = share.least + rest / usual * share.usual
+                + rest % usual * share.usual / usual;
+            const auto expected = std::min<std::uint64_t>(part, std::max(share.usual, share.least));
+            const auto limit = memory.limit(share.store);
+            given += limit;
+            // The journal's fixed frames come out of the event store.
+            const auto held = limit + (share.store == S::events ? journal : 0);
+            require(held == expected,
+                    "total=" + std::to_string(total) + " store=" +
+                    std::to_string(static_cast<unsigned>(share.store)) + " limit=" +
+                    std::to_string(held) + "/" + std::to_string(expected) + " default=" +
+                    std::to_string(share.usual));
+        }
+        require(given <= total, "total=" + std::to_string(total) + " given=" + std::to_string(given));
+    }
+}
 
 // Compare floating point fields as bytes (including NaNs), never structure
 // padding, pointer addresses or the filename of a mapped array.
@@ -142,12 +256,20 @@ int main() try {
     const auto floor = minimum();
     require(floor && small.set(floor - 1) == -1 && minimum() == floor, "incorrect minimum");
     require(small.set(floor) == 0, "advertised minimum rejected");
-    require(small.set(floor, true) == -1 && minimum() == floor + 8192, "override not deducted");
-    require(small.set(floor + 8192, true) == 0 &&
+    require(small.set(floor, 8192) == -1 && minimum() == floor + 8192, "override not deducted");
+    require(small.set(floor + 8192, 8192) == 0 &&
             small.cache_policy_config().trade_pages.capacity_bytes == 8192, "override resized");
+    // A store with an entry of its own can be larger than its default.
+    const auto larger = 2 * CacheDefaults{}.trade_pages.capacity_bytes;
+    require(small.set(64 * 1024 * 1024, larger) == 0 &&
+            small.cache_policy_config().trade_pages.capacity_bytes == larger, "larger override resized");
+    check_split(floor);
+    // expectation corrected: more than the default -> the default, because of the decision
+    // for the release after 2.0.0: "A total limit never gives a store more than its default
+    // size; who wants a larger store sets that store alone."
     require(small.set(std::numeric_limits<std::size_t>::max()) == 0 &&
-            small.cache_policy_config().order_cache_bytes > CacheDefaults::default_order_pool_bytes,
-            "large total did not expand order storage");
+            small.cache_policy_config().order_cache_bytes == CacheDefaults::default_order_pool_bytes,
+            "large total expanded order storage");
     const auto total = 2 * floor;
     require(small.set(total) == 0, "small total rejected");
     std::vector<Bar> bars;

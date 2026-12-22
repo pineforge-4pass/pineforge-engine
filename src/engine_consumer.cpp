@@ -134,13 +134,13 @@ std::unique_ptr<detail::MemoryPlan> distribute_memory(
              {"minimum_bytes", std::to_string(minimum)}}, "total memory below required bytes");
     const auto remaining = total - minimum;
     // Divide first: only the remainder and the default (both below 2^32)
-    // are multiplied together. Fractions of a byte stay unused.
+    // are multiplied together. No store passes its default; the rest stays unused.
     for (std::size_t i = 0; i < fields.size(); ++i) {
         const auto [value, floor] = fields[i];
         if (!value) continue;
         const std::uint64_t original = *value;
-        plan->limits[i] = *value = floor + remaining / weight * original
-            + remaining % weight * original / weight;
+        plan->limits[i] = *value = std::min<std::uint64_t>(std::max<std::uint64_t>(original, floor),
+            floor + remaining / weight * original + remaining % weight * original / weight);
     }
     n.caller_window_runs = callers / caller_bytes;
     plan->limits[static_cast<unsigned>(Store::journal)] = detail::StoreMemory::journal_minimum;
@@ -366,8 +366,8 @@ auto NativeExecutionConsumer::with_run_scopes(BacktestEngine& engine,
             const auto pages = cache_policy_config().ta_history_pages;
             // Streamed reports share one scratch window across all files.
             // Spill older pages without changing the history owners' budgets.
-            const auto& plan = link_config_->plan;
-            const auto window = plan ? plan->pages : engine.report_sink_state_.enabled
+            const auto& plan = link_config_->plan; // its page limit can only lower the window
+            const auto window = engine.report_sink_state_.enabled
                 ? report_sink::kScratchWindowBytes : CacheDefaults::default_spill_bytes;
             std::shared_ptr<detail::StoreMemory> memory;
             if (plan) memory = std::make_shared<detail::StoreMemory>(plan->limits);

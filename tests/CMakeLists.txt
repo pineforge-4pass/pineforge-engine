@@ -9483,6 +9483,15 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND
     set_target_properties(own_feeds_strategy PROPERTIES PREFIX "" SUFFIX ".so")
 endif()
 # --- lane run-json-own-feeds end ---
+# --- lane batch-memory-peak begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
+   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    add_library(batch_memory_peak_strategy MODULE batch_memory_peak_strategy.cpp)
+    target_link_libraries(batch_memory_peak_strategy PRIVATE pineforge)
+    target_compile_options(batch_memory_peak_strategy PRIVATE -ffp-contract=off)
+endif()
+# --- lane batch-memory-peak end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

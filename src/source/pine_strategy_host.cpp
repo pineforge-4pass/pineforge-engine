@@ -2310,9 +2310,9 @@ std::uint64_t source::PineStrategyHost::RequestCallerIds::caller_at(
     return run.caller + offset * run.stride;
 }
 
-// The catalog's hint when its two rows are neighbours with `key` between
-// them (at <= key < next), so `next` is upper_bound(key) and `at` is the row
-// before it. Null when the ordinary search has to run.
+// The catalog's hint when its two rows are neighbours with `key` between them (at <= key < next),
+// so `next` is upper_bound(key) and `at` is the row before it. With rows on disk, a site's hint
+// holds for that site only. Null when the ordinary search has to run.
 source::PineStrategyHost::RequestCallerIds::Hint*
 source::PineStrategyHost::RequestCallerIds::bracket(
         const RequestCallerKey& key) const noexcept {
@@ -2325,9 +2325,9 @@ source::PineStrategyHost::RequestCallerIds::bracket(
         mine.rows[index] = runs_.size();
     }
     const auto following = mine.next[index];
-    if (mine.at[index]->first.kind != key.kind || key < mine.at[index]->first
-        || (following != runs_.end() && !(key < following->first)))
-        return nullptr;
+    const auto& at = mine.at[index]->first;
+    if (at.kind != key.kind || key < at || (following != runs_.end() && !(key < following->first))
+        || (frozen_ && at.first != key.first && detail::LastSlots::counted(key))) return nullptr;
     return &mine;
 }
 
@@ -2343,9 +2343,9 @@ struct source::PineStrategyHost::RequestCallerIds::Frozen {
     };
     ::pineforge::detail::ScratchFile file{::pineforge::detail::ScratchFile::IoRaiser::auxiliary};
     ::pineforge::detail::ScratchFile suffixes{::pineforge::detail::ScratchFile::IoRaiser::auxiliary};
-    std::size_t text_bytes = 0;
+    std::size_t text_bytes = 0, count = 0;
     char* text = nullptr;
-    std::size_t count = 0;
+    detail::LastSlots slots;
     unsigned char* data = nullptr;
     const std::size_t page_bytes = static_cast<std::size_t>(::getpagesize());
     // The next doubling replaces the whole table. Until then a merge
@@ -2496,8 +2496,8 @@ void source::PineStrategyHost::RequestCallerIds::freeze(
     const auto emit = [&](const RequestCallerKey& key, std::uint64_t id) {
         const auto offset = kept && !key.text.empty()
             ? static_cast<std::size_t>(key.text.data() - frozen_->text) : next->text_bytes;
-        block[used++] = {key.first, key.second, key.third, key.occurrence, id, key.kind,
-                         offset, key.text.size()};
+        (kept ? *frozen_ : *next).slots.note(key);
+        block[used++] = {key.first, key.second, key.third, key.occurrence, id, key.kind, offset, key.text.size()};
         if (!kept) next->append_text(key.text);
         if (used == block.size()) flush();
     };
@@ -2545,7 +2545,7 @@ std::optional<std::uint64_t> source::PineStrategyHost::RequestCallerIds::find(
     if (const Hint* placed = bracket(key)) {
         covering = placed->at[Hint::entry(key.kind, key.first)];
     } else {
-        if (frozen_) {
+        if (frozen_ && !frozen_->slots.before(key)) {
             if (const auto id = frozen_lookup(key)) return id;
         }
 #ifndef NDEBUG
@@ -2578,7 +2578,7 @@ bool source::PineStrategyHost::RequestCallerIds::append_static_next(
     if (runs_.empty()) return false;
     if (frozen_) {
         const RequestCallerKey key{5, sec_id, slot, phase, 0, {}};
-        if (!bracket(key) && frozen_lookup(key)) return false;
+        if (!bracket(key) && !frozen_->slots.before(key) && frozen_lookup(key)) return false;
     }
     auto row = std::prev(runs_.end());
     constexpr std::uint8_t kind = 5;
@@ -2607,7 +2607,7 @@ bool source::PineStrategyHost::RequestCallerIds::append_static_next(
 source::PineStrategyHost::RequestCallerIds::StaticTail
 source::PineStrategyHost::RequestCallerIds::static_run_tail(
         int site, std::int64_t slot, std::int64_t phase, std::uint64_t caller) noexcept {
-    // A bracket starts beyond every frozen key of this kind.
+    // A bracket starts beyond every frozen key of this site.
     if (runs_.empty() || (frozen_ && !bracket({5, site, slot, phase, 0, {}}))) return StaticTail{};
     auto row = std::prev(runs_.end());
     if (row->first.kind != 5 || row->first.first != site) {
@@ -2671,7 +2671,7 @@ void source::PineStrategyHost::RequestCallerIds::emplace_other(
     const auto remember = [&](decltype(next) at) {
         // The frozen blocks are immutable until retire(). Extending a
         // bracket or advancing within it preserves its lower bound.
-        if (!placed && frozen_ && !frozen_->precedes(at->first)) return;
+        if (!placed && frozen_ && !frozen_->slots.before(at->first) && !frozen_->precedes(at->first)) return;
         Hint& mine = hint_;
         mine.known[index] = true;
         mine.at[index] = at;

@@ -331,5 +331,47 @@ private:
     const NativeDayPartition* prior_;
 };
 
+// The last slot of each request site among the caller rows on disk. A site
+// counts its slots upward, so its next slot is in none of those rows and
+// needs no search, which would keep the pages it reads mapped. The first site
+// to take a place keeps it. A site without a place is searched.
+class LastSlots {
+    struct Place {
+        std::int64_t site_id, last_slot;
+        bool known;
+    } places_[256]{};
+
+    template<class Key>
+    static std::size_t index(const Key& key) noexcept {
+        return static_cast<std::size_t>(key.kind - 3) * 64 + (static_cast<std::uint64_t>(key.first) & 63);
+    }
+
+public:
+    // Feed bars (3), runtime instances (4), static bodies (5), runtime bodies (6).
+    template<class Key>
+    static bool counted(const Key& key) noexcept { return key.kind >= 3 && key.kind <= 6; }
+
+    template<class Key>
+    void note(const Key& key) noexcept {
+        if (!counted(key)) return;
+        auto& place = places_[index(key)];
+        if (!place.known) {
+            place.site_id = key.first;
+            place.last_slot = key.second;
+            place.known = true;
+        } else if (place.site_id == key.first) {
+            place.last_slot = std::max(place.last_slot, key.second);
+        }
+    }
+
+    // No noted row holds this slot of the site or a later one.
+    template<class Key>
+    bool before(const Key& key) const noexcept {
+        if (!counted(key)) return false;
+        const auto& place = places_[index(key)];
+        return !place.known || (place.site_id == key.first && place.last_slot < key.second);
+    }
+};
+
 }  // namespace detail
 }  // namespace pineforge::source
