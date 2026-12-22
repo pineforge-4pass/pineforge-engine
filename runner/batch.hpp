@@ -241,6 +241,7 @@ public:
     explicit Column(Reading again) : again_(std::move(again)) {}
     bool needs_run() const { return bool(again_); }
     void append(string_view row);
+    void append_rows(string_view rows, std::size_t count); // each with a comma behind it
     void rewind();
     Value read();
     void publish(int fd);
@@ -276,8 +277,11 @@ struct Wire {
     Value header, trailer;
     std::array<int64_t, 256> counts{};
 };
+// Takes whole lines off the front of a text as they stand, counts their rows and returns their bytes.
+using TakeLines = std::function<std::size_t(string_view, std::array<int64_t, 256>&)>;
+// Only the lines that take leaves are parsed. The line number of a failure is right without it.
 Wire scan(const string& path, const string& schema, const string& identity,
-          const std::function<void(char, Value&&)>& consume);
+          const std::function<void(char, Value&&)>& consume, const TakeLines& take = {});
 struct Replay {
     Column trades, equity;
     Value scalars;
@@ -302,6 +306,8 @@ struct Rows {
         : report(result), replay(companion), outputs(recorded) {}
     void trade(Value row);
     void point(Value row);
+    void sums(const pf_report_sink_summary_v1&, const pf_report_sink_diagnostics_v1&);
+    bool take_lines(const Capture&, const Options&, const Library&, pf_strategy_t, Wire&);
     void load(const Capture&, const Options&, const Library&, pf_strategy_t, const pf_report_t&);
     Value summary(const pf_report_t&) const;
 };

@@ -7769,17 +7769,17 @@ class _ReportSink:
             raise SinkFormatError(
                 f"line {reader._line_number}: {error}") from error
 
-    def _verify_fused(self, lib, state, report):
+    def _verify_fused(self, lib, state, report, rows=None):
         from pf_sink import SinkFormatError
-        diagnostics = _SinkReportDiagnostics()
+        diagnostics = _SinkReportDiagnostics() if rows is None else rows
         summary = summary_failure = None
         try:
             with _open_uncached_sink(self.path) as reader:
                 self.header, self.counts = reader.header, reader.counts
+                trades = diagnostics.trades(reader, sink=self)  # can refuse the file, so before a column is opened
                 self._prepare_fused_artifacts(lib, state)
-                trades = diagnostics.trades(reader, sink=self)
                 try:
-                    summary = _sink_summary(report, self, records=trades)
+                    summary = _sink_summary(report, self if rows is None else rows, records=trades)
                 except RunFailure as error:
                     # Keep strict/trailer/receipt/identity refusals ahead of
                     # deferred result checks, and do not retain fold frames.
@@ -7826,7 +7826,7 @@ class _ReportSink:
         if not getattr(self, "_fused_pass", False):
             return self._verify_legacy(lib, state, report)
         try:
-            return self._verify_fused(lib, state, report)
+            return _take_engine_rows(self, lib, state, report) or self._verify_fused(lib, state, report)
         except BaseException:
             # Verification selected its refusal before artifact cleanup. A
             # failing auxiliary close must not replace that exception.
@@ -10752,6 +10752,121 @@ def _read_csv_file(csv_path, file, library, *, auxiliary=False):
     source.count()
     return source, (_load_bars_bulk(source)
                     or _load_bars_legacy(csv_path, source, auxiliary=auxiliary))
+
+
+# --- The report's rows, as the engine wrote them ------------------------------
+
+_ROWS_NO_ROOM = 2  # what pf_report_rows_take_v1 returns then
+_ROWS_ROOM = 128 * 1024  # for the rows of one window of the file
+
+
+class ReportRowsC(ctypes.Structure):
+    """Exact pf_report_rows_v1: lines of a report file, and the place for their rows."""
+    _fields_ = [("struct_size", ctypes.c_uint32), ("version", ctypes.c_uint32),
+                ("text", ctypes.c_void_p), ("text_size", ctypes.c_uint64),
+                ("equity", ctypes.c_void_p), ("equity_room", ctypes.c_uint64),
+                ("trades", ctypes.c_void_p), ("trades_room", ctypes.c_uint64)] + [
+        (name, ctypes.c_uint64) for name in
+        ("text_used", "equity_size", "equity_rows", "trades_size", "trades_rows")]
+
+
+class _EngineRows(_SinkReportDiagnostics):
+    """What the strict reader finds in a report file, from the engine that wrote it.
+
+    The engine proved each row while it wrote the file, and it has the digest of all of them. So
+    nobody reads a number here: the library hands over the lines as the report's rows, one pass
+    over the bytes gives their digest, and the sums and the two end points are the engine's own."""
+
+    fd_mode = True  # _sink_summary takes the sums from .summary, as beside a descriptor
+
+    def __init__(self, take, lib, state, report):
+        super().__init__()
+        self.take, self.summary, ends = take, ReportSinkSummaryC(), ReportSinkDiagnosticsC()
+        for ask, answer in ((lib.strategy_report_sink_summary_v1, self.summary),
+                            (lib.strategy_report_sink_diagnostics_v1, ends)):
+            answer.struct_size, answer.version = ctypes.sizeof(answer), 1
+            if ask(state, ctypes.byref(answer)) != 0 or answer.complete != 1:
+                raise _engine_invariant("the engine has no sums of this report")
+        # A profit that is missing in its row still counts in these two.
+        self.summary.wins = report.metrics.all.num_wins
+        self.summary.losses = report.metrics.all.num_losses
+        self.counts = {"T": int(report.total_trades)}
+        self.count_e, self.trade_at_start = int(ends.count_e), ends.trade_at_start == 1
+        if self.count_e:
+            self.first, self.last = (
+                {"time_ms": int(point.time_ms), "equity": _num(point.equity),
+                 "open_profit": _num(point.open_profit)} for point in (ends.first, ends.last))
+
+    def trades(self, reader, sink=None):
+        """Take every row of the file. Nothing is left for a fold."""
+        if set(reader._counts) != {"E", "T"} or not isinstance(reader._file, _UncachedSinkFile):
+            raise _engine_invariant("the report file has rows of other kinds")
+        return self._take_rows(reader, sink)
+
+    def _take_rows(self, reader, sink):
+        import pf_sink
+        file, digest, counts = reader._file, reader._hash, reader._counts
+        places = [ctypes.create_string_buffer(_ROWS_ROOM) for _ in range(2)]
+        rows = ReportRowsC(struct_size=ctypes.sizeof(ReportRowsC), version=1,
+                           equity=ctypes.addressof(places[0]), equity_room=_ROWS_ROOM,
+                           trades=ctypes.addressof(places[1]), trades_room=_ROWS_ROOM)
+        rest = b""
+        while not reader.complete:
+            text = rest + file.read(file.window - file.position % file.window)
+            used, result = 0, _ROWS_NO_ROOM
+            while result == _ROWS_NO_ROOM:
+                rows.text = ctypes.cast(text, ctypes.c_void_p).value + used
+                rows.text_size = len(text) - used
+                result = self.take(ctypes.byref(rows))
+                used += rows.text_used
+                for tag, name, place, size, count in (
+                        ("E", "equity", places[0], rows.equity_size, rows.equity_rows),
+                        ("T", "trades", places[1], rows.trades_size, rows.trades_rows)):
+                    if count:
+                        counts[tag] += count
+                        _append_rows(sink, name, ctypes.string_at(place, size - 1), count)
+            digest.update(memoryview(text)[:used])
+            rest = text[used:]
+            if result or file.position == file.size or len(rest) > pf_sink.MAX_LINE_BYTES:
+                # The strict reader takes the trailer. A row that the library left is not for this way.
+                file.position -= len(rest)
+                rest = b""
+                if next(reader, None) is not None:
+                    raise _engine_invariant("the report file has a row that the library doesn't take")
+        yield from ()
+
+
+def _append_rows(sink, name, text, count):
+    """Rows for one of the two columns of the report, with the refusals of its other writers."""
+    column = getattr(sink, f"_{name}_spool")
+    if sink.named or column is None or getattr(sink, f"_{name}_spool_failed"):
+        return
+    try:
+        column.append_ascii(text, row_count=count)
+    except Exception as error:
+        setattr(sink, f"_{name}_spool_failed", True)
+        sink._remember_spool_failure(error)
+
+
+def _take_engine_rows(sink, lib, state, report):
+    """Whether the file is the one that the engine wrote, to the byte, and its rows are taken.
+
+    If not, nothing is taken: the strict reader then goes through the file from its start. It has
+    the words for what is wrong, and it reads the rows that are not for this way."""
+    take = getattr(lib, "pf_report_rows_take_v1", None)
+    if take is None or type(sink) is not _ReportSink:
+        return False
+    take.restype, take.argtypes = ctypes.c_int, [ctypes.POINTER(ReportRowsC)]
+    with suppress(OSError, RunFailure):
+        sink._verify_fused(lib, state, report, _EngineRows(take, lib, state, report))
+        if sink.summary_failure is None:
+            return True
+    with suppress(Exception):
+        sink._close_fused_artifacts()
+    vars(sink).pop("_window_budget", None)
+    sink._spool_failure = sink._fused_outputs = sink._equity_spool = sink._trades_spool = None
+    sink._spool_open_failure = sink._equity_spool_failed = sink._trades_spool_failed = False
+    return False
 
 
 # --- The memory of the whole program ------------------------------------------

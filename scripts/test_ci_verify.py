@@ -3690,8 +3690,8 @@ class CAbiRuntimeInventory(unittest.TestCase):
         header = [name for relative in RUNTIME_HEADERS
                   for name in _pf_api_names(ROOT / 'include/pineforge' / relative)]
         runtime = _pf_api_names(ROOT / 'src/c_abi.cpp')
-        # Source rows: pineforge.h 129 + observer 3 + window 3 + sink 5 + plan 1 + bars from CSV 1;
-        # 122 c_abi.cpp definitions and twenty generated declarations.
+        # Source rows: pineforge.h 129 + observer 3 + window 3 + sink 6 + plan 1 + bars from CSV 1;
+        # 123 c_abi.cpp definitions and twenty generated declarations.
         # expectation corrected: 127 -> 128 and 107 -> 108, because the runtime
         # adds the export strategy_set_scratch_live_order_ids_limit_v1.
         # expectation corrected: 128 -> 129 and 108 -> 109, because the runtime
@@ -3719,8 +3719,10 @@ class CAbiRuntimeInventory(unittest.TestCase):
         # #strategy_set_aux_security_feed without copying it."
         # expectation corrected: 141 -> 142 and 121 -> 122, because bar_csv.h
         # declares pf_bar_csv_read_v1: "The runtime supplies the definition."
-        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 142)
-        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 122)
+        # expectation corrected: 142 -> 143 and 122 -> 123, because report_sink.h
+        # declares pf_report_rows_take_v1: "Lines of a report file, and their rows as JSON text."
+        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 143)
+        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 123)
         self.assertEqual(len(EXPECTED_RUNTIME), EXPECTED_RUNTIME_IMPLEMENTATIONS)
         self.assertEqual(len(header), EXPECTED_PUBLIC_DECLARATIONS)
         self.assertEqual(len(header), len(set(header)))
@@ -3742,7 +3744,7 @@ class CAbiRuntimeInventory(unittest.TestCase):
                      'strategy_set_scratch_tables_v1',
                      'strategy_set_scratch_live_order_ids_limit_v1',
                      'strategy_set_cache_policy_v1', 'strategy_memory_plan_v1', 'pf_bar_csv_read_v1',
-                     'strategy_stream_engine_layout_version',
+                     'pf_report_rows_take_v1', 'strategy_stream_engine_layout_version',
                      'pf_output_series_limit_set_checked',
                      'pf_output_series_limit_failure',
                      'pf_ta_lookback_limit_set_checked',

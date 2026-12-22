@@ -48,7 +48,7 @@
  *     strategy_report_sink_summary_v1, strategy_set_cache_policy_v1, strategy_set_scratch_io_policy_v1,
  *     pf_report_scratch_arena_stats, pf_report_cache_stats,
  *     strategy_require_report_scratch_arena_v1,
- *     strategy_report_sink_diagnostics_v1, strategy_memory_plan_v1, pf_bar_csv_read_v1,
+ *     strategy_report_sink_diagnostics_v1, strategy_memory_plan_v1, pf_bar_csv_read_v1, pf_report_rows_take_v1,
  *     pf_run_abort_install_sigterm_v1, pf_run_abort_requested_v1,
  *     pf_run_abort_restore_sigterm_v1 — the
  *     authoritative list is EXPECTED_RUNTIME in scripts/check_c_abi_runtime.py (CI). Other
@@ -1857,5 +1857,15 @@ extern "C" {
 PF_API int pf_bar_csv_read_v1(pf_bar_csv_v1* piece) {
     if (!piece || piece->struct_size != sizeof *piece || piece->version != 1) return PF_BAR_CSV_INVALID;
     return pineforge::read_bar_csv(*piece);
+}
+} // extern "C"
+
+// The rows of a report out of its file. report_sink_writer.cpp writes the lines and takes them apart.
+#include "report_sink_writer.hpp"
+
+extern "C" {
+PF_API int pf_report_rows_take_v1(pf_report_rows_v1* piece) {
+    if (!piece || piece->struct_size != sizeof *piece || piece->version != 1) return PF_REPORT_ROWS_INVALID;
+    return pineforge::report_sink::take_rows(*piece);
 }
 } // extern "C"

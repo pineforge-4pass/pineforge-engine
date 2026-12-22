@@ -128,6 +128,20 @@ void Column::append(string_view row) {
         throw std::runtime_error("report column write failed");
     ++size;
 }
+void Column::append_rows(string_view rows, std::size_t count) {
+    if (!file_ || work_files.limit) {
+        // Each row counts by itself. None of them has another object in it.
+        while (!rows.empty()) {
+            const auto length = rows.find('}') + 1;
+            append(rows.substr(0, length));
+            rows.remove_prefix(length + 1);
+        }
+        return;
+    }
+    if (std::fwrite(rows.data(), 1, rows.size(), file_.get()) != rows.size())
+        throw std::runtime_error("report column write failed");
+    size += count;
+}
 void Column::rewind() {
     if (!file_) return;
     check(!std::fflush(file_.get()) && !std::fseek(file_.get(), 0, SEEK_SET), "column rewind failed");
@@ -159,12 +173,12 @@ void Column::publish(int fd) {
         for (const auto& piece : pieces_) write_all(fd,piece);
         return;
     }
-    // Replace only the inter-record separators, withhold the final LF.
+    // Replace only the inter-record separators, withhold the final LF or comma.
     std::array<char, 65536> data;
     bool pending = false;
     while (auto n = std::fread(data.data(), 1, data.size(), file_.get())) {
         if (pending) write_all(fd, ",");
-        pending = data[n-1] == '\n';
+        pending = data[n-1] == '\n' || data[n-1] == ',';
         if (pending) --n;
         std::replace(data.data(), data.data()+n, '\n', ',');
         write_all(fd, {data.data(),n});
@@ -317,6 +331,72 @@ void Rows::point(Value row) {
     if (replay) replay->join_equity(row, report.equity.size);
     report.equity.append(row.dump());
 }
+void Rows::sums(const pf_report_sink_summary_v1& fold, const pf_report_sink_diagnostics_v1& diag) {
+    closed = fold.count_t - fold.open_count;
+    wins = fold.wins;
+    losses = fold.losses;
+    best = fold.best_trade;
+    worst = fold.worst_trade;
+    drawdown = fold.max_drawdown;
+    first = diag.first;
+    last = diag.last;
+    early = diag.trade_at_start;
+}
+// What the engine wrote has the digest of its receipt. The lines of such a file are rows as they stand,
+// and the engine's own sums are the sums over them, so no number is read here again. Anything else is
+// read line by line, from the start: that way has the words for a fault.
+bool Rows::take_lines(const Capture& capture, const Options& o, const Library& lib, pf_strategy_t state, Wire& wire) {
+    const auto take = PF_BATCH_OPTION(lib, pf_report_rows_take_v1);
+    const auto count = PF_BATCH_OPTION(lib, strategy_report_sink_summary_v1);
+    const auto ends = PF_BATCH_OPTION(lib, strategy_report_sink_diagnostics_v1);
+    // A replay compares every row, and recorded outputs have rows of other kinds.
+    if (!take || !count || !ends || replay || outputs) return false;
+    const auto unseen = work_files.unseen, peak_seen = work_files.peak;
+    try {
+        pf_report_sink_receipt_v1 receipt{};
+        pf_report_sink_summary_v1 fold{};
+        pf_report_sink_diagnostics_v1 diag{};
+        receipt.struct_size = sizeof receipt;
+        fold.struct_size = sizeof fold;
+        diag.struct_size = sizeof diag;
+        receipt.version = fold.version = diag.version = 1;
+        check(!PF_BATCH_API(lib, strategy_report_sink_receipt_v1)(state, &receipt) && !count(state, &fold) &&
+              !ends(state, &diag) && fold.complete == 1 && diag.complete == 1, "no sums of the engine");
+        std::array<char, 64*1024> equity, trades;
+        pf_report_rows_v1 rows{sizeof rows, 1, nullptr, 0, equity.data(), equity.size(), trades.data(), trades.size(),
+                               0, 0, 0, 0, 0};
+        wire = scan(capture.primary, "pf-report-sink", o.identity,
+            [](char, Value&&) { throw std::runtime_error("a row that is read"); },
+            [&](string_view text, std::array<int64_t, 256>& counts) {
+                std::size_t used = 0;
+                for (int result = PF_REPORT_ROWS_NO_ROOM; result == PF_REPORT_ROWS_NO_ROOM;) {
+                    rows.text = text.data() + used;
+                    rows.text_size = text.size() - used;
+                    result = take(&rows);
+                    used += rows.text_used;
+                    report.equity.append_rows({equity.data(), rows.equity_size}, rows.equity_rows);
+                    report.trades.append_rows({trades.data(), rows.trades_size}, rows.trades_rows);
+                    counts['E'] += rows.equity_rows;
+                    counts['T'] += rows.trades_rows;
+                }
+                return used;
+            });
+        check(wire.trailer.at("sha256").value == receipt.sha256_hex, "another file");
+        sums(fold, diag);
+        // Of a number that isn't finite a line says that it is missing.
+        for (auto* point : {&first, &last}) {
+            point->equity = reported(point->equity).reported();
+            point->open_profit = reported(point->open_profit).reported();
+        }
+        return true;
+    } catch (const std::exception&) {
+        report.trades = Column(o.directory);
+        report.equity = Column(o.directory);
+        work_files.unseen = unseen;
+        work_files.peak = peak_seen;
+        return false;
+    }
+}
 void Rows::load(const Capture& capture, const Options& o, const Library& lib,
                 pf_strategy_t state, const pf_report_t& r) {
     if (capture.writer) {
@@ -357,15 +437,7 @@ void Rows::load(const Capture& capture, const Options& o, const Library& lib,
             throw Failure("the report result " + field + " is not finite","report_result_invalid",
                           object({{"field",field},{"reason","nonfinite"}}));
         }
-        closed = fold.count_t - fold.open_count;
-        wins = fold.wins;
-        losses = fold.losses;
-        best = fold.best_trade;
-        worst = fold.worst_trade;
-        drawdown = fold.max_drawdown;
-        first = diag.first;
-        last = diag.last;
-        early = diag.trade_at_start;
+        sums(fold, diag);
         report.trades.size = receipt.count_t;
         report.equity.size = receipt.count_e;
         if (replay) check(replay->binding == receipt.sha256_hex,"replay companion binding mismatch");
@@ -392,7 +464,9 @@ void Rows::load(const Capture& capture, const Options& o, const Library& lib,
     } else {
         check(!r.trades && !r.trades_len && !r.equity_curve && !r.equity_curve_len,
               "a report with a sink must contain summary scalars only");
-        auto wire = scan(capture.primary, "pf-report-sink", o.identity, [&](char tag, Value&& row) {
+        Wire wire;
+        const bool taken = take_lines(capture, o, lib, state, wire);
+        if (!taken) wire = scan(capture.primary, "pf-report-sink", o.identity, [&](char tag, Value&& row) {
             if (tag == 'T') {
                 auto fee = row.at("entry_commission");
                 check(row.items.size() == 21, "invalid trade shape");

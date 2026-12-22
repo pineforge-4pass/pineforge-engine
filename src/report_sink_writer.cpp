@@ -880,5 +880,127 @@ std::size_t LineWriter::State::admit(std::size_t bytes) {
     }
 }
 
+// The way back: the lines from above as the rows of a report in JSON.
+namespace {
+
+static_assert(sizeof(void*) != 8 || sizeof(pf_report_rows_v1) == 96);
+
+constexpr std::size_t wide = 32; // no number and no name with its signs is longer
+
+// The text in front of a value: {"time_ms": before the first one, ,"equity": before the next.
+struct RowKey {
+    std::array<char, wide> text{};
+    std::size_t size = 0;
+    void name(std::string_view field, bool first) {
+        text[0] = first ? '{' : ',';
+        text[1] = '"';
+        std::copy(field.begin(), field.end(), text.begin() + 2);
+        text[field.size() + 2] = '"';
+        text[field.size() + 3] = ':';
+        size = field.size() + 4;
+    }
+};
+
+// The place for the rows of one kind.
+struct RowText {
+    char *const begin, *const end;
+    char* at;
+    std::uint64_t rows = 0;
+    RowText(char* place, std::uint64_t room) : begin(place), end(place + room), at(place) {}
+};
+
+// Copies up to 32 bytes, in one step where so many can be read.
+char* put(char* to, const char* from, std::size_t size, const char* end) noexcept {
+    if (static_cast<std::size_t>(end - from) >= wide) std::memcpy(to, from, wide);
+    else std::memcpy(to, from, size);
+    return to + size;
+}
+
+// Of a line of one kind a report shows the first Front values and the last one.
+template<std::size_t Front, std::size_t Columns>
+class RowKind {
+    std::array<RowKey, Front + 1> keys_;
+    std::size_t room_ = wide + 2; // for the longest row
+public:
+    explicit RowKind(const Column (&line)[Columns]) {
+        for (std::size_t i = 0; i <= Front; ++i) {
+            keys_[i].name(line[i < Front ? i : Columns - 1].field, i == 0);
+            room_ += keys_[i].size + wide;
+        }
+    }
+    // at stands behind the tag's comma, stop on the line end.
+    int take(const char* at, const char* stop, const char* end, RowText& rows) const noexcept {
+        if (static_cast<std::size_t>(rows.end - rows.at) < room_) return PF_REPORT_ROWS_NO_ROOM;
+        char* to = rows.at;
+        const auto value = [&](const RowKey& key, const char* next) {
+            const auto size = static_cast<std::size_t>(next - at);
+            if (size - 1 >= wide) return false;
+            std::memcpy(to, key.text.data(), wide);
+            to = put(to + key.size, at, size, end);
+            return true;
+        };
+        for (std::size_t i = 0; i < Front; ++i) {
+            const auto* next = static_cast<const char*>(std::memchr(at, ',', static_cast<std::size_t>(stop - at)));
+            if (!next || !value(keys_[i], next)) return PF_REPORT_ROWS_OTHER_LINE;
+            at = next + 1;
+        }
+        if constexpr (Front + 1 < Columns) {
+            // Texts of the script stand between, but none behind the last comma.
+            const char* last = stop;
+            while (last[-1] != ',') --last;
+            at = last;
+        }
+        if (stop[-1] != ']' || !value(keys_[Front], stop - 1)) return PF_REPORT_ROWS_OTHER_LINE;
+        *to++ = '}';
+        *to++ = ',';
+        rows.at = to;
+        ++rows.rows;
+        return PF_REPORT_ROWS_TAKEN;
+    }
+};
+
+// A report says "missing" for a value that isn't finite, but it can't do so for a quantity.
+bool has_quantity(const char* at, const char* stop) noexcept {
+    static_assert(trade_columns[6].field == std::string_view("qty"));
+    for (int i = 0; i < 6; ++i) {
+        at = static_cast<const char*>(std::memchr(at, ',', static_cast<std::size_t>(stop - at)));
+        if (!at) return false;
+        ++at;
+    }
+    return *at != 'n';
+}
+
+} // namespace
+
+int take_rows(pf_report_rows_v1& piece) noexcept {
+    piece.text_used = piece.equity_size = piece.equity_rows = piece.trades_size = piece.trades_rows = 0;
+    if ((piece.text_size && !piece.text) || (piece.equity_room && !piece.equity)
+        || (piece.trades_room && !piece.trades))
+        return PF_REPORT_ROWS_INVALID;
+    const RowKind<2, std::size(equity_columns)> equity_kind(equity_columns);
+    const RowKind<16, std::size(trade_columns)> trade_kind(trade_columns);
+    RowText equity(piece.equity, piece.equity_room), trades(piece.trades, piece.trades_room);
+    const char* at = piece.text;
+    const char* const end = at + piece.text_size;
+    int result = PF_REPORT_ROWS_TAKEN;
+    while (at != end) {
+        const auto* stop = static_cast<const char*>(std::memchr(at, '\n', static_cast<std::size_t>(end - at)));
+        if (!stop) break;
+        result = PF_REPORT_ROWS_OTHER_LINE;
+        if (stop - at > 5 && at[0] == '[' && at[1] == '"' && at[3] == '"' && at[4] == ',') {
+            if (at[2] == 'E') result = equity_kind.take(at + 5, stop, end, equity);
+            else if (at[2] == 'T' && has_quantity(at + 5, stop)) result = trade_kind.take(at + 5, stop, end, trades);
+        }
+        if (result != PF_REPORT_ROWS_TAKEN) break;
+        at = stop + 1;
+    }
+    piece.text_used = static_cast<std::uint64_t>(at - piece.text);
+    piece.equity_size = static_cast<std::uint64_t>(equity.at - equity.begin);
+    piece.equity_rows = equity.rows;
+    piece.trades_size = static_cast<std::uint64_t>(trades.at - trades.begin);
+    piece.trades_rows = trades.rows;
+    return result;
+}
+
 } // namespace report_sink
 } // namespace pineforge

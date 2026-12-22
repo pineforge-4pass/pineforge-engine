@@ -40,5 +40,8 @@ private:
     int error_number_;
 };
 
+// pf_report_rows_take_v1 behind its check of the structure.
+int take_rows(pf_report_rows_v1& piece) noexcept;
+
 } // namespace report_sink
 } // namespace pineforge

@@ -246,6 +246,44 @@ PF_API int strategy_report_sink_receipt_v1(pf_strategy_t, pf_report_sink_receipt
  *  reads return the same value. Replacement/removal and new runs reset it. */
 PF_API int strategy_report_sink_summary_v1(pf_strategy_t, pf_report_sink_summary_v1*);
 
+/** Lines of a report file, and their rows as JSON text.
+ *  The caller hands over the lines behind the header, in pieces of any size.
+ *  An E line gives an object with time_ms, equity and open_profit. A T line
+ *  gives one with the header's names from n to entry_incarnation and with
+ *  entry_commission. Each object has a comma behind it.
+ *
+ *  The text of a value goes over as it stands. It isn't read, so it isn't
+ *  checked either: whether these are the lines that the engine wrote says the
+ *  digest over them, which the caller compares with the receipt.
+ *  Nothing is opened, nothing is kept between two calls, no strategy is needed.
+ *
+ *  struct_size is sizeof(pf_report_rows_v1), version is 1. Expected LP64 size
+ *  is 96, without implicit padding. */
+typedef struct pf_report_rows_v1 {
+    uint32_t    struct_size;
+    uint32_t    version;
+    const char* text;         /**< starts with a line */
+    uint64_t    text_size;
+    char*       equity;       /**< where the rows of E lines go */
+    uint64_t    equity_room;  /**< bytes that fit there */
+    char*       trades;       /**< where the rows of T lines go */
+    uint64_t    trades_room;
+    /* Results: */
+    uint64_t    text_used;    /**< bytes of the lines taken */
+    uint64_t    equity_size;  /**< bytes written */
+    uint64_t    equity_rows;
+    uint64_t    trades_size;
+    uint64_t    trades_rows;
+} pf_report_rows_v1;
+
+/* What pf_report_rows_take_v1 returns. */
+#define PF_REPORT_ROWS_TAKEN 0       /* every whole line is taken; what is left is the start of one */
+#define PF_REPORT_ROWS_OTHER_LINE 1  /* the next line is no E and no T line, or a trade without a quantity */
+#define PF_REPORT_ROWS_NO_ROOM 2     /* the next row may not fit; one always fits into 1024 bytes */
+#define PF_REPORT_ROWS_INVALID (-1)  /* the arguments make no sense; nothing is taken */
+
+PF_API int pf_report_rows_take_v1(pf_report_rows_v1*);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

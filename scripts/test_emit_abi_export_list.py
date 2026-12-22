@@ -141,9 +141,12 @@ class ExportListTests(unittest.TestCase):
         # #strategy_set_aux_security_feed without copying it."
         # expectation corrected: 141 -> 142 and 121 -> 122, because bar_csv.h
         # declares pf_bar_csv_read_v1: "The runtime supplies the definition."
-        self.assertEqual(len(runtime), 142)
-        self.assertEqual(len(implemented_names), 122)
+        # expectation corrected: 142 -> 143 and 122 -> 123, because report_sink.h
+        # declares pf_report_rows_take_v1: "Lines of a report file, and their rows as JSON text."
+        self.assertEqual(len(runtime), 143)
+        self.assertEqual(len(implemented_names), 123)
         self.assertIn(["pf_bar_csv_read_v1", "bar_csv.h", "yes"], runtime)
+        self.assertIn(["pf_report_rows_take_v1", "report_sink.h", "yes"], runtime)
         self.assertIn(["pf_array_elements_limit_set_checked", "pineforge.h", "yes"], runtime)
         self.assertIn(["pf_matrix_elements_limit_set_checked", "pineforge.h", "yes"], runtime)
         self.assertIn(["strategy_memory_plan_v1", "memory_plan.h", "yes"], runtime)
@@ -186,8 +189,10 @@ class ExportListTests(unittest.TestCase):
         # strategy_set_aux_security_feed_borrowed_v1, declared in pineforge.h.
         # expectation corrected: 121 -> 122, because the runtime also defines
         # pf_bar_csv_read_v1 (bar_csv.h: "The runtime supplies the definition.").
+        # expectation corrected: 122 -> 123, because the runtime also defines
+        # pf_report_rows_take_v1, declared in report_sink.h.
         # Each runtime definition gets one yes row.
-        self.assertEqual(yes_count, 122)
+        self.assertEqual(yes_count, 123)
         self.assertEqual(yes_count, len(implemented_names))
         for symbol, header, _ in runtime + native:
             with self.subTest(symbol=symbol, header=header):

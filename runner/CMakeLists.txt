@@ -1450,3 +1450,19 @@ if(TARGET batch_aux_security_strategy AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_tests_properties(test_csv_read_memory_${road} PROPERTIES LABELS "mem")
     endforeach()
 endif()
+
+# The rows of a report go from the engine's file into the report as they stand, in both programs.
+if(TARGET pineforge-run AND TARGET report_rows_strategy AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_LIVE_TSAN)
+    # The same strategy in a library that leaves the rows to the program.
+    add_library(report_rows_left_strategy MODULE ${PROJECT_SOURCE_DIR}/tests/report_rows_strategy.cpp)
+    target_link_libraries(report_rows_left_strategy PRIVATE PineForge::pineforge)
+    target_link_options(report_rows_left_strategy PRIVATE
+        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive"
+        "-Wl,--version-script=${PROJECT_SOURCE_DIR}/tests/report_rows_left.exports")
+    target_compile_options(report_rows_left_strategy PRIVATE -ffp-contract=off -UNDEBUG)
+    add_library(count_allocations MODULE ${PROJECT_SOURCE_DIR}/tests/count_allocations.c)
+    add_test(NAME test_report_rows_once
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_report_rows_once.py
+            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:report_rows_strategy>
+            $<TARGET_FILE:report_rows_left_strategy> $<TARGET_FILE:count_allocations>)
+endif()
