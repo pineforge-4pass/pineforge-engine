@@ -1040,36 +1040,42 @@ void test_checked_overflow_at_positive_n() {
         away_bar(1, 100.0),
         away_bar(2, 100.0),
     };
-    // Pine strategy.entry at 1e308 with N = 1 must refuse identically to N = 0.
+    // expectation corrected: refused -> taken, because an order at a finite price of any size is an
+    // order like any other (#1746). strategy.entry at 1e308 with N = 1 acts as with N = 0.
     DirectConfigProbe entry_n0(0, 1e308);
     entry_n0.run(bars.data(), static_cast<int>(bars.size()));
     DirectConfigProbe entry_n1(1, 1e308);
     entry_n1.run(bars.data(), static_cast<int>(bars.size()));
-    CHECK(entry_n0.last_run_status() != 0);
-    CHECK(entry_n1.last_run_status() != 0);
+    CHECK(entry_n0.last_run_status() == 0);
+    CHECK(entry_n1.last_run_status() == 0);
     CHECK(entry_n1.trade_count() == 0);
     CHECK(entry_n1.last_error() == entry_n0.last_error());
+    CHECK(entry_n1.physical_position().lot_count == 1u);
+    CHECK(entry_n0.physical_position().lot_count == 1u);
 
-    // Non-decimal tick bypasses source_level_on_price_grid and exercises
-    // source_trigger_threshold's checked_div directly (1e308 / (1/3) overflows).
+    // The same with a tick that is no decimal number: 1e308 / (1/3) is beyond a double.
     DirectConfigProbe nondec_n0(0, 1e308, 1.0 / 3.0);
     nondec_n0.run(bars.data(), static_cast<int>(bars.size()));
     DirectConfigProbe nondec_n1(1, 1e308, 1.0 / 3.0);
     nondec_n1.run(bars.data(), static_cast<int>(bars.size()));
-    CHECK(nondec_n0.last_run_status() != 0);
-    CHECK(nondec_n1.last_run_status() != 0);
+    CHECK(nondec_n0.last_run_status() == 0);
+    CHECK(nondec_n1.last_run_status() == 0);
     CHECK(nondec_n1.trade_count() == 0);
     CHECK(nondec_n1.last_error() == nondec_n0.last_error());
+    CHECK(nondec_n1.physical_position().lot_count == 1u);
+    CHECK(nondec_n0.physical_position().lot_count == 1u);
 
-    // Pine strategy.order at 1e308 with N = 1 must refuse identically to N = 0.
+    // strategy.order at 1e308 with N = 1 acts as with N = 0.
     DirectConfigProbe order_n0(0, 1e308, kTick, true);
     order_n0.run(bars.data(), static_cast<int>(bars.size()));
     DirectConfigProbe order_n1(1, 1e308, kTick, true);
     order_n1.run(bars.data(), static_cast<int>(bars.size()));
-    CHECK(order_n0.last_run_status() != 0);
-    CHECK(order_n1.last_run_status() != 0);
+    CHECK(order_n0.last_run_status() == 0);
+    CHECK(order_n1.last_run_status() == 0);
     CHECK(order_n1.trade_count() == 0);
     CHECK(order_n1.last_error() == order_n0.last_error());
+    CHECK(order_n1.physical_position().lot_count == 1u);
+    CHECK(order_n0.physical_position().lot_count == 1u);
 
     // The bare host counts a finite price without Pine's quotient admission check.
     BareLimitHost bare;
