@@ -11,8 +11,8 @@ public wire names the simple form wherever `cagr` used it, under
 Revision 3 Appendix A's equity-metric row (line 83) permits a finite double or
 a defined null, with metric-domain checks and otherwise
 `report_result_invalid`. Its closing paragraph (line 93) permits typed null
-only for a defined absence, never as a catch-all for infinity or arithmetic
-overflow. This clarification defines proportional annualization, which adds no
+only for a defined absence. Since 2.0.0 a computed result that is not finite is null
+as well. This clarification defines proportional annualization, which adds no
 absence, and keeps the exhaustive 135 scalar leaf paths and every other
 ownership rule unchanged.
 
@@ -99,10 +99,10 @@ four null on a valid run. Existing empty-curve, nonpositive-span,
 nonpositive-capital and nonpositive-final-equity absences remain, with no
 reason, and so do the bar ratios' own domains (fewer than two returns, zero
 deviation) and zero drawdown for `calmar`. Any other computed nonfinite result,
-including a simple form that is itself not finite, still raises
-`report_result_invalid` with reason `nonfinite` and the exact metric field,
-for example `metrics.equity.cagr`. Any overflow outside `cagr` stays strict
-on every span.
+including a simple form that is itself not finite, is null in its own field, for
+example `metrics.equity.cagr`, with no reason, and the run goes on. The same holds
+for any overflow outside `cagr`, on every span. Before 2.0.0 such a result ended the
+run with `report_result_invalid` and reason `nonfinite`.
 
 The two forms are not on one scale, and the switch between them has a known,
 accepted consequence: a ranking of runs by `cagr` can invert against a ranking
@@ -195,7 +195,7 @@ the named reason is emitted where the public JSON wire is built.
 | Seven minutes, equity 10,000 down to 9,800 and up to 10,800 | Completes; cagr is as above and calmar is `cagr / 2` (the maximum equity drawdown is 2 percent): both carry the reason `simple_proportional_subday`, under `diagnostics.annualization.cagr` and `diagnostics.annualization.calmar`. |
 | Exactly one day, equity ratio 1e30 | Completes; the compounded form overflows, so cagr is the simple proportional form, with the reason `simple_proportional_overflow`; calmar, when the curve has a drawdown, is `cagr / max_equity_drawdown_pct` and carries the same reason. |
 | One day or several days, equity ratio 1e300 | Completes when all other results are valid; the compounded form overflows and the simple form is finite, so cagr is the simple form, with the reason `simple_proportional_overflow`. |
-| Exactly one day, equity ratio 1e305 | Fails with `report_result_invalid`, field `metrics.equity.cagr`, reason `nonfinite`: the compounded form overflows and the simple form is not finite either. |
+| Exactly one day, equity ratio 1e305 | Completes; the compounded form overflows and the simple form is not finite either, so cagr is null and has no reason. |
 | 86,399,999 ms, equity ratio 1e300 | Completes when all other results are valid; cagr is the simple proportional form, with the reason `simple_proportional_subday`; calmar, when it is not null, carries the same reason. |
 | Exactly one day with an ordinary gain | Annualizes with the existing formula and arithmetic order: compounded, no reason under `cagr` and none under `calmar`. |
-| Buy/hold product overflow, including on a sub-day span | Fails with `report_result_invalid`, field `metrics.equity.buy_hold_return`, reason `nonfinite`. |
+| Buy/hold product overflow, including on a sub-day span | Completes; `metrics.equity.buy_hold_return` is null and has no reason. |

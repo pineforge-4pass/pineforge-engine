@@ -2,10 +2,15 @@
 #include "batch.hpp"
 #include <cerrno>
 #include <filesystem>
+#include <limits>
 #include <unistd.h>
 
 namespace pineforge::batch {
 namespace {
+// An extreme over a missing value, or over a sum too large for a double, is missing.
+double extreme(double a, double b, double chosen) {
+    return std::isfinite(a) && std::isfinite(b) ? chosen : std::numeric_limits<double>::quiet_NaN();
+}
 int temporary(const string& dir, string& path) {
     path = dir + "/pineforge-batch-XXXXXX";
     const int fd = ::mkstemp(path.data());
@@ -159,31 +164,29 @@ void Capture::configure(const Options& o, const Library& lib, pf_strategy_t stat
 
 void Rows::trade(Value row) {
     check(row.at("n").integer() == static_cast<int64_t>(report.trades.size)+1, "trade sequence mismatch");
-    for (auto key : {"entry_price","exit_price","qty","pnl","pnl_pct","max_runup","max_drawdown","commission"}) {
-        if (row.at(key).null()) {
-            string field = string("trades.") + key;
-            throw Failure("the report result " + field + " is not finite", "report_result_invalid",
-                          object({{"field",field},{"reason","nonfinite"}}));
-        }
-    }
-    double pnl = row.at("pnl").numeric();
+    // Every column must be there. A calculated value may be missing, the units may not.
+    for (auto key : {"entry_price","exit_price","qty","pnl","pnl_pct","max_runup","max_drawdown","commission"})
+        row.at(key);
+    if (row.at("qty").null())
+        throw Failure("the report result trades.qty is not finite", "report_result_invalid",
+                      object({{"field","trades.qty"},{"reason","nonfinite"}}));
+    double pnl = row.at("pnl").reported();
     if (!row.at("open_at_end").yes()) {
-        best = closed ? std::max(best,pnl) : pnl;
-        worst = closed ? std::min(worst,pnl) : pnl;
+        best = closed ? extreme(best, pnl, std::max(best,pnl)) : pnl;
+        worst = closed ? extreme(worst, pnl, std::min(worst,pnl)) : pnl;
         ++closed;
         wins += pnl > 0;
         losses += pnl < 0;
     }
     cumulative += pnl;
-    peak = std::max(peak, cumulative);
-    check(std::isfinite(cumulative) && std::isfinite(cumulative-peak), "nonfinite drawdown");
-    drawdown = std::min(drawdown, cumulative-peak);
+    peak = extreme(peak, cumulative, std::max(peak,cumulative));
+    drawdown = extreme(drawdown, cumulative-peak, std::min(drawdown,cumulative-peak));
     early |= row.at("entry_bar_index").integer() <= 0;
     if (replay) replay->join_trade(row, report.trades.size);
     report.trades.append(row.dump());
 }
 void Rows::point(Value row) {
-    last = {row.at("time_ms").integer(), row.at("equity").numeric(), row.at("open_profit").numeric()};
+    last = {row.at("time_ms").integer(), row.at("equity").reported(), row.at("open_profit").reported()};
     if (!report.equity.size) first = last;
     if (replay) replay->join_equity(row, report.equity.size);
     report.equity.append(row.dump());
@@ -246,17 +249,19 @@ void Rows::load(const Capture& capture, const Options& o, const Library& lib,
             const auto& t = r.trades[i];
             trade(object({{"n",i+1},{"side",t.is_long ? "long" : "short"},
                           {"entry_time",t.entry_time},{"exit_time",t.exit_time},
-                          {"entry_price",t.entry_price},{"exit_price",t.exit_price},{"qty",t.qty},
-                          {"pnl",t.pnl},{"pnl_pct",t.pnl_pct},{"max_runup",t.max_runup},
-                          {"max_drawdown",t.max_drawdown},{"commission",t.commission},
+                          {"entry_price",reported(t.entry_price)},{"exit_price",reported(t.exit_price)},
+                          {"qty",t.qty},{"pnl",reported(t.pnl)},{"pnl_pct",reported(t.pnl_pct)},
+                          {"max_runup",reported(t.max_runup)},{"max_drawdown",reported(t.max_drawdown)},
+                          {"commission",reported(t.commission)},
                           {"entry_bar_index",t.entry_bar_index},{"exit_bar_index",t.exit_bar_index},
                           {"open_at_end",bool(t.open_at_end)},
                           {"entry_incarnation",incarnation ? incarnation(state,i) : 0},
-                          {"entry_commission",t.entry_commission}}));
+                          {"entry_commission",reported(t.entry_commission)}}));
         }
         for (int64_t i = 0; i < r.equity_curve_len; ++i) {
             const auto& p = r.equity_curve[i];
-            point(object({{"time_ms",p.time_ms},{"equity",p.equity},{"open_profit",p.open_profit}}));
+            point(object({{"time_ms",p.time_ms},{"equity",reported(p.equity)},
+                          {"open_profit",reported(p.open_profit)}}));
         }
     } else {
         check(!r.trades && !r.trades_len && !r.equity_curve && !r.equity_curve_len,
@@ -290,6 +295,11 @@ void Rows::load(const Capture& capture, const Options& o, const Library& lib,
               n['E'] == receipt.count_e && n['T'] == receipt.count_t && n['O'] == receipt.count_o &&
               n['V'] == receipt.count_v && n['K'] == receipt.count_k && n['X'] == receipt.count_x &&
               n['H'] == receipt.count_h, "report sink receipt mismatch");
+        if (std::isnan(worst)) {
+            // A missing profit has no sign left in its row; the engine counted it.
+            wins = r.metrics.all.num_wins;
+            losses = r.metrics.all.num_losses;
+        }
         if (replay) check(replay->binding == digest.value, "replay companion binding mismatch");
         if (!o.sink.empty())
             reference = object({{"path",o.sink},{"schema",wire.header.at("schema")},{"version",1},

@@ -581,24 +581,20 @@ typedef struct pf_trade_s {
 Favorable Excursion (MFE) and Maximum Adverse Excursion (MAE) in account
 currency, net of entry fees — already scaled by `qty` and the point value.
 
-In JSON reports, each trade's `entry_price`, `exit_price`, `qty`, `pnl`,
+In JSON reports, each trade's `entry_price`, `exit_price`, `pnl`,
 `pnl_pct`, `max_runup`, `max_drawdown` and `commission`, and the summary's
-`win_rate_pct`, `net_pnl`, `avg_trade`, `best_trade`, `worst_trade` and
-`max_drawdown`, and each equity-curve point's `equity` and `open_profit`, must
-be finite or the run fails with `report_result_invalid`, `field` naming the
-corresponding `trades.<leaf>`, `summary.<leaf>`, `equity_curve.equity` or
-`equity_curve.open_profit` and `reason` equal to `nonfinite`.
+`net_pnl`, `avg_trade`, `best_trade`, `worst_trade` and
+`max_drawdown`, and each equity-curve point's `equity` and `open_profit`, are
+`null` when the calculated value is too large for a double. The run goes on,
+and a sum that meets such a value is `null` as well.
+A trade's `qty` is not a calculated value: `pineforge-run` prints no trade
+without it and fails with `report_result_invalid`.
+
 For path and fd report sinks, an `E` record with nonfinite `equity` or
-`open_profit` is refused before the record is written. For a curve with one
-nonfinite value, every route names that value's `equity_curve.<field>`.
-For a curve with two defects, the array and metric routes name a nonfinite
-final `open_profit` first, even before an earlier bad `equity`; a sink route
-fails at the earliest released point and checks `equity` before `open_profit`
-within that point, so it may name `equity_curve.equity` instead.
-The code remains `report_result_invalid` and the reason remains `nonfinite`
-on every route. The v1 E descriptor keeps the nullable `f64?` for byte
-compatibility, while the writer never emits `null` for E; the converter
-and finalizer refuse a null E with exit 3 `report_result_invalid`.
+`open_profit` is written with `null` in that column.
+The v1 E descriptor keeps the nullable `f64?` for byte
+compatibility, and the writer emits `null` for a missing E value; the converter
+and finalizer keep a null E in the verified stream.
 
 In ordinary mode without `--run-phase-fd`, a non-finite double elsewhere in the
 report document fails with `report_result_invalid`, `field` equal to
@@ -749,8 +745,8 @@ in `<pineforge/pineforge.h>` for the existing field domains; the rule below
 is authoritative for `cagr` on a span under one day and when its compounded
 form overflows, which that doxygen does not describe.
 
-Report arithmetic that produces a nonfinite value, including overflow, fails with `report_result_invalid` and reason `nonfinite`.
-The engine checks computed values before they can become a metric absence.
+Report arithmetic that produces a nonfinite value, including overflow, does not end the run.
+That value, and each metric that depends on it, is `null`.
 
 For `cagr`, a measured span under one day is annualized by its simple
 proportional form: `cagr` is a finite number, and the wire carries
@@ -817,8 +813,8 @@ drawdown; fewer than two returns, or zero deviation), which carry no reason.
 The sub-day form evaluates no power, so it cannot overflow. From one day on the
 compounded form is evaluated first and, when it is not finite, the simple form is
 used. Any other computed nonfinite result, including a simple form that is
-itself not finite, remains the typed failure `report_result_invalid`, reason
-`nonfinite`, naming the exact field, for example `metrics.equity.cagr`.
+itself not finite, is `null` in its own field, for example
+`metrics.equity.cagr`, and the run goes on.
 
 The two forms are not on one scale, and the switch between them has a known,
 accepted consequence: a ranking of runs by `cagr` can invert against a ranking
@@ -870,9 +866,9 @@ span, and `sharpe_tv` / `sortino_tv` retain calendar-month
 resampling with fixed sqrt(12), independent of the measured span. The monthly
 pair is already null on sub-day spans and receives no extra reason. Any
 overflow outside `cagr`, and a `cagr` overflow that the simple form does not
-absorb, fail with `report_result_invalid` and
-reason `nonfinite`, naming the exact field. An executed trade or equity mark
-must be finite. See the [revision 3.1 clarification](../design/selected-window-wire-v1.3-revision-3.1.md)
+absorb, are `null` in the field they
+belong to and carry no reason. A calculated value of an executed trade or an
+equity mark follows the same rule. See the [revision 3.1 clarification](../design/selected-window-wire-v1.3-revision-3.1.md)
 for the field set and wire placement.
 
 ## Equity curve (ABI v2)

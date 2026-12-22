@@ -81,8 +81,12 @@ struct Value {
     bool integral() const { return kind == Kind::Number && value.find_first_of(".eE") == std::string::npos; }
     int64_t integer() const;
     double numeric() const;
+    // A calculated number: null means it was too large for a double and reads as NaN.
+    double reported() const;
     std::string dump(bool canonical = false) const;
 };
+// The same convention on the way out: a number that is not finite becomes null.
+Value reported(double value);
 Value object(std::initializer_list<std::pair<string, Value>> entries = {});
 Value array(std::initializer_list<Value> entries = {});
 Value parse(string_view data, bool unique = false);

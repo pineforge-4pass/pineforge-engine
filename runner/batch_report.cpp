@@ -13,8 +13,8 @@ string utc(int64_t stamp) {
     return buffer;
 }
 template<class T> Value metric(T value) {
-    if constexpr (std::is_floating_point_v<T>) if (std::isnan(value)) return {};
-    return Value(value);
+    if constexpr (std::is_floating_point_v<T>) return reported(value);
+    else return Value(value);
 }
 #define FIELD(name) {#name, metric(s.name)}
 Value stats(const pf_trade_stats_t& s) {
@@ -262,8 +262,8 @@ Value outputs_document(const Run& run, const Rows& rows, bool summary) {
 Value Rows::summary(const pf_report_t& r) const {
     return object({{"total_trades",closed},{"wins",wins},{"losses",losses},
         {"win_rate_pct",round4(closed ? double(wins)/closed*100.0 : 0.0)},
-        {"net_pnl",r.net_profit},{"avg_trade",closed ? r.net_profit/closed : 0.0},
-        {"best_trade",best},{"worst_trade",worst},{"max_drawdown",drawdown},
+        {"net_pnl",reported(r.net_profit)},{"avg_trade",reported(closed ? r.net_profit/closed : 0.0)},
+        {"best_trade",reported(best)},{"worst_trade",reported(worst)},{"max_drawdown",reported(drawdown)},
         {"bars_processed",r.input_bars_processed}});
 }
 

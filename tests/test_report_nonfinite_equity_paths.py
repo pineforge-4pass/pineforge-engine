@@ -324,6 +324,10 @@ def test_report_schema_documents_e_descriptor():
     for clause in (
             "v1 E descriptor keeps the nullable `f64?`",
             "byte compatibility",
-            "writer never emits `null` for E",
-            "converter and finalizer refuse a null E with exit 3 `report_result_invalid`"):
+            # expectation corrected: "writer never emits `null` for E" and "converter and
+            # finalizer refuse a null E with exit 3 `report_result_invalid`" -> the two below,
+            # because docker/pineforge_sink_finalize.py says "Null E and T doubles represent
+            # absent values. Both delivery modes retain the original rows, including their nulls".
+            "writer emits `null` for a missing E value",
+            "converter and finalizer keep a null E in the verified stream"):
         assert clause in paragraph

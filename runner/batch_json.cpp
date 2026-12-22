@@ -4,6 +4,7 @@
 #include <pineforge/report_sink_writer.hpp>
 #include <cctype>
 #include <fstream>
+#include <limits>
 #include <numeric>
 
 namespace pineforge::batch {
@@ -127,6 +128,10 @@ double Value::numeric() const {
     check(std::isfinite(v), "expected finite number");
     return v;
 }
+double Value::reported() const {
+    return null() ? std::numeric_limits<double>::quiet_NaN() : numeric();
+}
+Value reported(double value) { return std::isfinite(value) ? Value(value) : Value{}; }
 Value object(std::initializer_list<std::pair<string, Value>> entries) {
     Value v;
     v.kind = Value::Kind::Object;

@@ -43,6 +43,15 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>
                         $<TARGET_FILE:run_json_stdout_strategy>)
             endforeach()
+            add_library(batch_cash_fee_strategy MODULE
+                ${PROJECT_SOURCE_DIR}/tests/batch_cash_fee_strategy.cpp)
+            target_link_libraries(batch_cash_fee_strategy PRIVATE PineForge::pineforge)
+            target_compile_options(batch_cash_fee_strategy PRIVATE -ffp-contract=off)
+            foreach(case report entrypoint metrics replay units cut replay_sum)
+                add_test(NAME test_batch_missing_values_${case}
+                    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_missing_values.py
+                        ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_cash_fee_strategy>)
+            endforeach()
         endif()
         if(TARGET own_feeds_strategy)
             foreach(case own_daily own_absent own_week own_missing_day own_shape own_dup own_record)

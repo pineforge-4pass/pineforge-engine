@@ -481,13 +481,13 @@ start at +0.0; each row adds its P&L, updates the peak, then takes the
 minimum of prior drawdown and cumulative minus peak. This nonpositive
 trade-sequence drawdown is independent of the equity metrics.
 
-`nonfinite_t_field` is 0 for finite canonical trade fields. Otherwise it
-records the first field of the first offending T row, using wire indices
-5 entry_price, 6 exit_price, 7 qty, 8 pnl, 9 pnl_pct, 10 max_runup,
-11 max_drawdown, 12 commission. Consumers must raise
-`report_result_invalid` with `field: "trades.<name>"`, `reason: "nonfinite"`
-before publishing the summary. Trailer completion attests stream
-completion; this field separately preserves report-result validation.
+`nonfinite_t_field` keeps its offset for layout compatibility and is
+always 0. A trade value that is not finite is written as `null` in its T
+row, and the run goes on. The fold uses the original doubles, so wins and
+losses still count the sign of such a P&L. A best, worst or drawdown that
+is not finite is NaN in the summary; consumers show it as absent and
+publish the summary. Trailer completion attests stream
+completion.
 
 ## What's *not* guaranteed
 

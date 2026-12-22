@@ -71,8 +71,8 @@ creation. See the [fd ABI contract](../pages/abi-stability.md).
 The T-summary amendment adds a separate 64-byte, 8-byte-aligned summary receipt without
 changing the 144-byte trailer receipt. Report-only sealed-prefix folds and
 a copy folded over the resident/presented suffix preserve the Python T-fold
-bits, strict win/loss counts, first zero sign and first nonfinite T-field
-index (5..12). Neither the fold nor the published receipt enters broker
+bits, strict win/loss counts and first zero sign. The T-field index stays in
+the receipt and is always 0. Neither the fold nor the published receipt enters broker
 state hashes; completion is published with the successful trailer.
 
 ## TradeLedger
