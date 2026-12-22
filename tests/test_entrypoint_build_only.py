@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -550,12 +551,13 @@ def test_full_run_is_unchanged(tmp_path, mode, engine_status, base_entrypoint_so
 def test_a_small_container_is_told_what_compiling_takes(tmp_path, newer, older, said):
     box = Box(tmp_path)
     # The script reads the container's limit with cat. This one answers in its place, or fails like it.
+    # The script's own texts go through the usual cat.
     reader = box.bin / "cat"
     reader.write_text('#!/bin/sh\n'
                       'case "$1" in\n'
                       '    /sys/fs/cgroup/memory.max) answer="$STUB_NEWER" ;;\n'
                       '    /sys/fs/cgroup/memory/memory.limit_in_bytes) answer="$STUB_OLDER" ;;\n'
-                      '    *) exit 9 ;;\n'
+                      f'    *) exec {shutil.which("cat")} "$@" ;;\n'
                       'esac\n'
                       '[ -n "$answer" ] && echo "$answer"\n')
     reader.chmod(0o755)
