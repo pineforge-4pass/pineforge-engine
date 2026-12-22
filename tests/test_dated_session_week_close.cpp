@@ -243,6 +243,10 @@ bool opens_and_closes() {
         {next_off, "15", month_open, 2, second},
         {next_off, "D", week_open, 8, tuesday},
         {next_off, "D", month_open, 2, second},
+        // expectation corrected: Monday -> Tuesday, because a weekly or monthly bar opens with the
+        // first day that trades, too, as recorded.
+        {next_off, "W", week_open, 8, tuesday},
+        {next_off, "M", month_open, 2, second},
         {dated_next_off, "15", week_open, 8, tuesday},
         {dated_next_off, "15", month_open, 2, second},
         {two_off, "15", week_open, 9, on(9, 9, 30)},
@@ -276,10 +280,8 @@ bool opens_and_closes() {
         {late_night_short, "15", week_close, 4, on(6, 17)},
         {first_held, "15", week_open, 8, monday},
         {first_held, "15", week_close, 4, monday},
-        // A run without a list cannot know, so it keeps the scheduled day, as 1.16.0 does. So do
-        // the bars of a weekly chart and of a requested week.
+        // A run without a list cannot know, so it keeps the scheduled day, as 1.16.0 does.
         {hours, "15", week_open, 8, monday},
-        {next_off, "W", week_open, 8, monday},
     };
     // Trading on a listed holiday belongs to the next trading day and opens it, as recorded. So the
     // bar on Friday, January 4, opens the week of Monday, January 7, and the week before closes there.

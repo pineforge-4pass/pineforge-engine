@@ -312,14 +312,15 @@ void compute_report_metrics(pf_metrics_t& result,
                             const double* closing_equity = nullptr,
                             const metrics::FirstFill* fill = nullptr);
 
-// Several weeks as one period, in trading dates (days since 1970-01-01). Each
-// year counts its weeks from its first Monday. The days before that Monday
-// belong to the last period of the year before, which can hold fewer weeks.
-struct WeekPeriod {
-    int64_t first;  // its first Monday
-    int64_t last;   // its last Sunday
+// Several weeks or months as one period: its first and its last trading date
+// (days since 1970-01-01).
+struct DatePeriod {
+    int64_t first;
+    int64_t last;
 };
-inline WeekPeriod week_period(int64_t date, int weeks) noexcept {
+// Each year counts its weeks from its first Monday. The days before that Monday
+// belong to the last period of the year before, which can hold fewer weeks.
+inline DatePeriod week_period(int64_t date, int weeks) noexcept {
     const auto first_monday = [](int64_t year) {
         const int64_t january = native_calendar::native_civil_days(year, 1, 1);
         return january + ((4 - january) % 7 + 7) % 7;  // day 4 was a Monday
@@ -332,11 +333,37 @@ inline WeekPeriod week_period(int64_t date, int weeks) noexcept {
 }
 // The same weeks as their caller counts them. Day -3 is Monday, 1969-12-29. One
 // week is the same in both counts.
-inline WeekPeriod week_period(int64_t date, int weeks, WeekCount count) noexcept {
+inline DatePeriod week_period(int64_t date, int weeks, WeekCount count) noexcept {
     if (count == WeekCount::each_year && weeks > 1) return week_period(date, weeks);
     const int64_t width = int64_t{7} * weeks;
     const int64_t first = date - ((date + 3) % width + width) % width;
     return {first, first + width - 1};
+}
+// The first date of a month, counted from January of the year 0.
+inline int64_t month_begins(int64_t month) noexcept {
+    const int64_t of_year = (month % 12 + 12) % 12;
+    return native_calendar::native_civil_days((month - of_year) / 12, static_cast<int>(of_year) + 1, 1);
+}
+// Each year counts its months from January, so its last period can hold fewer.
+inline DatePeriod month_period(int64_t date, int months, WeekCount count = WeekCount::each_year) noexcept {
+    const auto civil = native_calendar::native_civil_date(date);
+    const int64_t january = civil.year * 12, month = january + civil.month - 1;
+    if (count == WeekCount::from_1969) {
+        const int64_t first = month - (month % months + months) % months;
+        return {month_begins(first), month_begins(first + months) - 1};
+    }
+    const int64_t first = month - (month - january) % months;
+    return {month_begins(first), month_begins(std::min(first + months, january + 12)) - 1};
+}
+// The period of `count` weeks or months that holds `date`.
+inline DatePeriod joined_period(int64_t date, CalendarPeriod unit, int count,
+                                WeekCount from = WeekCount::each_year) noexcept {
+    return unit == CalendarPeriod::WEEK ? week_period(date, count, from) : month_period(date, count, from);
+}
+// Whether both ways of counting give the same periods: a single one, and months
+// that divide a year.
+inline bool counts_agree(CalendarPeriod unit, int count) noexcept {
+    return unit < CalendarPeriod::WEEK || count == 1 || (unit == CalendarPeriod::MONTH && 12 % count == 0);
 }
 
 // Whether time() with this session and timezone argument reads hours that the call

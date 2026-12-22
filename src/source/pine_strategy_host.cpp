@@ -4182,8 +4182,8 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
             // A bar that opens in a break can need the rows behind the break.
             || (!straddles_chart_bars(state.tf) && reads_request_periods(state.tf, false))) return false;
         if (multi_day_count(state.tf) != 0) return false;
-        // The kernel's own requests count several weeks from 1969-12-29.
-        if (calendar_period_for(state.tf) == CalendarPeriod::WEEK && tf_multiplier(state.tf) > 1) return false;
+        // The kernel's own requests do not begin their count of weeks or months anew in each year.
+        if (!internal::counts_agree(calendar_period_for(state.tf), tf_multiplier(state.tf))) return false;
         if (!inputs.empty()) {
             // The aggregator still belongs to the previous run. The kernel
             // substitutes prices but cannot deliver earlier requested periods.
@@ -5514,8 +5514,8 @@ double source::PineStrategyHost::request_currency_rate(
 // (multi_day_periods.hpp). The two bars are therefore compared by the open of
 // the period of that partition holding each: the partition an N-day
 // request.security reads (scheduler_prepare_security_sequence), from the same
-// feeds and symbol facts. Weeks can be grouped directly by trading date,
-// including in a requested symbol's context, without a chart partition.
+// feeds and symbol facts. Weeks and months can be grouped directly by trading
+// date, including in a requested symbol's context, without a chart partition.
 //
 // The run's partitions are parked in the consumer's host-state slot for this
 // host and run (detail::TimeframeChangeState, pine_host_reads.hpp), never in
@@ -5545,20 +5545,19 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
             }
         }
     }
-    if (!period
-        || (period->unit() != Unit::Week
-            && (period->unit() != Unit::Day || period->count() == 1
-                || tz != syminfo_.timezone || session != syminfo_.session))) {
-        return pineforge::tf_change(prev_ms, curr_ms, tf, tz, session);
-    }
-    if (period->unit() == Unit::Week) {
-        // Counted from the year's first Monday.
+    if (period && (period->unit() == Unit::Week || period->unit() == Unit::Month)) {
+        // Each year counts its weeks from its first Monday and its months from January.
         // Recorded on TradingView (clock reading).
+        const auto unit = period->unit() == Unit::Week ? CalendarPeriod::WEEK : CalendarPeriod::MONTH;
         const auto first = [&](std::int64_t ms) {
-            return internal::week_period(
-                internal::session_period_key(ms, tz, session, CalendarPeriod::WEEK), period->count()).first;
+            return internal::joined_period(internal::session_period_key(ms, tz, session, unit), unit,
+                                           period->count()).first;
         };
         return first(prev_ms) != first(curr_ms);
+    }
+    if (!period || period->unit() != Unit::Day || period->count() == 1
+        || tz != syminfo_.timezone || session != syminfo_.session) {
+        return pineforge::tf_change(prev_ms, curr_ms, tf, tz, session);
     }
     const auto periods = counted_periods(tf, period->count());
     std::int64_t prev_open = 0;
@@ -5767,6 +5766,10 @@ bool source::PineStrategyHost::shows_text_period(std::int64_t ms, const std::str
 std::int64_t source::PineStrategyHost::pine_time(
         std::int64_t bar_ms, const std::string& tf, const std::string& session, const std::string& tz,
         const std::string& chart_tf, const std::string& sym_tz, const std::string& sym_session) const {
+    if (lacks_own_days()) {
+        const auto trading_days = scoped_trading_days();
+        return pine_time(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
+    }
     // It reads the arguments' errors, and na outside their hours.
     const auto own = pineforge::pine_time(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
     const auto& asked = tf.empty() ? chart_tf : tf;

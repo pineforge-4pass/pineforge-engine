@@ -1161,31 +1161,17 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     const int64_t trading_days = days_from_civil(trading_date.year,
                                                  static_cast<unsigned>(trading_date.month),
                                                  static_cast<unsigned>(trading_date.day));
-    int64_t key = 0;
-    int64_t next_key = 0;
     CivilDate first_trading;
     CivilDate next_trading;
     if (unit == TimeframeUnit::Day) {
         const auto bounds = calendar_day_bounds(trading_date, trading_days, count);
-        key = bounds.first;
-        next_key = bounds.second;
-        first_trading = civil_from_days(key);
-        next_trading = civil_from_days(next_key);
-    } else if (unit == TimeframeUnit::Week) {
-        const auto dates = internal::week_period(trading_days, count, weeks);
+        first_trading = civil_from_days(bounds.first);
+        next_trading = civil_from_days(bounds.second);
+    } else if (unit == TimeframeUnit::Week || unit == TimeframeUnit::Month) {
+        const auto dates = internal::joined_period(
+            trading_days, unit == TimeframeUnit::Week ? CalendarPeriod::WEEK : CalendarPeriod::MONTH, count, weeks);
         first_trading = civil_from_days(dates.first);
         next_trading = civil_from_days(dates.last + 1);
-    } else if (unit == TimeframeUnit::Month) {
-        const int64_t month_i =
-            static_cast<int64_t>(trading_date.year) * 12 + (trading_date.month - 1);
-        key = floor_div(month_i, count) * count;
-        next_key = key + count;
-        int y = static_cast<int>(floor_div(key, 12));
-        int m = static_cast<int>(key - static_cast<int64_t>(y) * 12) + 1;
-        first_trading = CivilDate{y, m, 1};
-        int ny = static_cast<int>(floor_div(next_key, 12));
-        int nm = static_cast<int>(next_key - static_cast<int64_t>(ny) * 12) + 1;
-        next_trading = CivilDate{ny, nm, 1};
     } else {
         return std::nullopt;
     }

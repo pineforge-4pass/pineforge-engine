@@ -1447,7 +1447,7 @@ ListedDate listed_date(const SymInfo& symbol, int64_t day) {
 
 // The session argument's bar of `period` that holds `bar_ms`: its open and its
 // close (time_close's, which depends on `daily_chart` for W and M). False
-// (na) when no bar holds it. `count` joins several days or weeks into one bar.
+// (na) when no bar holds it. `count` joins several days, weeks or months into one bar.
 // With `symbol` the text is that symbol's own hours, read on its calendar: Monday
 // to Friday unless the text names its days, and no session on a listed holiday.
 // `steady` gets the stretch in which the same bar answers.
@@ -1530,7 +1530,7 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
         first = dates.first;
         next_first = dates.next;
     } else if (count > 1) {
-        const auto dates = internal::week_period(day, count);
+        const auto dates = internal::joined_period(day, period, count);
         first = dates.first;
         next_first = dates.last + 1;
     }
@@ -1954,9 +1954,8 @@ static void check_session_argument(const std::string& session, const std::string
 // read as if the call had written them, so a timezone argument moves both
 // alike, but on the symbol's calendar: `symbol` hands session_argument_bar its
 // weekdays and holidays. "extended" whose hours are the chart's own, in the
-// symbol's own zone, stays on the symbol's clock: no argument, with `symbol`
-// set, since on a weekly or monthly chart it differs from a call without a
-// session. A word without hours of its own reads as before: "regular" names
+// symbol's own zone, stays on the symbol's clock and reads like a call without
+// a session. A word without hours of its own reads as before: "regular" names
 // the symbol's session, and "extended" is no argument.
 // Each text is one of the call's own strings, a text of the symbol in force or
 // a constant, named by reference, so a call (once per bar per site) copies
@@ -2007,9 +2006,9 @@ static const std::string& call_timeframe(const std::string& tf_in, const std::st
     return !tf_in.empty() ? tf_in : !chart_tf.empty() ? chart_tf : kOneMinute;
 }
 
-// How many weeks a timeframe of unit `cp` joins: 1 for every other unit.
-static int joined_weeks(const std::string& tf, CalendarPeriod cp) {
-    return cp == CalendarPeriod::WEEK ? tf_multiplier(tf) : 1;
+// How many weeks or months a timeframe of unit `cp` joins: 1 for every other unit.
+static int joined_periods(const std::string& tf, CalendarPeriod cp) {
+    return cp >= CalendarPeriod::WEEK ? tf_multiplier(tf) : 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -2028,7 +2027,8 @@ static int joined_weeks(const std::string& tf, CalendarPeriod cp) {
 //    no day bar holds reads na.
 //  - A W or M bar opens at the first session day of its Monday-start week or
 //    calendar month, by the session day's date, and holds every instant until
-//    the next one opens: it is never na.
+//    the next one opens: it is never na. Several weeks or months are one bar,
+//    counted in each year as the symbol's own are (internal::joined_period).
 //  - A bar of several days goes like that of a week. It takes that many session
 //    days of the text, counted from 1 January of each year on.
 //  - The hours of "regular" and "extended" are read on the symbol's calendar
@@ -2074,7 +2074,7 @@ static bool session_argument_time(int64_t bar_ms, const SessionQuestion& asked, 
     const CalendarPeriod cp = calendar_period_for(tf);
     if (cp != CalendarPeriod::NONE) {
         const int count = cp == CalendarPeriod::DAY && asked.written() ? tf_multiplier(tf)
-                                                                       : joined_weeks(tf, cp);
+                                                                       : joined_periods(tf, cp);
         held = session_argument_bar(bar_ms, asked.session(), asked.zone(), cp, daily_chart,
                                     open_ms, close_ms, count, asked.symbol, &steady);
         steady.opens = open_ms;
@@ -2139,13 +2139,14 @@ static bool session_question_time(int64_t bar_ms, const std::string& tf, const s
     return true;
 }
 
-// Several weeks on the `tz` calendar, without a symbol's hours: midnight of
-// their first Monday or, for `close`, of the Monday after them.
-static int64_t calendar_weeks_ms(int64_t bar_ms, const std::string& tz, int weeks, bool close) {
+// Several weeks or months on the `tz` calendar, without a symbol's hours: midnight
+// of their first date or, for `close`, of the date after them.
+static int64_t calendar_group_ms(int64_t bar_ms, const std::string& tz, CalendarPeriod unit,
+                                 int count, bool close) {
     struct tm local {};
     decompose_ms_local(bar_ms, tz, local);
-    const auto dates = internal::week_period(
-        days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday), weeks);
+    const auto dates = internal::joined_period(
+        days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday), unit, count);
     return wall_minute_ms((close ? dates.last + 1 : dates.first) * 1440, tz);
 }
 
@@ -2168,8 +2169,9 @@ int64_t timeframe_time(int64_t bar_ms,
     if (!sess.empty() && !passes_session_filter(sess, session_tz, bar_ms))
         return na<int64_t>();
 
-    if (const int weeks = joined_weeks(tf, calendar_period_for(tf)); weeks > 1)
-        return calendar_weeks_ms(bar_ms, tf_tz, weeks, false);
+    const CalendarPeriod cp = calendar_period_for(tf);
+    if (const int count = joined_periods(tf, cp); count > 1)
+        return calendar_group_ms(bar_ms, tf_tz, cp, count, false);
     return compute_tf_open_ms(bar_ms, tf, tf_tz, "UTC", "");
 }
 
@@ -2193,8 +2195,9 @@ static int64_t session_time_close_reading(int64_t bar_ms,
     if (!sess.empty() && !passes_session_filter(sess, session_tz, bar_ms))
         return na<int64_t>();
 
-    if (const int weeks = joined_weeks(tf, calendar_period_for(tf)); weeks > 1)
-        return calendar_weeks_ms(bar_ms, tf_tz, weeks, true);
+    const CalendarPeriod cp = calendar_period_for(tf);
+    if (const int count = joined_periods(tf, cp); count > 1)
+        return calendar_group_ms(bar_ms, tf_tz, cp, count, true);
     return compute_tf_close_ms(bar_ms, tf, tf_tz, "UTC", "");
 }
 
@@ -2398,69 +2401,21 @@ static int64_t chart_period_close_ms(int64_t bar_ms, const std::string& tz,
     return close;
 }
 
-// The opening of the first trading day from `monday` on, by hours and holidays.
-static int64_t opening_from(int64_t monday, const std::string& tz, const std::string& session) {
-    // Wednesday noon UTC lies in that week in every zone.
-    const int64_t midweek = calendar_boundary_ms_from_seconds((monday + 2) * kSecPerDay + kSecPerDay / 2);
-    if (const auto day = internal::TradingCalendarScope::corrected_day(midweek, tz, session, monday))
-        return session_period_open_ms(day->bounds.open, tz, session, CalendarPeriod::DAY);
-    return first_traded_day_stamp_ms(
-        session_period_open_ms(midweek, tz, session, CalendarPeriod::WEEK), tz, session);
-}
-
-// Several weeks open with their first trading day.
-static int64_t weeks_open_ms(int64_t bar_ms, const std::string& tz, const std::string& session,
-                             int weeks) {
-    if (const auto listed = internal::TradingPeriod::at(bar_ms, tz, session, CalendarPeriod::WEEK, weeks))
-        return listed->open;
-    // Only the hours can answer.
-    return opening_from(internal::week_period(internal::session_period_key(
-        bar_ms, tz, session, CalendarPeriod::WEEK), weeks).first, tz, session);
-}
-
-// As one week does, several close where the next ones open on an intraday
-// chart, and with their last session on a daily or higher one.
-static int64_t weeks_close_ms(int64_t bar_ms, const std::string& tz, const std::string& session,
-                              int weeks, bool daily_chart) {
-    constexpr auto week = CalendarPeriod::WEEK;
-    // A daily label can lie outside its session: read the week it stands for.
-    const int64_t own_close = daily_chart ? chart_period_close_ms(bar_ms, tz, session, week) : 0;
-    const int64_t at = daily_chart ? own_close - 1 : bar_ms;
-    const int64_t own = internal::session_period_key(at, tz, session, week);
-    const int64_t next = internal::week_period(own, weeks).last + 1;
-    const auto listed = internal::TradingPeriod::at(at, tz, session, week, weeks);
-    const bool ended = listed && listed->next_open;
-    if (!daily_chart) return ended ? *listed->next_open : opening_from(next, tz, session);
-    if (ended) {
-        const auto changed = internal::TradingPeriod::dated_close(*listed->last_close - 1, tz, session, week);
-        return changed.value_or(*listed->last_close);
-    }
-    // Holidays can close whole weeks: the last one that trades ends the period.
-    for (int64_t monday = next - 7; monday > own; monday -= 7) {
-        const int64_t open = opening_from(monday, tz, session);
-        if (internal::session_period_key(open, tz, session, week) == monday)
-            return chart_period_close_ms(open, tz, session, week);
-    }
-    return own_close;
-}
-
 // How long before its opening the usual hours stamp the day that holds `ms`.
 static int64_t day_stamp_lead_ms(int64_t ms, const std::string& tz, const std::string& session) {
     const auto* hours = session_at(session, tz, ms);
     return hours ? internal::declared_stamp_lead(session_grid_policy::day_stamp_lead(*hours)) * int64_t{60000} : 0;
 }
 
-// One week or one month opens with the first session that takes place, and on
-// an intraday chart the one before it closes there. `scheduled` is that opening
+// One or several weeks or months open with the first session that takes place, and on
+// an intraday chart the ones before them close there. `scheduled` is that opening
 // by the hours or by the days on file. A list can move it: from a holiday to
 // the next day that trades, or to the trading on a holiday that counts for the
-// first day. A day on file keeps its opening, and several months keep the
-// scheduled one.
-static int64_t first_session_open_ms(int64_t scheduled, const std::string& tf,
+// first day. A day on file keeps its opening.
+static int64_t first_session_open_ms(int64_t scheduled, CalendarPeriod unit,
                                      const std::string& tz, const std::string& session) {
     using Days = internal::TradingCalendarScope;
-    if (calendar_period_for(tf) < CalendarPeriod::WEEK || tf_multiplier(tf) > 1
-        || !Days::lists_days(tz, session)) return scheduled;
+    if (unit < CalendarPeriod::WEEK || !Days::lists_days(tz, session)) return scheduled;
     // The stamp of a night session's day can lead the session and lie in the
     // day before: ask at the session's own opening.
     const int64_t opening = scheduled + day_stamp_lead_ms(scheduled, tz, session);
@@ -2468,6 +2423,61 @@ static int64_t first_session_open_ms(int64_t scheduled, const std::string& tf,
     if (day && day->bounds.open != opening && !internal::TradingPeriod::on_file(opening, tz, session))
         return session_period_open_ms(day->bounds.open, tz, session, CalendarPeriod::DAY);
     return Days::early_open(opening, tz, session, std::nullopt).value_or(scheduled);
+}
+
+// The opening of the week or month that begins on the date `first`.
+static int64_t opening_from(int64_t first, const std::string& tz, const std::string& session,
+                            CalendarPeriod unit) {
+    // Noon UTC two days later lies in that week or month in every zone. A list can
+    // count it for a later one, so the usual hours alone name the scheduled day.
+    const int64_t inside = calendar_boundary_ms_from_seconds((first + 2) * kSecPerDay + kSecPerDay / 2);
+    const int64_t scheduled = [&] {
+        const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+        return first_traded_day_stamp_ms(session_period_open_ms(inside, tz, session, unit), tz, session);
+    }();
+    return first_session_open_ms(scheduled, unit, tz, session);
+}
+
+// The opening of several weeks or months.
+static int64_t joined_open_ms(int64_t bar_ms, const std::string& tz, const std::string& session,
+                              CalendarPeriod unit, int count) {
+    if (const auto listed = internal::TradingPeriod::at(bar_ms, tz, session, unit, count))
+        return first_session_open_ms(listed->open, unit, tz, session);
+    // Only the hours can answer.
+    const int64_t own = internal::session_period_key(bar_ms, tz, session, unit);
+    const int64_t open = opening_from(internal::joined_period(own, unit, count).first, tz, session, unit);
+    // A bar before that day proves that an earlier one trades, as in a single month. The
+    // label of a daily bar can lie before the opening of its own day.
+    if (open <= bar_ms || open <= session_covered_instant_ms(bar_ms, tz, session)) return open;
+    return first_session_open_ms(session_period_open_ms(bar_ms, tz, session, unit), unit, tz, session);
+}
+
+// As a single one does, several weeks or months close where the next ones open on an
+// intraday chart, and with their last session on a daily or higher one.
+static int64_t joined_close_ms(int64_t bar_ms, const std::string& tz, const std::string& session,
+                               CalendarPeriod unit, int count, bool daily_chart) {
+    // A daily label can lie outside its session: read the week or month it stands for.
+    const int64_t own_close = daily_chart ? chart_period_close_ms(bar_ms, tz, session, unit) : 0;
+    const int64_t at = daily_chart ? own_close - 1 : bar_ms;
+    const int64_t own = internal::session_period_key(at, tz, session, unit);
+    const int64_t next = internal::joined_period(own, unit, count).last + 1;
+    const auto listed = internal::TradingPeriod::at(at, tz, session, unit, count);
+    const bool ended = listed && listed->next_open;
+    if (!daily_chart)
+        return ended ? first_session_open_ms(*listed->next_open, unit, tz, session)
+                     : opening_from(next, tz, session, unit);
+    if (ended) {
+        const auto changed = internal::TradingPeriod::dated_close(*listed->last_close - 1, tz, session, unit);
+        return changed.value_or(*listed->last_close);
+    }
+    // Holidays can close whole weeks or months: the last one that trades ends the period.
+    const auto before = [&](int64_t date) { return internal::joined_period(date - 1, unit, 1).first; };
+    for (int64_t first = before(next); first > own; first = before(first)) {
+        const int64_t open = opening_from(first, tz, session, unit);
+        if (internal::session_period_key(open, tz, session, unit) == first)
+            return chart_period_close_ms(open, tz, session, unit);
+    }
+    return own_close;
 }
 
 int64_t timeframe_time(int64_t bar_ms,
@@ -2510,9 +2520,9 @@ int64_t timeframe_time(int64_t bar_ms,
             && wall_clock_day_bar(bar_ms, sym_tz, sym_session, day_open, day_close)) {
             return day_open;
         }
-        if (const int weeks = joined_weeks(tf, cp); weeks > 1)
-            return weeks_open_ms(bar_ms, sym_tz, sym_session, weeks);
-        const auto period = internal::TradingPeriod::at(bar_ms, sym_tz, sym_session, cp, tf_multiplier(tf));
+        if (const int count = joined_periods(tf, cp); count > 1)
+            return joined_open_ms(bar_ms, sym_tz, sym_session, cp, count);
+        const auto period = internal::TradingPeriod::at(bar_ms, sym_tz, sym_session, cp);
         int64_t open = period ? period->open : session_period_open_ms(bar_ms, sym_tz, sym_session, cp);
         if (cp == CalendarPeriod::MONTH && !period) {
             // A bar on a day the list's reading steps over proves the day
@@ -2520,10 +2530,7 @@ int64_t timeframe_time(int64_t bar_ms,
             const int64_t traded = first_traded_day_stamp_ms(open, sym_tz, sym_session);
             if (traded <= bar_ms) open = traded;
         }
-        // On a weekly or monthly chart, and in a requested week or month, a
-        // call without a session keeps the scheduled day.
-        if (!resolved.symbol && calendar_period_for(chart_tf) >= CalendarPeriod::WEEK) return open;
-        return first_session_open_ms(open, tf, sym_tz, sym_session);
+        return first_session_open_ms(open, cp, sym_tz, sym_session);
     }
     return compute_tf_open_ms(bar_ms, tf, tf_tz, sym_tz, sym_session);
 }
@@ -2557,8 +2564,8 @@ int64_t timeframe_time_close(int64_t bar_ms,
             if (const auto end = internal::TradingCalendarScope::listed_close(bar_ms, tf, sym_tz, sym_session))
                 return *end;
         }
-        if (const int weeks = joined_weeks(tf, cp); weeks > 1)
-            return weeks_close_ms(bar_ms, sym_tz, sym_session, weeks, tf_is_daily_or_higher(chart_tf));
+        if (const int count = joined_periods(tf, cp); count > 1)
+            return joined_close_ms(bar_ms, sym_tz, sym_session, cp, count, tf_is_daily_or_higher(chart_tf));
         // The exact boundary, as TradingView reads it (w12-tclose-*,
         // tests/fixtures/time_close_function): on an intraday chart the
         // session day's close, and a week or month closes where the next one
@@ -2568,7 +2575,7 @@ int64_t timeframe_time_close(int64_t bar_ms,
         // A short last trading day, or a holiday in its place, changes only
         // what a daily-or-higher chart reads: there that day's actual end.
         if (tf_is_daily_or_higher(chart_tf)) {
-            if (cp >= CalendarPeriod::WEEK && tf_multiplier(tf) == 1) {
+            if (cp >= CalendarPeriod::WEEK) {
                 if (const auto end = internal::TradingPeriod::dated_close(bar_ms, sym_tz, sym_session, cp))
                     return *end;
             }
@@ -2582,14 +2589,13 @@ int64_t timeframe_time_close(int64_t bar_ms,
         }
         std::optional<int64_t> scheduled_end;
         if (cp >= CalendarPeriod::WEEK) {
-            const auto period = internal::TradingPeriod::at(bar_ms, sym_tz, sym_session, cp, tf_multiplier(tf));
+            const auto period = internal::TradingPeriod::at(bar_ms, sym_tz, sym_session, cp);
             if (period) {
                 if (period->next_open)
-                    return first_session_open_ms(*period->next_open, tf, sym_tz, sym_session);
+                    return first_session_open_ms(*period->next_open, cp, sym_tz, sym_session);
                 // The listed days end inside this period. Its trading date
                 // still identifies the period whose scheduled end we need.
-                const auto date = arg_period_first_day(arg_period_key(period->first_date, cp)
-                                                       + tf_multiplier(tf), cp) - 1;
+                const auto date = arg_period_first_day(arg_period_key(period->first_date, cp) + 1, cp) - 1;
                 const auto* calendar = native_calendar::kept_calendar(sym_session, sym_tz);
                 if (calendar && calendar->dated()) {
                     // Several entries: the last date they list in this period.
@@ -2611,7 +2617,7 @@ int64_t timeframe_time_close(int64_t bar_ms,
         int64_t close = scheduled_end ? *scheduled_end
             : session_period_close_ms(bar_ms, sym_tz, sym_session, cp);
         if (cp == CalendarPeriod::MONTH) close = first_traded_day_stamp_ms(close, sym_tz, sym_session);
-        return first_session_open_ms(close, tf, sym_tz, sym_session);
+        return first_session_open_ms(close, cp, sym_tz, sym_session);
     }
     if (sess.empty())
         if (const auto end = internal::TradingCalendarScope::listed_close(bar_ms, tf, sym_tz, sym_session))
@@ -3496,10 +3502,7 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
         CalendarPeriod unit, int count, const TradingSessions* dates, WeekCount weeks) {
     if (unit < CalendarPeriod::WEEK) return std::nullopt;
     // The first date of the period that holds `date`.
-    const auto first_of = [&](int64_t date) -> int64_t {
-        if (unit == CalendarPeriod::WEEK) return week_period(date, count, weeks).first;
-        return arg_period_first_day(floor_div(arg_period_key(date, unit), count) * count, unit);
-    };
+    const auto first_of = [&](int64_t date) { return joined_period(date, unit, count, weeks).first; };
     const auto lower = [](std::size_t lo, std::size_t hi, const auto& before) {
         while (lo < hi) {
             const auto mid = lo + (hi - lo) / 2;
@@ -3536,6 +3539,9 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
         if (begin == 0 && rows->in_feed(begin)) {
             const auto& p = *rows->partition;
             result.open = unit == CalendarPeriod::WEEK ? p.week_open[0] : p.month_open[0];
+            // The feed can begin after the period's first week or month.
+            if (current < joined_period(rows->date_at(begin, tz, session), unit, 1).first)
+                result.open = opening_from(current, tz, session, unit);
         }
         result.open = opened(result.first_date, result.open);
         if (next < rows->size()) {

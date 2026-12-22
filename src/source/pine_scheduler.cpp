@@ -51,12 +51,15 @@ public:
         if (calendar_ && requested_ && requested_->count() > 1) {
             const auto key = [&](std::int64_t ms) -> std::optional<std::int64_t> {
                 const auto covered = session_covered_instant_ms(ms, tz_, session_);
-                if (period_ != CalendarPeriod::WEEK)
+                if (period_ < CalendarPeriod::WEEK)
                     return native_calendar::period_key(*calendar_, *requested_, covered);
-                const auto week = native_calendar::session_week_ordinal(*calendar_, covered);
-                if (!week) return std::nullopt;
+                const bool weeks = period_ == CalendarPeriod::WEEK;
+                const auto held = weeks ? native_calendar::session_week_ordinal(*calendar_, covered)
+                                        : native_calendar::session_month_ordinal(*calendar_, covered);
+                if (!held) return std::nullopt;
                 // Week 0 began on Monday, day -3.
-                return internal::week_period(*week * 7 - 3, requested_->count()).first;
+                const auto first = weeks ? *held * 7 - 3 : internal::month_begins(*held);
+                return internal::joined_period(first, period_, requested_->count()).first;
             };
             const auto first = key(from), next = key(to);
             if (first && next) return *first != *next;

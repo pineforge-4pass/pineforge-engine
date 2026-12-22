@@ -88,9 +88,9 @@ struct CalendarBinding {
         return *this;
     }
 };
-// Where periods of several weeks are counted from: once from Monday, 1969-12-29,
-// or in each year from its first Monday. The days before that Monday then belong
-// to the last period of the year before.
+// Where periods of several weeks or months are counted from. Once: weeks from Monday,
+// 1969-12-29, months from January of the year 0. Or in each year: weeks from its first Monday
+// (the days before belong to the last period of the year before), months from its January.
 enum class WeekCount : unsigned char { from_1969, each_year };
 }
 
@@ -993,8 +993,8 @@ public:
     /// and on hours that begin at night: there the last whole slot ends a day.
     bool close_ahead(int64_t ms, int64_t end_ms) const;
 
-    /// Where a period of several weeks is counted from. The default runs on from
-    /// 1969-12-29. Set it before set_native_periods and the first input.
+    /// Where a period of several weeks or months is counted from. By default each count
+    /// runs on over the years. Set it before set_native_periods and the first input.
     void set_week_count(internal::WeekCount count) { week_count_ = count; }
     internal::WeekCount week_count() const { return week_count_; }
 
