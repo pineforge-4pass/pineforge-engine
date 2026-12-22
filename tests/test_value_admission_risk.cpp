@@ -221,9 +221,11 @@ void host_row(const LimitCase& limit, const ValueCase& value,
         && (limit.limit == Limit::IntradayLoss || (limit.limit == Limit::Drawdown && !percent));
     // expectation corrected: missing position size accepted -> rejected, because
     // a declared cap must be positive even before trading starts.
+    // expectation corrected: drawdown of zero or below accepted -> rejected. Recorded
+    // on TradingView: zero stops the script with "It must be > 0". That a negative
+    // number the script works out stops it too is derived.
     const bool invalid_argument = !value.invalid
-        && ((limit.limit == Limit::IntradayLoss && value.value <= 0)
-            || (limit.limit == Limit::PositionSize && !(value.value > 0)));
+        && (limit.limit == Limit::PositionSize ? !(value.value > 0) : value.value <= 0);
     const bool invalid = (value.invalid && !unbounded) || invalid_argument;
     bool reached = false;
     Fixture host([&](Fixture& self, const Bar& bar) {
@@ -251,6 +253,12 @@ void host_row(const LimitCase& limit, const ValueCase& value,
     if (invalid_argument) {
         CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
         CHECK(std::strcmp(run_failure_code_of(host), "pine_invalid_argument") == 0);
+        // The stop names the function the script called.
+        const std::string function = std::string("strategy.") + limit.field;
+        CHECK(std::string(run_failure_args_of(host)).find(
+            "\"function\":\"" + function + "\",\"rule\":\"must_be_positive\"") != std::string::npos);
+        CHECK(host.last_error().find(
+            " argument in '" + function + "'. It must be > 0.") != std::string::npos);
         CHECK(host.trade_count() == 0);
         CHECK(host.callbacks.size() == 1);
     } else if (invalid) {
@@ -733,6 +741,22 @@ void no_position_cap_snapshot() {
     CHECK(host.live_position_size() == 1);
 }
 
+// A snapshot without a drawdown is fine. One that declares zero is not, in either unit.
+void drawdown_snapshot() {
+    source::assert_admitted_pine_replay_risk_config({});
+    for (bool percent : {false, true}) {
+        source::PineReplayRiskConfig snapshot;
+        snapshot.drawdown.amounts[percent] = 0.0;
+        bool refused = false;
+        try {
+            source::assert_admitted_pine_replay_risk_config(snapshot);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        CHECK(refused);
+    }
+}
+
 constexpr double market_price = std::numeric_limits<double>::quiet_NaN();
 
 void no_position_cap_call() {
@@ -1079,6 +1103,7 @@ int main(int argc, char** argv) {
     run_row("POSITION-SIZE-SECOND-NA", [] { nonpositive_position_size(na<double>(), true); });
     run_row("POSITION-SIZE-NA-SNAPSHOT", missing_position_cap_snapshot);
     run_row("POSITION-SIZE-UNSET-SNAPSHOT", no_position_cap_snapshot);
+    run_row("DRAWDOWN-SNAPSHOT", drawdown_snapshot);
     run_row("POSITION-SIZE-NO-CALL", no_position_cap_call);
     run_row("POSITION-SIZE-ONE-THREE", [] { repeated_position_cap(1, 3, false); });
     run_row("POSITION-SIZE-THREE-ONE", [] { repeated_position_cap(3, 1, false); });

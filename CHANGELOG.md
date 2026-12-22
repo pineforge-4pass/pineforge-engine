@@ -341,7 +341,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: `strategy.risk.max_cons_loss_days` with a count below one stops the run; leave it out for no limit. Plus infinity means no limit for a cash drawdown and for a daily loss.
 - Changed: `strategy.risk.max_intraday_filled_orders(na)` counts as one order a day; 1.16.0 read it as no limit.
 - 2.0.0, breaking for Pine scripts: `strategy.risk.max_position_size(na)` stops the run; 1.16.0 ran it. Pass a number or leave the call out.
-- 2.0.0, breaking for Pine scripts: `strategy.risk.max_intraday_filled_orders`, `strategy.risk.max_intraday_loss` and `strategy.risk.max_position_size` with 0 or a negative number stop the run; 1.16.0 ran it without that limit. Pass a positive number or leave the call out.
+- 2.0.0, breaking for Pine scripts: `strategy.risk.max_drawdown`, `strategy.risk.max_intraday_filled_orders`, `strategy.risk.max_intraday_loss` and `strategy.risk.max_position_size` with 0 or a negative number stop the run; 1.16.0 ran it without that limit. Pass a positive number or leave the call out.
 - Changed: the old switches for order priority and daily fill counting are still accepted, but no longer select the 1.x behaviour.
 - Changed: when a drawdown, daily loss or daily filled order limit closes the position, the script's waiting orders stay. They can still trade and open a position; 1.16.0 cancelled them.
 - Changed: when several of these limits are reached at one price, a single order closes the position, and its name is that of the limit reached last. By one fill they count in the order daily loss, drawdown, daily filled orders.

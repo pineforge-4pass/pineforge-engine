@@ -11,12 +11,21 @@
 namespace pineforge::source {
 
 // Risk limits apply even before trading starts. NaN adds no drawdown or
-// daily loss limit. A declared position size must be finite and positive.
+// daily loss limit; zero or less stops the run. A declared position size
+// must be finite and positive.
 // Cash drawdown and both daily loss units accept positive infinity.
 inline void admit_pine_risk_max_drawdown(double value, bool percent) {
     if (std::isinf(value) && (percent || value < 0))
         throw_strategy_value_invalid(value_field::risk_max_drawdown,
                                      StrategyValueReason::nonfinite);
+    if (value <= 0)
+        throw coded<std::invalid_argument>(
+            RunFailureCode::pine_invalid_argument,
+            {{"function", "strategy.risk.max_drawdown"},
+             {"argument", "value"}, {"rule", "must_be_positive"}},
+            run_error_bar_prefix() +
+                "Invalid value of the 'value' argument in 'strategy.risk.max_drawdown'. "
+                "It must be > 0.");
 }
 
 inline void admit_pine_risk_max_intraday_loss(double value, bool /*percent*/) {
@@ -77,8 +86,9 @@ inline void admit_pine_risk_max_cons_loss_days(int count) {
 // this release-active check also refuses a hand-built invalid retained snapshot
 // through the existing typed failure path. Check all doubles before any write.
 inline void assert_admitted_pine_replay_risk_config(const PineReplayRiskConfig& snapshot) {
-    admit_pine_risk_max_drawdown(snapshot.max_drawdown, snapshot.max_drawdown_percent);
     for (bool percent : {false, true}) {
+        if (const auto& amount = snapshot.drawdown.amounts[percent])
+            admit_pine_risk_max_drawdown(*amount, percent);
         if (const auto& amount = snapshot.intraday_loss.amounts[percent])
             admit_pine_risk_max_intraday_loss(*amount, percent);
     }

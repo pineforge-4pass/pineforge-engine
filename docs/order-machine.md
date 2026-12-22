@@ -826,7 +826,7 @@ The tighter value stands in either order, including when the host set the first 
 Before a run, the host's last setting in each unit replaces its earlier setting, even if wider. The next run starts with the host's settings alone.
 For consecutive losing days (rule 22), a limit of zero stops the run with `RE10001`. Zero gives no report. A literal `-1` fails to compile with `CE10039`.
 With `int(na)` the count comparison fails from the first day. With one, the first losing day trades in full.
-For daily loss and drawdown, `na` adds no limit.
+For daily loss and drawdown, `na` adds no limit. Zero or a negative number stops the run with `RE10001`.
 Without a call there is no position cap. `strategy.risk.max_position_size(na)` stops the run at the call with `RE10001`, just like a zero or negative size, even before trading starts.
 An order at a price opens at most the whole limit. Entries that wait under other ids don't count.
 Without a call there is no daily fill limit. `strategy.risk.max_intraday_filled_orders(na)` sets a limit of one: the first fill each day sends the limit's own close, and later calls that day do not trade.
