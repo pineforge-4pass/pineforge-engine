@@ -2865,7 +2865,38 @@ bool TimeframeAggregator::period_changes(int64_t prev_ms, int64_t curr_ms) const
     return bucket_open_ms(prev_ms) != bucket_open_ms(curr_ms);
 }
 
+int64_t TimeframeAggregator::bucket_open_ms(int64_t ms, int64_t& until) const {
+    until = ms;
+    const native_calendar::CalendarUse use(calendar_, anchor_session_, anchor_tz_);
+    if (mode_ == Mode::RATIO) {
+#ifndef NDEBUG
+        ++tz_util::ZoneRestoreScope::buckets_asked_for_test;
+#endif
+        internal::FeedCell cell;
+        IntradayClock anchor{anchor_tz_, anchor_session_};
+        const auto bucket = intraday_bucket(ms, target_seconds_, anchor, &native_late_opens_,
+            sub_bar_count_ > 0 && observed_first_ms_ <= ms ? observed_first_ms_ : ms, false, nullptr, &cell);
+        until = cell.until;
+        // On the civil clock the zone can change its offset inside a cell.
+        if (cell.offset) until = std::min(until, native_calendar::offset_until(*anchor.schedule, ms));
+        return bucket.open_ms;
+    }
+    const auto open = bucket_open_ms(ms);
+    if (mode_ == Mode::CALENDAR) {
+        // A later instant never lies in an earlier period: when the end of the
+        // session day has the same opening, the time up to there has it too.
+        int64_t end = ms;
+        (void)internal::session_trading_day_index(ms, anchor_tz_, anchor_session_, end);
+        end = std::min(end, internal::TradingCalendarScope::unchanged_until(ms, anchor_tz_, anchor_session_));
+        if (end - 1 > ms && bucket_open_ms(end - 1) == open) until = end;
+    }
+    return open;
+}
+
 int64_t TimeframeAggregator::bucket_open_ms(int64_t ms) const {
+#ifndef NDEBUG
+    ++tz_util::ZoneRestoreScope::buckets_asked_for_test;
+#endif
     const native_calendar::CalendarUse use(calendar_, anchor_session_, anchor_tz_);
     switch (mode_) {
         case Mode::CALENDAR: {

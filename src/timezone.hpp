@@ -127,6 +127,8 @@ public:
     static thread_local std::uint64_t calendar_lookups_for_test;
     // Time frames read from their text, and searches through a list of days.
     static thread_local std::uint64_t timeframes_read_for_test, days_searched_for_test;
+    // How often a request was asked where a bucket opens.
+    static thread_local std::uint64_t buckets_asked_for_test;
 #endif
 
 private:

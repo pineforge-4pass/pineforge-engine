@@ -371,12 +371,23 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
     // A first-bucket-latched evaluator (calling_open_latches_first) starts
     // every chart bar's slice live and is deferred once its first bucket of
     // the slice has been published.
+    const int64_t first_ms = aux_security_bars_.timestamp(begin);
+    const auto calendar = internal::TradingCalendarScope::mark(symbol_calendar_);
+    const bool same_calendar = calendar.generation && calendar == slice_calendar_;
+    slice_calendar_ = calendar;
     for (auto& state : security_eval_states_) {
         PineSecurityEvalState& pine = pine_security_state(state.sec_id);
         pine.first_bucket_published = false;
         pine.deferred_aux.clear();
-        pine.slice_open_label = state.aggregator.bucket_open_ms(aux_security_bars_[begin].timestamp);
         auto& request = request_inputs(state);
+        // Many chart bars can begin in one bucket. A chart of days has one a day.
+        if (!same_calendar || first_ms >= request.opening_until) {
+            request.opening_until = first_ms;
+            request.opening = script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay
+                ? state.aggregator.bucket_open_ms(first_ms, request.opening_until)
+                : state.aggregator.bucket_open_ms(first_ms);
+        }
+        pine.slice_open_label = request.opening;
         request.site = &pine;
         // A site that the second feed serves takes that feed's bars only.
         request.served = !pine.finer_feed_served && !uses_native_chart(state);

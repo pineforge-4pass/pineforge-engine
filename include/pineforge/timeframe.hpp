@@ -1031,6 +1031,11 @@ public:
     /// context, as in session_intraday_bucket_open_ms. Queries never
     /// advance aggregation state and may be made before feeding a bar.
     int64_t bucket_open_ms(int64_t ms) const;
+    /// The same, and up to when it stands for later inputs while the calendar
+    /// can't answer otherwise (internal::CalendarMark). `until` is no later
+    /// than `ms` where that is not known. A period of days, weeks or months is
+    /// asked twice for it, which pays when more inputs of the day follow.
+    int64_t bucket_open_ms(int64_t ms, int64_t& until) const;
 
     /// Timestamp of the target-TF bar OPENED by an input bar stamped `ms`
     /// — what TradingView dates the aggregated bar, and what feed() stamps

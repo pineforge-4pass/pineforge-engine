@@ -23,6 +23,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: a series and the window of an indicator of up to 1,024 values lie in one block of memory. Values are unchanged. Build strategies anew against this version's headers.
 - Changed: indicators that go over their whole window at every bar, such as `ta.wma`, `ta.mfi`, `ta.cci` and `ta.median`, look their values up once for the walk. Values are unchanged.
 - Changed: `time()` and `time_close()` with a session keep their answer for as long as it holds instead of asking the calendar on every bar. Values are unchanged.
+- Changed: a request on finer bars works out the opening of a chart bar's first bucket once for each bucket and no longer at every chart bar. Results are unchanged.
 - Changed: on a symbol with a list of trading days, `request.security` on finer bars asks the calendar only where its answer can change. Such a run takes less time. Values are unchanged.
 - Changed: before the run begins, a daily or weekly chart with finer bars asks the calendar once for each session day, not for every finer bar. Results are unchanged.
 - Changed: a request for a longer time frame asks the calendar once for each period, also on a symbol without a list of trading days. It asked about every finer bar. Values are unchanged.

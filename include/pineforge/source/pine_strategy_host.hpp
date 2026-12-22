@@ -1758,6 +1758,9 @@ private:
         PineSecurityEvalState* site = nullptr;
         bool served = false;   // the bars that come now are this request's
         bool stepped = false;  // it took a whole step for this chart bar
+        // Where the bucket opens that holds the first finer bar of a chart bar,
+        // and up to when that stands for later chart bars.
+        int64_t opening = 0, opening_until = std::numeric_limits<int64_t>::min();
     };
     RequestInputs& request_inputs(const SecurityEvalState& state) {
         const auto at = static_cast<std::size_t>(&state - security_eval_states_.data());
@@ -2072,6 +2075,9 @@ protected:
     // One for each of security_eval_states_, empty when a run begins. Losing
     // them asks the calendar again.
     std::vector<RequestInputs> request_inputs_;
+    // What the calendar's answers rested on when the last chart bar took its
+    // finer bars.
+    internal::CalendarMark slice_calendar_;
     // Lane XSYM-D: other symbols' data, installed before a run
     // (strategy_set_symbol_feed / _column / _facts, strategy_set_recorded_series)
     // and read by the foreign request sites. The feeds become the projected
