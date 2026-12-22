@@ -196,8 +196,8 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
         ++covers;
         const bool fresh = cover.number > previous;
         if (!fresh) ++old_covers;
-        // A distance already uses the cover's ticket for its first turn.
-        // Publishing a fixed price must not take that turn away.
+        // The journal gives the cover's ticket to its first distance, or to
+        // its first fixed price if it has none. It names a child, not a turn.
         const bool has_distance = std::any_of(cover.legs.begin(), cover.legs.end(),
             [&](const auto& leg) { return leg.from_opening && deferred(leg); });
         auto available = fresh ? cover.number : order_machine::Ticket{};
@@ -217,9 +217,10 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
                 const auto child = child_order(parent, buy, cover.number, i, leg, std::nullopt, ticket);
                 const auto birth = consumer.publish_accepted_order(host,
                     child.definition(cover.terms.key, texts.at(child.text)));
-                // The journal names both kinds now. Only a distance has
-                // a preassigned place in the machine's matching queue.
-                added.items.push_back({key, {ticket, birth, leg.from_opening ? ticket : 0}});
+                // The journal names both kinds now. Measured on TradingView
+                // with owned scripts (2026-12-22): an exit takes its place
+                // in the queue when its lot opens.
+                added.items.push_back({key, {ticket, birth, 0}});
             }
         }
     }

@@ -285,7 +285,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     struct PendingChild {
         order_machine::Ticket ticket;
         native_order::Birth birth;
-        order_machine::Ticket place; // zero if the queue assigns it at the fill
+        order_machine::Ticket place; // always zero: the opening assigns it; the digest keeps the field
     };
     // Publication appends in queue order. Sort the completed replacement
     // once, in the exact key order used by the continuation digest.

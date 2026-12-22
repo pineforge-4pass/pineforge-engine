@@ -378,7 +378,12 @@ static void test_bracket_birth_and_next_order() {
         if (!row.command) continue;
         if (const auto* create = std::get_if<no::AcceptedEvent>(&*row.command)) {
             accepted.push_back(create->definition);
-            CHECK(create->handle().incarnation == accepted.size());
+            // expectation corrected: 4 -> 7 for the fresh entry, because the exit now
+            // takes its own number and a place for each of its two prices when its lot
+            // opens. Measured on TradingView with owned scripts (2026-12-22): an exit
+            // takes its place in the queue when its lot opens.
+            const bool late = create->definition->request.label == "fresh";
+            CHECK(create->handle().incarnation == (late ? 7 : accepted.size()));
             CHECK(create->birth().acceptance_ordinal == create->ordinal);
         } else if (const auto* arm = std::get_if<no::ArmedEvent>(&*row.command)) {
             const auto& child = *arm->definition;
@@ -392,8 +397,11 @@ static void test_bracket_birth_and_next_order() {
         } else if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
             if (fill->request().label != "fresh") continue;
             ++fresh;
-            CHECK(fill->handle().incarnation == 4);
-            CHECK(fill->opened_lot_incarnation == 4);
+            // expectation corrected: 4 -> 7 twice, because the exit took 4, 5 and 6 at the
+            // opening. Measured on TradingView with owned scripts (2026-12-22): an exit
+            // takes its place in the queue when its lot opens.
+            CHECK(fill->handle().incarnation == 7);
+            CHECK(fill->opened_lot_incarnation == 7);
         }
     }
     CHECK(accepted.size() == 4 && accepted.back()->request.label == "fresh");
