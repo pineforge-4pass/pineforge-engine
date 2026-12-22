@@ -5922,7 +5922,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         _free_after_report(buffer, lambda: _free_sink_run(lib, state, report, sink))
         if detach_error is not None and sys.exc_info()[1] is None:
             raise _typed_failure(detach_error) or detach_error
-    status = _write_report(buffer, phases)
+    status = _write_report(_fits_container(buffer), phases)
     if status:
         return status
     try:
@@ -6569,7 +6569,7 @@ def _main(argv, binary_inputs) -> int:
                            lambda: _free_sink_run(lib, state, report, sink))
         if detach_error is not None and sys.exc_info()[1] is None:
             raise _typed_failure(detach_error) or detach_error
-    status = _write_report(buffer, phases)
+    status = _write_report(_fits_container(buffer), phases)
     if status:
         return status
     if phases is not None:
@@ -10611,9 +10611,14 @@ def _strategy_load_path(so_path: Path) -> str:
 # --work-file-limit hands the engine the most bytes that a run's work files may hold. The engine
 # sums only its own files, so this program sums all of them before it writes to one of its own.
 # --memory-record leaves one line about the run in a file, with or without a limit.
+#
+# --container-memory-limit is one number for a container whose files lie in its memory, or "auto"
+# for the limit that the system has set. The program and all files of the run share it, a report
+# that goes into a file among them, and what no run can do without comes first.
 
 _MEMORY_OPTIONS = ("--memory-plan", "--process-memory-limit", "--memory-record", "--chart-bars",
-                   "--aux-bars", "--work-file-limit")
+                   "--aux-bars", "--work-file-limit", "--container-memory-limit")
+_CONTAINER_GROUP = "/sys/fs/cgroup"  # where the system shows the limits of this container
 _MEBIBYTE = 1024 * 1024
 _STACK_BYTES = 8 * _MEBIBYTE  # the usual soft limit, counted whole
 # What the program holds at its start beside its files and its stack. Two starts differ by
@@ -10645,7 +10650,8 @@ _SYMBOL_BYTES = 384 * 1024
 _FEED_BYTES = 64 * 1024  # its names and record, and its two arrays rounded up to pages
 _MANY_BARS = 1 << 30  # from far fewer on, the engine's answer stays the same
 # What a container holds beside this program: the shell that waits and the system's own pages,
-# small files and the rounding of all files, and the second Python of a report channel.
+# small files and the rounding of all files, and the second Python of a report channel. The library
+# and the generated source lie there too.
 _CONTAINER_BYTES = 8 * _MEBIBYTE
 _SMALL_FILES_BYTES = 4 * _MEBIBYTE
 _CHANNEL_BYTES = 32 * _MEBIBYTE
@@ -10717,6 +10723,9 @@ class _ProcessMemory:
         self.arena = self.report = self.windows = self.outputs = 0
         self.warning_text = self.warning_rows = 0
         self.makes_no_file = False
+        self.contained, self.container, self.file_share = False, None, None
+        self.usual_container = self.smallest_container = self.command_files = 0
+        self.made_area = self.named_area = 0
         self.host_limits, self.host_files = [], os.environ.get(_WORK_FILE_VARIABLE)
         self.file_most = self.files_refused = None
         self.named_files, self.files_before = [], {}
@@ -10880,8 +10889,11 @@ class _ProcessMemory:
         if args.generated_cpp is not None:
             with suppress(OSError):  # the fingerprint has its own answer for a missing file
                 self.report += 3 * os.path.getsize(args.generated_cpp)
+        for path in filter(None, (args.so, args.generated_cpp)):
+            with suppress(OSError):
+                self.command_files += os.path.getsize(path)
         arena = os.environ.get("PF_SCRATCH_ARENA_BYTES", "")
-        self.arena = int(arena) if arena.isascii() and arena.isdecimal() else 0
+        self.arena = self.made_area = int(arena) if arena.isascii() and arena.isdecimal() else 0
         if self.closed and not self.arena:  # a plan before the caller has made the area
             self.arena = self.scratch_area()
 
@@ -10983,12 +10995,43 @@ class _ProcessMemory:
 
     def beside_program(self):
         """What the container holds beside this program."""
-        return _CONTAINER_BYTES + _SMALL_FILES_BYTES + (_CHANNEL_BYTES if self.channel else 0)
+        return (_CONTAINER_BYTES + _SMALL_FILES_BYTES + self.command_files
+                + (_CHANNEL_BYTES if self.channel else 0))
+
+    def share_container(self):
+        """First comes what no run can do without: the program's smallest number, the bar files and
+        the small files, and what lies beside the program. When the rest is enough for all that a
+        plan names, the program and the files both get that and half of what is left over. When it
+        is not, both get half of the rest, and what one of them has more than its room goes to the
+        other."""
+        least, trades = self.minimum(), self.files() - self.bar_files
+        room = max(0, self.number - least)
+        # With what lifts the usual container to whole MiB, so that there both get their usual numbers.
+        taken = self.usual_container - self.number - trades
+        if self.closed:  # its work files lie in the area, which is a part of its number
+            self.arena = _LEAST_AREA_BYTES
+            trades, least = least - self.minimum(), self.minimum()
+        left = max(0, self.container - taken)
+        rest, planned = max(0, left - least), room + trades
+        program_gets = (room + (rest - planned) // 2 if rest >= planned
+                        else min(room, rest - min(trades, rest // 2)))
+        files_get = rest - program_gets
+        if self.closed:
+            # The largest area, in whole MiB, that fits with its spare.
+            self.arena += (files_get * 50 // 51 // _MEBIBYTE + 1) * _MEBIBYTE
+            while self.arena > _LEAST_AREA_BYTES and self.minimum() > least + files_get:
+                self.arena -= _MEBIBYTE
+            self.named_area, self.arena = self.arena, self.made_area or self.arena
+            self.number, least, files_get = self.total(), self.minimum(), 0
+        self.limit, self.file_share = left - files_get, _SMALL_FILES_BYTES + files_get
+        self.smallest_container = _whole_mebibytes(taken + least)
 
     def limit_work_files(self, most):
-        """The engine finds its limit as a plain number in the environment. It has to stand there
-        before the library is loaded. A file without a name that is open by then is the host's."""
-        os.environ[_WORK_FILE_VARIABLE] = str(most)
+        """The engine finds its limit as a plain number in the environment, where a run starts. The
+        files of a closed run lie in its area. A file without a name that is open by now is the
+        host's."""
+        if not self.closed:
+            os.environ[_WORK_FILE_VARIABLE] = str(most)
         if self.file_most is None:
             self.files_before = self.open_files()
         self.file_most = most
@@ -11013,21 +11056,51 @@ class _ProcessMemory:
         summed again before more than one step could have been added to them."""
         count = min(count, _WORK_FILE_STEP_BYTES)
         if self.files_refused is None and self.files_unseen + count > _WORK_FILE_STEP_BYTES:
-            used = sum(size for file, size in self.open_files().items() if file not in self.files_before)
-            self.files_peak, self.files_unseen = max(self.files_peak, used), 0
-            if used > self.file_most:
-                self.files_refused = {
-                    "resource": "scratch_bytes", "stage": "assembly", "artifact": "json",
-                    "limit": self.file_most, "used": used, "requested": count, "peak": self.files_peak}
-        if self.files_refused is not None:  # it stays: no later write of the run goes through
-            raise RunFailure(f"the run's work files need more than their limit of {self.file_most} bytes; "
-                             "raise --work-file-limit", "run_resource_quota_exceeded", self.files_refused)
+            self.sum_files(count)
+        self.refuse_files()
         self.files_unseen += count
         return count
 
+    def sum_files(self, requested, more=0, stage="assembly", artifact="json"):
+        """All files of the run as they stand, and what comes with them."""
+        used = more + sum(size for file, size in self.open_files().items() if file not in self.files_before)
+        self.files_peak, self.files_unseen = max(self.files_peak, used), 0
+        if used > self.file_most:
+            self.files_refused = {
+                "resource": "scratch_bytes", "stage": stage, "artifact": artifact,
+                "limit": self.file_most, "used": used, "requested": requested, "peak": self.files_peak}
+
+    def refuse_files(self):
+        if self.files_refused is not None:  # it stays: no later write of the run goes through
+            raise RunFailure(f"the run's work files need more than their limit of {self.file_most} bytes; "
+                             "raise --work-file-limit", "run_resource_quota_exceeded", self.files_refused)
+
+    def admit_report(self, report):
+        """Whether a report that goes into a file fits beside the files that still stand. Its size
+        is known before its first byte, and this program's own copy is one of those files."""
+        output = None
+        with suppress(AttributeError, OSError, TypeError, ValueError):  # no file of the system
+            output = os.fstat(sys.stdout.fileno() if _REPORT_OUTPUT is None else _REPORT_OUTPUT.fd)
+        if output is None or not stat.S_ISREG(output.st_mode):
+            return
+        size = _report_size(report)
+        self.sum_files(size, output.st_blocks * 512 + -(-size // 4096) * 4096, "publication", "stdout")
+        self.refuse_files()
+
     def share_out(self, args):
         """Give the stores half of what the limit leaves above the minimum, or all but the
-        script's 16 MiB when that is more, and refuse a limit below the minimum."""
+        script's 16 MiB when that is more, and refuse a limit below the minimum, or a container."""
+        if self.container is not None and self.container < self.smallest_container and not self.planning:
+            usual = max(self.usual_container, self.smallest_container)
+            raise RunFailure(
+                f"the container has {_in_mebibytes(self.container)}, and this run needs at least "
+                f"{_in_mebibytes(self.smallest_container)}: {self.named_parts(self.store_minimum)}, "
+                f"bar files {self.bar_files}, small files {_SMALL_FILES_BYTES}, beside the program "
+                f"{self.beside_program() - _SMALL_FILES_BYTES}; a container of {_in_mebibytes(usual)} "
+                f"has room for a closed trade on every bar; {self.advice()}",
+                "setting_rejected",
+                {"input": "container_memory_limit", "reason": "value_below_minimum",
+                 "minimum_bytes": str(self.smallest_container)})
         limit = self.number if self.limit is None else self.limit
         minimum = self.minimum()
         if limit < minimum and not self.planning:
@@ -11057,7 +11130,8 @@ class _ProcessMemory:
             try:
                 resource.setrlimit(name, (most, hard))
             except (OSError, ValueError) as error:
-                raise _request_invalid("error: --process-memory-limit: the system does not let "
+                option = "--container-memory-limit" if self.contained else "--process-memory-limit"
+                raise _request_invalid(f"error: {option}: the system does not let "
                                        f"this process limit itself: {error}", "arguments") from None
             self.host_limits.append((name, (soft, hard)))
 
@@ -11072,28 +11146,45 @@ class _ProcessMemory:
 
     def advice(self):
         places = self.not_in_full()
-        return "raise --process-memory-limit" + (f"; not counted in full: {places}" if places else "")
+        return (("give the run a larger container" if self.contained else "raise --process-memory-limit")
+                + (f"; not counted in full: {places}" if places else ""))
 
     def out_of_memory(self):
         """The sentence of a limited run whose memory ran out."""
-        return (f"the run needed more memory than its limit of {self.limit} bytes, shared out as "
+        its = (f"share of {_in_mebibytes(self.limit)} in a container of {_in_mebibytes(self.container)}"
+               if self.contained else f"limit of {self.limit} bytes")
+        return (f"the run needed more memory than its {its}, shared out as "
                 f"{self.named_parts(self.store_bytes)}; {self.advice()}")
+
+    def share_advice(self, told):
+        """The sentence about the limit for work files, for a run that has it from its container."""
+        option = "; raise --work-file-limit"  # nobody has set this one here
+        if not self.contained or option not in told:
+            return told
+        container, share = _in_mebibytes(self.container), _in_mebibytes(self.file_share)
+        return told.replace(option, (
+            f"; in a container of {container} a closed run has only {share} for files outside its area: "
+            "send its report into a pipe" if self.closed else
+            f"; their share of a container of {container} is {share}: give the run a larger container"))
 
     def line(self):
         """The plan. Its formula gives the numbers for any counts of bars, symbols and feeds: the
         fixed bytes, the counted ones and a fiftieth of these, and for a container whose files
         lie in memory the bytes of the files. In the closed profile the scratch area is one more
         count, and one number is for both kinds of container: only the bars are files there."""
-        files, around, places = self.files(), self.beside_program(), self.not_in_full()
-        container = _whole_mebibytes(self.number + around + files)
+        around, places = self.beside_program(), self.not_in_full()
         document = {"program_name": "run_json.py", **self.parts(), "stores": self.store_bytes,
                     "minimum_bytes": self.minimum(), "total_bytes": self.number,
-                    "files_bytes": files, "container_bytes": container,
-                    "container_disk_bytes": container if self.closed
+                    "files_bytes": self.files(), "container_bytes": self.usual_container,
+                    "container_disk_bytes": self.usual_container if self.closed
                     else _whole_mebibytes(self.number + around)}
         if self.closed:
-            document["scratch_area_bytes"] = self.scratch_area()
-        if self.limit is not None:
+            document["scratch_area_bytes"] = self.named_area or self.scratch_area()
+        if self.contained:  # what a container of this size leaves to its files and to the program
+            document["container_memory_limit"] = self.container
+            if not self.closed:
+                document["work_file_limit"] = self.file_share
+        if self.contained or self.limit is not None:
             document["process_memory_limit"] = self.limit
         document["open"] = {"engine": places} if places else {}
         fixed = self.number - self.counted() - self.counted() // 50
@@ -11110,6 +11201,82 @@ class _ProcessMemory:
 
 def _whole_mebibytes(size):
     return -(-size // _MEBIBYTE) * _MEBIBYTE
+
+
+def _in_mebibytes(size):
+    """For a sentence: a container is ordered in MiB."""
+    return f"{size // _MEBIBYTE} MiB ({size} bytes)"
+
+
+def _container_limit(root):
+    """The memory that the system gives this container, from the files under `root`, or None when
+    it has set no limit."""
+    for name in ("memory.max", "memory/memory.limit_in_bytes"):
+        try:
+            with open(os.path.join(root, name), encoding="ascii", errors="replace") as file:
+                text = file.readline().rstrip("\n")
+        except OSError:
+            continue
+        # The older file writes that there is no limit as the most whole pages that its number can hold.
+        most = ((1 << 63) - 1) // mmap.PAGESIZE * mmap.PAGESIZE
+        return int(text) if text.isdecimal() and int(text) < most else None
+    return None
+
+
+def _files_in_memory(directory):
+    """Whether files in this folder are memory. Without one it is the folder that a run takes by
+    itself. Below an overlay a folder does not say so, but the pages of a mapped file do: Linux
+    counts them as RssShmem then, and as RssFile on a disk. It can show them late, so up to 8 MiB
+    are mapped until it does. An error leaves the question open, and that counts as no."""
+    names, views = (b"RssShmem:", b"RssFile:"), []
+
+    def pages():
+        with open("/proc/self/status", "rb") as source:
+            sizes = {line.split()[0]: int(line.split()[1]) * 1024 for line in source
+                     if line.startswith(names)}
+        return [sizes[name] for name in names]
+
+    with suppress(Exception), tempfile.TemporaryFile(
+            dir=_disk_report_directory(directory), buffering=0) as file:
+        before = pages()
+        for size in range(_MEBIBYTE, 8 * _MEBIBYTE + 1, _MEBIBYTE):
+            file.write(bytes(_MEBIBYTE))  # first, so that a full disk is an error and no signal
+            views.append(mmap.mmap(file.fileno(), _MEBIBYTE, prot=mmap.PROT_READ,
+                                   offset=size - _MEBIBYTE))
+            views[-1][::mmap.PAGESIZE]  # one byte of every page
+            grown = [now - then for now, then in zip(pages(), before)]
+            # Less than half can be the program's own files, which are mapped too.
+            if 2 * max(grown) >= size:
+                return grown[0] > grown[1]
+    return False
+
+
+class _CountedText:
+    """Take the text of a document and keep only its size. No _DroppedText, for which lists that
+    were read before are not written at all."""
+    size = 0
+
+    def write(self, text):
+        self.size += len(text)
+        return len(text)
+
+
+def _report_size(report):
+    """The bytes of a finished report, whose text is ASCII."""
+    if isinstance(report, _DirectReport):
+        text = _CountedText()
+        _stream_json(report.document, text)
+        return text.size + 1  # with the end of its line
+    if isinstance(report, io.TextIOWrapper):
+        return report.buffer.getbuffer().nbytes
+    return report.size
+
+
+def _fits_container(report):
+    """A finished report on its way out. In a container it first has to fit into the share for files."""
+    if _PROCESS_MEMORY is not None and _PROCESS_MEMORY.contained:
+        _PROCESS_MEMORY.admit_report(report)
+    return report
 
 
 def _memory_status():
@@ -11246,12 +11413,61 @@ def _memory_probe(lib, args, inputs, overrides, volume_weighted, groups=()):
     return state
 
 
+def _given_container(args, planning):
+    """The memory of the container that --container-memory-limit names. A plan goes on where the
+    system has set no limit. A run is refused there, and where not all of its files would count."""
+    option = "--container-memory-limit"
+    for beside, reason in (
+            (args.process_memory_limit is not None or args.work_file_limit is not None,
+             "--process-memory-limit or --work-file-limit: it sets both"),
+            (not planning and isinstance(_REPORT_OUTPUT, _CandidateOutput),
+             "a report channel: it keeps files of its own"),
+            (not planning and args.profile != "jailed" and "PF_SCRATCH_ARENA_FD" in os.environ,
+             "a scratch area without --profile jailed: the engine does not count its files beside it"),
+            (not planning and os.environ.get("PF_RUN_QUOTA_MODE") == "managed",
+             "a quota of the host: the engine does not count its files beside it")):
+        if beside:
+            raise _request_invalid(f"error: {option} cannot be combined with {reason}",
+                                   "arguments", exit_status=2)
+    given = args.container_memory_limit
+    if given == "auto":
+        given = _container_limit(_CONTAINER_GROUP)
+        if given is None and not planning:
+            raise _request_invalid(
+                f"error: {option} auto: the system has set no memory limit for this container; write "
+                "its memory in bytes in place of auto", "arguments", exit_status=2)
+    return given
+
+
+def _look_at_files(args, limit):
+    """Where the files of a run are memory, a limit for the program alone can't keep the whole
+    inside, so it is refused. A run without a limit gets one line there when the system has set one
+    for its container. Only a run that could take --container-memory-limit is looked at."""
+    if (args.validate_window_only or args.profile == "jailed" or "PF_SCRATCH_ARENA_FD" in os.environ
+            or os.environ.get("PF_RUN_QUOTA_MODE") == "managed"
+            or isinstance(_REPORT_OUTPUT, _CandidateOutput)):
+        return
+    size = _container_limit(_CONTAINER_GROUP) if limit is None else None
+    if limit is None and size is None or not _files_in_memory(args.spill_dir):
+        return
+    if limit is not None:
+        raise _request_invalid(
+            "error: --process-memory-limit holds the program alone, and in "
+            f"{_disk_report_directory(args.spill_dir)} the files of this run are memory too; set "
+            "--container-memory-limit in its place", "arguments", exit_status=2)
+    print(f"run_json: the container has {_in_mebibytes(size)}, and the files of this run count in it, "
+          "because they are memory too; --container-memory-limit auto, or "
+          "PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto, keeps the run and its files inside",
+          file=sys.stderr)
+
+
 def _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples):
     """Count every part before a bar is read. A plan is complete here. A limit below the
     minimum is refused, a sufficient one is in force from here on. Returns at once when no
     option asks for the number."""
     planning = getattr(args, "memory_plan", False)
     limit = getattr(args, "process_memory_limit", None)
+    contained = getattr(args, "container_memory_limit", None) is not None
     work_files = getattr(args, "work_file_limit", None)
     memory = _PROCESS_MEMORY
     recorded = memory is not None and memory.record is not None
@@ -11260,17 +11476,21 @@ def _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples):
                                "area has a size of its own", "arguments", exit_status=2)
     if work_files not in (None, "auto"):
         memory.limit_work_files(work_files)
-    counted = limit is not None or work_files == "auto" or recorded
+    if not (planning or contained or work_files is not None):
+        _look_at_files(args, limit)
+    counted = limit is not None or contained or work_files == "auto" or recorded
     if not planning and (not counted or args.validate_window_only):
         return  # a validation runs no strategy
     for name in ("validate_window_only", "run_phase_fd"):
         if planning and getattr(args, name) not in (None, False):
             raise _request_invalid("error: --memory-plan cannot be combined with --"
                                    + name.replace("_", "-"), "arguments", exit_status=2)
-    limited = limit is not None and not planning
+    limited = (limit is not None or contained) and not planning
     memory.planning, memory.store_limit = planning, args.memory_limit
     memory.limit = None if limit == "auto" else limit
-    memory.closed = args.profile == "jailed"
+    memory.closed, memory.contained = args.profile == "jailed", contained
+    if contained:
+        memory.container = _given_container(args, planning)
     _load_late_parts(args, limited)
     groups = memory.count_files(args)
     if work_files == "auto":
@@ -11290,12 +11510,19 @@ def _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples):
     if work_files == "auto":  # once more: only the library names its recorded series
         memory.limit_work_files(memory.file_limit())
     memory.measure_program(limited)
+    if contained and memory.closed:  # its area follows from the container, not from what is there
+        memory.arena = memory.scratch_area()
     memory.number = memory.total()
+    memory.usual_container = _whole_mebibytes(memory.number + memory.beside_program() + memory.files())
+    if memory.container is not None:
+        memory.share_container()
     if limit == "auto":
         memory.limit = memory.number
     memory.share_out(args)
     if planning:
         raise _MemoryPlanned(memory.line())
+    if contained:
+        memory.limit_work_files(memory.file_share)
     if limited:
         memory.stop_at_limit()
 
@@ -11363,8 +11590,11 @@ def _memory_failure(failure):
         return memory.out_of_memory(), code, {}
     if (args or {}).get("reason") == "arena_exhausted":
         text += (f": the scratch area has {memory.arena} bytes, the memory plan of this run asks for "
-                 f"{memory.scratch_area()} (scratch_area_bytes)")
-    return text, code, args
+                 f"{memory.named_area or memory.scratch_area()} (scratch_area_bytes)")
+        if memory.contained:
+            text += (f" in a container of {_in_mebibytes(memory.container)}: "
+                     "give the run a larger container")
+    return memory.share_advice(text), code, args
 
 
 def _memory_main(argv, binary_inputs):
@@ -11381,6 +11611,8 @@ def _memory_main(argv, binary_inputs):
             raise
         _PROCESS_MEMORY.free_reserve()
         if not _memory_ran_out(error):
+            if isinstance(error, RunFailure):  # its text is all that it has in args
+                error.args = (_PROCESS_MEMORY.share_advice(str(error)),)
             raise
     if line is not None:
         return _write_report(line)
@@ -11418,6 +11650,13 @@ def _parse_process_memory(parser, argv):
         help="Most bytes that the run's work files may hold, or auto for the size that "
              "--memory-plan counts for them and for the report; not for --profile jailed; "
              "overrides PINEFORGE_WORK_FILE_LIMIT_BYTES.")
+    parser.add_argument(
+        "--container-memory-limit", type=_process_memory_limit, metavar="BYTES",
+        default=os.environ.get("PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES"),
+        help="The memory of the container that the run is in, or auto for the limit that the system "
+             "has set. The program and all its files share it, so this stands in place of "
+             "--process-memory-limit and --work-file-limit. Overrides "
+             "PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES.")
     argv = _legacy_abbreviations(argv, previous, previous + _MEMORY_OPTIONS)
     if _PROCESS_MEMORY is not None and _PROCESS_MEMORY.channel:
         argv = _without_options(argv, _PROCESS_MEMORY.channel)

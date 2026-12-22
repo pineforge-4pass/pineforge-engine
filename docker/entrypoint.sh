@@ -119,14 +119,14 @@
 #   4  backtest, compile-guard or build-only request/manifest failure
 #   5  transpile failure (unsupported Pine construct or syntax error)
 #
-# Memory and scratch controls (environment): PINEFORGE_MEMORY_PLAN=1 prints what the run and its container can need and
-# runs nothing (a chart is optional); PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES (memory) and PINEFORGE_WORK_FILE_LIMIT_BYTES (its
-# work files), each auto or a number, are for the run, not for the compiler; PINEFORGE_MEMORY_RECORD names a file for one line
-# about the run. PINEFORGE_COMMAND_SCRATCH_MAX_BYTES caps the bytes the command-store scratch may extend (one thread, in total);
-# TMPDIR picks the disk-backed scratch directory (PINEFORGE_COMMAND_SCRATCH_DIR: command stores only); PF_SCRATCH_ARENA_FD=5 with
-# PF_SCRATCH_ARENA_BYTES supplies an inherited arena, PF_SCRATCH_ARENA_JAILED=1 requires a sealed memfd, and PF_SCRATCH_WINDOW_BYTES
-# (default 32 MiB) caps what is mapped at once; PINEFORGE_RUN_JSON_PROFILE=jailed selects the bounded-memory profile.
-# Defaults, units and limits: docs/pages/memory-management.md in the engine repository.
+# Memory and scratch controls (environment): PINEFORGE_MEMORY_PLAN=1 prints what the run and its container can need and runs nothing (a
+# chart is optional). PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES (the container with its files) or PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES (memory)
+# and PINEFORGE_WORK_FILE_LIMIT_BYTES (its work files), each auto or a number, are for the run, not for the compiler;
+# PINEFORGE_MEMORY_RECORD names a file for one line about the run. PINEFORGE_COMMAND_SCRATCH_MAX_BYTES caps the bytes the command-store
+# scratch may extend (one thread, in total); TMPDIR picks the disk-backed scratch directory (PINEFORGE_COMMAND_SCRATCH_DIR: command
+# stores only); PF_SCRATCH_ARENA_FD=5 with PF_SCRATCH_ARENA_BYTES supplies an inherited arena, PF_SCRATCH_ARENA_JAILED=1 requires a
+# sealed memfd, and PF_SCRATCH_WINDOW_BYTES (default 32 MiB) caps what is mapped at once; PINEFORGE_RUN_JSON_PROFILE=jailed selects the
+# bounded-memory profile. Defaults, units and limits: docs/pages/memory-management.md in the engine repository.
 set -euo pipefail
 
 PREFIX="${PINEFORGE_PREFIX:-/opt/pineforge}"
@@ -465,15 +465,15 @@ if [[ ! -f "${OHLCV}" && ! "${PINEFORGE_MEMORY_PLAN:-}" =~ ^(1|true|yes|on)$ ]];
     exit 2
 fi
 
+group_limit="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || true)"
+if [[ "${group_limit}" =~ ^[0-9]{1,18}$ && "${group_limit}" -lt 1073741824 ]]; then  # said, not refused
+    echo "[pineforge] the container has $((group_limit / 1048576)) MiB, and compiling can take 700 to 850 MB; PINEFORGE_BUILD_ONLY=1 compiles in a step of its own, so that only this step needs a larger container" >&2
+fi
 echo "[pineforge] compiling strategy.cpp ..." >&2
-
-# Same link incantation as tutorial/CMakeLists.txt, condensed:
-# whole-archive forces the c_abi.cpp symbols (pf_version_get,
-# strategy_set_trace_enabled, etc.) into the .so even though the
-# strategy body never references them.
-# -ffp-contract=off is parity-critical: the static lib is built with it
-# (CMakeLists.txt) so FMA contraction can't reassociate float ops. The strategy
-# TU must match or any inlined TA/sizing math drifts at the last ULP.
+# Same link incantation as tutorial/CMakeLists.txt, condensed: whole-archive forces the c_abi.cpp symbols
+# (pf_version_get, strategy_set_trace_enabled, etc.) into the .so even though the strategy body never references them.
+# -ffp-contract=off is parity-critical: the static lib is built with it (CMakeLists.txt) so FMA contraction can't
+# reassociate float ops. The strategy TU must match or any inlined TA/sizing math drifts at the last ULP.
 COMPILE_GUARD_ORIGINAL=false
 if [[ -n "${PINEFORGE_COMPILE_WALL_MS+x}" ||
       -n "${PINEFORGE_COMPILE_AS_BYTES+x}" ||

@@ -72,21 +72,22 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                     "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
                 target_compile_options(batch_process_memory_strategy PRIVATE -ffp-contract=off)
                 # A row symbols_N_B has N other symbols with B bars each, a row files_B_N a chart with B bars and N other symbols.
-                # By hand: trades_100000, jailed_trades_100000, files_100000_10, times, and files_series_100000 with the
-                # library of limit_outputs.
+                # By hand: trades_100000, orders_10000, jailed_trades_100000, files_100000_10, times, and files_series_100000
+                # with the library of limit_outputs.
                 foreach(case plan_bars plan_only plan_unknown plan_sums plan_refused counts_grid counts_symbols counts_refused
                              number_starts number_settings number_targets limit_refused limit_usage limit_missing limit_parts
                              limit_minimum limit_at_once limit_throws limit_noexcept limit_files limit_own_files record entrypoint
-                             trades_25000 files_20000_2 symbols_0_100000 symbols_1_100000 symbols_2_100000
-                             symbols_5_100000 symbols_10_100000 symbols_10_200000
-                             jailed_grid jailed_area jailed_small_area jailed_report jailed_trades_20000
-                             jailed_symbols_1_100000 jailed_symbols_2_100000 jailed_symbols_5_100000
-                             jailed_symbols_10_100000)
+                             trades_25000 orders_1000 files_20000_2 symbols_0_100000 symbols_1_100000 symbols_2_100000
+                             symbols_5_100000 symbols_10_100000 symbols_10_200000 container_auto container_options
+                             jailed_grid jailed_area jailed_small_area jailed_report jailed_trades_20000 container_no_disk
+                             jailed_symbols_1_100000 jailed_symbols_2_100000 jailed_symbols_5_100000 container_closed
+                             jailed_symbols_10_100000 container_shares container_files container_smallest container_full)
                     add_test(NAME test_batch_process_memory_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_process_memory.py
                             ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_process_memory_strategy>
                             $<TARGET_FILE:run_json_stdout_strategy>)
                 endforeach()
+                set_tests_properties(test_batch_process_memory_orders_1000 PROPERTIES LABELS "slow;mem")
                 if(TARGET outputs_series_fixture_strategy)
                     add_test(NAME test_batch_process_memory_limit_outputs
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_process_memory.py

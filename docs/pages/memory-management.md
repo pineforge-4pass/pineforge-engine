@@ -98,10 +98,12 @@ bytes.
 | `minimum_bytes` | The smallest limit that this run accepts. It is possible, but [slow](#memory_process) |
 | `total_bytes` | The number for the program: `minimum_bytes` and 64 MiB. With `--memory-limit M`: all parts but the stores, M and 16 MiB |
 | `files_bytes` | All files of the run: its bar files, its work files and its report. In the jailed profile: the bar files alone |
-| `container_bytes` | The number for a [container](#memory_container) that keeps all these files in its memory |
-| `container_disk_bytes` | The number for a container that has a disk for these files |
+| `container_bytes` | The number for a [container](#memory_container) that keeps all these files in its memory. The library (`--so`) and the generated source (`--generated-cpp`) are in it too |
+| `container_disk_bytes` | The number for a container that has a disk for the files of the run. The library and the generated source are in it too |
 | `scratch_area_bytes` | The size that the scratch area should have. It is there only in the jailed profile |
-| `process_memory_limit` | The limit of the run. It is there only when you set one |
+| `container_memory_limit` | The size of the container. It is there only when you set [one limit for a container](#memory_container) |
+| `work_file_limit` | The share of the files in that container. The jailed profile has none |
+| `process_memory_limit` | The limit of the run. It is there only when you set one, and in a container with a limit it is the program's share |
 | `open` | What can still go above the number, in words |
 | `formula` | The factors to [work the number out](#memory_formula_file) for other bars and symbols |
 
@@ -194,11 +196,14 @@ Count like this:
 * A bar file counts with its real size. If you only know its bars, take
   `bar_file_bytes` for each of them. That is the size of a binary file. A CSV file
   is larger.
+* The library (`--so`) and the generated source (`--generated-cpp`) lie in the
+  container too. Their sizes are a part of `container_fixed_bytes`.
 
 **An example.** A chart and ten other symbols have 1,051,200 one-minute bars
 each. That is two years of a market that never closes. The strategy is a small
-one with every word in `open`. Its file from `pineforge-run` has 139,460,608 as
-`fixed_bytes` and 152,043,520 as `container_fixed_bytes`:
+one with every word in `open`. Its library has 6,000,000 bytes and its generated
+source 100,000. Its file from `pineforge-run` has 139,460,608 as `fixed_bytes` and
+158,143,520 as `container_fixed_bytes`:
 
 | Part | Sum | Bytes |
 | --- | --- | ---: |
@@ -209,12 +214,12 @@ one with every word in `open`. Its file from `pineforge-run` has 139,460,608 as
 | `n` | the four rows above | 642,078,720 |
 | `n / spare_divisor` | 642,078,720 / 50 | 12,841,574 |
 | `total_bytes` | 139,460,608 + 642,078,720 + 12,841,574 | 794,380,902 |
-| `container_disk_bytes` | 152,043,520 + 642,078,720 + 12,841,574 = 806,963,814, raised to 770 MiB | 807,403,520 |
+| `container_disk_bytes` | 158,143,520 + 642,078,720 + 12,841,574 = 813,063,814, raised to 776 MiB | 813,694,976 |
 | All bar files, binary | 48 x 11,563,200 | 555,033,600 |
 | Work files and report for the chart | (896 + 704) x 1,051,200 | 1,681,920,000 |
 | Work files for ten other symbols | 8 x 10,512,000 | 84,096,000 |
 | `files_bytes` | the three rows above | 2,321,049,600 |
-| `container_bytes` | 806,963,814 + 2,321,049,600 = 3,128,013,414, raised to 2,984 MiB | 3,128,950,784 |
+| `container_bytes` | 813,063,814 + 2,321,049,600 = 3,134,113,414, raised to 2,989 MiB | 3,134,193,664 |
 
 Take the factors from your own file. Those of `run_json.py` are larger for a
 symbol, for a feed and for the work files.
@@ -258,6 +263,11 @@ Use `total_bytes`, which `auto` takes.
   `setting_rejected` gives `input="process_memory_limit"`,
   `reason="value_below_minimum"` and `minimum_bytes` in decimal digits. Any
   limit from `minimum_bytes` upwards is accepted.
+* **The work files have to lie on a disk.** This limit holds the program alone. Where
+  the files of the run are memory too, it is refused before a bar is read, also when
+  the folder looks like one on a disk. Set [one limit for the container](#memory_container)
+  in its place, or [a limit for the files](#memory_work_files) beside it. The jailed
+  profile has its files inside the number.
 * **At the limit the run ends.** Linux gives the program no more private memory
   than the limit. A script that makes more than that ends the run with
   `out_of_memory` and exit status 1. The message names the limit, its parts, the
@@ -276,7 +286,8 @@ sizes. With `--memory-limit M` they get up to M bytes: `auto` and
 `--memory-limit 67108864` give the stores exactly 64 MiB.
 
 Both programs count the [jailed profile](#memory_closed). `pineforge-run` cannot
-combine the plan, the limit, the [record](#memory_record) or
+combine the plan, the limit, the [limit for a container](#memory_container), the
+[record](#memory_record) or
 [`--work-file-limit auto`](#memory_work_files) with `--bench`, `--report-replay` or
 `--metrics-only`. Its plan also refuses `--report-sink-fd`, `--capabilities-json`
 and `--validate-window-only`. `run_json.py` refuses the plan
@@ -292,7 +303,8 @@ null in the place of every sum. Compile the strategy again.
 A run writes work files: the rows that do not fit into the engine's stores, and
 the rows that its report is made from. `--work-file-limit auto` limits them, and
 so does the variable `PINEFORGE_WORK_FILE_LIMIT_BYTES=auto`. The flag wins over the variable.
-This helps most in a container that keeps its files in memory:
+In a container that keeps its files in memory use [one limit](#memory_container) for
+the program and its files instead. This one is for a disk with little room:
 
 ```bash
 pineforge-run --so strategy.so --ohlcv chart.csv --input-tf 1 --script-tf 60 \
@@ -360,30 +372,68 @@ in a folder that you mounted. Otherwise the file is gone with the container.
 
 ## Give a run a container of the right size {#memory_container}
 
-The [plan](#memory_plan) has a number for each kind of machine:
+A container without a disk, as on Cloud Run, keeps every file in its memory: the bar
+files, the work files and the report. One setting keeps a run inside it, files
+included:
 
-| Key | Use it when |
-| --- | --- |
-| `container_bytes` | the machine has no disk of its own for the files. They then lie in the memory of the container, as on Cloud Run. The bar files, the work files and the report are in this number |
-| `container_disk_bytes` | the bar files, the work files and the report lie on a disk |
+1. Take `container_bytes` from the [plan](#memory_plan), or
+   [work it out](#memory_formula_file). Give the container that much memory.
+2. Set `PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto` for the run. The option
+   `--container-memory-limit auto` says the same and wins over the variable.
 
-1. Take the key that fits from the plan, or [work it out](#memory_formula_file).
-   Put it into the memory setting of the container.
-2. Set `PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES=auto` for the run. The program then
-   stays inside `total_bytes`.
-3. If the files lie in memory, set `PINEFORGE_WORK_FILE_LIMIT_BYTES=auto` too. The
-   [work files](#memory_work_files) then stay inside their room.
+`auto` is the limit that the system has set for the container. Without one the run
+is refused. Then write the memory of the container in bytes in the place of `auto`.
 
-Give a container this number only when nothing else runs in it. A service in the
-same container needs its own memory on top.
+Without a setting nothing keeps the run inside. When the system has limited the
+container and the work files are memory there, the run says so before the first bar, in
+one line on standard error, and goes on.
 
-Both numbers are larger than `total_bytes`. They count the shell that starts the
-program and the pages that the system needs for itself. With a report channel
-they also count the report supervisor, which is a second process. So ask for the
-plan with the options of that channel.
+With a disk that is mounted into the container, name it with `TMPDIR` and keep the
+bar files and the report there too: these files don't count, `container_disk_bytes`
+and `--process-memory-limit auto` are right, and the setting above is not needed. On
+Cloud Run a project can have to ask for such a disk first.
+
+Give a container one of these numbers only when nothing else runs in it. A service
+in the same container needs its own memory on top. With a report channel a second
+program watches the run. So ask for the plan with the options of that channel.
 
 In the image, `PINEFORGE_MEMORY_PLAN=1` prints the plan in the place of the run.
 The chart is then optional.
+
+### How a container is shared {#memory_container_shares}
+
+First comes what no run can do without: the `minimum_bytes` of the program, the bar
+files, the library and the generated source, and 12 MiB for small files, for the shell
+that starts the program and for the pages that the system needs for itself. The
+program and the files of the run share the rest:
+
+* **In a container of `container_bytes`** each has what the plan names for it. The
+  program has `total_bytes`, and the files have room for a closed trade on every
+  bar. These are the limits of `--process-memory-limit auto` and
+  `--work-file-limit auto`.
+* **In a larger container** each also gets half of what is left over. So a larger
+  one helps a script with long lists, and a run with many trades too.
+* **In a smaller container** each gets half of the rest, and no more than the plan
+  names for it. What one of them can't use goes to the other.
+
+The plan with this limit prints both shares. A run keeps to these rules:
+
+* **A container that is too small is refused.** That happens before a bar is read.
+  `setting_rejected` gives `input="container_memory_limit"`,
+  `reason="value_below_minimum"` and `minimum_bytes`, the smallest container for
+  this run. Every size from there on is accepted.
+* **When a share is used up, the run ends** with `out_of_memory` or
+  `run_resource_quota_exceeded` and exit status 1. The message names the share and
+  the size of the container. Start the run again in a larger one.
+* **Every work file counts,** wherever it lies, also on a mounted disk.
+* **A report that goes into a file counts too.** Its size is known before its first
+  byte. If it does not fit beside the files that are still there, the run ends
+  without a byte of it.
+* **The limit stands alone.** It sets the limits of the program and of its work
+  files, so it can't be combined with these two. It also refuses a report channel,
+  which keeps files of its own.
+* **It is for the run alone.** The compiler, which the image starts first, does not
+  follow it.
 
 ### The room for the files
 
@@ -400,9 +450,9 @@ measured these sizes with one-minute bars:
 
 A run that closes more trades than the chart has bars can need more room. So can a
 script that takes back several orders on every bar and places them again, when none
-of them fills for most of the run. With `--work-file-limit auto` such a run ends
-with `run_resource_quota_exceeded`. Start it again with a larger number of bytes in
-the place of `auto`.
+of them fills for most of the run. With a limit for its files such a run ends with
+`run_resource_quota_exceeded`. Start it again in a larger container, or with a larger
+number of bytes in the place of `--work-file-limit auto`.
 
 A run on every history tick has a list in its report with a row for each bar of
 the chart. The plan counts these rows in the work files and in the report. In the
@@ -410,12 +460,16 @@ jailed profile and with `--report-sink-fd` the text of the list waits in memory.
 is then a part of `total_bytes` too.
 
 A disk makes the container much smaller. In the [example](#memory_formula_file) it
-takes 770 MiB with a disk and 2,984 MiB without one. If your service can give the
-container a disk volume, put the files there and use `container_disk_bytes`.
+takes 776 MiB with a disk and 2,989 MiB without one.
 
 The work files go to `TMPDIR`, else `/tmp`. If that is a tmpfs or ramfs, both
 programs take `/var/tmp`. If that is one too, they refuse the run. This also
 holds on a machine without a disk.
+
+A folder can be memory without looking like it, as in a container without a disk. A run
+finds out before the first bar when it has `--process-memory-limit` alone, or no limit
+in a container that has one: it writes up to 8 MiB into a file there and sees where
+Linux counts them. The file is gone again at once.
 
 ### The jailed profile {#memory_closed}
 
@@ -429,6 +483,12 @@ part of the number.
 3. Start the run with `--process-memory-limit auto`.
 
 If you ask again when the area is there, the plan is the same.
+
+[One limit for a container](#memory_container) works here too. Give it to the plan and
+to the run, in the place of `--process-memory-limit`. The plan then names a
+`scratch_area_bytes` that fits into this container. The run takes the area as it is,
+and the program has all that the container leaves. Send the report of such a run into
+a pipe: 4 MiB are left for files outside the area.
 
 To [work the numbers out](#memory_formula_file), save the plan of this profile. Add
 the scratch area to `n`. Everything else in the sum for `n` stays:
@@ -468,9 +528,11 @@ Give that step 1 GiB. With `PINEFORGE_BUILD_ONLY=1` the image compiles a strateg
 and does not run it. `PINEFORGE_WORK_DIR` then names the empty folder for the
 library.
 
-The compiler is not in the plan. A container that compiles and then runs needs
-the larger of the two: 1 GiB or its own number from the plan. The compiler has
-ended before the run starts.
+The compiler is not in the plan, and no limit of the run holds for it. A container
+that compiles and then runs needs the larger of the two: 1 GiB or its own number from
+the plan. The compiler has ended before the run starts. When the system limits the
+container to less than 1 GiB, the image says so on standard error before it compiles,
+and goes on.
 
 ## Set one memory limit for the stores {#memory_total}
 
@@ -1114,8 +1176,9 @@ to EOF got exit status 0 and a complete verified trailer.
 | --- | --- | --- | --- |
 | `--memory-plan` | flag of `pineforge-run`, `run_json.py` and `pineforge-live run`; Linux | off | Prints the memory of a [backtest](#memory_plan) or of a [live run](#memory_live) and runs nothing |
 | `PINEFORGE_MEMORY_PLAN=1` | environment, read by the release entry point | unset | Prints the [plan](#memory_container) in the place of the run |
-| `--process-memory-limit auto` or `BYTES`, `PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES` | flag of `pineforge-run`, `run_json.py` and `pineforge-live run`, or environment; Linux | no limit | One limit for the whole program, for a [backtest](#memory_process) or a [live run](#memory_live) |
+| `--process-memory-limit auto` or `BYTES`, `PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES` | flag of `pineforge-run`, `run_json.py` and `pineforge-live run`, or environment; Linux | no limit | One limit for the whole program, for a [backtest](#memory_process) or a [live run](#memory_live). A backtest refuses it on its own where the work files are memory |
 | `--work-file-limit auto` or `BYTES`, `PINEFORGE_WORK_FILE_LIMIT_BYTES` | flag of `pineforge-run` and `run_json.py`, or environment | no limit | [One limit for the work files of a run](#memory_work_files). The engine reads the variable, so a number in it holds in every host; `auto` is for these two programs. Beside a scratch area the engine does not count |
+| `--container-memory-limit auto` or `BYTES`, `PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES` | flag of `pineforge-run` and `run_json.py`, or environment; Linux | no limit | [One limit for a container](#memory_container) that keeps its files in memory. It stands in the place of the two limits above |
 | `--memory-limit BYTES`, `PINEFORGE_MEMORY_LIMIT_BYTES` | flag of `pineforge-run`, `run_json.py` and `pineforge-live run`, or environment | the default size of each store | [One limit for all stores](#memory_total), at least 437,888 bytes |
 | `--memory-record FILE`, `PINEFORGE_MEMORY_RECORD` | flag of `pineforge-run` and `run_json.py`, or environment; a file | none | Writes [one line about the run](#memory_record) when it is over |
 | `PINEFORGE_COMMAND_SCRATCH_MAX_BYTES` | environment, positive decimal `uint64` | unset: no cap | Caps the bytes the command-store backings of one thread may extend, in total. A malformed value fails the run with `scratch_configuration_invalid`; exceeding it fails with `scratch_io_failed` |
@@ -2143,12 +2206,13 @@ compiled does not do that. Convert and compile it again.
 | --- | --- |
 | `scratch_capacity_exceeded`, argument `resource` | `cohort_ids_total`: historical cohort IDs or their aggregate bytes exceed `U/B_U` (default 65,536 IDs / 4,194,304 bytes); `cohort_orders_live`: admission would exceed the host's explicit live-ID limit in the bounded profile; `cohort`: an ID is longer than 64 bytes, generic cohort-region capacity, or a nonzero generic Store live-object policy. Other names identify the exhausted slab region, except `layout`, which labels a layout refusal and is not a byte region. Refusals precede store changes. The former capped Store default is now 0 (unbounded); exact native limits replace normalization, and finite text omits the approved maximum. Native embedders/tests alone set this policy; scripts need recompilation with new headers for the default. Admit larger maxima, close/cancel live orders sooner, or use shorter/reused IDs as applicable before another attempt |
 | `report_sink_failed`, reason `arena_exhausted` | The inherited arena filled. A host may re-place the run on a larger arena; one that makes a single attempt returns the failure. The plan names [the size that the area should have](#memory_closed) |
-| `run_resource_quota_exceeded`, resource `scratch_bytes` | The work files of the run need more than [their limit](#memory_work_files). The message names the limit and the option to raise. A quota of the host has the same code |
+| `run_resource_quota_exceeded`, resource `scratch_bytes` | The work files of the run need more than [their limit](#memory_work_files). The message names the limit and the option to raise. When the limit is their share of a [container](#memory_container), it asks for a larger container. A quota of the host has the same code |
 | `scratch_io_failed` | A scratch read, write, create or resize failed, including real syscall `ENOMEM`, or the command-scratch byte cap was reached |
 | `report_sink_failed`, reason `scratch_io` | The native command journal could not read or write its scratch file, or the page did not match its directory record and seal. File-offset exhaustion, disk errors and missing bytes remain typed failures. A failed spill leaves the event resident for retry |
 | `scratch_configuration_invalid` | `PINEFORGE_COMMAND_SCRATCH_MAX_BYTES` or `PINEFORGE_WORK_FILE_LIMIT_BYTES` is not a positive decimal. The message says which of the two it is |
-| `out_of_memory` | A required C++ allocation failed, including script scratch, arena directories/metadata, store workspace, owning decode, caller-owned output values or error-diagnostic construction. It is not relabelled as I/O or a capacity failure. With a [limit for the whole program](#memory_process) it also says that the run needs more than this limit. The message then names the limit, its parts and the option to raise |
+| `out_of_memory` | A required C++ allocation failed, including script scratch, arena directories/metadata, store workspace, owning decode, caller-owned output values or error-diagnostic construction. It is not relabelled as I/O or a capacity failure. With a [limit for the whole program](#memory_process) it also says that the run needs more than this limit. The message then names the limit, its parts and the option to raise. When the limit is the program's share of a [container](#memory_container), it asks for a larger container |
 | `setting_rejected`, input `process_memory_limit` | The limit for the whole program is below `minimum_bytes`. No bar was read |
+| `setting_rejected`, input `container_memory_limit` | The [container](#memory_container) is smaller than `minimum_bytes`, which is the smallest one for this run. No bar was read |
 | `pine_string_error`, reason `regex_resource_limit` | `str.match` stopped a search that needs too much work space. That happens with a very long text and a pattern that repeats, such as `([ab])*c`. Use a shorter text or a simpler pattern |
 
 Failure to allocate the optional command-cache slab disables both the cache and

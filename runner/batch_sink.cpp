@@ -11,6 +11,8 @@
 
 namespace pineforge::batch {
 namespace {
+// A block counts with its first byte.
+std::uint64_t blocks(std::uint64_t bytes) { return (bytes + 4095) / 4096 * 4096; }
 // All files of a run share one limit. The strategy library counts only those that it opens, so
 // the program adds up all of them before it writes on into a file of its own.
 struct WorkFiles {
@@ -37,10 +39,11 @@ struct WorkFiles {
         if (unseen + blocks > step) look(requested);
         unseen += blocks;
     }
-    void look(std::size_t requested) {
+    // `used` comes with what counts beside the files that are found here.
+    void look(std::uint64_t requested, std::uint64_t used = 0, const char* artifact = "json",
+              const char* stage = "assembly") {
         // What still waits in a buffer is in no file yet.
         check(!std::fflush(nullptr), "report column write failed");
-        std::uint64_t used = 0;
         for (const auto& path : sinks) {
             struct stat file{};
             if (!::stat(path.c_str(), &file)) used += file.st_blocks * 512;
@@ -53,8 +56,8 @@ struct WorkFiles {
         if (used > *limit)
             throw Failure("the run's work files need more than their limit of " + std::to_string(*limit) +
                           " bytes; raise --work-file-limit", "run_resource_quota_exceeded",
-                          object({{"artifact","json"},{"limit",*limit},{"peak",peak},{"requested",requested},
-                                  {"resource","scratch_bytes"},{"stage","assembly"},{"used",used}}));
+                          object({{"artifact",artifact},{"limit",*limit},{"peak",peak},{"requested",requested},
+                                  {"resource","scratch_bytes"},{"stage",stage},{"used",used}}));
         unseen = 0;
     }
 } work_files;
@@ -75,6 +78,11 @@ void limit_own_files(std::uint64_t bytes) {
         WorkFiles::each_open([](const struct stat& file) { work_files.callers.emplace(file.st_dev, file.st_ino); });
     work_files.limit = bytes;
 }
+void admit_report(int fd, std::uint64_t bytes) {
+    struct stat file{};
+    if (::fstat(fd, &file) || !S_ISREG(file.st_mode)) return;
+    work_files.look(bytes, file.st_blocks * 512 + blocks(bytes), "stdout", "publication");
+}
 
 Column::Column(const string& dir) {
     if (dir.empty()) return;
@@ -91,6 +99,7 @@ Column::Column(const string& dir) {
 }
 void Column::append(string_view row) {
     if (again_) {
+        bytes_ += row.size() + 1;
         ++size;
         return;
     }
@@ -111,8 +120,6 @@ void Column::append(string_view row) {
     }
     auto f = file_.get();
     if (work_files.limit) {
-        // A block counts with its first byte.
-        const auto blocks = [](std::uint64_t bytes) { return (bytes + 4095) / 4096 * 4096; };
         const auto length = row.size() + 1;
         work_files.admit(blocks(bytes_ + length) - blocks(bytes_), length);
         bytes_ += length;
@@ -163,6 +170,19 @@ void Column::publish(int fd) {
         write_all(fd, {data.data(),n});
     }
     check(!std::ferror(file_.get()) && (size == 0 || pending), "column read failed");
+}
+std::uint64_t Column::published() const {
+    if (file_ || again_) return size ? bytes_ - 1 : 0; // nothing stands behind the last row
+    std::uint64_t bytes = 0;
+    for (const auto& piece : pieces_) bytes += piece.size();
+    return bytes;
+}
+std::uint64_t Report::bytes() const {
+    std::uint64_t total = start.size() - warnings.size() + end.size();
+    for (const auto& list : warnings) total += list.published();
+    if (!middle.empty()) total += trades.published() + middle.size() + equity.published();
+    for (const auto& [list, after] : lists) total += list.published() + after.size();
+    return total;
 }
 void Report::publish(int fd) {
     string_view rest = start;

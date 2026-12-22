@@ -7,20 +7,24 @@ profile, with an area of the size in its plan. The case "files" compares the fil
 run with the room that the plan has for them. In the last two a trade closes on every bar,
 the most that the plan counts for one. The case "growth" gives a run in the closed profile
 twice the bars and allows it no more memory than these take themselves. The case "memory"
-looks for the list in the memory that the plan counts for a bar. The case "orders" is not in
-the test list, start it by hand: it asks the same as "files" of a run that places two orders
-again at every calculation, each time under a new name.
+looks for the list in the memory that the plan counts for a bar. The case "report" sends the
+report of a closed run into a file that has just enough room for it, and then too little. The
+case "orders" is not in the test list, start it by hand: it asks the same as "files" of a run
+that places two orders again at every calculation, each time under a new name.
 """
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
 from kept_pages import compares_memory
-from test_batch_memory_limit import RUN_JSON
-from test_batch_process_memory import (BAR, HIGH_WATER, JAILED, LIMIT, MIB, WORK_LIMIT, area,
-                                       closed_trades, left_in_files, measured, plan, without)
-from test_tick_list_report import MANY, SMALL, chart, rows_of
+from test_batch_memory_limit import FIXED_CLOCK, RUN_JSON
+from test_batch_process_memory import (BAR, CONTAINER, HIGH_WATER, JAILED, LIMIT, MIB, STARTER,
+                                       WORK_LIMIT, area, closed_trades, left_in_files, measured, plan,
+                                       without)
+from test_tick_list_report import FEW, MANY, SMALL, chart, rows_of
 
 TRADES = {"TEST_TRADES": "1"}
 # The closed profile takes 65,536 order names in all, and this script makes only one then.
@@ -95,6 +99,31 @@ def files_fit(command, work, settings, least):
     assert code == 0 and closed_trades(output) == trades, output[:2000]
 
 
+def counts_its_report(script, work):
+    """In a container a closed run has 4 MiB for files outside its area. The size of its report is
+    known before the first byte, with the list that the engine still keeps."""
+    command = [*script, *chart(work, FEW, SMALL), *JAILED]
+    document = plan(command)
+    command += [CONTAINER, str(document["container_bytes"])]
+    settings = {**HOLD, **area(document["scratch_area_bytes"])}
+    report, code, _ = measured(command, work, settings)
+    assert code == 0, report[:2000]
+    rows_of(json.loads(report)["diagnostics"]["warnings"], FEW)
+
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("PINEFORGE_", "PF_"))}
+    target, block = work / "report.json", 4096
+    room = 4 * MIB // block - -(-len(report) // block)
+    assert room > 1, f"NOT COMPARED: a report of {len(report)} bytes"
+    # Two reports can differ by some characters, in the time that the run took.
+    for kept, refused in ((room - 1, None), (room + 2, "run_resource_quota_exceeded")):
+        target.write_bytes(b" " * block * kept)
+        with target.open("ab") as file:
+            subprocess.run([sys.executable, "-I", "-S", "-c", STARTER, work / "end", *command],
+                           stdout=file, env={**env, **FIXED_CLOCK, **settings}, check=True)
+        text = target.read_bytes()[block * kept:]
+        assert json.loads(text).get("code") == refused, (kept, room, text[:2000])
+
+
 if __name__ == "__main__":
     case, program, runner, module = sys.argv[1:]
     host = {"runner": [runner], "harness": [sys.executable, "-B", RUN_JSON]}[program]
@@ -109,6 +138,8 @@ if __name__ == "__main__":
             grows_by_its_bars(script, work)
         elif case == "memory":
             no_memory_for_the_list(command, program)
+        elif case == "report":
+            counts_its_report(script, work)
         elif case == "files":
             files_fit(command, work, TRADES, MANY - 1)
         else:

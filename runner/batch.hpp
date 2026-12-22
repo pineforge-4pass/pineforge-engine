@@ -130,13 +130,19 @@ struct Options {
     bool jailed = false, capabilities = false, supervised = false;
     std::optional<std::uint64_t> live_limit, memory_limit, process_limit, work_limit;
     bool process_limit_auto = false, work_limit_auto = false, memory_plan = false, memory_record = false;
+    // The memory of the container, which the program and its files share. Automatic and
+    // without a number: the system has set no limit, which only a plan may find.
+    std::optional<std::uint64_t> container_limit;
+    bool container_auto = false;
     bool channel = false; // asked for beside a plan, which counts it and does not open it
     std::optional<std::uint64_t> chart_bars, aux_bars; // a plan takes them in place of a file
     std::optional<std::uint64_t> area; // the size of a scratch area that the caller has made
     bool rows_out = false; // the rows of the report go to a descriptor of the caller
     int sink_fd = -1, output = -1;
     std::shared_ptr<SinkWriter> private_writer;
-    bool limited() const { return process_limit_auto || process_limit; }
+    bool contained() const { return container_auto || container_limit; }
+    bool process_limited() const { return process_limit_auto || process_limit; }
+    bool limited() const { return process_limited() || contained(); }
     bool counted() const { return memory_plan || memory_record || limited(); }
     bool work_limited() const { return work_limit_auto || work_limit; }
     // A jailed run writes no file, so the text of its report waits in memory.
@@ -146,6 +152,8 @@ struct Options {
 constexpr auto work_limit_variable = "PINEFORGE_WORK_FILE_LIMIT_BYTES";
 // The same limit for the files of this program. What is open at the first call is the caller's.
 void limit_own_files(std::uint64_t bytes);
+// Under that limit too: a report that goes into a file, with that file and all that still stands.
+void admit_report(int fd, std::uint64_t bytes);
 
 // A script holds tagged absolute readings, never durations or report fields.
 class Clock {
@@ -215,7 +223,7 @@ private:
     vector<string> pieces_;
     // Or the rows stay with the engine. They are only counted here, and read again at the end.
     Reading again_;
-    std::uint64_t bytes_ = 0; // in the file, counted only beside a limit
+    std::uint64_t bytes_ = 0; // of these rows; of those in a file only beside a limit
 public:
     static constexpr std::size_t piece_bytes = 16 * 1024;
     std::size_t size = 0;
@@ -226,6 +234,7 @@ public:
     void rewind();
     Value read();
     void publish(int fd);
+    std::uint64_t published() const; // bytes, of a file only beside a limit
 };
 struct Report {
     string start, middle, end;
@@ -241,6 +250,7 @@ struct Report {
     explicit Report(const string& dir) : trades(dir), equity(dir) {}
     string& tail() { return lists.empty() ? end : lists.back().second; }
     void publish(int fd);
+    std::uint64_t bytes() const; // that publish() writes
 };
 struct Capture {
     string primary, companion;

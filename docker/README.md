@@ -117,10 +117,10 @@ Pine translation, and compiles the copy. The local opt-out skips only the
 digest check. Empty or whitespace-only source, a finding from the allowlist,
 or an allowlist check that cannot run stops the request before compilation.
 
-The container compiles the strategy first, whatever limit is set for the run.
-That took 700 to 850 MB and about 10 seconds for the 312 strategies that we
-measured. Give it 1 GiB. With `PINEFORGE_MEMORY_PLAN=1` the container prints how
-much memory the run itself needs, in the place of the run. See
+The container compiles the strategy first, whatever limit is set for the run. That took 700 to 850 MB and
+about 10 seconds for the 312 strategies that we measured. Give it 1 GiB. `PINEFORGE_MEMORY_PLAN=1` prints how
+much memory the run itself needs, in the place of the run. `PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto` then
+keeps the run and its files inside the container. See
 [the size of a container](../docs/pages/memory-management.md#memory_container).
 
 ### Check the compiled strategy before loading
@@ -208,9 +208,9 @@ default of its flag (`--limit-ta-lookback` and so on). The engine also reads `PI
 `PINEFORGE_COMMAND_SCRATCH_MAX_BYTES`, `PINEFORGE_COMMAND_SCRATCH_DIR`,
 `TMPDIR`, `PF_SCRATCH_ARENA_FD`, `PF_SCRATCH_ARENA_BYTES`,
 `PF_SCRATCH_ARENA_JAILED`, `PF_SCRATCH_WINDOW_BYTES`,
-`PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES`, `PINEFORGE_MEMORY_LIMIT_BYTES`,
-`PINEFORGE_WORK_FILE_LIMIT_BYTES`, `PINEFORGE_MEMORY_RECORD`, `PATH` and locale
-settings. Build mode exports or clears none of them.
+`PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES`, `PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES`,
+`PINEFORGE_WORK_FILE_LIMIT_BYTES`, `PINEFORGE_MEMORY_LIMIT_BYTES`, `PINEFORGE_MEMORY_RECORD`,
+`PATH` and locale settings. Build mode exports or clears none of them.
 
 Preserve stdin and the inherited descriptors. Stdout carries the JSON report;
 stderr carries diagnostics. If `PINEFORGE_REPORT_SINK_FD` is set,

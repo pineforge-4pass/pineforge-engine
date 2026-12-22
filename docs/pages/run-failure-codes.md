@@ -851,7 +851,11 @@ sum is taken after the writes, so here `used` is above `limit`:
 - `resource` is `scratch_bytes`;
 - `stage` is `execution` when the engine was writing. `artifact` is then `sink`
   for the file of the report sink, else `table`;
-- `stage` is `assembly` and `artifact` is `json` when the program was writing.
+- `stage` is `assembly` and `artifact` is `json` when the program was writing;
+- `stage` is `publication` and `artifact` is `stdout` when the finished report does
+  not fit. That is so only with a [limit for a container](@ref memory_container),
+  where the files of the run have a share of it. `requested` is then the size of the
+  report, `used` has it in it, and no byte of the report was written.
 
 The engine reads this limit from `PINEFORGE_WORK_FILE_LIMIT_BYTES`. A value there
 that is not a positive decimal number ends the run with

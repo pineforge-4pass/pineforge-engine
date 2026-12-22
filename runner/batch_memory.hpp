@@ -58,10 +58,13 @@ class ProcessMemory : BarFiles {
     std::array<Part, part_names> parts_;
     std::uint64_t smallest_stores_ = 0, series_ = 0;
     std::uint64_t former_data_limit_ = 0; // of the system, before hold()
-    std::optional<std::uint64_t> limit_, store_limit_, made_area_;
+    std::optional<std::uint64_t> limit_, store_limit_, made_area_, container_limit_;
+    std::uint64_t named_files_;           // the library and the generated source
+    std::uint64_t usual_container_ = 0;   // with room for a closed trade on every bar
+    std::uint64_t smallest_container_ = 0, file_share_ = 0, named_area_ = 0; // from the memory of a container
     std::optional<pf_memory_plan_v1> plan_;
     std::uint32_t open_ = 0;
-    bool limited_, recorded_, channel_, jailed_, keeps_text_, held_ = false;
+    bool limited_, contained_, recorded_, channel_, jailed_, keeps_text_, held_ = false;
 
     std::uint64_t counted(const Part& part) const;
     std::uint64_t counted() const;     // what grows with the counts, in all parts
@@ -73,8 +76,11 @@ class ProcessMemory : BarFiles {
     std::uint64_t files() const;       // the bar files, and the work files and the report outside the process
     // The number for a container that starts this run, with the files that lie in its memory.
     std::uint64_t container(std::uint64_t in_memory) const;
+    void share_container();
     std::uint64_t minimum() const;
     std::uint64_t limit() const { return limit_.value_or(number()); }
+    // Not for a container whose memory nobody knows, nor without the engine's part.
+    bool knows_limit() const { return limited_ && (limit_ || !contained_); }
     string parts(std::uint64_t stores) const;
     string open_places() const;
     string advice() const;
@@ -90,8 +96,10 @@ public:
     // Puts the numbers of this run into the line of the memory record.
     void note() const;
 
-    // Refuses a limit below the smallest one for this run.
+    // Refuses a limit, or a container, below the smallest one for this run.
     void admit() const;
+    // What a container leaves to the files of the run.
+    std::uint64_t file_share() const { return file_share_; }
     // What the limit leaves to the engine's stores.
     std::uint64_t stores() const;
     // From here on the system refuses this process what lies above the limit.
@@ -101,7 +109,16 @@ public:
     Failure failure() const;
     // For a run whose scratch area was too small.
     string area_advice() const;
+    // The sentence about the limit for work files, for a run that has it from its container.
+    string share_advice(string told) const;
 };
+
+// The memory that the system gives this container, from the files under `root`. Nothing: no limit.
+std::optional<std::uint64_t> container_limit(const string& root);
+// For a sentence: a container is ordered in MiB.
+string in_mib(std::uint64_t bytes);
+// Whether files in this folder are memory. When nothing tells, the answer is no.
+bool files_in_memory(const string& directory);
 
 // The memory record is one line about this process, written when all else is
 // done. An empty file means that the process ended without a word.

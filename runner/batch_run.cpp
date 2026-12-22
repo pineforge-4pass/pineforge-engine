@@ -187,8 +187,9 @@ void configure(Run& r, const Options& o, const Inputs& inputs, bool checked, boo
 EngineMemory ask_engine(const Library& lib, const Options& o, bool checked, int64_t bars) {
     auto plan = PF_BATCH_OPTION(lib, strategy_memory_plan_v1);
     const auto set = PF_BATCH_OPTION(lib, strategy_set_report_sink_v1);
-    if (!(plan && set) && (o.limited() || !o.memory_plan))
-        throw Failure(string(o.limited() ? "the process memory limit" : "the memory record") + " requires " +
+    if (!(plan && set) && (o.process_limited() || !o.memory_plan))
+        throw Failure(string(o.contained() ? "--container-memory-limit" :
+                             o.limited() ? "the process memory limit" : "the memory record") + " requires " +
                       (plan ? "strategy_set_report_sink_v1" : "strategy_memory_plan_v1"),
                       "strategy_library_incompatible", object({{"reason","setter_missing"}}));
     // Without a sink the engine keeps the report rows, and they have no upper number.
@@ -496,6 +497,12 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
             memory->hold(o.output);
             o.memory_limit = memory->stores();
         }
+        if (o.contained()) {
+            // The engine reads this where the run starts. The files of a closed run lie in its area.
+            if (o.jailed) limit_own_files(memory->file_share());
+            else o.work_limit = memory->file_share();
+            hand_over_work_limit(o, files, 0);
+        }
         auto early = prepare_inputs(o,inputs,phases,window);
         if (early) return std::move(*early);
     }
@@ -619,12 +626,17 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
 Report execute(Options& o, Clock& clock, Phases& phases, Window& window) {
     std::optional<ProcessMemory> memory;
     try {
-        return produce(o, clock, phases, window, memory);
+        auto report = produce(o, clock, phases, window, memory);
+        // Its size is known before its first byte, and the files that the run needed no more are gone.
+        if (o.contained() && !o.memory_plan) admit_report(o.output, report.bytes());
+        return report;
     } catch (const std::bad_alloc&) {
         if (!memory || !memory->held()) throw;
     } catch (const Failure& error) {
         if (memory && o.jailed && error.args.get("reason").value == "arena_exhausted")
             throw Failure(error.what() + memory->area_advice(), error.code, error.args, error.status);
+        if (memory && o.contained() && error.code == "run_resource_quota_exceeded")
+            throw Failure(memory->share_advice(error.what()), error.code, error.args, error.status);
         if (!memory || !memory->held() || error.code != "out_of_memory") throw;
     }
     // The run met the limit. All it held is free again.

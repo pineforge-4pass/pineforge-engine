@@ -235,6 +235,21 @@ def test_whole_text_replaces_pieces_that_broke_off(tmp_path):
     assert _written_warnings(library, tmp_path) == '[{"args":{},"code":"run_warnings_unavailable"}]'
 
 
+def test_the_size_of_a_report_counts_the_lists_that_its_check_passes_over():
+    """The check before the first byte skips rows that were read before, and a list that stays with
+    the engine. Both go out, so the size of the report has them."""
+    library = SimpleNamespace(strategy_write_run_warnings_v1=_in_pieces(LISTS, 5))
+    warnings = run_json._engine_warnings(
+        library, 7, lambda number: run_json._EngineList(library, 7, number))
+    rows = run_json._JSONRecordArray(lambda: iter([{"n": 1}, {"n": 22}]), 2)
+    rows.checked = True
+    report, sent = run_json._DirectReport({"trades": rows, "warnings": warnings}), []
+    text = '{"trades":[{"n":1},{"n":22}],"warnings":' + LISTS_WRITTEN + "}\n"
+    assert run_json._report_size(report) == len(text)
+    report.publish(sent.append)
+    assert "".join(sent) == text
+
+
 def test_failure_of_a_column_is_not_taken_for_unreadable_text():
     failure = run_json.RunFailure(
         "report sink write failed", "report_sink_failed", {"reason": "scratch_io"})
