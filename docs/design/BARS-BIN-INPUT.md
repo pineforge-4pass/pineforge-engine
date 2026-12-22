@@ -211,7 +211,7 @@ option `ohlcv_bin` docker/run_failure_codes.json:1736.
 These request refusals exit 1 and write one JSON line to the report channel
 (stdout by default: `exit_status` docker/run_json.py:5061;
 `_write_run_failure` docker/run_json.py:5978-5979; `write_failure`
-docker/run_json.py:10494; `stdout` docker/run_json.py:9548-9550).
+docker/run_json.py:10489; `stdout` docker/run_json.py:9548-9550).
 
 This selection contract belongs to `run_json.py`. The container entrypoint
 still sets `OHLCV` to `/in/ohlcv.csv` (subject to its input-directory prefix)

@@ -66,7 +66,7 @@ this runtime **on** the kernel; it did **not** move it to codegen.
 
 Subclass `NativeStrategyHost`: a **zero-argument** host (`native_host.hpp:797`) carrying the
 callbacks, the answering hooks and the request API. The `CapAttachment` constructor belongs
-to the adapter class `PineStrategyHost` (`pine_strategy_host.hpp:441`), not here. The whole
+to the adapter class `PineStrategyHost` (`pine_strategy_host.hpp:444`), not here. The whole
 surface, field by field, is `docs/pages/native-engine.md`; this section is the boundary's
 summary of it.
 
@@ -212,12 +212,12 @@ and supplies the account, market and calculation settings to the order machine.
 
 - **Execution and observation.** The former Pine execution-terms and precommit
   overrides, including the `AdmitWithHostMargin` path, have been removed.
-  `OrderLink::entry` (`src/source/order_link_calls.cpp:245-271`) passes the order
+  `OrderLink::entry` (`src/source/order_link_calls.cpp:252-278`) passes the order
   and the current account snapshot to the entry rules. The host receives ticks
   in `on_native_tick` (`pine_strategy_host.cpp:926`); `on_native_applied`
-  is an empty override (`pine_strategy_host.hpp:462-463`); `record_settlement` (`pine_strategy_host.cpp:1094-1121`) records the exit phase and notifies observers
+  is an empty override (`pine_strategy_host.hpp:465-466`); `record_settlement` (`pine_strategy_host.cpp:1094-1121`) records the exit phase and notifies observers
   after settlement. The host opts into excursion ownership (`owns_lot_excursions`
-  `pine_strategy_host.hpp:467`); the link reads open and closed extremes from
+  `pine_strategy_host.hpp:470`); the link reads open and closed extremes from
   the account. The earlier kernel/adapter differential study compared the
   former host and kernel excursion models
   in `tests/test_e19_excursion_tape.cpp`: where they
@@ -244,7 +244,7 @@ and supplies the account, market and calculation settings to the order machine.
   now inline (`historical_cascade_reach` `include/pineforge/compat/pine/order_birth.hpp:13`).
 - **Trail and tick conventions.** The old adapter trail and trigger helpers
   and terms override are gone. The link passes the trail fields in
-  `exit_call` (`src/source/order_link_calls.cpp:364-370`). The machine resolves
+  `exit_call` (`src/source/order_link_calls.cpp:379-385`). The machine resolves
   levels in `resolve` (`src/order_machine.cpp:229-250`) and checks for
   crossings in `next` (`src/order_machine.cpp:2786-2788`).
 - **Money arithmetic.** Ten-significant-digit half-up money (`money_round`
@@ -262,7 +262,7 @@ and supplies the account, market and calculation settings to the order machine.
   exact, the sweep and three floors' `+1e-6` (the lot floor, the percent-exit floor and the 4x
   restore's second floor) fail tape-pinned rows (`test_pine_dust_sweep_paired`,
   `test_tv_money_band_l4b`); `quantity_tolerance` is not their rule (its row below).
-- **Close reservations.** `OrderLink::close` (`src/source/order_link_calls.cpp:305-321`)
+- **Close reservations.** `OrderLink::close` (`src/source/order_link_calls.cpp:312-328`)
   numbers calls by site, using the entry ID when the site is zero. The separate
   POOC reservation-growth predicate was removed. The machine reserves steps
   against each lot in `review` (`src/order_machine.cpp:2263-2282`), where
@@ -336,7 +336,7 @@ and supplies the account, market and calculation settings to the order machine.
 - **Pine language state and harness flags.** Series, the tick-level barstate flags and
   position-view freezing (`PineLanguageState` `pine_language_state.hpp:12`); the session flags,
   `PineStrategyHost` members since the kernel session-day integration (`session_ismarket_`
-  `pine_strategy_host.hpp:2123`). `scheduler_update_session_state`
+  `pine_strategy_host.hpp:2130`). `scheduler_update_session_state`
   (`pine_strategy_host.cpp:4388-4409`) hands the kernel's session-day facts to
   `SessionFlags::update` (`pine_strategy_host.cpp:4434-4632`), which also uses the chart's
   trading dates to detect a new day. The two last-bar flags go by the timetable, not by the
@@ -344,14 +344,14 @@ and supplies the account, market and calculation settings to the order machine.
   extended hours: both are Pine policies. Generated code reads two of them;
   a generated chart `session.ismarket` asks the session calendar at the bar's open through the transpiler's
   own helper, and one inside a `request.security` payload asks the host for the requested bar's own flag
-  (`pine_session_ismarket` `pine_strategy_host.hpp:969-975`). A request that reads the chart's clock still
+  (`pine_session_ismarket` `pine_strategy_host.hpp:974-980`). A request that reads the chart's clock still
   gets the time-of-day predicate, which on TradingView's tapes misses the week's opening bar of a weekday-masked
   overnight session and every bar of an all-day session, where the kernel's fact is right on every bar (the kernel/adapter differential study).
   A check at the bar's open also puts a bar that opens
   inside a break out of market, which the kernel's fact holds in market; `barstate_islast_`, still a
   BacktestEngine member (`engine.hpp:1812`) only this host writes; the live-tail /
-  probe-suppress overrides (`set_realtime_tail` `pine_strategy_host.hpp:732`,
-  `set_probe_suppress_tail_logic` `pine_strategy_host.hpp:745`), whose live-probe protocol is
+  probe-suppress overrides (`set_realtime_tail` `pine_strategy_host.hpp:737`,
+  `set_probe_suppress_tail_logic` `pine_strategy_host.hpp:750`), whose live-probe protocol is
   also a Pine policy. The session flags do not read it: a forming bar is last only where it
   reaches the end of its day.
 
@@ -408,7 +408,7 @@ citations, 264 are in `src/source/` and its headers; 6 sit in kernel files
   (`skip_entry_bar_high` `src/engine_state_hash.cpp:111`) and, since the detached-comment and mask cleanup, set by no host at
   all: a host that owns lot excursions declares where its fill sat
   (`declare_opened_lot_entry_bar_mask` `src/engine_path_resolve.cpp:90`). The Pine host
-  opts into `owns_lot_excursions` (`pine_strategy_host.hpp:467`); the kernel
+  opts into `owns_lot_excursions` (`pine_strategy_host.hpp:470`); the kernel
   derives the pair — the intrabar-fill excursion mask. Rule 5 is now scoped to that pair's storage; the comment residue it also covered was
   deleted by the detached-comment and mask cleanup (Section A below).
 - **The wider coupling inventory, re-derived.** `docs/design/native-feature-parity.md` §2.ii
@@ -741,9 +741,9 @@ Every line number in this section names its symbol on this tree, which
 <!-- native-feature-rulings:begin -->
 | `NativeRunSpec` field | ruling | what the adapter runs instead | measurement and ruling of record | executed native consumers |
 |---|---|---|---|---|
-| `price_grid`, `grid_rounding` | **native-only** | The old `source_trigger_threshold` override was removed. The machine computes limit reach in `trigger` (`src/order_machine.cpp:995-1004`). The adapter uses `counted_exit_level` (`src/source/order_link_exit.hpp:14`), `nearest_tick` (`pine_adapter.cpp:180-181`), `bar_fill_price` (`pine_strategy_host.hpp:883`) and `PriceGrid::directional` (`price_grid.hpp:68`). | R5-3 and design risk E7 ruled `None` for the adapter before the work began; the alternative was measured anyway (raw levels submitted, `QuantizeFillsAndTriggers` with `HalfUp` declared). L8b closed the first blocker (no run aborts). The second has no remedy on either side: TradingView quantizes per order kind (stop and limit legs and a trail's activation on the quantized bar; the trail stop, the running best, stop-limit entries and the `calc_on_order_fills` cursors raw), the grid is one rule for the run, and the old N13 trial moved 30 pinned checks in 4 units; this is historical evidence, not a current-head result; a per-kind mask would spell that inconsistency into the kernel. The corpus cannot arbitrate (every probe runs a 0.01 tick on an on-grid feed; 5 of 312 differ in an engine-only column). Permanent witness: `tests/test_adapter_grid_relower.cpp`, whose section 5 pins the trail stop the grid fires a bar early. Design row PG and §3.6 | `examples/native/native_price_grid_strategy.cpp`, `examples/native/native_price_grid_c.c`, the private test `test_native_price_grid` |
-| `risk` | **native-only** | The old adapter risk update and intraday close helpers were removed. The link supplies limits (`most_loss_per_day` `src/source/order_link_calls.cpp:403-423`), changes days at `start` (`src/source/order_link.cpp:320-332`) and evaluates `risk.passed` (`src/source/order_link.cpp:630`). The adapter's `chart_day_key` (`pine_adapter.cpp:1312`) retains its UTC memo. | Pine's risk calls are per-bar statements, so a limit reaches the adapter on script bar 0, after `project()` (`pine_strategy_host.cpp:581`) and the kernel's `configure` (`pine_strategy_host.cpp:603`) have fixed and digested the spec. In the risk-lowering comparison (`tests/test_adapter_risk_relower.cpp`), the drawdown latch sampled at the close only and still admitted a reversal. The loss-day streak settles the day's net realized result; the intraday loss closes at the path's adverse extreme, refuses every placement and withdraws the book; the fill cap charges slots, transfers quota and closes at the bar's better extreme. Both loss limits and the fill cap start a risk day at the first window and after each comma in `session`; `U` continues the same day. Continuous or unset sessions roll at midnight in the exchange time zone. With the kernel seeded on the corpus, 3 of 4 cap probes diverge (3840 of 3916, 312 of 604, 2370 of 2384 rows; re-derived by `scripts/check_seeded_risk_experiment.sh` since the kernel/adapter differential study). `strategy.risk.allow_entry_in` counts only at an entry's call, while `allowed_open_directions` is checked at every fill; the adapter leaves that limit at `Both`. Design §3.6 | `examples/native/native_risk_limits_strategy.cpp`, `examples/native/native_trail_risk_strategy.cpp`, `tests/test_native_risk_limits.cpp`, `tests/test_native_c_api.c` |
-| `max_abs_units` | **adapter-policy** | The order link sets the entry limit in `most_units` (`src/source/order_link_calls.cpp:399-401`). The former adapter fill-time gate has been removed. | design row MG2 (R5-1): the resulting-book cap is the generic one. Measured by N12's scenario `PS` in `tests/test_adapter_risk_relower.cpp`: two-unit entries against a limit of 3 leave the adapter at 4 and the kernel cap at 2 | `tests/test_native_resting_matching_contract.cpp`, `tests/test_native_run_spec.cpp` |
+| `price_grid`, `grid_rounding` | **native-only** | The old `source_trigger_threshold` override was removed. The machine computes limit reach in `trigger` (`src/order_machine.cpp:995-1004`). The adapter uses `counted_exit_level` (`src/source/order_link_exit.hpp:14`), `nearest_tick` (`pine_adapter.cpp:180-181`), `bar_fill_price` (`pine_strategy_host.hpp:888`) and `PriceGrid::directional` (`price_grid.hpp:68`). | R5-3 and design risk E7 ruled `None` for the adapter before the work began; the alternative was measured anyway (raw levels submitted, `QuantizeFillsAndTriggers` with `HalfUp` declared). L8b closed the first blocker (no run aborts). The second has no remedy on either side: TradingView quantizes per order kind (stop and limit legs and a trail's activation on the quantized bar; the trail stop, the running best, stop-limit entries and the `calc_on_order_fills` cursors raw), the grid is one rule for the run, and the old N13 trial moved 30 pinned checks in 4 units; this is historical evidence, not a current-head result; a per-kind mask would spell that inconsistency into the kernel. The corpus cannot arbitrate (every probe runs a 0.01 tick on an on-grid feed; 5 of 312 differ in an engine-only column). Permanent witness: `tests/test_adapter_grid_relower.cpp`, whose section 5 pins the trail stop the grid fires a bar early. Design row PG and §3.6 | `examples/native/native_price_grid_strategy.cpp`, `examples/native/native_price_grid_c.c`, the private test `test_native_price_grid` |
+| `risk` | **native-only** | The old adapter risk update and intraday close helpers were removed. The link supplies limits (`most_loss_per_day` `src/source/order_link_calls.cpp:418-438`), changes days at `start` (`src/source/order_link.cpp:320-332`) and evaluates `risk.passed` (`src/source/order_link.cpp:630`). The adapter's `chart_day_key` (`pine_adapter.cpp:1312`) retains its UTC memo. | Pine's risk calls are per-bar statements, so a limit reaches the adapter on script bar 0, after `project()` (`pine_strategy_host.cpp:581`) and the kernel's `configure` (`pine_strategy_host.cpp:603`) have fixed and digested the spec. In the risk-lowering comparison (`tests/test_adapter_risk_relower.cpp`), the drawdown latch sampled at the close only and still admitted a reversal. The loss-day streak settles the day's net realized result; the intraday loss closes at the path's adverse extreme, refuses every placement and withdraws the book; the fill cap charges slots, transfers quota and closes at the bar's better extreme. Both loss limits and the fill cap start a risk day at the first window and after each comma in `session`; `U` continues the same day. Continuous or unset sessions roll at midnight in the exchange time zone. With the kernel seeded on the corpus, 3 of 4 cap probes diverge (3840 of 3916, 312 of 604, 2370 of 2384 rows; re-derived by `scripts/check_seeded_risk_experiment.sh` since the kernel/adapter differential study). `strategy.risk.allow_entry_in` counts only at an entry's call, while `allowed_open_directions` is checked at every fill; the adapter leaves that limit at `Both`. Design §3.6 | `examples/native/native_risk_limits_strategy.cpp`, `examples/native/native_trail_risk_strategy.cpp`, `tests/test_native_risk_limits.cpp`, `tests/test_native_c_api.c` |
+| `max_abs_units` | **adapter-policy** | The order link sets the entry limit in `most_units` (`src/source/order_link_calls.cpp:414-416`). The former adapter fill-time gate has been removed. | design row MG2 (R5-1): the resulting-book cap is the generic one. Measured by N12's scenario `PS` in `tests/test_adapter_risk_relower.cpp`: two-unit entries against a limit of 3 leave the adapter at 4 and the kernel cap at 2 | `tests/test_native_resting_matching_contract.cpp`, `tests/test_native_run_spec.cpp` |
 | `max_open_lots` | **adapter-policy** | The link sets `entries` from `pyramiding` (`src/source/order_link.cpp:42`). The machine checks `cap` (`src/order_machine.cpp:1683-1687`) against the projected book. The native setting spelling remains `max_open_lots` (`pine_adapter.cpp:716`). | design row MG3 (R5-1). The entry limit applies once, at the first eligible point, to the trades then open. A resting entry is not checked again at its fill. The earlier adapter's per-cycle count kept a slot after a close or another entry's exit freed it (`test_pyramiding_count_differential`). Since the resting-entry signal-state correction a resting LIMIT entry no longer counts, and one the count admitted fills over the cap. Since the residual-margin correction's SB the later market entries of a flat bar are refused at the fill once the book holds the cap. A recorded divergence: the retention stands until a re-lowering decision. The adapter state consolidation tried the lowering and kept the count: on the kernel's cap four corpus probes moved away from TradingView, for want of the first-eligible-point rule (the kernel/adapter differential study's P4b); it fixed the reservation divergence measured beside it (P10), so a default `strategy.exit(from_entry)` under FIFO now reserves its entry's own quantity, the oldest lots first, as TradingView does | `tests/test_native_resting_matching_contract.cpp`, `tests/test_native_margin_model.cpp` |
 | `initial_margin_fraction` | **adapter-policy** | The Pine precommit override and projected maintenance model were removed. The link supplies the percentages in the account terms (`margin_long` `src/source/order_link.cpp:253-257`); `Account::asked` (`src/order_money.cpp:260-298`) checks the order against funds. | design row MG4 and the former projection's wave-4 ruling: a positive initial requirement would refuse some openings the adapter admits. Measured both ways by the kernel/adapter differential study (the private test `test_adapter_margin_schedule_differential`, M11): the kernel's gate declines a 1x long whose entry fee the adapter admits (`InitialMargin`), and admits a gap-up add the adapter refuses against its signal-time equity; `ab9714be` books the adapter's answer both times | `tests/test_native_precommit_view.cpp`, `tests/test_native_margin_model.cpp` |
 | `report_open_position_at_end` | **adapter-policy** | The host owns the range-end shape: `scheduler_record_range_end` (`pine_strategy_host.cpp:4316-4331`) marks open lots at the final close and updates the stored equity point outside realtime. For a live or ended stream, `PineStrategyHost::present_report` (`pine_strategy_host.cpp:4250-4272`) updates the report copy. | design row RP5; the kernel reads the field under `KernelRecorded` only, which `scripts/check_adapter_spec_shadowing.py` gates | `examples/native/native_sized_report_strategy.cpp`, `tests/test_native_report_truth.cpp` |
