@@ -19707,7 +19707,7 @@
    "symbol": "trades_",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: record_close_trade ( Trade trade , double booked_profit , double outstanding , const std :: string & order_id ) #1"
+    "void BacktestEngine :: append_closed_trade ( Trade && trade , double booked_profit , double outstanding , const std :: string & order_id ) #1"
    ],
    "cls": "grow",
    "spelling": "trades_ . push_back ( . . . )",
@@ -20497,6 +20497,18 @@
    ],
    "cls": "alloc",
    "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_orders.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v23 #1",
+    "void BacktestEngine :: record_close_trade ( Trade trade ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "result = . . .",
    "ordinal": 1
   },
   {
@@ -24716,6 +24728,18 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge #2",
+    "inline namespace engine_script_run_v23 #1",
+    "void NativeExecutionConsumer :: store_rendered ( NativeStrategyHost & engine , const char * text , RunFailureValue value ) const #1"
+   ],
+   "cls": "assign",
+   "spelling": "args = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
    "symbol": "<temp:string>",
    "scope": [
     "namespace pineforge #2",
@@ -24775,6 +24799,18 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge #2",
+    "inline namespace engine_script_run_v23 #1",
+    "void NativeExecutionConsumer :: note_failure_record ( BacktestEngine & engine , std :: string text , RunFailureValue value ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "args = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
    "symbol": "code",
    "scope": [
     "namespace pineforge #2",
@@ -24784,6 +24820,19 @@
    ],
    "cls": "assign",
    "spelling": "code = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge #2",
+    "inline namespace engine_script_run_v23 #1",
+    "void NativeExecutionConsumer :: latch_void_setter_refusal ( BacktestEngine & engine , const std :: exception * error ) noexcept #1",
+    "try #1"
+   ],
+   "cls": "assign",
+   "spelling": "args = . . .",
    "ordinal": 1
   },
   {
@@ -25300,6 +25349,18 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge #2",
+    "inline namespace engine_script_run_v23 #1",
+    "bool NativeExecutionConsumer :: preflight_bars ( NativeStrategyHost & engine , const Bar * bars , int n , bool stream , bool preserve_status ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "args = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
    "symbol": "message",
    "scope": [
     "namespace pineforge #2",
@@ -25513,6 +25574,18 @@
    ],
    "cls": "assign",
    "spelling": "out = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "held",
+   "scope": [
+    "namespace pineforge #2",
+    "inline namespace engine_script_run_v23 #1",
+    "bool NativeExecutionConsumer :: opens_under_block ( const NativeStrategyHost & engine , const native_order :: Request & request , double units , const native_order :: CommandContext & ctx ) const #1"
+   ],
+   "cls": "assign",
+   "spelling": "held = . . .",
    "ordinal": 1
   },
   {
@@ -26872,7 +26945,7 @@
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
-    "void NativeExecutionConsumer :: run_tf ( NativeStrategyHost & engine , const Bar * input_bars , int n_input , const std :: string & input_tf , const std :: string & script_tf , bool bar_magnifier , int magnifier_samples , MagnifierDistribution magnifier_dist ) #1",
+    "void NativeExecutionConsumer :: run_tf ( NativeStrategyHost & engine , const Bar * input_bars , int n_input , const std :: string & input_tf , const std :: string & script_tf , int bar_magnifier , int magnifier_samples , MagnifierDistribution magnifier_dist ) #1",
     "try #1",
     "if ( engine . runtime_contexts ( ) . history_enabled ( ) ) #1"
    ],
@@ -26886,7 +26959,7 @@
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
-    "void NativeExecutionConsumer :: run_rich ( NativeStrategyHost & engine , const Bar * input_bars , int n_input , const std :: string & input_tf , const std :: string & script_tf , const std :: unordered_map < std :: string , std :: string > & inputs , const SymInfo & syminfo , const void * overrides , bool bar_magnifier , int magnifier_samples , MagnifierDistribution magnifier_dist ) #1",
+    "void NativeExecutionConsumer :: run_rich ( NativeStrategyHost & engine , const Bar * input_bars , int n_input , const std :: string & input_tf , const std :: string & script_tf , const std :: unordered_map < std :: string , std :: string > & inputs , const SymInfo & syminfo , const void * overrides , int bar_magnifier , int magnifier_samples , MagnifierDistribution magnifier_dist ) #1",
     "try #1",
     "if ( engine . runtime_contexts ( ) . history_enabled ( ) ) #1"
    ],
@@ -27709,6 +27782,30 @@
    ],
    "cls": "decl",
    "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge :: engine_script_run_v23 #2",
+    "void NativeExecutionConsumer :: begin_run_warnings ( ) noexcept #1",
+    "try #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge :: engine_script_run_v23 #2",
+    "void NativeExecutionConsumer :: begin_run_warnings ( ) noexcept #1",
+    "try #1"
+   ],
+   "cls": "grow",
+   "spelling": "args . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -45408,7 +45505,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #12",
-    "template < typename SecurityStates , typename Sites > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const Sites & pine_states ) noexcept #1",
+    "template < typename SecurityStates , typename Sites > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const Sites & pine_states , bool live ) noexcept #1",
     "try #1",
     "for ( const auto & state : states ) #1"
    ],
@@ -45422,7 +45519,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #12",
-    "template < typename SecurityStates , typename Sites > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const Sites & pine_states ) noexcept #1",
+    "template < typename SecurityStates , typename Sites > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const Sites & pine_states , bool live ) noexcept #1",
     "try #1",
     "for ( const auto & state : states ) #1"
    ],
@@ -45436,7 +45533,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace #12",
-    "template < typename SecurityStates , typename Sites > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const Sites & pine_states ) noexcept #1",
+    "template < typename SecurityStates , typename Sites > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const Sites & pine_states , bool live ) noexcept #1",
     "try #1",
     "for ( const auto & state : states ) #1"
    ],
@@ -45446,44 +45543,16 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #12",
-    "template < typename SecurityStates , typename Sites > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const Sites & pine_states ) noexcept #1",
-    "try #1",
-    "for ( const auto & state : states ) #1"
-   ],
-   "cls": "append",
-   "spelling": "args + = . . .",
-   "ordinal": 3
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
     "namespace #12",
-    "template < typename SecurityStates , typename Sites > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const Sites & pine_states ) noexcept #1",
+    "template < typename SecurityStates , typename Sites > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const Sites & pine_states , bool live ) noexcept #1",
     "try #1",
     "for ( const auto & state : states ) #1"
    ],
    "cls": "temp",
    "spelling": "std :: to_string ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #12",
-    "template < typename SecurityStates , typename Sites > void capture_security_timeframe_warnings ( BacktestEngine & host , const std :: string & input_tf , const SecurityStates & states , const Sites & pine_states ) noexcept #1",
-    "try #1",
-    "for ( const auto & state : states ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "args . push_back ( . . . )",
    "ordinal": 1
   },
   {
