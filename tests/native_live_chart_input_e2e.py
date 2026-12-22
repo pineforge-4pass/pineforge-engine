@@ -293,8 +293,9 @@ def minute_refusals(root, runner, library):
             ("gap-warmup", False, around[::2], [], "native warmup has an in-session gap"),
             ("closed-feed", True, minutes, [closed], f"{cadence}the market is closed at timestamp {closing}"),
             ("gap-feed", False, around[:22], [around[23]],
-             f"{cadence}the first missing bar opens at 2025-01-01 00:22 (UTC). If the market was closed, add a day "
-             "off to the run's session_holidays, or a short day with its hours to its session_corrections."),
+             f"{cadence}the first missing bar opens at 2025-01-01 00:22 (UTC). If the market was closed, call "
+             "stream_advance_time with the opening time of your next bar, or add a day off to the run's "
+             "session_holidays, or a short day with its hours to its session_corrections."),
             ("early-feed", False, around[:22], [early],
              f"{cadence}timestamp {early['ts_open']} does not follow {around[21]['ts_open']}")):
         ledger, result = run(name, session, warm, live)
@@ -324,6 +325,28 @@ def minute_refusals(root, runner, library):
     print("one-minute chart: closed minutes and gaps refused in warmup, feed and ledger PASS", flush=True)
 
 
+def quiet_time(root, runner, library):
+    """A time event says that nothing traded up to it (runner/README.md, "Confirmed OHLCV mode"): the next bar has
+    no gap before it, also when the run starts again on its ledger. A bar before that time is refused."""
+    rows = chart_rows("1")[:30]
+    said = dict(type="time", ts=rows[24]["ts_open"])  # Nothing traded in the two minutes behind the warmup.
+    live = [dict(type="bar", bar=bar) for bar in rows[24:]]
+    warmup, feed, ledger = root / "quiet.csv", root / "quiet.jsonl", root / "quiet.sqlite"
+    write_csv(warmup, rows[:22])
+    write_events(feed, [said, *live])
+    base = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--mode", "bars",
+            *config_args(config_for("1")), "--ledger"]
+    checked(base + [ledger, "--max-events", "2"])
+    checked(base + [ledger])
+    with sqlite3.connect(ledger) as database:
+        assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 1 + len(live)
+    write_events(feed, [said, dict(type="bar", bar=rows[23])])
+    result = subprocess.run(list(map(str, base + [root / "before-the-time.sqlite"])), text=True, capture_output=True)
+    require_refusal(result, "pineforge-live: input bar cadence must follow the configured input timeframe and session "
+                            f"calendar: timestamp {rows[23]['ts_open']} does not follow {rows[21]['ts_open']}")
+    print("quiet time in bars mode: taken, replayed after a restart, an earlier bar refused PASS", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("runner")
@@ -347,6 +370,7 @@ def main():
         if not args.engine_only:
             refusals(root, args.runner, args.library)
             minute_refusals(root, args.runner, args.library)
+            quiet_time(root, args.runner, args.library)
     print("chart-input contract PASS", flush=True)
 
 

@@ -720,7 +720,10 @@ void test_tick_input_is_refused_while_subscribed() {
     CHECK(host.native_state().kind == NativeLifecycleKind::Running);
     CHECK(host.stream_is_realtime());
 
-    CHECK(!host.stream_advance_time(bars[11].timestamp));
+    // Expectation corrected: refused -> taken, because a time without trades is no
+    // tick input (docs/pages/native-engine.md, "Stream limitations"). It names bar 10,
+    // the next one, and no longer bar 11: a bar before the time said is refused.
+    CHECK(host.stream_advance_time(bars[10].timestamp));
     CHECK(host.native_state().kind == NativeLifecycleKind::Running);
 
     // Confirmed bars still work afterwards, and the series still completes.

@@ -407,8 +407,9 @@ def prove_listed_days(root, runner, oracle, library):
     # lists both refusals, the engine's and the runner's, name the first missing
     # bar by the clock of the exchange, and the fields that take such days.
     # 2025-01-13 is a Monday. The 14th ends at 12:00 and the 15th has no bars.
-    missing = (": the first missing bar opens at 2025-01-14 12:00 (America/New_York). If the market was closed, add "
-               "a day off to the run's session_holidays, or a short day with its hours to its session_corrections.")
+    missing = (": the first missing bar opens at 2025-01-14 12:00 (America/New_York). If the market was closed, call "
+               "stream_advance_time with the opening time of your next bar, or add a day off to the run's "
+               "session_holidays, or a short day with its hours to its session_corrections.")
     rows = []
     for first, count in (("2025-01-13T09:30", 26), ("2025-01-14T09:30", 10), ("2025-01-16T09:30", 26)):
         opening = datetime.fromisoformat(first).replace(tzinfo=ZoneInfo("America/New_York"))

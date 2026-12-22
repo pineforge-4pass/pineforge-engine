@@ -214,7 +214,7 @@ void help() {
                  "       "
                  "{\"type\":\"bar\",\"bar\":{\"ts_open\":60000,\"o\":100,\"h\":102,\"l\":99,\"c\":"
                  "101,\"v\":4}}\n"
-                 "       {\"type\":\"time\",\"ts\":120000} (tick mode only)\n"
+                 "       {\"type\":\"time\",\"ts\":120000} (nothing traded up to there; both modes)\n"
                  "Recovery replays immutable warmup + ledger inputs before any delivery.\n"
                  "File/HTTP input defaults to the full recorded prefix; --from-input declares\n"
                  "the zero-based start of a resumed tail. HTTP polls use full snapshots.\n"
@@ -1049,6 +1049,8 @@ struct Cursor {
     std::uint64_t tick_seq = 0;
     bool seen_tick = false;
     std::int64_t bar_timestamp = -1;
+    // The last `time` event: nothing traded before it, so no bar is missing there.
+    std::int64_t quiet_until = pineforge::native_calendar::kNothingSaid;
 };
 struct InputGap : std::runtime_error { using std::runtime_error::runtime_error; };
 struct FinalLedgerError : std::runtime_error { using std::runtime_error::runtime_error; };
@@ -1105,10 +1107,10 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         // The engine's calendar answers here as it did for the warmup.
         if (chart_delivery(c)
             && !pineforge::native_calendar::follows_without_gap(*c.input_calendar, c.input_symbol, *c.input_clock,
-                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo)) {
+                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until)) {
             std::string words = "input bar cadence must follow the configured input timeframe and session calendar";
             const auto missing = pineforge::native_calendar::missing_bar(*c.input_calendar, c.input_symbol,
-                *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo);
+                *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until);
             if (!missing) {  // It came before the next bar is due.
                 const auto at = "timestamp " + std::to_string(b.timestamp);
                 words += pineforge::native_calendar::in_session(*c.input_calendar, b.timestamp)
@@ -1121,12 +1123,11 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         cursor.bar_timestamp = b.timestamp;
     } else if (type == "time") {
         only_fields(frame, {"type", "ts"});
-        if (c.mode != "ticks")
-            throw std::runtime_error("time boundaries are for tick mode");
         auto ts = frame.at("ts").integer<std::int64_t>();
         if (ts < 0)
             throw std::runtime_error("negative time boundary");
         s.check(s.advance(s.state, ts));
+        cursor.quiet_until = ts;
     } else if (type == "stream_end") {
         only_fields(frame, {"type"});
         if (s.end)

@@ -1571,6 +1571,10 @@ private:
     bool apply_staged_ingress(NativeStrategyHost& engine);
     bool refuse_mixed_input_mode(NativeStrategyHost& engine, InputMode requested);
     void select_input_mode(InputMode requested);
+    // Until when nothing traded, if the caller has said so since the last input.
+    int64_t quiet_until() const noexcept {
+        return time_said_ ? decision_floor_ms_ : std::numeric_limits<int64_t>::min();
+    }
     bool admit_public_begin(NativeStrategyHost& engine, const char* not_ready_text);
     bool admit_public_stream_input(NativeStrategyHost& engine, NativeFailureOperation operation);
     bool admit_stream_bar(NativeStrategyHost& engine);
@@ -2247,6 +2251,8 @@ private:
     std::size_t notification_head_ = 0;
     bool processing_input_ = false;
     InputMode input_mode_ = InputMode::Unselected;
+    // The decision floor is a time that the caller said, and no input has come since.
+    bool time_said_ = false;
     int next_interval_index_ = 0;
     int next_script_index_ = 0;
     std::optional<int64_t> current_input_open_;

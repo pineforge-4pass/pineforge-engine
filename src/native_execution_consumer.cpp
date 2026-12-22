@@ -2626,6 +2626,7 @@ bool NativeExecutionConsumer::refuse_mixed_input_mode(NativeStrategyHost& engine
 
 void NativeExecutionConsumer::select_input_mode(InputMode requested) {
     if (input_mode_ == InputMode::Unselected) input_mode_ = requested;
+    time_said_ = false;
 }
 
 bool NativeExecutionConsumer::admit_public_begin(NativeStrategyHost& engine, const char* not_ready_text) {
@@ -3158,6 +3159,7 @@ std::uint64_t NativeExecutionConsumer::continuation_prefix(std::size_t deferred)
     }
     f.b(processing_input_);
     f.u(static_cast<uint64_t>(input_mode_));
+    if (time_said_) f.b(time_said_);
     f.i(next_interval_index_);
     f.i(next_script_index_);
     // Declared higher-timeframe series carry their own delivery cursors, and
@@ -4270,6 +4272,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
         decision_floor_ms_ = std::min(initial_floor_ms, active_bar_views_.chart_only.front().timestamp);
     has_floor_ = true;
     input_mode_ = InputMode::Unselected;
+    time_said_ = false;
     current_frame_.reset();
     callback_phase_ = CallbackPhase::None;
     pre_open_birth_point_ordinal_ = 0;
@@ -12465,9 +12468,11 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
     const auto* running = std::get_if<NativeRunning>(&state_);
     const bool realtime_labels = running && running->phase == NativeRunPhase::Realtime;
     const bool tolerant_realtime = legacy_tolerant_slot_labels() && realtime_labels;
+    // Both looks for a missing bar begin here.
+    const auto quiet = quiet_until();
     std::optional<std::int64_t> calendar_successor;
     if (realtime_labels && last_accepted_input_ && native_calendar::follows_on_any_day(
-            calendar_, input_tf_, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_)) {
+            calendar_, input_tf_, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet)) {
         calendar_successor = bar.timestamp;
     } else if (tolerant_realtime && last_accepted_input_
         && (input_tf_.unit() == native_calendar::TimeframeUnit::Day
@@ -12482,7 +12487,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
             && previous->last_traded_close_ms > previous->eligible_open_ms) {
             calendar_successor = native_calendar::next_open_with_bars(
                 calendar_, engine.syminfo_, input_tf_, previous->next_input_open_ms,
-                last_accepted_input_->open_ms, bar.timestamp, calendar_memo_);
+                last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet);
             std::optional<native_calendar::NativeInterval> candidate;
             if (*calendar_successor > last_accepted_input_->open_ms
                 && bar.timestamp == *calendar_successor) {
@@ -12540,8 +12545,8 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
             return false;
         }
         for (std::int64_t missing = expected; missing < bar.timestamp;) {
-            if (!native_calendar::closed_until(calendar_, engine.syminfo_, missing, previous,
-                                               bar.timestamp, calendar_memo_)) {
+            if (missing >= quiet && !native_calendar::closed_until(calendar_, engine.syminfo_, missing, previous,
+                                                                   bar.timestamp, calendar_memo_)) {
                 processing_input_ = false;
                 present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap",
                                     calendar_, missing).c_str(), RunFailureCode::stream_input_rejected);
@@ -12612,8 +12617,9 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                 // over the slots at which no bar is due: the night after an RTH 15:45
                 // is skipped to Tue 09:30. A bar that is due is the gap refused below.
                 while (expected_label < bar.timestamp
-                       && native_calendar::closed_until(calendar_, engine.syminfo_, expected_label,
-                              last_accepted_input_->open_ms, bar.timestamp, calendar_memo_)) {
+                       && (expected_label < quiet
+                           || native_calendar::closed_until(calendar_, engine.syminfo_, expected_label,
+                                  last_accepted_input_->open_ms, bar.timestamp, calendar_memo_))) {
                     if (expected_label > std::numeric_limits<int64_t>::max() - step) {
                         processing_input_ = false;
                         present_refusal(engine, "native confirmed bar timestamp overflows",
@@ -12624,7 +12630,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                 }
             }
             expected_label = native_calendar::next_open_with_bars(calendar_, engine.syminfo_, input_tf_,
-                expected_label, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_);
+                expected_label, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet);
             // A calendar successor can be spelled at either of its admitted
             // opens. The raw fallback above still requires its exact label.
             const bool clipped_successor = !uses_raw_label_partition()
@@ -12634,7 +12640,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
             if (bar.timestamp != expected_label && !clipped_successor) {
                 processing_input_ = false;
                 const auto missing = native_calendar::missing_bar(calendar_, engine.syminfo_, input_tf_,
-                    last_accepted_input_->open_ms, bar.timestamp, calendar_memo_);
+                    last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet);
                 present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap",
                                     calendar_, missing).c_str(), RunFailureCode::stream_input_rejected);
                 return false;
@@ -13276,6 +13282,11 @@ bool NativeExecutionConsumer::stream_push_bar(NativeStrategyHost& engine, const 
             present_refusal(engine, text.c_str(), RunFailureCode::stream_input_rejected);
             return false;
         }
+        if (bar.timestamp < quiet_until()) {
+            present_refusal(engine, "native confirmed bar timestamp is out of order or off the input grid",
+                            RunFailureCode::stream_input_rejected);
+            return false;
+        }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Input)) return false;
         {
             // One public input is one pump (V19-C): compared at its two ends.
@@ -13849,16 +13860,14 @@ bool NativeExecutionConsumer::stream_advance_time(NativeStrategyHost& engine, in
             present_refusal(engine, "native stream_advance_time requires realtime");
             return false;
         }
-        if (refuse_mixed_input_mode(engine, InputMode::ObservedTicks)) return false;
-        if (refuse_subscription_tick_input(engine)) return false;
-        if (refuse_fx_curve_tick_input(engine)) return false;
         if (has_floor_ && timestamp_ms < decision_floor_ms_) {
             present_refusal(engine, "native time advance regresses the decision floor");
             return false;
         }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Stream)) return false;
-        select_input_mode(InputMode::ObservedTicks);
-        {
+        // Behind a pushed bar the time only says that nothing traded up to it: a bar is
+        // complete when the next one comes.
+        if (input_mode_ != InputMode::ConfirmedBars) {
             PumpScope pump(*this);
             if (has_forming_) {
                 processing_input_ = true;
@@ -13877,6 +13886,7 @@ bool NativeExecutionConsumer::stream_advance_time(NativeStrategyHost& engine, in
         }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Stream)) return false;
         raise_floor(timestamp_ms);
+        time_said_ = input_mode_ != InputMode::ObservedTicks;
         return !failed();
     } catch (const std::exception& e) {
         fail_from_exception(engine, NativeFailureOperation::Stream, e);
@@ -13902,7 +13912,7 @@ bool NativeExecutionConsumer::stream_end(NativeStrategyHost& engine, bool finali
         if (!check_abort_or_projection(engine, NativeFailureOperation::Stream)) return false;
         if (input_mode_ == InputMode::ObservedTicks && !finalize_last_bar(engine)) return false;
         const bool seal_session_tail =
-            finalize_partial_input_bar || input_mode_ != InputMode::Unselected;
+            finalize_partial_input_bar || input_mode_ != InputMode::Unselected || time_said_;
         if ((finalize_partial_input_bar && has_forming_)
             || (seal_session_tail && final_script_session_closed())) {
             PumpScope pump(*this);

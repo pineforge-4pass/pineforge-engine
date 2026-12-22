@@ -406,10 +406,14 @@ struct WeekendNight {
 // The one that holds `ms`. None on any other day or in other hours.
 std::optional<WeekendNight> weekend_night(const SessionCalendar& calendar,
                                           int64_t ms, SessionDayMemo& memo);
+// The caller of a live run has said nothing about the time without a bar.
+inline constexpr int64_t kNothingSaid = std::numeric_limits<int64_t>::min();
 // `expected` is the slot after the bar at `previous`, `at` the bar that came: the
 // first slot from `expected` on that is due, or that lacks its bar (closed_until).
+// Here and below nothing traded before `quiet`: no slot that opened earlier lacks a bar.
 int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& input_tf,
-                            int64_t expected, int64_t previous, int64_t at, SessionDayMemo& memo);
+                            int64_t expected, int64_t previous, int64_t at, SessionDayMemo& memo,
+                            int64_t quiet = kNothingSaid);
 
 // Whether `calendar`'s zone is UTC, as the memo decided once for it and the
 // memo-free calendar decides at every resolution. A UTC calendar is integer
@@ -460,13 +464,13 @@ ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timefra
 // calendar, with a memo of its own, from the first bar that needs it: no later
 // bar copies one, and nothing else adds to its heap after the first lookup.
 bool follows_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
-                        int64_t previous, int64_t next, SessionDayMemo& memo);
+                        int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet = kNothingSaid);
 
 // The whole question a stream asks its calendar, in its warmup and for a
 // runner alike: is `next` the calendar's own next open after the slot at
 // `previous`, or due on any day?
 bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
-                         int64_t previous, int64_t next, SessionDayMemo& memo);
+                         int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet = kNothingSaid);
 
 // No bar came at `ms`, between those at `previous` and `at`. Up to when none is
 // due, or nothing when one is missing. The calendar has the hours of `symbol`,
@@ -478,7 +482,8 @@ std::optional<int64_t> closed_until(const SessionCalendar& calendar, const SymIn
 
 // The first bar that is missing between those at `previous` and `next`, if one is.
 std::optional<int64_t> missing_bar(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
-                                   int64_t previous, int64_t next, SessionDayMemo& memo);
+                                   int64_t previous, int64_t next, SessionDayMemo& memo,
+                                   int64_t quiet = kNothingSaid);
 
 // The refusal of a gap: its `words`, then when the first `missing` bar opens by the
 // clock of the exchange, and the fields of a run that list a day off or a short day.

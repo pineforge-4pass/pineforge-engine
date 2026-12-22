@@ -60,8 +60,9 @@ These look-ahead differences are deliberate, like TradingView history versus
 realtime. They are not emulated by supplying future data to live execution.
 Batch also tolerates gappy historical exports, but a stream refuses a missing
 confirmed bar: the feed adapter must recover it from REST or stop, never invent
-a candle. Pine streams refuse `calc_on_order_fills` because a fill cannot
-trigger a script calculation.
+a candle. Where nothing traded there is no bar to recover: the adapter calls
+#strategy_stream_advance_time before it pushes the next bar. Pine streams refuse
+`calc_on_order_fills` because a fill cannot trigger a script calculation.
 
 A current source-layer limitation remains for requested periods whose last
 expected child is absent for calendar reasons: batch can seal that period when
@@ -206,6 +207,9 @@ follows the same rule as every other chart: bars of the closed market are refuse
   open after the day's close until the next one opens or the run ends. Quiet time makes no bar, inside
   the session or outside it: only a trade opens one. A confirmed bar is missing only where the session
   and the run's lists of days off and short days have one, and the refusal names the first missing bar.
+- In a run by confirmed bars the same call says that nothing traded up to its time. No bar before that
+  time is missing then, for example in a daily pause that the session doesn't name. The call makes no
+  bar, calculates nothing and moves no order; a bar that opens before the time said is refused.
 
 ## One tick versus a contiguous replay
 

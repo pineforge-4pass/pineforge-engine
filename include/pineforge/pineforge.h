@@ -917,7 +917,9 @@ PF_API int strategy_stream_push_ticks(pf_strategy_t s,
                                       int n);
 
 /** Advance the stream clock and close the forming input bar if its end is at or before the supplied time. A bar of a day,
- *  a week or a month stays open after the day's close until the next one opens or the run ends. Intervals without ticks produce no bars. */
+ *  a week or a month stays open after the day's close until the next one opens or the run ends. Intervals without ticks produce no bars.
+ *  In a run by confirmed bars it closes none and says that nothing traded up
+ *  to that time: no bar before it is missing, and an earlier one is refused. */
 PF_API int strategy_stream_advance_time(pf_strategy_t s, int64_t timestamp_ms);
 
 /** End a realtime stream. A run on trades calculates its last bar if the trading of that bar is

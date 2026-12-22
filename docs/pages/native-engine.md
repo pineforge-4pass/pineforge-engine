@@ -733,8 +733,8 @@ The closed row carries the machine's id and `CloseCause::Liquidation`.
 
 A run-start request uses the first provided input's opening time as its initial
 decision floor. An empty batch has no market time or price to deliver.
-After the first realtime tick or time-advance call, confirmed-bar input is
-refused; time advance is likewise refused after confirmed-bar input.
+After the first realtime tick, confirmed-bar input is refused, and ticks are
+refused after the first confirmed bar. A time advance is taken with both.
 
 Rows with the same ordinal describe one execution and its account projection.
 Process the whole ordinal group before advancing an event-reader cursor.
@@ -2505,10 +2505,10 @@ Live specifics:
 - A bucket still open when the stream ends is not delivered by `stream_end`,
   exactly as a batch never delivers the input's trailing partial bucket.
 - A stream that declares a series takes **confirmed bars only**: tick input
-  and `stream_advance_time` are refused by name. An observed-tick slot is
-  finalized after its own matching pass and a quiet-carried slot is a
-  synthesized flat bar, so neither has a batch counterpart a bucket could be
-  built from.
+  is refused by name. An observed-tick slot is finalized after its own
+  matching pass, so it has no batch counterpart a bucket could be built from.
+  `stream_advance_time` is taken: it says that nothing traded up to its time
+  and makes no bar.
 
 A spec that declares no series is untouched by all of this: its stream event
 sequence, continuation hash and `stream_state_hash()` are the pre-subscription
@@ -2941,6 +2941,12 @@ the listed dates, whether or not its last inputs had a print. On bars the bucket
 reach the calendar's last-traded close. `stream_end(true)` may partial-finalize an existing forming observed
 input as well. Neither synthesizes a missing input or completes a bucket whose session is still open.
 
+On a confirmed-bar stream `stream_advance_time(ms)` says that nothing traded
+up to `ms`. A slot that opened before that time is then no gap, and a bar that
+opens before it is refused. The call makes no bar, closes none, calculates
+nothing and moves no order. Said before the first bar, it closes a bar whose
+time is over, as on a tick stream.
+
 The decision floor is monotonic (delivered event time, accepted input
 completion, tick time, time-advance). A refused preflight does not raise it.
 Birth compares to that immutable floor, not to a later lowered clock.
@@ -2951,7 +2957,8 @@ These are existing refusals, not implied future features:
 
 - Monthly **input** (`M` / `nM`) on `stream_begin` / runner native warmup
 - Mixed confirmed bars and ticks
-- In-session gaps on a realtime stream, and in a `Canonical` stream warmup
+- In-session gaps on a realtime stream that no `stream_advance_time` covers,
+  and in a `Canonical` stream warmup
 - Source `calc_on_every_tick` / `calc_on_order_fills` enabled (the runner
   rejects an explicit true override, and the Pine host refuses a stream begin
   with `calc_on_order_fills`, `pine_strategy_host.cpp:500-504`). This is a
@@ -2959,9 +2966,9 @@ These are existing refusals, not implied future features:
   and `on_native_applied` are delivered on a stream, and a native host's own
   `NativeRunSpec::calculation` is accepted there, where `EveryModeledPoint`
   recalculates per observed print
-- Tick-driven input (`stream_push_tick` / `stream_push_ticks` /
-  `stream_advance_time`) on a stream that declares a `NativeFxCurve`; confirmed
-  bars run under one (see @ref native_engine_stream_fx)
+- Tick-driven input (`stream_push_tick` / `stream_push_ticks`) on a stream
+  that declares a `NativeFxCurve`; confirmed bars and `stream_advance_time`
+  run under one (see @ref native_engine_stream_fx)
 - A timestamped FX series staged through the mutable setter ingress
   (`set_account_currency_fx_series`) on `stream_begin`. A compiled Pine
   strategy with the same account and quote currency leaves the series unused.
@@ -2969,9 +2976,9 @@ These are existing refusals, not implied future features:
   setters, `set_input`, and Pine
   entry/exit/cancel commands — native hosts latch `Failed`
   (`UnsupportedSource`) before mutation
-- Tick input (`stream_push_tick` / `stream_push_ticks` /
-  `stream_advance_time`) on a stream whose spec declares `subscriptions`;
-  confirmed bars carry those series
+- Tick input (`stream_push_tick` / `stream_push_ticks`) on a stream whose
+  spec declares `subscriptions`; confirmed bars carry those series, and
+  `stream_advance_time` is taken
 - A spec that installs `instrument_feeds` (installed whole at begin, with no
   realtime ingress), and a Pine source host holding a symbol feed or a
   recorded request series
@@ -4595,8 +4602,9 @@ build-live/bin/pineforge-live run \
 
 `--mode ticks` is the other input mode. Tick JSONL uses `ts` (Unix ms),
 positive `seq`, `price`, `qty`. Confirmed-bar JSONL uses
-`bar.ts_open` (Unix ms) plus `o,h,l,c,v`. `{"type":"time","ts":…}` is tick
-mode only. Mixing modes is refused. Monthly `input_tf` is refused on this
+`bar.ts_open` (Unix ms) plus `o,h,l,c,v`. `{"type":"time","ts":…}` says in both
+modes that nothing more traded before `ts`: the next bar may then begin behind
+a pause. Mixing modes is refused. Monthly `input_tf` is refused on this
 path before the process continues into the run.
 
 Other CMake options (unchanged defaults): `PINEFORGE_BUILD_TESTS` ON,

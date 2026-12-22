@@ -2704,9 +2704,9 @@ public:
     bool stream_begin(const Bar* warmup_bars, int n_warmup,
                       const std::string& input_tf,
                       const std::string& script_tf = "");
-    // Confirmed input bars use the same OHLC broker kernel as batch. The first
-    // tick/bar locks the input mode; mixing them is rejected. Missing in-session
-    // bars are rejected rather than padded. Closed-session gaps may be skipped.
+    // Confirmed bars use the batch's OHLC broker kernel. The first tick/bar locks the
+    // input mode; mixing them is rejected, and so is a missing in-session bar. None is
+    // missing in a closed session or before the time last given to stream_advance_time().
     bool stream_push_bar(const Bar& bar);
     bool stream_push_tick(const TradeTick& tick);
     // A live calculation happened at this price and time; the standing book is evaluated over the prices since the previous one.

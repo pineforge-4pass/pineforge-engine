@@ -1058,6 +1058,18 @@ Missing active-session bars, invalid prices, regression
 or mixed tick/bar input are refused. A later bar cannot silently supply a
 missing active interval. This mode does not invent synthetic trade ticks.
 
+If nothing traded for a while, for example in a daily pause that the session
+doesn't name, say so before the next bar:
+
+```json
+{"type":"time","ts":4500000}
+{"type":"bar","bar":{"ts_open":4500000,"o":103,"h":105,"l":102,"c":104,"v":2}}
+```
+
+A `time` event says that nothing traded up to that time, so no bar is missing
+before it. It makes no bar and moves no order. A bar that opens before that
+time is refused after it, and so is an earlier `time`.
+
 Tick and bar modes share strategy/indicator/order implementations but can
 produce different fills: ticks reveal an actual intrabar path, whereas OHLC
 bars require the backtest's path assumptions. Native fills are simulated

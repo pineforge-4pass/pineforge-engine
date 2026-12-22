@@ -429,8 +429,10 @@ void the_tick_route_keeps_its_refusal() {
     tick.quantity = 1.0;
     CHECK(!host.stream_push_tick(tick));
     CHECK(host.last_error() == "a declared native FX curve requires confirmed-bar stream input");
-    CHECK(!host.stream_advance_time(T + 2 * kMinute));
-    CHECK(host.last_error() == "a declared native FX curve requires confirmed-bar stream input");
+    // Expectation corrected: refused -> taken, because a time without trades converts
+    // nothing (docs/pages/native-engine.md, "Stream limitations").
+    CHECK(host.stream_advance_time(T + 2 * kMinute));
+    CHECK(host.last_error().empty());
 }
 
 // ── 8. The opening gate converts at its own point too (R5 lane E21) ─────

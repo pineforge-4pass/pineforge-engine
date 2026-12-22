@@ -3674,8 +3674,18 @@ std::optional<int64_t> closed_until(const SessionCalendar& calendar, const SymIn
     return std::nullopt;
 }
 
+// Nothing traded before `quiet`. The first slot that can lack a bar then opens there or later.
+static int64_t after_quiet(const SessionCalendar& calendar, const Timeframe& tf, int64_t expected,
+                           int64_t quiet, SessionDayMemo& memo) {
+    if (expected >= quiet) return expected;
+    const auto slot = interval_containing(calendar, tf, quiet - 1, memo);
+    return slot ? std::max(expected, slot->next_input_open_ms) : expected;
+}
+
 int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& input_tf,
-                            int64_t expected, int64_t previous, int64_t at, SessionDayMemo& memo) {
+                            int64_t expected, int64_t previous, int64_t at, SessionDayMemo& memo,
+                            int64_t quiet) {
+    expected = after_quiet(calendar, input_tf, expected, quiet, memo);
     if (expected < at && !input_tf.is_fixed()) {
         // A day, a week or a month has a bar unless all of its dates are off. The
         // next bar is then the one with the first date that trades.
@@ -3764,7 +3774,8 @@ ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timefra
 // The slot due after the one at `previous` where the hours name no days and one of
 // the two bars lies outside Monday to Friday.
 static std::optional<NativeInterval> due_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
-                                                    int64_t previous, int64_t next, SessionDayMemo& memo) {
+                                                    int64_t previous, int64_t next, SessionDayMemo& memo,
+                                                    int64_t quiet) {
     if ((in_session(calendar, previous, memo) && in_session(calendar, next, memo))
         || !calendar.every_schedule([](const auto& hours) { return !hours.declared_days(); }))
         return std::nullopt;
@@ -3780,30 +3791,32 @@ static std::optional<NativeInterval> due_on_any_day(const SessionCalendar& calen
     // Slots left out before the day of `next` are no gap up to the calendar's own next one.
     const auto from = std::max(slot->next_input_open_ms,
                                std::min(usual->next_input_open_ms, day->origin_ms));
-    return interval_containing(open->calendar, tf, from, open->memo);
+    return interval_containing(open->calendar, tf, after_quiet(open->calendar, tf, from, quiet, open->memo),
+                               open->memo);
 }
 
 bool follows_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
-                        int64_t previous, int64_t next, SessionDayMemo& memo) {
-    const auto due = due_on_any_day(calendar, tf, previous, next, memo);
+                        int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet) {
+    const auto due = due_on_any_day(calendar, tf, previous, next, memo, quiet);
     return due && (next == due->open_ms || next == due->eligible_open_ms);
 }
 
 bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
-                         int64_t previous, int64_t next, SessionDayMemo& memo) {
+                         int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet) {
     const auto slot = interval_containing(calendar, tf, previous, memo);
     return (slot && next == next_open_with_bars(calendar, symbol, tf, slot->next_input_open_ms,
-                                                previous, next, memo))
-        || follows_on_any_day(calendar, tf, previous, next, memo);
+                                                previous, next, memo, quiet))
+        || follows_on_any_day(calendar, tf, previous, next, memo, quiet);
 }
 
 std::optional<int64_t> missing_bar(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
-                                   int64_t previous, int64_t next, SessionDayMemo& memo) {
+                                   int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet) {
     if (const auto slot = interval_containing(calendar, tf, previous, memo)) {
-        const auto due = next_open_with_bars(calendar, symbol, tf, slot->next_input_open_ms, previous, next, memo);
+        const auto due = next_open_with_bars(calendar, symbol, tf, slot->next_input_open_ms, previous, next, memo,
+                                             quiet);
         if (due < next) return due;
     }
-    const auto due = due_on_any_day(calendar, tf, previous, next, memo);
+    const auto due = due_on_any_day(calendar, tf, previous, next, memo, quiet);
     if (due && due->eligible_open_ms < next) return due->eligible_open_ms;
     return std::nullopt;
 }
@@ -3816,8 +3829,8 @@ std::string gap_text(const char* words, const SessionCalendar& calendar, std::op
     return std::string(words) + ": the first missing bar opens at " + std::to_string(local.tm_year + 1900) + '-'
         + two(local.tm_mon + 1) + '-' + two(local.tm_mday) + ' ' + two(local.tm_hour) + ':' + two(local.tm_min)
         + (local.tm_sec ? ':' + two(local.tm_sec) : "") + " (" + calendar.timezone() + "). If the market was "
-        "closed, add a day off to the run's session_holidays, or a short day with its hours to its "
-        "session_corrections.";
+        "closed, call stream_advance_time with the opening time of your next bar, or add a day off to the "
+        "run's session_holidays, or a short day with its hours to its session_corrections.";
 }
 
 }  // inline namespace native_calendar_v2

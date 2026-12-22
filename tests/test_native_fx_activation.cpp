@@ -72,7 +72,10 @@ void declared_curve_streams_confirmed_bars_only() {
     CHECK(host.last_error()
           == "a declared native FX curve requires confirmed-bar stream input");
     CHECK(host.native_state().kind == NativeLifecycleKind::Running);
-    CHECK(!host.stream_advance_time(T + 1));
+    // Expectation corrected: refused -> taken, because a time without trades converts
+    // nothing (docs/pages/native-engine.md, "Stream limitations"). It names T and no
+    // longer T + 1: a bar before the time said is refused.
+    CHECK(host.stream_advance_time(T));
     CHECK(host.native_state().kind == NativeLifecycleKind::Running);
 
     // The begin-time market order fills at the warmup bar's open, before the
