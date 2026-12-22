@@ -152,22 +152,22 @@ cases or to any other field; in particular `sharpe_bar` and `sortino_bar` have
 none on any span. If `cagr` took its compounded form,
 `diagnostics.annualization` is absent, whatever `calmar` is.
 
-`_annualization_diagnostics` (`docker/run_json.py:4796`) derives `span_ms`
-from the same first and last curve times (`docker/run_json.py:4822-4824`).
+`_annualization_diagnostics` (`docker/run_json.py:4803`) derives `span_ms`
+from the same first and last curve times (`docker/run_json.py:4829-4831`).
 For a positive span under one day a finite `cagr` is enough. From one day
 on the writer adjusts the last equity mark by the difference between
 `metrics.equity.open_pl` and the last point's `open_profit` to recover
-closing equity (`final` at `docker/run_json.py:4844`). It reports overflow
-when the `compounded` result is not finite (`docker/run_json.py:4849-4854`).
+closing equity (`final` at `docker/run_json.py:4851`). It reports overflow
+when the `compounded` result is not finite (`docker/run_json.py:4856-4861`).
 When the library exports `strategy_initial_capital`, the writer reads it
-through `_read_strategy_initial_capital` (`docker/run_json.py:9213-9219`)
+through `_read_strategy_initial_capital` (`docker/run_json.py:9249-9255`)
 and uses a finite positive result as `E0`.
 That export removes the proof requirement from the selected-window anchor and
 ordinary first mark. An older library without `strategy_initial_capital`, or a
 library that returns a nonfinite or nonpositive value, keeps the proof-based
 fallback: the first mark must be the selected-window anchor or an ordinary
 mark with no open profit and no trade entered at or before bar 0
-(`window_anchor` at `docker/run_json.py:4837-4840`). An unproven first mark
+(`window_anchor` at `docker/run_json.py:4844-4847`). An unproven first mark
 therefore retains the old gap for that compatibility path: when a run of one
 day or more has a nonfinite compounded form, the reported `cagr` is still the
 simple proportional value computed by the kernel, but
