@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Two things are wrong in one call. Recorded on TradingView: a call looks at its id first, then at
-// its size, and an entry or a plain order looks at its side last. The first fault stops the script
-// and gives the reason.
+// its size or its percent, and an entry or a plain order looks at its side last. The first fault
+// stops the script and gives the reason.
 #include <pineforge/bar.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -41,6 +41,11 @@ constexpr Row rows[] = {
      [](Host& host, bool buy) {
          host.strategy_exit("", "A", price + (buy ? 10 : -10), omitted, omitted, omitted, omitted,
                             omitted, "", too_large);
+     },
+     "strategy.exit", "RE10130", "unsupported_combination"},
+    {"exit without an id, 150 percent", true,
+     [](Host& host, bool buy) {
+         host.strategy_exit("", "A", price + (buy ? 10 : -10), omitted, omitted, omitted, omitted, 150);
      },
      "strategy.exit", "RE10130", "unsupported_combination"},
     {"entry on the other side, too large", false,

@@ -362,7 +362,9 @@ void OrderLink::exit(const Exit& call) {
 
 void OrderLink::exit_on_target(const Exit& call) {
     auto& run = *run_;
+    // The first fault stops the script: the id counts before the share.
     require_order_id(call.id, "strategy.exit", "RE10130");
+    pine::orders::check_share(call.percent, "strategy.exit");
     run.require_live_id(call.id);
     // A reservation alone has no order note. Zero is reserved at run start.
     const auto ref = declares_leg(call) ? run.note(Run::Note::Exit, call.id, call.comment) : 0;
