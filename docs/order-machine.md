@@ -726,7 +726,7 @@ Only then limit it to what is held, give it a number and put all exits to sleep.
 Making it resets the book. Under FIFO the call is one order.
 Under ANY it is a close of its size on every lot, sent by the account, and works like any other close:
 
-- Each lot gets a market exit for the call's own size, or for all it holds. They are made in name order. Each claims its units ahead of the priced exits, which are made anew with the rest.
+- Each lot's exit of the call trades with its own units, as every exit does (rule 13). If a call of the script makes it anew, it gets its claim, at most what the script's own orders leave of the position (rule 10). The count of the call isn't asked again. A new count makes the exits anew. They are made in name order. Each claims its units ahead of the priced exits, which are made anew with the rest.
 - The exits wait for the call's turn. A market order that takes a lot's units in the book puts the exit there to sleep, so it misses that turn.
 - A later call on the lot, or a cancel by id, makes the exit anew. It goes behind the orders already queued but keeps its claim ahead of a younger close.
 - Once the turn has come, an exit that is awake trades in the next round, like an immediate close. It keeps the name of its call.

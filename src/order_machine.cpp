@@ -1193,20 +1193,12 @@ void Machine::take_call(Round& round, const TieRank& rank) {
         call.side = exit_side(lots().front());
         call.margin = false; // the caller's close keeps its own fill reason
     } else if (!call.terms.highest) {
-        for (const auto& lot : lots()) {
-            LotClaims claims{lot};
-            for (const auto& x : lot.exits) {
-                if (x.cover == call.place) {
-                    // The exit holds its place, but the waiting call owns the count.
-                    const Steps units = claims.take(x.sender, call.steps, &x);
-                    collect(lot, x, round, false, [&](const Working&) {
-                        return units;
-                    }, {}, rank);
-                    break;
-                }
-                claims.take(x);
-            }
-        }
+        // Like any other exit, each trades with its own units.
+        for (const auto& lot : lots())
+            for (const auto& x : lot.exits)
+                if (x.cover == call.place)
+                    collect(lot, x, round, false, [](const Working& p) { return p.steps; },
+                            {}, rank);
         return;
     }
     round.enqueue({std::move(call), 0, 0}, rank);
