@@ -163,7 +163,8 @@ inline void check_share(double percent, const char* function) {
     if (!std::isfinite(percent) || (percent > 0 && percent <= 100)) return;
     throw pineforge::coded<std::runtime_error>(
         pineforge::RunFailureCode::pine_invalid_argument,
-        {{"function", function}, {"argument", "RE10025"}, {"rule", "must_be_positive"}},
+        {{"function", function}, {"argument", "RE10025"},
+         {"rule", percent > 0 ? "must_not_exceed_100" : "must_be_positive"}},
         pineforge::run_error_bar_prefix() + "Invalid value of the 'qty_percent' argument in '"
             + function + (percent > 0 ? "'. It must not be above 100." : "'. A positive value is required."));
 }

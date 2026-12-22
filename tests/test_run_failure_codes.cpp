@@ -488,6 +488,11 @@ void helper_contract_rows() {
          "engine_invariant", "{}"},
         {"pine_string_stop", [] { pine_string_stop("substring_out_of_range", "E"); },
          "pine_string_error", R"({"reason":"substring_out_of_range"})"},
+        // Generated code writes these two for a str.format call.
+        {"pine_string_stop format pattern", [] { pine_string_stop("format_pattern_invalid", "E"); },
+         "pine_string_error", R"({"reason":"format_pattern_invalid"})"},
+        {"pine_string_stop format argument", [] { pine_string_stop("format_argument_type", "E"); },
+         "pine_string_error", R"({"reason":"format_argument_type"})"},
         {"pine_string_stop outside list", [] { pine_string_stop("bad_utf8", "E"); },
          "engine_invariant", "{}"},
         {"pine_engine_invariant", [] { pine_engine_invariant("E"); }, "engine_invariant", "{}"},

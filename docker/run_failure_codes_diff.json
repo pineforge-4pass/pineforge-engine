@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "fa62bb490417972e865a38d6072ecd0ab5f9f36a7442c5fe3bda0d14783db2b8"
+    "catalogSha256": "5cc3ac04c9a674105627fe9ff82a8d0e55303cf7b2ec64af9281e906385a873a"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -39,6 +39,34 @@
     }
   ],
   "changed": [
+    {
+      "code": "pine_invalid_argument",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "args.rule.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "must_be_positive",
+            "must_not_be_na",
+            "unknown_option",
+            "unsupported_combination",
+            "requires_xloc_bar_index",
+            "unparseable"
+          ],
+          "after": [
+            "must_be_positive",
+            "must_not_be_na",
+            "unknown_option",
+            "unsupported_combination",
+            "requires_xloc_bar_index",
+            "unparseable",
+            "must_not_exceed_100"
+          ]
+        }
+      ]
+    },
     {
       "code": "pine_map_capacity_exceeded",
       "collection": "codes",
@@ -261,6 +289,31 @@
             "The script keeps more than {max} live drawings of one type; the configured drawing capacity is exceeded.",
             "Matrix is too large. Maximum size of the matrix is {max} elements.",
             "Array is too large. Maximum size is {max}."
+          ]
+        }
+      ]
+    },
+    {
+      "code": "pine_string_error",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "args.reason.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "substring_out_of_range",
+            "format_index_overflow",
+            "invalid_regex_pattern",
+            "regex_resource_limit"
+          ],
+          "after": [
+            "substring_out_of_range",
+            "format_index_overflow",
+            "invalid_regex_pattern",
+            "regex_resource_limit",
+            "format_pattern_invalid",
+            "format_argument_type"
           ]
         }
       ]

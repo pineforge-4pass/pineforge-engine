@@ -105,7 +105,8 @@
 //   pine_string_stop(const char* reason, const char* english)
 //       -> pine_string_error {reason}
 //          reason: substring_out_of_range | format_index_overflow |
-//                  invalid_regex_pattern | regex_resource_limit
+//                  invalid_regex_pattern | regex_resource_limit |
+//                  format_pattern_invalid | format_argument_type
 //   pine_timezone_stop(const char* function, const char* zone, const char* english)
 //       -> pine_timezone_error {bar_index, function, zone} (TradingView RE10133)
 //          function: time | time_close | timestamp | hour | minute | second |

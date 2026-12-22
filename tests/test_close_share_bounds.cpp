@@ -35,6 +35,7 @@ struct Row {
     void (*send)(Host&);
     const char* stops = nullptr; // the call that stops the script
     double closes = 0;           // the units that trade when it goes on
+    const char* rule = "must_be_positive"; // what a stop says about the share
 };
 
 const Row rows[] = {
@@ -49,8 +50,12 @@ const Row rows[] = {
     {"exit without a share", [](Host& host) { send_exit(host, omitted); }, nullptr, units},
     // expectation corrected: 4 units closed -> a stop, because a share above 100
     // percent is recorded on TradingView now: it stops both calls with RE10025.
-    {"close of 150 percent", [](Host& host) { send_close(host, "a", 150); }, "strategy.close"},
-    {"exit of 150 percent", [](Host& host) { send_exit(host, 150); }, "strategy.exit"},
+    // expectation corrected: must_be_positive -> must_not_exceed_100, because 150 is
+    // positive and breaks the other half of the recorded text, "less than or equal to 100".
+    {"close of 150 percent", [](Host& host) { send_close(host, "a", 150); }, "strategy.close", 0,
+     "must_not_exceed_100"},
+    {"exit of 150 percent", [](Host& host) { send_exit(host, 150); }, "strategy.exit", 0,
+     "must_not_exceed_100"},
     {"close of 100 percent", [](Host& host) { send_close(host, "a", 100); }, nullptr, units},
     {"exit of 100 percent", [](Host& host) { send_exit(host, 100); }, nullptr, units},
     // A close that names no open lot does nothing. No recording shows it with 0
@@ -107,7 +112,7 @@ bool check(const Row& row, bool is_long) {
     double closed = 0;
     for (int i = 0; i < book.trade_count(); ++i) closed += book.get_trade(i).qty;
     const std::string expected = row.stops
-        ? std::string(R"({"argument":"RE10025","function":")") + row.stops + R"(","rule":"must_be_positive"})"
+        ? std::string(R"({"argument":"RE10025","function":")") + row.stops + R"(","rule":")" + row.rule + R"("})"
         : std::string();
     const bool outcome = row.stops
         ? !book.returned && book.last_run_status() == 1 && code == "pine_invalid_argument"
