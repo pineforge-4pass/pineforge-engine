@@ -669,7 +669,7 @@ struct NativeCloseConfirmation {
     bool waits_round_the_clock = false;
     // A week or a month is dated by its first day with a bar and not by the day
     // on which it opens, unless a list of dates names that day.
-    bool dated_by_first_bar = false;
+    bool dated_by_first_bar = true;
 };
 
 class TimeframeAggregator {

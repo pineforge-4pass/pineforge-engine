@@ -3778,10 +3778,10 @@ void source::PineRuntimeSecurityCursor::feed(
                     return AggregatedBar{aggregator.current(), false, 0};
                 return aggregator.feed(event.bar);
             }
-            if (completed_only && aggregator.supports_fixed_completion())
-                return aggregator.feed(event.bar, std::nullopt, std::nullopt,
-                                       NativeCloseConfirmation{true});
-            return aggregator.feed(event.bar);
+            // A requested week or month is dated by the day on which it opens.
+            NativeCloseConfirmation confirmation{completed_only && aggregator.supports_fixed_completion()};
+            confirmation.dated_by_first_bar = false;
+            return aggregator.feed(event.bar, std::nullopt, std::nullopt, confirmation);
         }
         const auto trading_days = owner->scoped_trading_days();
         return owner->aggregate_request_input(aggregator, event.bar, owner->input_tf_, timeframe,
