@@ -182,6 +182,8 @@ struct SymbolFacts {
     std::string timezone;
     std::string session;
     std::optional<std::string> trading_hours;  // Empty means all day; omission uses session.
+    std::string regular_hours;   // The hours of the "regular" kind; empty when not given.
+    std::string extended_hours;  // The hours of the "extended" kind; empty when not given.
     std::string currency;
     double mintick = std::numeric_limits<double>::quiet_NaN();
     double pointvalue = std::numeric_limits<double>::quiet_NaN();

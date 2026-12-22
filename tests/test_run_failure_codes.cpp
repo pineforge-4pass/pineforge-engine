@@ -251,6 +251,15 @@ void refused_begin_rows(const std::vector<pineforge::Bar>& minute) {
                    {"symbol_metadata_rejected", R"({"field":"session"})",
                     "Pine adapter produced invalid native run spec field session", 0, 0});
     }
+    // The hours of "regular" and "extended" are refused as the session is.
+    for (const char* key : {"regular_hours", "extended_hours"}) {
+        Handle h(rfc::kForged);
+        h.input("Case", "0");
+        CHECK(strategy_set_syminfo_string(h.s, key, "bogus") == 0);
+        expect_row(key, h.run(minute, "1", "1"),
+                   {"symbol_metadata_rejected", R"({"field":"session"})",
+                    "Pine adapter produced invalid native run spec field session", 0, 0});
+    }
     {
         // Field 22 (QuantityGrid, lot_grid_rejected) has no C ABI road: the
         // setter keeps only a finite positive qty_step and drops the rest, so

@@ -1895,6 +1895,8 @@ void source::PineStrategyHost::prepare_foreign_security_sites(
             info.timezone = known->timezone;
             info.session = known->trading_hours ? *known->trading_hours : known->session;
             info.session_kind = known->session;
+            info.regular_hours = known->regular_hours;
+            info.extended_hours = known->extended_hours;
             info.currency = known->currency;
             info.mintick = known->mintick;
         }
@@ -2330,13 +2332,18 @@ bool source::PineStrategyHost::set_symbol_facts(const std::string& key,
         candidate.timezone = value;
     } else if (field == "session") {
         candidate.session = value;
-    } else if (field == "trading_hours") {
+    } else if (field == "trading_hours" || field == "regular_hours" || field == "extended_hours") {
         if (!native_calendar::parse_session(value, candidate.timezone)) {
-            note_run_failure(*this, "strategy_set_symbol_facts: invalid trading_hours '" + value + "'",
+            note_run_failure(*this, "strategy_set_symbol_facts: invalid " + field + " '" + value + "'",
                              RunFailureCode::symbol_metadata_rejected, {{"field", "session"}});
             return false;
         }
-        candidate.trading_hours = value;
+        if (field == "trading_hours")
+            candidate.trading_hours = value;
+        else if (field == "regular_hours")
+            candidate.regular_hours = value;
+        else
+            candidate.extended_hours = value;
     } else if (field == "currency") {
         candidate.currency = value;
     } else if (field == "mintick" || field == "pointvalue") {

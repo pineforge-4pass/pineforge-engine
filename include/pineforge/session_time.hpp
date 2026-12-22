@@ -33,6 +33,11 @@ inline std::int32_t parse_session_date(std::string_view text) noexcept {
 
 template<class Sink, class Symbol>
 inline void hash_symbol_metadata(Sink& f, const Symbol& symbol) {
+    if (!symbol.regular_hours.empty() || !symbol.extended_hours.empty()) {
+        f.s("symbol-session-hours/v1");
+        f.s(symbol.regular_hours);
+        f.s(symbol.extended_hours);
+    }
     if (symbol.country.empty() && symbol.session_corrections.empty()
         && symbol.session_holidays.empty()) return;
     f.s("symbol-local-dates/v1");

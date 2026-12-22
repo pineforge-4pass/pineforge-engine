@@ -1757,7 +1757,16 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  with #strategy_set_syminfo_session. "pro_name" sets the full id of the pro_name listing of the chart's ticker (a host with the source layer keeps it; one without returns -1).
  *  "session_legs" takes "leg" or "day" (default) and changes no trade and no
  *  script value; other values return -1. In the session string, a comma starts
- *  a risk day, and `U` continues it. */
+ *  a risk day, and `U` continues it.
+ *
+ *  "regular_hours" and "extended_hours" are the hours behind the words
+ *  "regular" and "extended" in time() and time_close(). Give both, whichever
+ *  kind the chart has: a word without hours of its own reads the chart's.
+ *  The hours hold from Monday to Friday unless the text names its days, and
+ *  not on a date of #strategy_add_syminfo_session_holiday. Write a day that
+ *  closes early into both texts as a dated part:
+ *  `0930-1600#20251128/0930-1300#20251129/0930-1600` closes at 13:00 on
+ *  28 November 2025. Hours that cannot be read refuse the run. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value);
 
@@ -1919,6 +1928,8 @@ PF_API int strategy_set_native_security_feed(pf_strategy_t s,
 #define PINEFORGE_HAS_SYMBOL_FACTS_V1 1
 /** Separate chart session kind and requested trading hours. */
 #define PINEFORGE_HAS_SESSION_KIND_V1 1
+/** The hours behind "regular" and "extended", of the chart and of a requested symbol. */
+#define PINEFORGE_HAS_SESSION_HOURS_V1 1
 /** Feature probe for #strategy_set_recorded_series. */
 #define PINEFORGE_HAS_RECORDED_SERIES_V1 1
 
@@ -1968,6 +1979,9 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
  *  @c "trading_hours" takes local hours such as "1700-1600" or "24x7".
  *  @c "session" supplies the kind for syminfo.session. Without trading hours
  *  the clock still reads "session": a kind alone means local midnight.
+ *  @c "regular_hours" and @c "extended_hours" take the hours behind the words
+ *  "regular" and "extended" of this symbol, written as the chart's are with
+ *  #strategy_set_syminfo_string. A request never reads the chart's.
  *  An unreadable schedule returns -1 and leaves the earlier facts in place.
  *  @c "session_corrections" appends a yyyymmdd=session row; @c "session_holidays" a yyyymmdd.
  *  @c "session_calendar" replaces this listing's trading days for every timeframe.

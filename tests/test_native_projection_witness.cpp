@@ -2,7 +2,7 @@
 //
 // A host that writes one of the engine fields the kernel projects from the run
 // spec (initial capital, point value, the account FX scalar and curve, the
-// tick, the commission and the ten instrument and zone strings) fails its run
+// tick, the commission and the instrument and zone strings) fails its run
 // with NativeFailureCode::ProjectionMismatch. PERF-P23 trimmed that check
 // twice (no re-compare between two inputs with no host code between them, and
 // inline string compares) without moving where a write is caught. The v19
@@ -74,12 +74,13 @@ static_assert(sizeof(kHookNames) / sizeof(kHookNames[0]) == kHooks, "one name pe
 enum class Field : int {
     InitialCapital, PointValue, AccountFx, FxTimestamps, FxRates, Mintick, CommissionType,
     CommissionValue, Ticker, TickerId, Type, Currency, BaseCurrency, Description,
-    VolumeType, Timezone, Session, SessionKind, ChartTimezone, Count
+    VolumeType, Timezone, Session, SessionKind, RegularHours, ExtendedHours, ChartTimezone, Count
 };
 constexpr const char* kFieldNames[] = {
     "initial_capital", "pointvalue", "account_fx", "fx_timestamps", "fx_rates", "mintick",
     "commission_type", "commission_value", "ticker", "tickerid", "type", "currency",
-    "basecurrency", "description", "volumetype", "timezone", "session", "session_kind", "chart_timezone"};
+    "basecurrency", "description", "volumetype", "timezone", "session", "session_kind",
+    "regular_hours", "extended_hours", "chart_timezone"};
 constexpr int kFields = static_cast<int>(Field::Count);
 static_assert(sizeof(kFieldNames) / sizeof(kFieldNames[0]) == kFields, "one name per field");
 
@@ -172,6 +173,8 @@ struct WitnessHost final : NativeStrategyHost {
         case Field::Timezone: return &syminfo_.timezone;
         case Field::Session: return &syminfo_.session;
         case Field::SessionKind: return &syminfo_.session_kind;
+        case Field::RegularHours: return &syminfo_.regular_hours;
+        case Field::ExtendedHours: return &syminfo_.extended_hours;
         case Field::ChartTimezone: return &chart_timezone_;
         default: return nullptr;
         }
@@ -223,6 +226,8 @@ struct WitnessHost final : NativeStrategyHost {
         case Field::Timezone: syminfo_.timezone += "x"; break;
         case Field::Session: syminfo_.session += "x"; break;
         case Field::SessionKind: syminfo_.session_kind += "x"; break;
+        case Field::RegularHours: syminfo_.regular_hours += "x"; break;
+        case Field::ExtendedHours: syminfo_.extended_hours += "x"; break;
         case Field::ChartTimezone: chart_timezone_ += "x"; break;
         case Field::Count: break;
         }
@@ -325,6 +330,8 @@ NativeRunSpec base_spec(const char* key) {
     s.volumetype = "base-quote-units";
     s.timezone = "UTC";
     s.session = "24x7";
+    s.regular_hours = "0930-1600";
+    s.extended_hours = "0400-2000";
     s.chart_timezone = "UTC";
     s.initial_capital = 10000.0;
     s.point_value = 1.0;

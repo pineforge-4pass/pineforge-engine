@@ -750,6 +750,8 @@ struct SymInfo {
     double qty_step = 0.0;
     PriceTickTable tick_table;  // Optional rounding bands leave the declared tick unchanged.
     std::string session_kind = "regular";
+    std::string regular_hours;   // The hours of the "regular" kind; empty when not given.
+    std::string extended_hours;  // The hours of the "extended" kind; empty when not given.
     double finest_tick() const noexcept {
         return tick_table.empty() ? mintick : tick_table.finest_tick();
     }
@@ -2961,7 +2963,17 @@ public:
             set_syminfo_metadata(key, mode == Code::per_range ? 1.0 : 0.0);
             return true;
         }
-        default: return set_host_symbol_string(key, value);
+        default:
+            // These two keys are longer than a setting code.
+            if (key == "regular_hours") {
+                assign_setting("regular_hours", syminfo_.regular_hours, value);
+                return true;
+            }
+            if (key == "extended_hours") {
+                assign_setting("extended_hours", syminfo_.extended_hours, value);
+                return true;
+            }
+            return set_host_symbol_string(key, value);
         }
     }
     bool add_session_correction(std::int32_t date, const char* session) {

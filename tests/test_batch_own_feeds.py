@@ -100,6 +100,20 @@ def run(case, runner, module, work):
     elif case == "own_daily":
         rows = output_rows(json.loads(invoke(indexed)))
         assert rows[5::6] == [day[1:] for day in DAILY]
+    elif case == "session_hours":
+        # Ten early closes make each text longer than any other symbol text.
+        dates = (20161125, 20171124, 20181123, 20191129, 20201127,
+                 20211126, 20221125, 20231124, 20241129, 20251128)
+        hours = {key: day + "".join(f"#{date}/{early}#{date + 1}/{day}" for date in dates)
+                 for key, day, early in (("regular_hours", "0930-1600", "0930-1300"),
+                                         ("extended_hours", "0400-2000", "0400-1700"))}
+        index.write_text(json.dumps({"symbols": {"SYN:OTHER": {"syminfo": hours}}}))
+        info = work / "syminfo.json"
+        for given in (hours, {"_pineforge_runner_syminfo": {"strings": hours}}):
+            info.write_text(json.dumps(given))
+            runtime = json.loads(invoke(indexed + ["--syminfo", info]))["applied_runtime"]
+            assert runtime["syminfo"] == hours, runtime
+            assert runtime["symbol_feeds"]["symbols"]["SYN:OTHER"]["facts"] == hours, runtime
     else:
         raise ValueError(case)
 

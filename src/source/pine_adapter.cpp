@@ -856,6 +856,8 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.timezone = timezone;
     spec.session = session;
     spec.session_kind = staged.syminfo.session_kind;
+    spec.regular_hours = staged.syminfo.regular_hours;
+    spec.extended_hours = staged.syminfo.extended_hours;
     spec.chart_timezone = staged.chart_timezone;
     spec.initial_capital = config.initial_capital;
     spec.point_value = staged.syminfo.pointvalue;

@@ -669,6 +669,8 @@ struct NativeRunSpec {
     SessionCorrections session_corrections;
     SessionHolidays session_holidays;
     std::string session_kind = "regular";
+    std::string regular_hours;   // The hours of the "regular" kind; empty when not given.
+    std::string extended_hours;  // The hours of the "extended" kind; empty when not given.
 };
 
 /// Validation reports the first field it refused, in deterministic order.

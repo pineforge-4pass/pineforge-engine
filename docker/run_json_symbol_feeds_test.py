@@ -158,6 +158,32 @@ def test_requested_hours_and_chart_kind_are_independent(tmp_path):
     assert recorded["SYN:A"]["facts"] == {"session": "regular", "trading_hours": "1700-1600"}
 
 
+def test_the_hours_of_both_session_words_reach_the_chart_and_the_request(tmp_path):
+    # Ten early closes make each text longer than any other symbol text.
+    dates = (20161125, 20171124, 20181123, 20191129, 20201127,
+             20211126, 20221125, 20231124, 20241129, 20251128)
+    hours = {key: day + "".join(f"#{date}/{early}#{date + 1}/{day}" for date in dates)
+             for key, day, early in (("regular_hours", "0930-1600", "0930-1300"),
+                                     ("extended_hours", "0400-2000", "0400-1700"))}
+    sent = [(key.encode(), text.encode()) for key, text in hours.items()]
+    chart = tmp_path / "chart.json"
+    for doc in (hours, {"_pineforge_runner_syminfo": {"strings": hours}}):
+        chart.write_text(json.dumps(doc))
+        lib = fake_lib(("strategy_set_syminfo_string",))
+        assert run_json.apply_syminfo(lib, ST, chart) == hours
+        assert lib.calls == [("strategy_set_syminfo_string", ST, *text) for text in sent]
+        # A library that doesn't take the hours fails the run.
+        old = fake_lib(("strategy_set_syminfo_string",), {"strategy_set_syminfo_string": 1})
+        with pytest.raises(run_json.SyminfoError, match=r"refused syminfo\.regular_hours"):
+            run_json.apply_syminfo(old, ST, chart)
+
+    lib = fake_lib()
+    symbols = run_json.load_symbol_feeds(index(tmp_path, {"SYN:A": {"syminfo": hours}}))
+    run_json.install_symbol_feeds(lib, ST, symbols)
+    assert lib.calls == [("strategy_set_symbol_facts", ST, b"SYN:A", *text) for text in sent]
+    assert run_json.symbol_feeds_record(symbols)["symbols"]["SYN:A"]["facts"] == hours
+
+
 def test_invalid_chart_kind_is_refused_before_setting_hours(tmp_path):
     lib = fake_lib(("strategy_set_syminfo_session", "strategy_set_syminfo_string"))
     chart = tmp_path / "chart.json"

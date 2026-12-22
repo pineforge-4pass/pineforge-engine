@@ -414,6 +414,23 @@ class InstallRequests(unittest.TestCase):
             self.assertEqual([f for f in facts if f[1] == "trading_hours"],
                              [("SYN:DXY", "trading_hours", "1700-1600")])
 
+    def test_the_hours_of_both_session_words_reach_the_chart_and_the_request(self) -> None:
+        # Four early closes make each text longer than any other fact.
+        dates = (20221125, 20231124, 20241129, 20251128)
+        regular, extended = (
+            day + "".join(f"#{date}/{early}#{date + 1}/{day}" for date in dates)
+            for day, early in (("0930-1600", "0930-1300"), ("0400-2000", "0400-1700")))
+        chart = {"regular_hours": regular, "extended_hours": extended}
+        _, kwargs = rs.inputs_run_kwargs({"runtime_overrides": chart}, Path("/b"),
+                                         Path("/b/chart.csv"), env={})
+        self.assertEqual(kwargs["syminfo_strings"], chart)
+
+        doc = _manifest()
+        doc["symbols"]["SYN:DXY"]["facts"].update(regularHours=regular, extendedHours=extended)
+        self.assertEqual([f for f in self._installed_facts(doc) if f[1].endswith("_hours")],
+                         [("SYN:DXY", "regular_hours", regular),
+                          ("SYN:DXY", "extended_hours", extended)])
+
     def test_missing_path_setter_keeps_the_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fake = _FakeLibrary()

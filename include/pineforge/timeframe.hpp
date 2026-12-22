@@ -1102,6 +1102,9 @@ public:
                                     EarlyOpenings& openings);
     static void note_early_opening(int64_t ms, const SymInfo& symbol, EarlyOpenings& openings);
     static bool holds_chart_open(int64_t ms, const std::string& tz, const std::string& session);
+    // The symbol of the scope in force on the calling thread, when that scope
+    // keys this clock (the same zone and session); null otherwise.
+    static const SymInfo* symbol_in_force(const std::string& tz, const std::string& session);
     // Borrow the schedule without the partition or supplied intervals.
     static TradingCalendarScope scheduled(const std::string& tz, const std::string& session);
 private:

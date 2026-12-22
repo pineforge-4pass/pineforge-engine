@@ -3739,6 +3739,8 @@ bool NativeExecutionConsumer::apply_spec(NativeStrategyHost& engine, const Nativ
     engine.syminfo_.timezone = spec.timezone;
     engine.syminfo_.session = spec.session;
     engine.syminfo_.session_kind = spec.session_kind;
+    engine.syminfo_.regular_hours = spec.regular_hours;
+    engine.syminfo_.extended_hours = spec.extended_hours;
     engine.chart_timezone_ = spec.chart_timezone;
     engine.slippage_ = 0;
     auto parsed_session = native_calendar::parse_session(spec.session, spec.timezone);
@@ -3845,6 +3847,8 @@ bool NativeExecutionConsumer::projection_ok(const NativeStrategyHost& engine) co
         {&SymInfo::timezone, &NativeRunSpec::timezone},
         {&SymInfo::session, &NativeRunSpec::session},
         {&SymInfo::session_kind, &NativeRunSpec::session_kind},
+        {&SymInfo::regular_hours, &NativeRunSpec::regular_hours},
+        {&SymInfo::extended_hours, &NativeRunSpec::extended_hours},
     };
     for (const Text& text : kSymbolTexts) {
         if (!same_text(engine.syminfo_.*text.first, spec->*text.second)) return false;

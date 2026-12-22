@@ -84,6 +84,8 @@ std::string snapshot(const NativeRunSpec& s) {
     append(out, s.description); append(out, s.volumetype);
     append(out, s.timezone); append(out, s.session); append(out, s.chart_timezone);
     append(out, s.session_kind);
+    append(out, s.regular_hours);
+    append(out, s.extended_hours);
     append(out, s.initial_capital); append(out, s.point_value);
     append(out, s.account_fx); append(out, s.price_tick);
     append(out, s.price_grid); append(out, s.grid_rounding);
@@ -147,6 +149,8 @@ void strings_and_identity() {
         {&NativeRunSpec::timezone, Field::Timezone, true},
         {&NativeRunSpec::session, Field::Session, false},
         {&NativeRunSpec::session_kind, Field::Session, false},
+        {&NativeRunSpec::regular_hours, Field::Session, false},
+        {&NativeRunSpec::extended_hours, Field::Session, false},
         {&NativeRunSpec::chart_timezone, Field::ChartTimezone, false},
     };
     for (const auto& field : fields) {
@@ -418,8 +422,13 @@ void complete_clock_contract() {
     }
     for (const char* session : {"bad", "2400-0100", "0930-2500", "0930-1600:0",
             "0930-1600:8", "0930-1600:", "0930-1600,", "0930-1600,,1300-1400"}) {
-        auto spec = complete_spec(); spec.session = session; spec.fee_value = -0.0;
-        expect_refusal(spec, Error::InvalidSession, Field::Session);
+        for (auto text : {&NativeRunSpec::session, &NativeRunSpec::regular_hours,
+                          &NativeRunSpec::extended_hours}) {
+            auto spec = complete_spec();
+            spec.*text = session;
+            spec.fee_value = -0.0;
+            expect_refusal(spec, Error::InvalidSession, Field::Session);
+        }
     }
     for (const char* zone : {"UTC", "Etc/UTC", "America/New_York", "Asia/Taipei",
                             "UTC+05:30", "GMT-4"}) {

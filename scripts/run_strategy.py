@@ -1857,7 +1857,8 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         syminfo_strings={
             k: str(runtime_overrides.get(k))
             for k in ("ticker", "tickerid", "currency", "basecurrency",
-                      "description", "volumetype", "session_legs")
+                      "description", "volumetype", "session_legs",
+                      "regular_hours", "extended_hours")
             if runtime_overrides.get(k)
         } or None,
         syminfo_metadata=syminfo_metadata,
@@ -2093,15 +2094,17 @@ def validate_probe_requests(document, label: str = "requests manifest") -> list[
             _requests_symbol(entry["canonical"], f"{where}.canonical", label)
             facts = _requests_object(entry["facts"], f"{where}.facts", label)
             fact_keys = ("type", "timezone", "session", "currency", "mintick")
-            if "tradingHours" in facts:
-                fact_keys += ("tradingHours",)
-            if "pointvalue" in facts:
-                fact_keys += ("pointvalue",)
+            for field in ("tradingHours", "regularHours", "extendedHours", "pointvalue"):
+                if field in facts:
+                    fact_keys += (field,)
             _requests_exact_keys(facts, fact_keys, f"{where}.facts", label)
             for field in ("type", "timezone", "session", "currency"):
                 _requests_text(facts[field], f"{where}.facts.{field}", label, limit=128)
             if "tradingHours" in facts:
                 _requests_text(facts["tradingHours"], f"{where}.facts.tradingHours", label, limit=128)
+            for field in ("regularHours", "extendedHours"):
+                if field in facts:  # may name many early closes
+                    _requests_text(facts[field], f"{where}.facts.{field}", label, limit=65536)
             for field in ("mintick", "pointvalue"):
                 if field not in facts:
                     continue
@@ -2405,8 +2408,11 @@ def _read_probe_requests(probe_dir: Path, manifest_path: Path, slug: str,
             facts.append(("valid", "true"))
             for field in ("type", "timezone", "session", "currency"):
                 facts.append((field, entry["facts"][field]))
-            if "tradingHours" in entry["facts"]:
-                facts.append(("trading_hours", entry["facts"]["tradingHours"]))
+            for field, name in (("trading_hours", "tradingHours"),
+                                ("regular_hours", "regularHours"),
+                                ("extended_hours", "extendedHours")):
+                if name in entry["facts"]:
+                    facts.append((field, entry["facts"][name]))
             facts.append(("mintick", repr(float(entry["facts"]["mintick"]))))
             if "pointvalue" in entry["facts"]:
                 facts.append(("pointvalue", repr(float(entry["facts"]["pointvalue"]))))

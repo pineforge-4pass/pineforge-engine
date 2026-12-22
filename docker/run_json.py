@@ -3741,7 +3741,8 @@ def apply_syminfo(lib, strat, syminfo_path):
     other setter and recorded as variable_tick_size; a malformed one, and a
     table the engine refuses, is symbol_metadata_rejected{field:
     price_tick_table}.
-    The catalog sets country, session_kind, tickerid and pro_name through the string setter.
+    The catalog sets country, session_kind, regular_hours, extended_hours, tickerid and
+    pro_name through the string setter.
     The runner sends numeric syminfo_metadata in order and optional overrides
     in _pineforge_runner_syminfo (runner-syminfo/v1). PINEFORGE_STRICT_METADATA
     makes missing optional exports errors instead of warnings.
@@ -3826,7 +3827,8 @@ def apply_syminfo(lib, strat, syminfo_path):
     runner = si.get("_pineforge_runner_syminfo")
     optional_missing = []
     optional_missing_exports = []
-    for key in ("country", "session_kind", "tickerid", "pro_name"):
+    for key in ("country", "session_kind", "regular_hours", "extended_hours",
+                "tickerid", "pro_name"):
         value = si.get(key)
         if value is None or (key != "session_kind" and not value):
             continue
@@ -3856,7 +3858,7 @@ def apply_syminfo(lib, strat, syminfo_path):
                     with suppress(UnicodeEncodeError):
                         calls.append((lib.strategy_set_syminfo_string,
                                       key.encode(), str(member).encode()))
-                        if key in ("country", "session_kind"):
+                        if key in ("country", "session_kind", "regular_hours", "extended_hours"):
                             applied[key] = str(member)
                 else:
                     optional_missing.append(str(key))
@@ -3917,8 +3919,8 @@ def apply_syminfo(lib, strat, syminfo_path):
         sys.stderr.flush()
     for call in calls:
         status = call[0](strat, *call[1:])
-        if status and call[1] == b"session_kind":
-            raise SyminfoError("the engine refused syminfo.session_kind",
+        if status and call[1] in (b"session_kind", b"regular_hours", b"extended_hours"):
+            raise SyminfoError(f"the engine refused syminfo.{call[1].decode()}",
                                "symbol_metadata_rejected", {"field": "session"})
     for key, install, args in date_calls:
         if install(strat, *args):
@@ -4015,10 +4017,12 @@ _SYMBOL_FEED_RECORD = struct.Struct("<5dqq")
 # The requests manifest's timeframe spelling and caps (scripts/run_strategy.py).
 _SYMBOL_TF_RE = re.compile(r"(?:[1-9][0-9]{0,4}|[1-9][0-9]{0,3}[DWMS])")
 _SYMBOL_KEY_MAX = 256
+_SYMBOL_HOURS_MAX = 65536  # regular_hours and extended_hours may name many early closes
 _SYMBOL_STAMP_MAX = 2**53 - 1  # unix ms; the record is fingerprinted as a JSON number
 _SYMBOL_FACT_KEYS = (("tickerid", "canonical"), ("type", "type"), ("timezone", "timezone"),
                      ("country", "country"), ("session", "session"), ("currency", "currency"),
-                     ("trading_hours", "trading_hours"), ("pro_name", "pro_name"),
+                     ("trading_hours", "trading_hours"), ("regular_hours", "regular_hours"),
+                     ("extended_hours", "extended_hours"), ("pro_name", "pro_name"),
                      ("mintick", "mintick"), ("pointvalue", "pointvalue"))
 _SYMBOL_FEED_SETTERS = ("strategy_set_symbol_facts", "strategy_set_symbol_feed")
 
@@ -4051,17 +4055,17 @@ def _file_name_ok(name: str) -> bool:
     return True
 
 
-def _symbol_text(value, what: str) -> str:
+def _symbol_text(value, what: str, limit: int = _SYMBOL_KEY_MAX) -> str:
     try:
         if isinstance(value, str):
             value.encode("utf-8")
     except UnicodeEncodeError:
         value = None
-    if (not isinstance(value, str) or not value or len(value) > _SYMBOL_KEY_MAX
+    if (not isinstance(value, str) or not value or len(value) > limit
             or any(ord(ch) < 0x20 for ch in value)):
         raise SymbolFeedsError(
             f"--symbol-feeds: {what} must be a non-empty string of at most "
-            f"{_SYMBOL_KEY_MAX} characters without control characters, got {_shown(value)}",
+            f"{limit} characters without control characters, got {_shown(value)}",
             "symbol_text_invalid")
     return value
 
@@ -4225,7 +4229,9 @@ def _symbol_facts(doc, symbol: str) -> list:
                 raise SyminfoError(message, "symbol_metadata_rejected", {"field": "point_value"})
             facts.append((field, float(value)))
         else:
-            facts.append((field, _symbol_text(value, f"{symbol}: syminfo.{key}")))
+            hours = key in ("regular_hours", "extended_hours")
+            limit = _SYMBOL_HOURS_MAX if hours else _SYMBOL_KEY_MAX
+            facts.append((field, _symbol_text(value, f"{symbol}: syminfo.{key}", limit)))
     try:
         for field, date, session in _session_rows(si):
             facts.append((field, str(date) if session is None else f"{date}={session}"))

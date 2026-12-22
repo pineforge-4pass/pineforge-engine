@@ -79,12 +79,63 @@ missing kind reads empty. Neither value comes from the chart.
 On the chart, set hours with `strategy_set_syminfo_session` and the kind
 with `strategy_set_syminfo_string(s, "session_kind", "extended")`.
 For `extended`, set the hours to cover the chart's full session, including
-the bars before and after regular hours. The engine then doesn't know the regular hours, so `"regular"` given to `time()` or `time_close()` lets every bar through. The default is `regular`. Set `extended` whenever the chart includes bars before
-the open or after the close: on a `regular` chart a requested daily value
-leaves such bars out. `PINEFORGE_HAS_SESSION_KIND_V1` covers both setters'
-new keys. In a requests manifest, add optional `tradingHours` text to
-`symbols[key].facts` alongside `type`, `timezone`, `session`, `currency`
-and `mintick`.
+the bars before and after regular hours. The engine then knows the regular
+hours only if you give them, as below; without them `"regular"` given to
+`time()` or `time_close()` lets every bar through. The default is `regular`.
+Set `extended` whenever the chart includes bars before the open or after the
+close: on a `regular` chart a requested daily value leaves such bars out.
+`PINEFORGE_HAS_SESSION_KIND_V1` covers both setters' new keys. In a requests
+manifest, add optional `tradingHours`, `regularHours` and `extendedHours`
+text to `symbols[key].facts` alongside `type`, `timezone`, `session`,
+`currency` and `mintick`.
+
+In `time` and `time_close`, the words `"regular"` and `"extended"` stand for
+hours of the symbol. Give both sets of hours, whichever kind the chart has:
+
+```c
+strategy_set_syminfo_string(s, "regular_hours", "0930-1600");    /* PINEFORGE_HAS_SESSION_HOURS_V1 */
+strategy_set_syminfo_string(s, "extended_hours", "0400-2000");
+```
+
+The hours hold from Monday to Friday unless the text names its days. A date
+given to `strategy_add_syminfo_session_holiday` has no session, unless a
+session correction makes it a trading date. The correction doesn't change
+these hours: write a day that closes early into both texts as a dated part.
+This text closes at 13:00 on 28 November 2025 and at 16:00 again from the next
+day on:
+
+```text
+0930-1600#20251128/0930-1300#20251129/0930-1600
+```
+
+`time("60", "regular")` and `time("D", "regular")` count from the opening of
+the regular hours and read na outside them. A week or a month reads the
+opening of its first session that takes place, on every bar, inside the hours
+or not. It begins when its first weekday opens, even if that day is a
+holiday, and then reads na until its first session opens. The same hours
+written in the call, as in `time("W", "0930-1600")`, know no holidays and no
+early closes.
+
+`"extended"` follows the same rules on a regular chart. On a chart whose own
+hours are the extended hours, hours and days read like a call without a
+session, while a week or a month still opens at its first session that takes
+place. Trading on a holiday belongs to the next trading date there, and opens
+its session (see @ref timeframes).
+
+On an intraday chart, `time_close("W", …)` of either word gives the opening of
+the next week's first session, not the end of this week's last one. A month
+closes the same way.
+
+A time zone in the call moves both words alike. Without its hours,
+`"regular"` reads the symbol's trading hours and `"extended"` reads like a
+call without a session.
+
+For a requested symbol, set the same two keys with
+`strategy_set_symbol_facts`, and its holidays with `session_holidays`. A
+request reads the hours of its own symbol, never those of the chart. The
+bundled runners take both keys as well: in the chart's `--syminfo` file, in a
+symbol's `syminfo` of the `--symbol-feeds` index, and in the
+`runtime_overrides` of `scripts/run_strategy.py`.
 
 On each chart bar the site sees the **last bar of the other symbol that has
 closed by the chart bar's close** (`lookahead_off`) or **that opened by the

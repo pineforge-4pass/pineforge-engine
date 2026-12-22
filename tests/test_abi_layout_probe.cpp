@@ -225,8 +225,10 @@ int main() {
     // engine is 7336 B and the adapter starts at byte 7376 on the same build.
     // The run-memory stores grow the engine by 184 B more: the engine is 7520 B
     // and the adapter starts at byte 7560 on the same build.
+    // expectation corrected: 7560 -> 7624, because SymInfo gains the texts regular_hours and
+    // extended_hours, two strings of 32 B: the engine is 7584 B.
     pins_hold &= pin("PineStrategyHost::adapter_",
-                     member_offset(host, access(HostAdapter{})), 7560);
+                     member_offset(host, access(HostAdapter{})), 7624);
     return pins_hold ? 0 : 1;
 #else
     std::printf("abi pins skipped: not linux x86_64 libstdc++\n");

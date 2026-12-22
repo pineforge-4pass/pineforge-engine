@@ -339,8 +339,10 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
     for (const auto& [key, facts] : host.symbol_facts_) {
         feed = plus(feed, node_bytes<Facts>, heap_bytes(key), heap_bytes(facts.canonical),
                     heap_bytes(facts.type), heap_bytes(facts.country), heap_bytes(facts.timezone),
-                    heap_bytes(facts.session), heap_bytes(facts.currency), heap_bytes(facts.pro_name),
-                    heap_bytes(facts.session_corrections), heap_bytes(facts.session_holidays));
+                    heap_bytes(facts.session), heap_bytes(facts.regular_hours),
+                    heap_bytes(facts.extended_hours), heap_bytes(facts.currency),
+                    heap_bytes(facts.pro_name), heap_bytes(facts.session_corrections),
+                    heap_bytes(facts.session_holidays));
         for (const auto& correction : facts.session_corrections)
             feed = plus(feed, heap_bytes(correction.second));
         if (facts.trading_hours) feed = plus(feed, heap_bytes(*facts.trading_hours));

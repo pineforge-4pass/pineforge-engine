@@ -610,11 +610,13 @@ struct ArgSession {
 };
 
 // The day whose hours an instant reads in a session with several entries: an
-// unlisted date's own window while it runs, else the listed day in force.
+// unlisted date's own window while it runs, else the listed day in force. With
+// `listed_only` it is always the listed day.
 std::optional<native_calendar::ListedDay> entry_day(
-        const native_calendar::SessionCalendar* calendar, int64_t ms) {
+        const native_calendar::SessionCalendar* calendar, int64_t ms, bool listed_only = false) {
     if (!calendar || !calendar->dated()) return std::nullopt;
-    if (const auto own = native_calendar::day_at_hand(*calendar, ms)) return own;
+    if (!listed_only)
+        if (const auto own = native_calendar::day_at_hand(*calendar, ms)) return own;
     return native_calendar::opened_day(*calendar, ms);
 }
 
@@ -1336,18 +1338,39 @@ bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
     return true;
 }
 
+// What a symbol lists for one date. A session of its own counts on any weekday
+// and comes before a holiday on the same date, as on the symbol's clock
+// (TradingCalendarScope::corrected_day).
+enum class ListedDate { None, Session, Holiday };
+
+ListedDate listed_date(const SymInfo& symbol, int64_t day) {
+    const auto date = native_calendar::native_civil_date(day);
+    const auto key = date.year * 10000 + date.month * 100 + date.day;
+    const auto& rows = symbol.session_corrections;
+    if (std::any_of(rows.begin(), rows.end(),
+                    [key](const auto& row) { return row.first == key; }))
+        return ListedDate::Session;
+    const auto& holidays = symbol.session_holidays;
+    if (std::find(holidays.begin(), holidays.end(), key) != holidays.end())
+        return ListedDate::Holiday;
+    return ListedDate::None;
+}
+
 // The session argument's bar of `period` that holds `bar_ms`: its open and its
 // close (time_close's, which depends on `daily_chart` for W and M). False
-// (na) when no bar holds it. `weeks` joins several weeks into one bar.
+// (na) when no bar holds it. `weeks` joins several weeks into one bar. With
+// `symbol` the text is that symbol's own hours, read on its calendar: Monday
+// to Friday unless the text names its days, and no session on a listed holiday.
 bool session_argument_bar(int64_t bar_ms, const std::string& session, const std::string& tz,
                           CalendarPeriod period, bool daily_chart, int64_t& open_ms,
-                          int64_t& close_ms, int weeks = 1) {
+                          int64_t& close_ms, int weeks = 1, const SymInfo* symbol = nullptr) {
     const ArgCache& hours = arg_cache(session, tz, bar_ms);
     if (!hours.ok)
         return false;
     const int days_back = hours.parsed.days_back;
     const auto* calendar = native_calendar::kept_calendar(session, tz);
-    const auto entry = entry_day(calendar, bar_ms);
+    const auto entry = entry_day(calendar, bar_ms, symbol != nullptr);
+    // The bar of session day `d`, whether or not the symbol lists a holiday.
     const auto day_bar = [&](int64_t d) {
         if (entry) {
             // Every dated day can have a text of its own. Enough of them end the
@@ -1358,19 +1381,34 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
             if (!calendar->on_day(d).valid()) return ArgDayBar{};  // no entry holds this date
         }
         const auto& text = calendar ? calendar->on_day(d).literal() : session;
-        return arg_day_bar(arg_cache(text, tz, bar_ms), d, daily_chart);
+        ArgDayBar bar = arg_day_bar(arg_cache(text, tz, bar_ms), d, daily_chart);
+        if (symbol && calendar && listed_date(*symbol, d) != ListedDate::Session) {
+            const auto weekday = ((d + 4) % 7 + 7) % 7 + 1;  // 1970-01-01: Thursday
+            if (!(calendar->on_day(d).trading_days() & (1u << weekday)))
+                bar.traded = false;
+        }
+        return bar;
+    };
+    // The same bar, not traded on a listed holiday.
+    const auto session_bar = [&](int64_t d) {
+        ArgDayBar bar = day_bar(d);
+        if (symbol && listed_date(*symbol, d) == ListedDate::Holiday)
+            bar.traded = false;
+        return bar;
     };
     struct tm local {};
     decompose_ms_local(bar_ms, tz, local);
     const int64_t today = days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
     // The latest session day opened by the bar; a window past midnight opens
     // the day before its day, or as many days before as it names, and a list
-    // skips at most six days. Of several entries, the day in force opened last.
+    // skips at most six days. Of several entries, the day in force opened last;
+    // only a session that the symbol lists for a date of its own can follow it.
     int64_t day = 0;
     ArgDayBar held;
     bool found = false;
     const int64_t oldest = entry ? entry->date : today - 8;
-    for (int64_t d = entry ? entry->date : today + days_back; d >= oldest && !found; --d) {
+    const int64_t newest = entry && !symbol ? entry->date : std::max(oldest, today + days_back);
+    for (int64_t d = newest; d >= oldest && !found; --d) {
         const ArgDayBar bar = day_bar(d);
         if (bar.traded && bar.open_ms <= bar_ms) {
             day = d;
@@ -1381,12 +1419,14 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
     if (!found)
         return false;
     if (period == CalendarPeriod::DAY) {
-        if (bar_ms >= held.close_ms)
+        if (!session_bar(day).traded || bar_ms >= held.close_ms)
             return false;
         open_ms = held.open_ms;
         close_ms = held.close_ms;
         return true;
     }
+    // A holiday still begins its week or month. The period opens at the first
+    // session that takes place in it, and has no bar before that.
     const int64_t key = arg_period_key(day, period);
     int64_t first = arg_period_first_day(key, period);
     int64_t next_first = arg_period_first_day(key + 1, period);
@@ -1395,18 +1435,20 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
         first = dates.first;
         next_first = dates.last + 1;
     }
-    open_ms = held.open_ms;
-    for (int64_t d = first; d < day; ++d) {
-        const ArgDayBar bar = day_bar(d);
+    found = false;
+    for (int64_t d = first; d <= day && !found; ++d) {
+        const ArgDayBar bar = session_bar(d);
         if (bar.traded) {
             open_ms = bar.open_ms;
-            break;
+            found = true;
         }
     }
+    if (!found)
+        return false;
     close_ms = held.close_ms;
     if (daily_chart) {
-        for (int64_t d = next_first - 1; d > day; --d) {
-            const ArgDayBar bar = day_bar(d);
+        for (int64_t d = next_first - 1; d >= first; --d) {
+            const ArgDayBar bar = session_bar(d);
             if (bar.traded) {
                 close_ms = bar.close_ms;
                 break;
@@ -1415,7 +1457,7 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
         return true;
     }
     for (int64_t d = next_first; d < next_first + 62; ++d) {
-        const ArgDayBar bar = day_bar(d);
+        const ArgDayBar bar = session_bar(d);
         if (bar.traded) {
             close_ms = bar.open_ms;
             break;
@@ -1665,25 +1707,51 @@ static void check_session_argument(const std::string& session, const std::string
 // session (no filter) but leave tz at the chart/UTC default — do NOT adopt the
 // string as the timezone. The daily boundary then rolls at the chart/exchange
 // (UTC) timezone, matching TradingView.
-// Of the words in syminfo.session, "regular" names the symbol's hours; "extended" reads as no argument.
-// Each of the three is one of the call's own strings or a constant, named by
-// reference, so a call (once per bar per site) copies none.
+//
+// The words in syminfo.session, "regular" and "extended", stand for the hours
+// the symbol gives for them (SymInfo::regular_hours, extended_hours). They are
+// read as if the call had written them, so a timezone argument moves both
+// alike, but on the symbol's calendar: `symbol` hands session_argument_bar its
+// weekdays and holidays. "extended" whose hours are the chart's own, in the
+// symbol's own zone, stays on the symbol's clock: no argument, with `symbol`
+// set, since a week or a month reads it by the word's rule. A word without
+// hours of its own reads as before: "regular" names the symbol's session, and
+// "extended" is no argument.
+// Each text is one of the call's own strings, a text of the symbol in force or
+// a constant, named by reference, so a call (once per bar per site) copies
+// none.
 struct SessionTzTriple {
     const std::string& session;
     const std::string& session_tz;
     const std::string& tf_tz;
+    // The symbol whose word the session is; null for any other session.
+    const SymInfo* symbol;
 };
 
 static SessionTzTriple resolve_session_tz(const std::string& session, const std::string& tz_in,
         const std::string& syminfo_tz, const std::string* symbol_hours = nullptr) {
     static const std::string kNoSession;
     static const std::string kUtc = "UTC";
-    const bool explicit_tz = !tz_in.empty(), regular = symbol_hours && session == "regular";
-    return {regular ? *symbol_hours
-                : session_arg_without_hours(session) || (!explicit_tz && session_arg_is_timezone(session))
-                    ? kNoSession : session,
-            explicit_tz ? tz_in : !syminfo_tz.empty() ? syminfo_tz : kUtc,
-            explicit_tz ? tz_in : kUtc};
+    const bool explicit_tz = !tz_in.empty();
+    const bool regular = symbol_hours && session == "regular";
+    const bool extended = session == "extended";
+    const std::string& symbol_tz = !syminfo_tz.empty() ? syminfo_tz : kUtc;
+    const std::string& session_tz = explicit_tz ? tz_in : symbol_tz;
+    const std::string& tf_tz = explicit_tz ? tz_in : kUtc;
+    const SymInfo* symbol = nullptr;
+    if (symbol_hours && (regular || extended))
+        symbol = internal::TradingCalendarScope::symbol_in_force(syminfo_tz, *symbol_hours);
+    if (symbol) {
+        const std::string& hours = regular ? symbol->regular_hours : symbol->extended_hours;
+        const bool chart_clock = extended && hours == *symbol_hours && session_tz == symbol_tz;
+        if (!hours.empty())
+            return {chart_clock ? kNoSession : hours, session_tz, tf_tz, symbol};
+    }
+    if (regular)
+        return {*symbol_hours, session_tz, tf_tz, nullptr};
+    const bool ignored = session_arg_without_hours(session)
+        || (!explicit_tz && session_arg_is_timezone(session));
+    return {ignored ? kNoSession : session, session_tz, tf_tz, nullptr};
 }
 
 // The timeframe a time()/time_close() call reads: its own, else the chart's,
@@ -1715,6 +1783,10 @@ static int joined_weeks(const std::string& tf, CalendarPeriod cp) {
 //  - A W or M bar opens at the first session day of its Monday-start week or
 //    calendar month, by the session day's date, and holds every instant until
 //    the next one opens: it is never na.
+//  - The hours of "regular" and "extended" are read on the symbol's calendar
+//    instead. A listed holiday has no D or intraday bar. It still begins its
+//    week or month, which opens at the first session that takes place in it
+//    and reads na before that.
 //  - time_close("D") is the day bar's close. time_close("W"/"M") is the next
 //    period's open on an intraday chart, and the close of the period's last
 //    session day on a daily-or-higher chart.
@@ -1739,10 +1811,13 @@ static int joined_weeks(const std::string& tf, CalendarPeriod cp) {
 // time() / time_close() of a valid session argument: the session's own bar of
 // `tf` (session_argument_bar for D / W / M, session_argument_intraday_bar for
 // an intraday tf), na when no bar holds `bar_ms`. False when `tf` is neither.
+// The hours of a word (`symbol` set) have no intraday bar on a day without a
+// session, such as a holiday.
 static bool session_argument_time(int64_t bar_ms, const std::string& tf,
                                   const std::string& session, const std::string& session_tz,
                                   const std::string& chart_tf, bool close, int64_t& out,
-                                  IntradaySession use = IntradaySession::Argument) {
+                                  IntradaySession use = IntradaySession::Argument,
+                                  const SymInfo* symbol = nullptr) {
     int64_t open_ms = 0;
     int64_t close_ms = 0;
     bool held = false;
@@ -1750,8 +1825,11 @@ static bool session_argument_time(int64_t bar_ms, const std::string& tf,
     if (cp != CalendarPeriod::NONE) {
         held = session_argument_bar(bar_ms, session, session_tz, cp,
                                     tf_is_daily_or_higher(chart_tf), open_ms, close_ms,
-                                    joined_weeks(tf, cp));
-    } else {
+                                    joined_weeks(tf, cp), symbol);
+    } else if (!symbol
+               || session_argument_bar(bar_ms, session, session_tz, CalendarPeriod::DAY,
+                                       tf_is_daily_or_higher(chart_tf), open_ms, close_ms, 1,
+                                       symbol)) {
         const int sec = internal::tf_to_clock_seconds(tf);
         if (sec <= 0 || sec >= kSecPerDay)
             return false;
@@ -2105,12 +2183,21 @@ int64_t timeframe_time(int64_t bar_ms,
     const std::string& tf_tz = resolved.tf_tz;
 
     int64_t value = 0;
-    if (!sess.empty() && session_argument_time(bar_ms, tf, sess, session_tz, chart_tf, false, value))
+    if (!sess.empty() && session_argument_time(bar_ms, tf, sess, session_tz, chart_tf, false, value,
+                                               IntradaySession::Argument, resolved.symbol))
         return value;
     if (!sess.empty() && !passes_session_filter(sess, session_tz, bar_ms))
         return na<int64_t>();
 
     const CalendarPeriod cp = calendar_period_for(tf);
+    // "extended" on the chart's own hours: a week or a month that starts on a
+    // listed date opens with the first session that takes place. Trading on a
+    // holiday opens the day it belongs to, so ask for that day's opening.
+    if (resolved.symbol && cp >= CalendarPeriod::WEEK && tf_multiplier(tf) == 1) {
+        const int64_t start = session_period_open_ms(bar_ms, sym_tz, sym_session, cp);
+        if (const auto day = internal::TradingCalendarScope::corrected_day(start, sym_tz, sym_session))
+            return session_period_open_ms(day->bounds.open, sym_tz, sym_session, CalendarPeriod::DAY);
+    }
     if (symbol_clock_applies(sess, cp)) {
         if (cp == CalendarPeriod::DAY) {
             if (!tf_is_daily_or_higher(chart_tf)
@@ -2160,12 +2247,22 @@ int64_t timeframe_time_close(int64_t bar_ms,
     const std::string& tf_tz = resolved.tf_tz;
 
     int64_t value = 0;
-    if (!sess.empty() && session_argument_time(bar_ms, tf, sess, session_tz, chart_tf, true, value))
+    if (!sess.empty() && session_argument_time(bar_ms, tf, sess, session_tz, chart_tf, true, value,
+                                               IntradaySession::Argument, resolved.symbol))
         return value;
     if (!sess.empty() && !passes_session_filter(sess, session_tz, bar_ms))
         return na<int64_t>();
 
     const CalendarPeriod cp = calendar_period_for(tf);
+    // "extended" on the chart's own hours: a week or a month of an intraday
+    // chart closes where the next one opens, as that of a written session does.
+    const bool word = resolved.symbol && cp >= CalendarPeriod::WEEK && tf_multiplier(tf) == 1
+        && !tf_is_daily_or_higher(chart_tf);
+    if (word) {
+        const int64_t next = session_period_close_ms(bar_ms, sym_tz, sym_session, cp);
+        if (const auto day = internal::TradingCalendarScope::corrected_day(next, sym_tz, sym_session))
+            return session_period_open_ms(day->bounds.open, sym_tz, sym_session, CalendarPeriod::DAY);
+    }
     if (symbol_clock_applies(sess, cp)) {
         if (cp == CalendarPeriod::DAY) {
             if (!tf_is_daily_or_higher(chart_tf)
@@ -2179,7 +2276,7 @@ int64_t timeframe_time_close(int64_t bar_ms,
             return weeks_close_ms(bar_ms, sym_tz, sym_session, weeks, tf_is_daily_or_higher(chart_tf));
         // A changed final session supplies the actual traded end, including
         // when the ordinary label would have been the next period's open.
-        if (cp >= CalendarPeriod::WEEK && tf_multiplier(tf) == 1) {
+        if (!word && cp >= CalendarPeriod::WEEK && tf_multiplier(tf) == 1) {
             if (const auto end = internal::TradingPeriod::dated_close(bar_ms, sym_tz, sym_session, cp))
                 return *end;
         }
@@ -2217,9 +2314,12 @@ int64_t timeframe_time_close(int64_t bar_ms,
                 }
             }
         }
-        const int64_t close = session_period_close_ms(bar_ms, sym_tz, sym_session, cp);
-        return cp == CalendarPeriod::MONTH ? first_traded_day_stamp_ms(close, sym_tz, sym_session)
-                                           : close;
+        int64_t close = session_period_close_ms(bar_ms, sym_tz, sym_session, cp);
+        if (cp == CalendarPeriod::MONTH) close = first_traded_day_stamp_ms(close, sym_tz, sym_session);
+        // Trading on a holiday before it can have opened the next one's first day.
+        return !word ? close
+            : session_period_open_ms(session_covered_instant_ms(close, sym_tz, sym_session),
+                                     sym_tz, sym_session, CalendarPeriod::DAY);
     }
     return compute_tf_close_ms(bar_ms, tf, tf_tz, sym_tz, sym_session);
 }
@@ -2387,6 +2487,12 @@ internal::TradingCalendarScope::~TradingCalendarScope() { trading_calendar = pre
 
 bool internal::TradingCalendarScope::matches(const std::string& tz, const std::string& session) const {
     return symbol_ && symbol_->timezone == tz && symbol_->session == session;
+}
+
+const SymInfo* internal::TradingCalendarScope::symbol_in_force(
+        const std::string& tz, const std::string& session) {
+    const auto* clock = trading_calendar;
+    return clock && clock->matches(tz, session) ? clock->symbol_ : nullptr;
 }
 
 internal::TradingCalendarScope internal::TradingCalendarScope::scheduled(

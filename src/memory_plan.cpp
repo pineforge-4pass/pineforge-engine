@@ -159,8 +159,9 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
                      heap_bytes(sink.path), heap_bytes(sink.run_id), heap_bytes(sink.scratch_dir));
     std::uint64_t names = 0;
     for (const auto* text : {&info.ticker, &info.tickerid, &info.currency, &info.basecurrency,
-             &info.type, &info.timezone, &info.session, &info.volumetype, &info.description,
-             &info.country, &info.session_kind}) names = plus(names, heap_bytes(*text));
+             &info.type, &info.timezone, &info.session, &info.regular_hours, &info.extended_hours,
+             &info.volumetype, &info.description, &info.country, &info.session_kind})
+        names = plus(names, heap_bytes(*text));
     for (const auto& entry : engine.inputs_)
         names = plus(names, node_bytes<decltype(engine.inputs_)>, heap_bytes(entry.first),
                      heap_bytes(entry.second));

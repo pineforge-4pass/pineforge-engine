@@ -19,7 +19,12 @@
 //      and while a run is in progress every setter answers -1, naming it;
 //   6. the symbol overload of register_security_eval cannot be spelled with a
 //      literal input_tf in five or six arguments, where it would bind the
-//      same-symbol overload instead.
+//      same-symbol overload instead;
+//   7. time() and time_close() with "regular" or "extended" read the hours
+//      written for that word, with the holidays and early closes of the
+//      symbol, on a chart with either hours; a request reads its own symbol's
+//      hours, never the chart's. Without written hours both words read as
+//      they did before.
 //
 // Synthetic values only: no TradingView bar enters the repository.
 
@@ -28,10 +33,13 @@
 #include <pineforge/pineforge.h>
 #include <pineforge/engine.hpp>
 #include <pineforge/na.hpp>
+#include <pineforge/native_calendar.hpp>
 #include <pineforge/native_host.hpp>
+#include <pineforge/session_time.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/ta.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -787,6 +795,530 @@ static_assert(!OverloadProbe::Binds<OverloadProbe, const char*>::value,
 static_assert(OverloadProbe::Binds<OverloadProbe, const std::string&>::value,
               "a std::string input_tf binds the symbol overload");
 
+// ---- 7. the words "regular" and "extended" in time() and time_close() -----
+
+#ifdef PINEFORGE_HAS_SESSION_HOURS_V1
+constexpr int kSessionHours = PINEFORGE_HAS_SESSION_HOURS_V1;
+#else
+constexpr int kSessionHours = 0;
+#endif
+
+// Monday 2025-04-07 00:00 in New York. The minutes below count from here.
+constexpr std::int64_t kMidnight = kFirstOpen - 9 * kHour - 30 * kMinute;
+
+// The opens of 15-minute bars from minute `first` up to minute `end`.
+std::vector<int> quarters(int first, int end) {
+    std::vector<int> opens;
+    for (int at = first; at < end; at += 15) opens.push_back(at);
+    return opens;
+}
+
+// The made-up hours of one symbol, the minutes its bars open at and its
+// holidays.
+struct Hours {
+    const char* kind;
+    const char* traded;
+    const char* regular;   // nullptr when the host does not give it.
+    const char* extended;  // The same.
+    std::vector<int> bars;
+    std::vector<int> holidays;
+};
+
+// Calls time() and time_close() with one session on every bar of the chart
+// and of a requested symbol, with the arguments generated code passes.
+struct WordReader final : source::PineStrategyHost {
+    static constexpr int kNone = -1;  // na
+    struct Read {
+        int bar;
+        int open;
+        int close;
+        bool operator==(const Read& other) const {
+            return bar == other.bar && open == other.open && close == other.close;
+        }
+    };
+    std::string timeframe;
+    std::string word;
+    std::string zone;
+    bool request = false;
+    std::vector<Read> chart;
+    std::vector<Read> requested;
+
+    static int minutes(std::int64_t ms) {
+        return ms == na<std::int64_t>() ? kNone : static_cast<int>((ms - kMidnight) / kMinute);
+    }
+    Read read_word(const Bar& bar) const {
+        return {minutes(bar.timestamp),
+                minutes(pine_time(bar.timestamp, timeframe, word, zone, "15",
+                                  syminfo_.timezone, syminfo_.session)),
+                minutes(pine_time_close(bar.timestamp, timeframe, word, zone, "15",
+                                        syminfo_.timezone, syminfo_.session))};
+    }
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        if (request) register_security_eval(0, "SYN:A", "15", input_tf_, false, false, false);
+    }
+    void evaluate_security(int, const Bar& bar, bool) override {
+        requested.push_back(read_word(bar));
+    }
+    void on_source_bar(const Bar& bar) override { chart.push_back(read_word(bar)); }
+};
+
+// Runs the chart, and with `other` a request of that symbol.
+// session_hour_texts() checks what the setters of the two hour texts answer;
+// here only the times count.
+void read_bars(WordReader& reader, const Hours& hours, const Hours* other = nullptr) {
+    const auto s = handle(reader);
+    strategy_set_syminfo_timezone(s, "America/New_York");
+    strategy_set_syminfo_session(s, hours.traded);
+    CHECK(strategy_set_syminfo_string(s, "session_kind", hours.kind) == 0);
+    if (hours.regular) strategy_set_syminfo_string(s, "regular_hours", hours.regular);
+    if (hours.extended) strategy_set_syminfo_string(s, "extended_hours", hours.extended);
+    for (const int date : hours.holidays)
+        CHECK(strategy_add_syminfo_session_holiday(s, date) == 0);
+    std::vector<pf_bar_t> feed;
+    std::vector<std::int64_t> closes;
+    if (other) {
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", "timezone", "America/New_York") == 0);
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", other->kind) == 0);
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", "trading_hours", other->traded) == 0);
+        if (other->regular) strategy_set_symbol_facts(s, "SYN:A", "regular_hours", other->regular);
+        if (other->extended) strategy_set_symbol_facts(s, "SYN:A", "extended_hours", other->extended);
+        for (const int date : other->holidays)
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", "session_holidays",
+                                            std::to_string(date).c_str()) == 0);
+        for (const int at : other->bars) {
+            feed.push_back({1, 1, 1, 1, 1, kMidnight + at * kMinute});
+            closes.push_back(feed.back().timestamp + 15 * kMinute);
+        }
+        CHECK(strategy_set_symbol_feed(s, "SYN:A", "15", feed.data(), closes.data(),
+                                       static_cast<int>(feed.size())) == 0);
+        reader.request = true;
+    }
+    std::vector<Bar> bars;
+    for (const int at : hours.bars)
+        bars.push_back({1, 1, 1, 1, 1, kMidnight + at * kMinute});
+    reader.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false, 4,
+               MagnifierDistribution::ENDPOINTS);
+    CHECK(reader.last_error().empty());
+    CHECK(reader.chart.size() == bars.size());
+    CHECK(reader.requested.size() == feed.size());
+}
+
+// What hours from `from` to `to` give the same bars: an hour or a day opens
+// with them, the last hour ends with them, and a bar outside them reads na.
+std::vector<WordReader::Read> from_hours(const std::vector<WordReader::Read>& reads,
+                                         const std::string& timeframe, int from, int to) {
+    std::vector<WordReader::Read> want;
+    for (const auto& read : reads) {
+        if (read.bar < from || read.bar >= to) {
+            want.push_back({read.bar, WordReader::kNone, WordReader::kNone});
+        } else if (timeframe == "D") {
+            want.push_back({read.bar, from, to});
+        } else {
+            const int open = from + (read.bar - from) / 60 * 60;
+            want.push_back({read.bar, open, std::min(open + 60, to)});
+        }
+    }
+    return want;
+}
+
+void session_words() {
+    const Hours extended{"extended", "0400-2000", "0930-1600", "0400-2000",
+                         quarters(240, 1200), {}};
+    const Hours regular{"regular", "0930-1600", "0930-1600", "0400-2000",
+                        quarters(570, 960), {}};
+    const struct {
+        const char* name;
+        const Hours& chart;
+        const char* timeframe;
+        const char* word;
+        const char* zone;
+        int from;
+        int to;
+    } charts[] = {
+        {"extended chart, regular hour", extended, "60", "regular", "", 570, 960},
+        {"extended chart, regular day", extended, "D", "regular", "", 570, 960},
+        {"extended chart, extended hour", extended, "60", "extended", "", 240, 1200},
+        {"extended chart, extended day", extended, "D", "extended", "", 240, 1200},
+        {"regular chart, extended hour", regular, "60", "extended", "", 240, 1200},
+        {"regular chart, extended day", regular, "D", "extended", "", 240, 1200},
+        {"regular chart, regular hour", regular, "60", "regular", "", 570, 960},
+        {"regular chart, regular day", regular, "D", "regular", "", 570, 960},
+        // The written hours in UTC start four hours earlier in New York.
+        {"extended chart, regular hour in UTC", extended, "60", "regular", "UTC", 330, 720},
+        {"extended chart, extended hour in UTC", extended, "60", "extended", "UTC", 0, 960},
+    };
+    for (const auto& row : charts) {
+        scenario = row.name;
+        WordReader reader;
+        reader.timeframe = row.timeframe;
+        reader.word = row.word;
+        reader.zone = row.zone;
+        read_bars(reader, row.chart);
+        CHECK(reader.chart == from_hours(reader.chart, row.timeframe, row.from, row.to));
+    }
+
+    // "extended" of the chart's own hours keeps the dated hours of the symbol.
+    scenario = "extended chart, extended day that closes early";
+    Hours early = extended;
+    early.bars = quarters(240, 780);
+    Hours alone = early;
+    alone.regular = nullptr;
+    alone.extended = nullptr;
+    WordReader given;
+    WordReader omitted;
+    for (WordReader* reader : {&given, &omitted}) {
+        reader->timeframe = "D";
+        reader->word = "extended";
+        CHECK(strategy_add_syminfo_session_correction(handle(*reader), 20250407, "0400-1300") == 0);
+        read_bars(*reader, reader == &given ? early : alone);
+    }
+    CHECK(given.chart == omitted.chart);
+    CHECK(given.chart == from_hours(given.chart, "D", 240, 780));
+
+    // The chart is the extended one throughout.
+    const Hours other{"extended", "0800-1800", "1015-1500", "0800-1800",
+                      quarters(480, 1080), {}};
+    const Hours other_regular{"regular", "1015-1500", "1015-1500", "0800-1800",
+                              quarters(615, 900), {}};
+    const Hours other_alone{"extended", "0800-1800", nullptr, nullptr,
+                            quarters(480, 1080), {}};
+    const struct {
+        const char* name;
+        const Hours& requested;
+        const char* timeframe;
+        const char* word;
+        int from;
+        int to;
+        int chart_from;
+        int chart_to;
+    } requests[] = {
+        {"request, regular hour", other, "60", "regular", 615, 900, 570, 960},
+        {"request, regular day", other, "D", "regular", 615, 900, 570, 960},
+        {"request, extended hour", other_regular, "60", "extended", 480, 1080, 240, 1200},
+        {"request without hour texts", other_alone, "60", "regular", 480, 1080, 570, 960},
+    };
+    for (const auto& row : requests) {
+        scenario = row.name;
+        WordReader reader;
+        reader.timeframe = row.timeframe;
+        reader.word = row.word;
+        read_bars(reader, extended, &row.requested);
+        CHECK(reader.requested == from_hours(reader.requested, row.timeframe, row.from, row.to));
+        CHECK(reader.chart == from_hours(reader.chart, row.timeframe, row.chart_from, row.chart_to));
+    }
+}
+
+// A clock time in New York after March 2025, in minutes from kMidnight: four
+// hours behind UTC, and five from Sunday 2 November 2025.
+int new_york(int date, int time) {
+    const auto day = native_calendar::native_civil_days(date / 10000, date / 100 % 100, date % 100);
+    const int behind = date < 20251102 ? 4 : 5;
+    return WordReader::minutes(day * kDay + (time / 100 + behind) * kHour + time % 100 * kMinute);
+}
+
+// What one bar reads. An open date of 0 stands for na.
+struct Reading {
+    int date;
+    int time;
+    int open_date;
+    int open_time;
+    int close_date;
+    int close_time;
+};
+
+bool holds(const std::vector<WordReader::Read>& reads, const Reading& reading) {
+    WordReader::Read want{new_york(reading.date, reading.time), WordReader::kNone,
+                          WordReader::kNone};
+    if (reading.open_date) {
+        want.open = new_york(reading.open_date, reading.open_time);
+        want.close = new_york(reading.close_date, reading.close_time);
+    }
+    return std::find(reads.begin(), reads.end(), want) != reads.end();
+}
+
+// The two words know the holidays and the early closes of the symbol; the
+// same hours written in the call do not. Recorded on TradingView, from a US
+// stock around Monday 1 September 2025, a holiday, and Friday 28 November
+// 2025, which closes at 13:00: the opens of "regular" and of "0930-1600", and
+// on a chart of the extended hours the opens of "extended" and its closes of
+// the hour and the week. The other closes, and "extended" on a chart of the
+// regular hours, are derived by the same rule.
+void session_words_on_the_symbol_calendar() {
+    const char* const regular_hours = "0930-1600#20251128/0930-1300#20251129/0930-1600";
+    const char* const extended_hours = "0400-2000#20251128/0400-1700#20251129/0400-2000";
+    const std::vector<int> holidays = {20250901, 20251127, 20260101};
+    std::vector<int> bars;
+    for (const int date : {20250829, 20250902, 20251126, 20251128, 20251201}) {
+        const int end = date == 20251128 ? 1700 : 2000;
+        const auto day = quarters(new_york(date, 400), new_york(date, end));
+        bars.insert(bars.end(), day.begin(), day.end());
+    }
+    const Hours extended{"extended", extended_hours, regular_hours, extended_hours, bars, holidays};
+    const Hours regular{"regular", regular_hours, regular_hours, extended_hours, bars, holidays};
+    // A chart that knows neither the holidays nor the early close.
+    const Hours unaware{"extended", "0400-2000", "0930-1600", "0400-2000", bars, {}};
+    // A chart whose hours give the early close as a session correction.
+    const Hours corrected{"extended", "0400-2000", "0930-1600", "0400-2000", bars, holidays};
+    const struct {
+        const char* name;
+        const Hours& chart;
+        const Hours* requested;
+        const char* early;  // The correction of 28 November 2025, if any.
+    } runs[] = {
+        {"extended chart", extended, nullptr, nullptr},
+        {"regular chart", regular, nullptr, nullptr},
+        {"request", unaware, &extended, nullptr},
+        {"extended chart with a session correction", corrected, nullptr, "0400-1700"},
+    };
+    const struct {
+        const char* timeframe;
+        const char* session;
+        std::vector<Reading> readings;
+    } calls[] = {
+        {"60", "regular", {
+            {20250902, 915, 0, 0, 0, 0},
+            {20250902, 930, 20250902, 930, 20250902, 1030},
+            {20250902, 1545, 20250902, 1530, 20250902, 1600},
+            {20250902, 1600, 0, 0, 0, 0},
+            {20251128, 1245, 20251128, 1230, 20251128, 1300},
+            {20251128, 1300, 0, 0, 0, 0},
+            {20251128, 1545, 0, 0, 0, 0},
+        }},
+        {"D", "regular", {
+            {20250902, 915, 0, 0, 0, 0},
+            {20250902, 930, 20250902, 930, 20250902, 1600},
+            {20250902, 1545, 20250902, 930, 20250902, 1600},
+            {20250902, 1600, 0, 0, 0, 0},
+            {20251128, 1245, 20251128, 930, 20251128, 1300},
+            {20251128, 1300, 0, 0, 0, 0},
+            {20251128, 1545, 0, 0, 0, 0},
+        }},
+        {"W", "regular", {
+            {20250829, 1545, 20250825, 930, 20250902, 930},
+            {20250902, 400, 0, 0, 0, 0},
+            {20250902, 915, 0, 0, 0, 0},
+            {20250902, 930, 20250902, 930, 20250908, 930},
+            {20250902, 1600, 20250902, 930, 20250908, 930},
+            {20251128, 1245, 20251124, 930, 20251201, 930},
+            {20251128, 1545, 20251124, 930, 20251201, 930},
+            {20251201, 400, 20251124, 930, 20251201, 930},
+            {20251201, 915, 20251124, 930, 20251201, 930},
+            {20251201, 930, 20251201, 930, 20251208, 930},
+        }},
+        {"M", "regular", {
+            {20250829, 1545, 20250801, 930, 20250902, 930},
+            {20250902, 400, 0, 0, 0, 0},
+            {20250902, 915, 0, 0, 0, 0},
+            {20250902, 930, 20250902, 930, 20251001, 930},
+            {20250902, 1600, 20250902, 930, 20251001, 930},
+            {20251128, 1245, 20251103, 930, 20251201, 930},
+            {20251128, 1545, 20251103, 930, 20251201, 930},
+            {20251201, 400, 20251103, 930, 20251201, 930},
+            {20251201, 915, 20251103, 930, 20251201, 930},
+            {20251201, 930, 20251201, 930, 20260102, 930},
+        }},
+        {"60", "0930-1600", {
+            {20250902, 915, 0, 0, 0, 0},
+            {20250902, 930, 20250902, 930, 20250902, 1030},
+            {20250902, 1600, 0, 0, 0, 0},
+            {20251128, 1300, 20251128, 1230, 20251128, 1330},
+            {20251128, 1330, 20251128, 1330, 20251128, 1430},
+            {20251128, 1545, 20251128, 1530, 20251128, 1600},
+        }},
+        {"W", "0930-1600", {
+            {20250902, 400, 20250901, 930, 20250908, 930},
+            {20250902, 915, 20250901, 930, 20250908, 930},
+            {20250902, 1600, 20250901, 930, 20250908, 930},
+            {20251128, 1545, 20251124, 930, 20251201, 930},
+            {20251201, 400, 20251124, 930, 20251201, 930},
+            {20251201, 915, 20251124, 930, 20251201, 930},
+        }},
+        {"M", "0930-1600", {
+            {20250902, 400, 20250901, 930, 20251001, 930},
+            {20250902, 915, 20250901, 930, 20251001, 930},
+            {20250902, 1600, 20250901, 930, 20251001, 930},
+            {20251128, 1545, 20251101, 930, 20251201, 930},
+            {20251201, 400, 20251101, 930, 20251201, 930},
+            {20251201, 915, 20251101, 930, 20251201, 930},
+        }},
+        {"60", "extended", {
+            {20250902, 400, 20250902, 400, 20250902, 500},
+            {20250902, 915, 20250902, 900, 20250902, 1000},
+            {20250902, 930, 20250902, 900, 20250902, 1000},
+            {20250902, 1000, 20250902, 1000, 20250902, 1100},
+            {20251128, 1300, 20251128, 1300, 20251128, 1400},
+            {20251128, 1645, 20251128, 1600, 20251128, 1700},
+        }},
+        {"D", "extended", {
+            {20250902, 400, 20250902, 400, 20250902, 2000},
+            {20251128, 1300, 20251128, 400, 20251128, 1700},
+            {20251128, 1645, 20251128, 400, 20251128, 1700},
+        }},
+        {"W", "extended", {
+            {20250829, 1945, 20250825, 400, 20250902, 400},
+            {20250902, 400, 20250902, 400, 20250908, 400},
+            {20251128, 1645, 20251124, 400, 20251201, 400},
+            {20251201, 400, 20251201, 400, 20251208, 400},
+        }},
+        {"M", "extended", {
+            {20250829, 1945, 20250801, 400, 20250902, 400},
+            {20250902, 400, 20250902, 400, 20251001, 400},
+            {20251128, 1645, 20251103, 400, 20251201, 400},
+            {20251201, 400, 20251201, 400, 20260102, 400},
+        }},
+    };
+    for (const auto& run : runs) {
+        for (const auto& call : calls) {
+            // A correction changes the chart's own hours, not a written text.
+            if (run.early && std::string(call.session) != "extended") continue;
+            scenario = run.name;
+            WordReader reader;
+            reader.timeframe = call.timeframe;
+            reader.word = call.session;
+            if (run.early)
+                CHECK(strategy_add_syminfo_session_correction(handle(reader), 20251128, run.early) == 0);
+            read_bars(reader, run.chart, run.requested);
+            const auto& reads = run.requested ? reader.requested : reader.chart;
+            for (const auto& reading : call.readings) {
+                const std::string name = std::string(run.name) + ", " + call.timeframe + " "
+                    + call.session + " at " + std::to_string(reading.date) + " "
+                    + std::to_string(reading.time);
+                scenario = name.c_str();
+                CHECK(holds(reads, reading));
+            }
+        }
+    }
+
+    // A session the symbol lists for a Saturday takes place. This one opens
+    // its month.
+    std::vector<int> saturday;
+    for (const int date : {20251031, 20251101, 20251103}) {
+        const auto day = quarters(new_york(date, 930), new_york(date, 1600));
+        saturday.insert(saturday.end(), day.begin(), day.end());
+    }
+    const Hours listed{"regular", "0930-1600", "0930-1600", nullptr, saturday, {}};
+    const struct {
+        const char* timeframe;
+        Reading reading;
+    } rows[] = {
+        {"60", {20251101, 1000, 20251101, 930, 20251101, 1030}},
+        {"M", {20251103, 930, 20251101, 930, 20251201, 930}},
+    };
+    for (const auto& row : rows) {
+        scenario = "regular chart, a session listed for a Saturday";
+        WordReader reader;
+        reader.timeframe = row.timeframe;
+        reader.word = "regular";
+        CHECK(strategy_add_syminfo_session_correction(handle(reader), 20251101, "0930-1600") == 0);
+        read_bars(reader, listed);
+        CHECK(holds(reader.chart, row.reading));
+    }
+}
+
+// A host that gives neither text reads both words as before, also around a
+// listed holiday that trades. "extended" is no argument: the trading of Monday
+// 7 April 2025 belongs to Tuesday and opens its day. "regular" is the chart's
+// hours as if the call had written them, and those know no holidays.
+void session_words_without_their_hours() {
+    // The hours are the minutes 240 to 1200 of a day. Friday starts at
+    // -3 * 1440 = -4320, Monday at 0 and Tuesday at 1440.
+    std::vector<int> bars;
+    for (const int midnight : {-4320, 0, 1440}) {
+        const auto day = quarters(midnight + 240, midnight + 1200);
+        bars.insert(bars.end(), day.begin(), day.end());
+    }
+    const Hours neither{"extended", "0400-2000", nullptr, nullptr, bars, {20250407}};
+    const auto reads = [&](const char* timeframe, const char* word) {
+        WordReader reader;
+        reader.timeframe = timeframe;
+        reader.word = word;
+        read_bars(reader, neither);
+        return reader.chart;
+    };
+    struct Period {
+        int open;
+        int close;
+    };
+    const struct {
+        const char* name;
+        const char* timeframe;
+        const char* word;
+        Period friday;
+        Period monday;
+        Period tuesday;
+    } rows[] = {
+        // Tuesday's own hours are the minutes 1680 to 2640.
+        {"no hours, extended day", "D", "extended", {-4080, -3120}, {240, 2640}, {240, 2640}},
+        {"no hours, regular day", "D", "regular", {-4080, -3120}, {240, 1200}, {1680, 2640}},
+        // The weeks open at -7 * 1440 + 240 = -9840, 240 and 7 * 1440 + 240 = 10320.
+        {"no hours, extended week", "W", "extended", {-9840, 240}, {240, 10320}, {240, 10320}},
+        {"no hours, regular week", "W", "regular", {-9840, 240}, {240, 10320}, {240, 10320}},
+    };
+    for (const auto& row : rows) {
+        scenario = row.name;
+        std::vector<WordReader::Read> want;
+        for (const int bar : bars) {
+            const Period& day = bar < 0 ? row.friday : bar < 1440 ? row.monday : row.tuesday;
+            want.push_back({bar, day.open, day.close});
+        }
+        CHECK(reads(row.timeframe, row.word) == want);
+    }
+    // Each day opens on a full hour, so its hours are those of the clock.
+    std::vector<WordReader::Read> hours;
+    for (const int bar : bars) {
+        const int open = (bar + 4320) / 60 * 60 - 4320;
+        hours.push_back({bar, open, open + 60});
+    }
+    for (const char* word : {"extended", "regular"}) {
+        scenario = "no hours, an hour of each day";
+        CHECK(reads("60", word) == hours);
+    }
+}
+
+void session_hour_texts() {
+    scenario = "hour texts through the setters";
+    CHECK(kSessionHours == 1);
+    Reader reader;
+    const auto s = handle(reader);
+    for (const std::string key : {"regular_hours", "extended_hours"}) {
+        CHECK(strategy_set_syminfo_string(s, key.c_str(), "0930-1600") == 0);
+        CHECK(strategy_set_syminfo_string(s, key.c_str(), "") == -1);
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", key.c_str(), "0930-1600") == 0);
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", key.c_str(), "2500-1600") == -1);
+        CHECK(std::string(strategy_get_last_error(s))
+              == "strategy_set_symbol_facts: invalid " + key + " '2500-1600'");
+        CHECK(std::string(strategy_get_last_error_code(s)) == "symbol_metadata_rejected");
+        CHECK(std::string(strategy_get_last_error_args(s)) == R"({"field":"session"})");
+    }
+    CHECK(strategy_set_syminfo_string(s, "evening_hours", "0930-1600") == -1);
+
+    scenario = "hour texts and run identity";
+    const auto chart = daily_chart(2);
+    const auto hash = [&](bool requested, const char* key, const char* text) {
+        Reader run;
+        prime(run);
+        run.read_series = false;
+        const auto h = handle(run);
+        CHECK(strategy_set_symbol_facts(h, "SYN:A", "session", "regular") == 0);
+        if (key && requested) strategy_set_symbol_facts(h, "SYN:A", key, text);
+        if (key && !requested) strategy_set_syminfo_string(h, key, text);
+        run.run(chart.data(), static_cast<int>(chart.size()), "D", "D", false, 4,
+                MagnifierDistribution::ENDPOINTS);
+        CHECK(run.last_error().empty());
+        return run.broker_state_hash();
+    };
+    const auto original = hash(false, nullptr, nullptr);
+    for (const bool requested : {false, true}) {
+        const auto given = hash(requested, "regular_hours", "0930-1600");
+        CHECK(given != original);
+        CHECK(given != hash(requested, "regular_hours", "0930-1200"));
+        CHECK(given != hash(requested, "extended_hours", "0930-1600"));
+    }
+    // An empty text of a requested symbol is a text that was not given.
+    CHECK(hash(true, "regular_hours", "") == original);
+}
+
 }  // namespace
 
 int main() {
@@ -800,6 +1332,10 @@ int main() {
     argument_refusals();
     bare_host_answers_minus_one();
     streams_refuse_request_data();
+    session_words();
+    session_words_on_the_symbol_calendar();
+    session_words_without_their_hours();
+    session_hour_texts();
     std::printf("test_symbol_request_data: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }
