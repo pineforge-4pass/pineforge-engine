@@ -126,7 +126,7 @@ struct OrderSites {
 
 OrderSites order_sites(const BacktestEngine& host) {
     const auto document = stated(host, "strategy_order_shapes",
-        detail::strategy_order_shapes_api_version, detail::strategy_order_shapes_receipt);
+        PF_LINKED(detail::strategy_order_shapes_api_version), PF_LINKED(detail::strategy_order_shapes_receipt));
     const auto* calls = child(document ? &*document : nullptr, "calls");
     const auto* unmodeled = child(document ? &*document : nullptr, "unmodeled");
     if (!calls || calls->kind != Json::Kind::Array || (unmodeled && !unmodeled->items.empty())) return {};
@@ -158,7 +158,7 @@ OrderSites order_sites(const BacktestEngine& host) {
 // The longest id that the script makes, when its module proves one.
 std::optional<std::uint64_t> longest_id(const BacktestEngine& host) {
     const auto document = stated(host, "strategy_id_sites",
-        detail::strategy_id_sites_api_version, detail::strategy_id_sites_receipt);
+        PF_LINKED(detail::strategy_id_sites_api_version), PF_LINKED(detail::strategy_id_sites_receipt));
     return number(child(child(document ? &*document : nullptr, "strategy"), "ids"), "maxBytes");
 }
 
@@ -175,7 +175,7 @@ struct MemorySites {
 // module only knows what the script itself declares.
 MemorySites memory_sites(const BacktestEngine& host, bool again) {
     const auto document = stated(host, "strategy_memory_sites",
-        detail::strategy_memory_sites_api_version, detail::strategy_memory_sites_receipt);
+        PF_LINKED(detail::strategy_memory_sites_api_version), PF_LINKED(detail::strategy_memory_sites_receipt));
     MemorySites sites;
     if (!document) return sites;
     sites.longest_label = number(&*document, "longest_label");
@@ -207,7 +207,7 @@ MemorySites memory_sites(const BacktestEngine& host, bool again) {
 std::uint64_t request_places(const BacktestEngine& host) {
     constexpr std::uint64_t most = 64; // of a module that does not name them all
     const auto document = stated(host, "strategy_capabilities",
-        detail::strategy_capabilities_api_version, detail::strategy_capabilities_receipt);
+        PF_LINKED(detail::strategy_capabilities_api_version), PF_LINKED(detail::strategy_capabilities_receipt));
     const auto* sites = child(document ? &*document : nullptr, "requests");
     if (!sites || sites->kind != Json::Kind::Array) return most;
     std::uint64_t places = sites->items.size();
@@ -376,7 +376,7 @@ void PineMemoryPlan::requests(const PineStrategyHost& host, const MemoryRun& run
     if (!host.historical_security_lookahead_projection_ || !run.bars
         || (input && script && input != script)) return;
     const auto document = stated(host, "strategy_capabilities",
-        detail::strategy_capabilities_api_version, detail::strategy_capabilities_receipt);
+        PF_LINKED(detail::strategy_capabilities_api_version), PF_LINKED(detail::strategy_capabilities_receipt));
     const auto* sites = child(document ? &*document : nullptr, "requests");
     const std::vector<Json> none;
     bool named = sites && sites->kind == Json::Kind::Array;

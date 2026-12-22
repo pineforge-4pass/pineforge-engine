@@ -509,7 +509,7 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     }
     NativeBeginArgs projected = args;  // The declaration counts only when no switch was given.
     if (const auto declares = args.bar_magnifier_not_given ? ::pineforge::detail::strategy_module_symbol(
-            *this, "strategy_declares_bar_magnifier", strategy_declares_bar_magnifier) : nullptr)
+            *this, "strategy_declares_bar_magnifier", PF_LINKED(strategy_declares_bar_magnifier)) : nullptr)
         projected.bar_magnifier = declares() == 1;
 
     // The supplied rate is account currency per unit of the chart quote.
@@ -3839,7 +3839,7 @@ void capture_security_timeframe_warnings(
         auto& consumer = NativeExecutionConsumer::bound(host);
         // The bar magnifier works on history only. Site -1 is below every request's.
         const auto declares = live ? ::pineforge::detail::strategy_module_symbol(
-            host, "strategy_declares_bar_magnifier", strategy_declares_bar_magnifier) : nullptr;
+            host, "strategy_declares_bar_magnifier", PF_LINKED(strategy_declares_bar_magnifier)) : nullptr;
         if (declares && declares() == 1) consumer.record_run_warning(-1, "bar_magnifier_not_live", "{}");
         for (const auto& state : states) {
             if (state.tf.empty()) continue;
