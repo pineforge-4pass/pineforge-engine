@@ -50,12 +50,13 @@ double model_percentile(const std::vector<double>& appended, std::size_t length,
     for (std::size_t i = first; i != appended.size(); ++i) {
         const double value = appended[i];
         const auto at = std::find_if(ranked.begin(), ranked.end(),
-                                     [&](double held) { return held > value; });
+                                     [&](double held) { return held >= value; });
         ranked.insert(at, value);
     }
 
     const double rank = std::ceil(percentage / 100.0 * ranked.size());
-    if (std::isnan(rank)) return na<double>();
+    // expectation corrected: na -> the first rank, as for {2,8,5} at a missing percentage.
+    if (std::isnan(rank)) return ranked.front();
     const double bounded = std::min(std::max(rank, 1.0),
                                     static_cast<double>(ranked.size()));
     return ranked[static_cast<std::size_t>(bounded) - 1];

@@ -13,9 +13,9 @@
 // (for math.sum, math::Sum's window):
 //
 // * While the length of a call site stays the same, every call goes to one
-//   fixed-length object (ta.range: see below), so the values are that
-//   class's own, bit for bit, its na rule included. A site whose length
-//   never changes is the fixed-length call.
+//   fixed-length object (ta.range and ta.correlation: see below), so the
+//   values are that class's own, bit for bit, its na rule included. A site
+//   whose length never changes is the fixed-length call.
 // * A call with another length builds the fixed-length object of the new
 //   length and replays the site's retained inputs through it, oldest first,
 //   then the current input. The answer is the function over the last
@@ -23,13 +23,16 @@
 // * ta.stdev, ta.variance, ta.dev, ta.median, ta.mode and math.sum never let
 //   an na source into their window, so the site retains its non-na sources
 //   and the window is the last `length` of them. An na call answers what the
-//   fixed-length class answers: math.sum and ta.stdev hold the value of the
-//   full window, the other four answer na.
-// * ta.percentrank, ta.percentile_linear_interpolation and ta.correlation
+//   fixed-length class answers: ta.dev answers na, the rest hold the value
+//   of the full window.
+// * ta.percentrank and ta.percentile_linear_interpolation
 //   keep one slot per call, na included: the window is the last `length`
 //   calls (for ta.percentrank the current source and the `length` before
 //   it). After a length change the percentile window is replayed in call
 //   order, as SeriesPercentileNearestRank replays its own.
+// * ta.correlation takes the last `length` present values of each source
+//   and of their product separately. A length change reads each history
+//   directly, as their oldest values can come from three different calls.
 // * ta.range is the high minus the low of the last `length` present sources.
 //   It answers na until it has that many, including when the length grows.
 //   A missing source adds no value to either window.
@@ -544,14 +547,12 @@ private:
     series_stats_detail::EveryCall<ta::PercentileLinearInterpolation> core_;
 };
 
-// ta.correlation(source1, source2, length) with a series length: every call
-// records its pair, na included, and the window is the last `length` pairs.
+// ta.correlation(source1, source2, length) with a series length.
 class SeriesCorrelation {
 public:
     SeriesCorrelation() : SeriesCorrelation(WindowCacheScope::current()) {}
     explicit SeriesCorrelation(WindowCacheCapacity cache)
-        : first_(cache, series_stats_detail::retained_inputs(max_lookback_)),
-          second_(cache, series_stats_detail::retained_inputs(max_lookback_)) {}
+        : window_(series_stats_detail::retained_inputs(max_lookback_), cache) {}
     SeriesCorrelation(const SeriesCorrelation&) = default;
     SeriesCorrelation& operator=(const SeriesCorrelation&) = default;
     double compute(double source1, double source2, double length) {
@@ -561,46 +562,18 @@ public:
         return update(source1, source2, length, true);
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        ::pineforge::observe_owned_members(out, first_, second_, window_);
+        window_.observe_owned_storage(out);
     }
 
 private:
     double update(double source1, double source2, double length, bool replace) {
         const std::uint64_t requested =
             series_stats_detail::checked_length(length, "correlation", max_lookback_);
-        const bool again = replace && called_;
-        if (again) {
-            first_.replace_back(source1);
-            second_.replace_back(source2);
-        } else {
-            first_.append(source1);
-            second_.append(source2);
-        }
-        called_ = true;
-        if (requested > first_.size()) {
-            window_.reset();
-            return na<double>();
-        }
-        // While a window exists, its last call is this site's last call.
-        if (window_ && window_length_ == requested)
-            return again ? window_->recompute(source1, source2)
-                         : window_->compute(source1, source2);
-        {
-            const WindowCacheScope scope(first_.cache_capacity());
-            window_.emplace(series_stats_detail::fixed_length(requested));
-        }
-        window_length_ = requested;
-        for (std::size_t back = static_cast<std::size_t>(requested) - 1; back != 0; --back)
-            window_->compute(first_.from_back(back), second_.from_back(back));
-        return window_->compute(source1, source2);
+        return window_.sample(source1, source2, requested, replace);
     }
 
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
-    series_stats_detail::Inputs first_;
-    series_stats_detail::Inputs second_;
-    std::optional<ta::Correlation> window_;
-    std::uint64_t window_length_ = 0;
-    bool called_ = false;
+    ::pineforge::detail::CorrelationWindow window_;
 };
 
 }  // namespace source

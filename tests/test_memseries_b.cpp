@@ -100,11 +100,13 @@ bool vector_export() {
         return values && values->size() == expected.size() &&
                std::memcmp(values->data(), expected.begin(), expected.size() * sizeof(double)) == 0;
     };
+    // expectation corrected: separated zeros -> adjacent zeros, because the
+    // first equal rank puts the arriving zero on the near side of the gap.
     if (ranks.repush(-0.0) || ranks.push(missing) || ranks.push(0.0) ||
-        !matches(ranks.push(1), {-0.0, missing, 0.0, 1}) ||
-        !matches(ranks.push(-1), {missing, -1, 0.0, 1}) ||
-        !matches(ranks.repush(infinity), {missing, 0.0, 1, infinity}) ||
-        !matches(ranks.repush(-infinity), {missing, -infinity, 0.0, 1})) {
+        !matches(ranks.push(1), {-0.0, 0.0, missing, 1}) ||
+        !matches(ranks.push(-1), {-1, 0.0, missing, 1}) ||
+        !matches(ranks.repush(infinity), {0.0, missing, 1, infinity}) ||
+        !matches(ranks.repush(-infinity), {-infinity, 0.0, missing, 1})) {
         std::fprintf(stderr, "FAIL percentile vector: warmup or replacement order\n");
         return false;
     }

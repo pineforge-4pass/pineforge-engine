@@ -639,7 +639,8 @@ KCResult KC::compute(double src, double high, double low, double close) {
 Variance::Variance(int length, bool biased) : length_(length), biased_(biased) {}
 
 double Variance::compute(double src) {
-    if (!bar_.push(buffer_, src, length_) || (int)buffer_.size() < length_) {
+    bar_.push(buffer_, src, length_);
+    if (length_ <= 0 || (int)buffer_.size() < length_) {
         return na<double>();
     }
 

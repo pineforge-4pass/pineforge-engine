@@ -47,6 +47,24 @@ public:
     }
 };
 
+// Correlation uses three independent histories. A bounded history keeps
+// one spare observation so withdrawing its latest input can reveal a full
+// window again. Zero capacity here means unlimited history.
+class CorrelationWindow {
+    std::size_t keep_;
+    TaSamples x_, y_, products_;
+    bool pushed_x_ = false, pushed_y_ = false;
+
+public:
+    CorrelationWindow(std::size_t keep, WindowCacheCapacity cache)
+        : keep_(keep), x_(ta_share(3, 0, cache)), y_(ta_share(3, 1, cache)),
+          products_(ta_share(3, 2, cache)) {}
+    double sample(double x, double y, std::uint64_t length, bool replace);
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        observe_owned_members(out, x_, y_, products_);
+    }
+};
+
 // Store every sample in call order and remember the chart bar of each one.
 class ExtremeCallWindow {
 public:
@@ -56,6 +74,10 @@ public:
     };
     ExtremeCallWindow(std::size_t keep, WindowCacheCapacity cache);
     Result sample(double src, long long length, long long minimum, bool advance, bool want_max);
+    std::size_t size() const noexcept {
+        const auto count = static_cast<std::size_t>(state_.count);
+        return keep_ && count > keep_ ? keep_ : count;
+    }
     WindowCacheStats cache_stats() const;
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         observe_owned_members(out, values_, bars_);
@@ -971,8 +993,9 @@ public:
 // --- PivotHigh ---
 
 class PivotHigh {
-    int left_bars_, right_bars_;
-    detail::TaSamples buffer_;
+    long long length_;
+    int right_bars_;
+    detail::ExtremeCallWindow buffer_;
 
 public:
     PivotHigh(int left_bars, int right_bars);
@@ -987,8 +1010,9 @@ public:
 // --- PivotLow ---
 
 class PivotLow {
-    int left_bars_, right_bars_;
-    detail::TaSamples buffer_;
+    long long length_;
+    int right_bars_;
+    detail::ExtremeCallWindow buffer_;
 
 public:
     PivotLow(int left_bars, int right_bars);
@@ -1617,9 +1641,8 @@ public:
 // --- Correlation ---
 
 class Correlation {
-    int length_;
-    detail::TaSamples x_buffer_{detail::ta_share(2, 0)};
-    detail::TaSamples y_buffer_{detail::ta_share(2, 1)};
+    std::size_t length_;
+    detail::CorrelationWindow window_;
 
 public:
     explicit Correlation(int length);
@@ -1627,7 +1650,7 @@ public:
     double recompute(double src1, double src2);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, x_buffer_, y_buffer_);
+        window_.observe_owned_storage(out);
     }
 };
 
@@ -1655,13 +1678,10 @@ public:
 };
 
 // --- PercentileWindow ---
-// The window TradingView ranks its nearest-rank and linear-interpolation
-// percentiles over: one array kept across bars
-// (tests/fixtures/percentile_window). Once `length` values are held, the value
-// `length` bars back leaves at its first occurrence (na matching na) and the
-// new value enters before the first held element greater than it: the held
-// non-na values stay ascending, and na, greater than nothing and with nothing
-// greater than it, enters last.
+// Both percentiles keep one ranked array across calls. The first held
+// value >= the incoming number determines its rank before the oldest
+// input leaves at its first match. A missing input enters last and matches
+// the first missing rank on the way out.
 class PercentileWindow {
     std::size_t length_;
     detail::TaSamples history_{detail::ta_share(2, 0)};
@@ -1669,7 +1689,11 @@ class PercentileWindow {
     // vector exists only for callers requesting the entire result.
     std::vector<double> ranked_;
     std::optional<detail::TaSlots<double>> paged_;
-    std::size_t entered_at_ = 0;
+    // Undo one interval shift. A missing value can itself be evicted.
+    struct RankChange {
+        std::size_t entered_at = 0, removed_at = 0;
+        std::optional<double> evicted;
+    } last_;
     void update(double src, bool replace);
     const std::vector<double>* export_ranked();
 

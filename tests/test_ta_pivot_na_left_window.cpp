@@ -1,27 +1,9 @@
 // test_ta_pivot_na_left_window -- ta::PivotHigh / ta::PivotLow when bars to the
 // left of the candidate hold no value yet.
 //
-// A source that is na during its own warm-up (an oscillator, a moving average)
-// has its first values within `leftbars` of its na bars. A candidate among them
-// has na on some or all of its left bars. Every number here is invented.
-//
-// HYPOTHESIS. This file pins one reading of that corner: a left bar without a
-// value does not compete. The candidate is a pivot when no left VALUE is beyond
-// it and every right bar is a value on the near side of it. The reading rests on
-// a difference seen against a reference chart, whose first signal needs such a
-// pivot; it is not yet confirmed by a printed value, and a second reading (the
-// script's own call running on every bar) fits the same difference.
-//
-// The value that decides it: ta.pivothigh(ta.rsi(close, 14), 5, 5) on bar 19 of
-// a chart (bars counted from 0) whose RSI value on bar 14, its first, is higher
-// than its next five. A number there confirms this reading. na refutes it, and
-// then this file and the change it tests are to be withdrawn.
-//
-// Red before the change to the left-side loops of PivotHigh / PivotLow: the
-// checks named "target" (the old loops rejected a candidate as soon as one left
-// bar was na). The checks named "unchanged" hold before and after it; they mark
-// what the change leaves alone: a left value beyond the candidate, an na
-// candidate, an na right bar, and a window that is not complete yet.
+// For {na,29,79,50,43}, TradingView gives 79 on bar 4 with two bars
+// on each side. Warm-up counts bars, while only present values compete.
+// A gap on either side can keep an older extreme in the window.
 
 #include <pineforge/na.hpp>
 #include <pineforge/ta.hpp>
@@ -129,8 +111,7 @@ void mirrors() {
           "target, high: bar 3 (72.5) with left bars na, na, 66.0 is a pivot, reported on bar 5");
 }
 
-// What the change leaves alone.
-void unchanged_rejections() {
+void gaps_on_either_side() {
     const std::vector<double> higher_left = {kNa, kNa, 70.0, 61.5, 58.25, 57.0};
     check(is_na(run_pivot(ta::PivotHigh(3, 2), higher_left)[5]),
           "unchanged, high: a left value above the candidate (70.0 over 61.5) rejects it");
@@ -138,12 +119,14 @@ void unchanged_rejections() {
     check(is_na(run_pivot(ta::PivotLow(3, 2), lower_left)[5]),
           "unchanged, low: a left value below the candidate (20.0 under 27.5) rejects it");
 
+    // expectation corrected: na -> 61.5 and 27.5, because the extremes
+    // are two bars back even though the intervening bar is missing.
     const std::vector<double> na_right_high = {50.0, 51.0, 52.0, 61.5, kNa, 57.0};
-    check(is_na(run_pivot(ta::PivotHigh(3, 2), na_right_high)[5]),
-          "unchanged, high: an na right bar rejects the candidate");
+    check(same(run_pivot(ta::PivotHigh(3, 2), na_right_high)[5], 61.5),
+          "high: the gap still counts toward the two bars on the right");
     const std::vector<double> na_right_low = {40.0, 39.0, 38.0, 27.5, kNa, 30.0};
-    check(is_na(run_pivot(ta::PivotLow(3, 2), na_right_low)[5]),
-          "unchanged, low: an na right bar rejects the candidate");
+    check(same(run_pivot(ta::PivotLow(3, 2), na_right_low)[5], 27.5),
+          "low: the gap still counts toward the two bars on the right");
 
     // A source with values from its first bar: the candidate on bar 0 has no bars
     // to its left at all, and no result comes before six bars have been seen.
@@ -225,7 +208,7 @@ int main() {
     high_with_an_all_na_left_window();
     low_with_a_partly_na_left_window();
     mirrors();
-    unchanged_rejections();
+    gaps_on_either_side();
     recompute_agrees();
     first_value_of_an_rsi();
     std::printf("test_ta_pivot_na_left_window: passed=%d failed=%d\n", g_passed, g_failed);

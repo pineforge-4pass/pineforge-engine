@@ -1,7 +1,7 @@
 // Differential and allocation checks for the TA window implementations.
 //
-// Every reference below is deliberately local to this test and follows the
-// former straightforward implementation. The production result is compared
+// Every reference below is deliberately local to this test and uses a
+// straightforward implementation. The production result is compared
 // as a double bit pattern; any NaN is compared as NA.
 
 #define PINEFORGE_TEST_ALLOCATION_BYTES
@@ -218,22 +218,20 @@ struct RefMedian {
     }
 
     double compute(double src) {
-        if (is_na(src)) return na<double>();
-        buffer_.push_back(src);
+        before_ = buffer_;
+        if (!is_na(src)) buffer_.push_back(src);
         while (static_cast<int>(buffer_.size()) > length_) buffer_.pop_front();
         if (static_cast<int>(buffer_.size()) < length_) return na<double>();
         return calculate();
     }
 
     double recompute(double src) {
-        if (buffer_.empty()) return compute(src);
-        buffer_.back() = src;
-        if (static_cast<int>(buffer_.size()) < length_) return na<double>();
-        return calculate();
+        buffer_ = before_;
+        return compute(src);
     }
 
     int length_;
-    std::deque<double> buffer_;
+    std::deque<double> buffer_, before_;
 };
 
 struct RefALMA {
@@ -296,27 +294,24 @@ struct RefMode {
     }
 
     double compute(double src) {
-        if (is_na(src)) return na<double>();
-        buffer_.push_back(src);
+        before_ = buffer_;
+        if (!is_na(src)) buffer_.push_back(src);
         if (static_cast<int>(buffer_.size()) > length_) buffer_.pop_front();
         if (static_cast<int>(buffer_.size()) < length_) return na<double>();
         return calculate();
     }
 
     double recompute(double src) {
-        if (buffer_.empty()) return compute(src);
-        buffer_.back() = src;
-        if (is_na(src)) return na<double>();
-        if (static_cast<int>(buffer_.size()) < length_) return na<double>();
-        return calculate();
+        buffer_ = before_;
+        return compute(src);
     }
 
     int length_;
-    std::deque<double> buffer_;
+    std::deque<double> buffer_, before_;
 };
 
 // Coverage probes use only the reference window. They do not supply expected
-// outputs: those always come from the unchanged former algorithms above.
+// outputs: those always come from the reference algorithms above.
 bool median_selection_changes_zero(const RefMedian& reference, double sorted) {
     if (static_cast<int>(reference.buffer_.size()) < reference.length_
         || is_na(sorted) || sorted != 0.0) {
@@ -367,50 +362,40 @@ struct RefPercentileWindow {
 
     const std::vector<double>* push(double src) {
         if (length_ < 1) return nullptr;
-        left_at_ = -1;
-        if (static_cast<int>(history_.size()) == length_) {
-            const double left = history_.front();
-            history_.pop_front();
-            const auto at = std::find_if(ranked_.begin(), ranked_.end(),
-                                         [&](double held) {
-                                             return is_na(left) ? is_na(held) : held == left;
-                                         });
-            left_at_ = static_cast<int>(at - ranked_.begin());
-            left_value_ = left;
-            ranked_.erase(at);
-        }
+        before_ = ranked_;
         history_.push_back(src);
-        const auto at = std::find_if(ranked_.begin(), ranked_.end(),
-                                     [&](double held) { return held > src; });
-        entered_at_ = static_cast<int>(at - ranked_.begin());
+        // The outgoing rank can still set the new value's position relative
+        // to a gap. Insert first, including before an equal number.
+        auto at = std::find_if(ranked_.begin(), ranked_.end(),
+                               [&](double held) { return held >= src; });
+        // Keep the signs of adjacent equal zeros in arrival order.
+        while (at != ranked_.end() && *at == src) ++at;
         ranked_.insert(at, src);
-        return static_cast<int>(history_.size()) == length_ ? &ranked_ : nullptr;
+        if (static_cast<int>(history_.size()) > length_) {
+            const double left = history_[history_.size() - length_ - 1];
+            ranked_.erase(std::find_if(ranked_.begin(), ranked_.end(), [&](double held) {
+                return std::isnan(left) ? std::isnan(held) : held == left;
+            }));
+        }
+        return static_cast<int>(ranked_.size()) == length_ ? &ranked_ : nullptr;
     }
 
     const std::vector<double>* repush(double src) {
-        if (entered_at_ < 0) return push(src);
-        ranked_.erase(ranked_.begin() + entered_at_);
-        history_.pop_back();
-        if (left_at_ >= 0) {
-            ranked_.insert(ranked_.begin() + left_at_, left_value_);
-            history_.push_front(left_value_);
-        }
+        ranked_ = before_;
+        if (!history_.empty()) history_.pop_back();
         return push(src);
     }
 
     int length_;
     std::deque<double> history_;
-    std::vector<double> ranked_;
-    int entered_at_ = -1;
-    int left_at_ = -1;
-    double left_value_ = na<double>();
+    std::vector<double> ranked_, before_;
 };
 
 double ref_nearest(const std::vector<double>* ranked, double percentage) {
     if (ranked == nullptr) return na<double>();
     const int n = static_cast<int>(ranked->size());
     const double rank = std::ceil(percentage / 100.0 * n);
-    if (std::isnan(rank)) return na<double>();
+    if (std::isnan(rank)) return ranked->front();
     return (*ranked)[static_cast<int>(
         std::min(std::max(rank, 1.0), static_cast<double>(n))) - 1];
 }
@@ -592,14 +577,37 @@ double ref_linreg(const std::deque<double>& values, double) {
     return intercept + slope * (n - 1 - kLinregOffset);
 }
 
+// Keep the whole sequence so a gap can bring older values into a window.
+struct RefHistory {
+    int length;
+    double (*evaluate)(const std::vector<double>&, int);
+    std::vector<double> calls{};
+
+    double compute(double src) {
+        calls.push_back(src);
+        return evaluate(calls, length);
+    }
+    double recompute(double src) {
+        calls.back() = src;
+        return evaluate(calls, length);
+    }
+};
+
 // The second source of a correlation, made from the first.
 double partner(double src) { return is_na(src) ? src : src * src / 7.0 - src; }
 
-double ref_correlation(const std::deque<double>& values, double) {
-    const int n = static_cast<int>(values.size());
+double ref_correlation(const std::vector<double>& values, int n) {
+    // Both sources are missing together here. Find the last n complete
+    // pairs, then add them oldest first to keep the order of rounding.
+    auto start = values.end();
+    int found = 0;
+    while (start != values.begin() && found < n)
+        if (!is_na(*--start)) ++found;
+    if (found < n) return na<double>();
     double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
-    for (int i = 0; i < n; ++i) {
-        const double x = values[i], y = partner(x);
+    for (auto it = start; it != values.end(); ++it) {
+        if (is_na(*it)) continue;
+        const double x = *it, y = partner(x);
         sx += x;
         sy += y;
         sxx += x * x;
@@ -621,15 +629,20 @@ double ref_mean_deviation(const std::deque<double>& values, double) {
 }
 
 template <bool High>
-double ref_pivot(const std::deque<double>& values, double) {
-    const double pivot = values[values.size() / 2];
-    const auto better = [](double a, double b) { return High ? a > b : a < b; };
-    if (is_na(pivot)) return na<double>();
-    for (std::size_t i = 0; i < values.size() / 2; ++i)
-        if (!is_na(values[i]) && better(values[i], pivot)) return na<double>();
-    for (std::size_t i = values.size() / 2 + 1; i < values.size(); ++i)
-        if (is_na(values[i]) || !better(pivot, values[i])) return na<double>();
-    return pivot;
+double ref_pivot(const std::vector<double>& values, int side) {
+    const int length = 2 * side + 1;
+    const int bars = static_cast<int>(values.size());
+    if (bars < length) return na<double>();
+    // Newest first, so an older tie cannot win. A missing source takes
+    // one bar of distance but none of the available places.
+    int winner = -1, present = 0;
+    for (int i = bars - 1; i >= 0 && present < length; --i) {
+        if (is_na(values[i])) continue;
+        ++present;
+        if (winner < 0 || (High ? values[i] > values[winner] : values[i] < values[winner]))
+            winner = i;
+    }
+    return winner == bars - 1 - side ? values[winner] : na<double>();
 }
 
 // --------------------------------------------------------------------------
@@ -697,19 +710,13 @@ void test_walks() {
         check_played_again("Correlation replayed", length,
             one_source(ta::Correlation(length), [](ta::Correlation& f, double src, bool again) {
                 return again ? f.recompute(src, partner(src)) : f.compute(src, partner(src));
-            }), ref_walk(length, true, ref_correlation));
+            }), RefHistory{length, ref_correlation});
         check_played_again("CCI deviation replayed", length,
             one_source(ta::CCI(length), [](ta::CCI& f, double src, bool again) {
                 again ? f.recompute(src) : f.compute(src);
                 return f.mean_deviation();
             }), ref_walk(length, false, ref_mean_deviation));
-        check_played_again("Median replayed", length, ta::Median(length),
-            ref_walk(length, false, [](const std::deque<double>& values, double) {
-                std::vector<double> sorted(values.begin(), values.end());
-                std::sort(sorted.begin(), sorted.end());
-                const auto n = sorted.size();
-                return n % 2 == 1 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0;
-            }));
+        check_played_again("Median replayed", length, ta::Median(length), RefMedian(length));
         check_played_again("ALMA replayed", length, ta::ALMA(length, 0.73, 5.0, false),
                            RefALMA(length, 0.73, 5.0, false));
         check_played_again("PercentRank replayed", length, ta::PercentRank(length),
@@ -730,9 +737,9 @@ void test_walks() {
     }
     for (int side : {1, 2, 7}) {
         check_played_again("PivotHigh replayed", side, ta::PivotHigh(side, side),
-                           ref_walk(2 * side + 1, true, ref_pivot<true>));
+                           RefHistory{side, ref_pivot<true>});
         check_played_again("PivotLow replayed", side, ta::PivotLow(side, side),
-                           ref_walk(2 * side + 1, true, ref_pivot<false>));
+                           RefHistory{side, ref_pivot<false>});
     }
 }
 
@@ -1127,6 +1134,28 @@ void test_percentiles() {
         check_count(compared_linear, static_cast<int>(kSeries.size()),
                     "PercentileLinearInterpolation", length);
     }
+
+    // Without gaps the old order was a stable sort of the current inputs.
+    // Repeated values include both zero signs, so compare the actual bits.
+    const double tied[] = {3, -0.0, 0.0, 3, 2, -0.0, 2, 2, 0.0, 1, 1};
+    for (double percentage : {0.0, 25.0, 50.0, 75.0, 100.0}) {
+        ta::PercentileNearestRank rank(4);
+        ta::PercentileLinearInterpolation linear(4);
+        std::vector<double> window;
+        int bar = 0;
+        for (double x : tied) {
+            window.push_back(x);
+            if (window.size() > 4) window.erase(window.begin());
+            auto sorted = window;
+            std::stable_sort(sorted.begin(), sorted.end());
+            const auto* full = sorted.size() == 4 ? &sorted : nullptr;
+            check_value(rank.compute(x, percentage), ref_nearest(full, percentage),
+                        "nearest tied ranks", 4, bar);
+            check_value(linear.compute(x, percentage), ref_linear(full, percentage),
+                        "linear tied ranks", 4, bar);
+            ++bar;
+        }
+    }
 }
 
 void test_percentile_infinity_eviction() {
@@ -1143,6 +1172,36 @@ void test_percentile_infinity_eviction() {
     const double interpolated = linear.compute(5.0, 100.0);
     check_true(rank == 5.0 && interpolated == 5.0,
                "both percentiles must return 5 after evicting +inf before -inf");
+}
+
+void test_percentile_gap_order() {
+    // [5,na,7] takes 4 before 5, then loses 5: [4,na,7]. Removing
+    // 5 first would place 4 after the gap. The second sequence puts
+    // equal values on opposite sides of a gap under the old ordering.
+    for (std::size_t pages : {0u, 8u}) {
+        WindowCacheScope scope({pages});
+        ta::PercentileWindow actual(3);
+        RefPercentileWindow reference(3);
+        const auto check = [&](double x, bool again, int bar) {
+            auto view = again ? actual.repush_paged(x) : actual.push_paged(x);
+            const auto* expected = again ? reference.repush(x) : reference.push(x);
+            check_value(view.nearest_rank(na<double>()), ref_nearest(expected, na<double>()),
+                        "missing percentage", 3, bar);
+            for (double pct : {0.0, 50.0, 100.0}) {
+                check_value(view.nearest_rank(pct), ref_nearest(expected, pct),
+                            "nearest rank across a gap", 3, bar);
+                check_value(view.linear_interpolation(pct), ref_linear(expected, pct),
+                            "linear rank across a gap", 3, bar);
+            }
+        };
+        int bar = 0;
+        for (double x : {5.0, na<double>(), 7.0, 4.0, 4.0, na<double>(), 4.0, 4.0, 8.0}) {
+            check(x, false, bar);
+            check(is_na(x) ? 3.0 : na<double>(), true, bar);
+            check(x, true, bar);
+            ++bar;
+        }
+    }
 }
 
 void test_mfi_cmo() {
@@ -1329,6 +1388,7 @@ int main() {
     test_alma_cached_weights();
     test_percent_rank();
     test_percentiles();
+    test_percentile_gap_order();
     test_percentile_infinity_eviction();
     test_mfi_cmo();
     test_recompute_paths();

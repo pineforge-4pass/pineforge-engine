@@ -21,12 +21,52 @@
 #include <vector>
 
 namespace pineforge {
+namespace detail {
+
+double CorrelationWindow::sample(double x, double y, std::uint64_t length, bool replace) {
+    if (!length) return 0.0;
+    if (replace) {
+        if (pushed_x_) x_.pop_back();
+        if (pushed_y_) y_.pop_back();
+        if (pushed_x_ && pushed_y_) products_.pop_back();
+    }
+    const auto append = [this](TaSamples& history, double value) {
+        if (keep_) append_window_sample(history, value, keep_);
+        else history.push_back(value);
+    };
+    pushed_x_ = !is_na(x);
+    pushed_y_ = !is_na(y);
+    if (pushed_x_) append(x_, x);
+    if (pushed_y_) append(y_, y);
+    if (pushed_x_ && pushed_y_) append(products_, x * y);
+
+    // Read each suffix oldest first, preserving the sum order on complete data.
+    if (x_.size() < length || y_.size() < length || products_.size() < length)
+        return na<double>();
+    const auto count = static_cast<std::size_t>(length);
+    TaSamples::Iterator xs(x_, x_.size() - count), ys(y_, y_.size() - count);
+    TaSamples::Iterator xy(products_, products_.size() - count);
+    double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    for (std::size_t i = 0; i < count; ++i, ++xs, ++ys, ++xy) {
+        const double a = *xs, b = *ys;
+        sx += a;
+        sy += b;
+        sxx += a * a;
+        syy += b * b;
+        sxy += *xy;
+    }
+    const double n = static_cast<double>(count);
+    const double den = std::sqrt((n * sxx - sx * sx) * (n * syy - sy * sy));
+    if (den == 0) return 0.0;
+    return (n * sxy - sx * sy) / den;
+}
+
+}  // namespace detail
 namespace ta {
 
 namespace {
 
 double linreg_value(const detail::TaSamples&, int, double);
-double correlation_value(const detail::TaSamples&, const detail::TaSamples&, int);
 
 // The share of the earlier values that are at most the newest one, by the
 // tolerant `<=` of ta_compare_band.hpp. Both halves of float_band_le are
@@ -169,34 +209,13 @@ double ValueWhen::compute(bool condition, double source, int occurrence) {
 // Correlation
 // ============================================================================
 
-Correlation::Correlation(int length) : length_(length) {}
+Correlation::Correlation(int length)
+    : length_(static_cast<std::size_t>(std::max(length, 0))),
+      window_(length_ + 1, WindowCacheScope::current()) {}
 
 double Correlation::compute(double src1, double src2) {
-    const auto keep = static_cast<std::size_t>(std::max(length_, 0));
-    detail::append_window_sample(x_buffer_, src1, keep);
-    detail::append_window_sample(y_buffer_, src2, keep);
-    return correlation_value(x_buffer_, y_buffer_, length_);
+    return window_.sample(src1, src2, length_, false);
 }
-
-namespace {
-double correlation_value(const detail::TaSamples& x_buffer_, const detail::TaSamples& y_buffer_,
-                         int length_) {
-    int n = (int)x_buffer_.size();
-    if (n < length_) return na<double>();
-    double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
-    auto x_value = x_buffer_.begin(), y_value = y_buffer_.begin();
-    for (int i = 0; i < n; ++i, ++x_value, ++y_value) {
-        const double x = *x_value, y = *y_value;
-        sx += x; sy += y;
-        sxx += x * x;
-        syy += y * y;
-        sxy += x * y;
-    }
-    double den = std::sqrt((n * sxx - sx * sx) * (n * syy - sy * sy));
-    if (den == 0) return 0.0;
-    return (n * sxy - sx * sy) / den;
-}
-}  // namespace
 
 // ============================================================================
 // PercentileWindow
@@ -219,7 +238,7 @@ PercentileWindow::PercentileWindow(std::size_t length, ObservedLength) : length_
 // Reserve the full resident length so a later insert cannot double past it.
 PercentileWindow::PercentileWindow(const PercentileWindow& other)
     : length_(other.length_), history_(other.history_), paged_(other.paged_),
-      entered_at_(other.entered_at_) {
+      last_(other.last_) {
     if (!paged_) {
         ranked_.reserve(length_);
         ranked_ = other.ranked_;
@@ -232,55 +251,69 @@ PercentileWindow& PercentileWindow::operator=(const PercentileWindow& other) {
         return *this = PercentileWindow(other);
     history_ = other.history_;
     ranked_ = other.ranked_;
-    entered_at_ = other.entered_at_;
+    last_ = other.last_;
     return *this;
 }
 
 void PercentileWindow::update(double src, bool replace) {
     if (!length_) return;
-    const auto count = history_.size();
+    auto count = history_.size();
     const bool again = replace && count;
-    const bool evict = !again && count == length_;
-    const double left = evict ? history_.front() : 0.0;
-    const auto matches = [left](double held) {
-        // Infinities have distinct ranks. Only NaN needs a match other than equality.
-        return std::isnan(left) ? std::isnan(held) : held == left;
-    };
-    if (again) history_.replace_back(src);
-    else detail::append_window_sample(history_, src, length_);
+    if (again) {
+        history_.replace_back(src);
+    } else {
+        last_.evicted.reset();
+        if (count == length_) last_.evicted = history_.front();
+        detail::append_window_sample(history_, src, length_);
+        if (paged_) {
+            if (paged_->size() < history_.size())
+                paged_->grow(std::min(length_, history_.capacity()), 0);
+        } else {
+            ranked_.resize(history_.size());
+        }
+    }
 
-    // A repeat removes just its own insertion. Putting the evicted value
-    // back at its first match and immediately removing it would cancel.
-    if (!paged_) {
-        if (again) ranked_.erase(ranked_.begin() + entered_at_);
-        else if (evict) ranked_.erase(std::find_if(ranked_.begin(), ranked_.end(), matches));
-        const auto at = std::find_if(ranked_.begin(), ranked_.end(),
-                                     [src](double held) { return held > src; });
-        entered_at_ = static_cast<std::size_t>(at - ranked_.begin());
-        ranked_.insert(at, src);
-        return;
+    // Moving only the interval between the two ranks avoids an extra slot
+    // even when the ranks occupy several pages.
+    const auto read = [this](std::size_t i) { return paged_ ? (*paged_)[i] : ranked_[i]; };
+    const auto write = [this](std::size_t i, double value) {
+        if (paged_) paged_->write(i, value);
+        else ranked_[i] = value;
+    };
+    const auto shift = [&](std::size_t from, std::size_t to, double value) {
+        for (auto i = from; i > to; --i) write(i, read(i - 1));
+        for (auto i = from; i < to; ++i) write(i, read(i + 1));
+        write(to, value);
+    };
+    if (again) {
+        // The leaving value can be the only number before a gap that
+        // determines where the replacement belongs. Restore it first.
+        shift(last_.entered_at, last_.removed_at, last_.evicted.value_or(0.0));
+        if (!last_.evicted) --count;
     }
-    auto& ranks = *paged_;
-    if (ranks.size() < history_.size())
-        ranks.grow(std::min(length_, history_.capacity()), 0);
-    std::size_t hole = again ? entered_at_ : count;
-    if (evict) {
-        // The oldest value has a match, possibly in the final slot.
+
+    // Locate the incoming rank with every old value still present.
+    std::size_t at = 0;
+    while (at < count && !(read(at) >= src)) ++at;
+    // Only zero has two bit patterns at the same rank. Keep their arrival
+    // order within that rank, without stepping across a gap.
+    if (src == 0.0)
+        while (at < count && read(at) == src) ++at;
+    std::size_t hole = count;
+    if (last_.evicted) {
+        const double left = *last_.evicted;
         hole = 0;
-        while (hole + 1 < count && !matches(ranks[hole])) ++hole;
+        while (hole + 1 < count) {
+            const double held = read(hole);
+            if (std::isnan(left) ? std::isnan(held) : held == left) break;
+            ++hole;
+        }
+        last_.evicted = read(hole);
+        if (hole < at) --at;
     }
-    // Find the first strictly greater held value after removal. A missing
-    // value can sit between ordinary numbers, so this is not a binary search.
-    entered_at_ = 0;
-    for (std::size_t i = 0; i < count; ++i) {
-        if (i == hole) continue;
-        if (ranks[i] > src) break;
-        ++entered_at_;
-    }
-    // Shift only the interval between the removed and inserted ranks.
-    for (auto i = hole; i > entered_at_; --i) ranks.write(i, ranks[i - 1]);
-    for (auto i = hole; i < entered_at_; ++i) ranks.write(i, ranks[i + 1]);
-    ranks.write(entered_at_, src);
+    shift(hole, at, src);
+    last_.entered_at = at;
+    last_.removed_at = hole;
 }
 
 PercentileWindow::RankedView PercentileWindow::push_paged(double src) {
@@ -322,7 +355,7 @@ double select_nearest(const Ranks& ranked, double percentage) {
     const auto n = ranked.size();
     if (!n) return na<double>();
     const double rank = std::ceil(percentage / 100.0 * n);
-    if (std::isnan(rank)) return na<double>();
+    if (std::isnan(rank)) return ranked[0];
     if (rank >= static_cast<double>(n)) return ranked[n - 1];
     return ranked[static_cast<std::size_t>(std::max(rank, 1.0)) - 1];
 }
@@ -405,11 +438,7 @@ double ValueWhen::recompute(bool condition, double source, int occurrence) {
 
 // --- Correlation ---
 double Correlation::recompute(double src1, double src2) {
-    if (x_buffer_.empty()) return compute(src1, src2);
-    x_buffer_.replace_back(src1);
-    y_buffer_.replace_back(src2);
-
-    return correlation_value(x_buffer_, y_buffer_, length_);
+    return window_.sample(src1, src2, length_, true);
 }
 
 // --- PercentileNearestRank ---

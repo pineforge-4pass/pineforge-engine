@@ -49,19 +49,19 @@ int main() {
     check("empty rising span", ta::Rising(-1).compute(2), 1);
     check("empty falling span", ta::Falling(-1).compute(2), 1);
 
-    // The right neighbour must confirm the turn. A provisional value
-    // withdrawn on this bar must give the same answer as a missing one.
+    // expectation corrected: na -> 3 and 1, because the latest extremes are
+    // one bar back, even if the current value is missing or withdrawn.
     ta::PivotHigh high(1, 1);
     ta::PivotLow low(1, 1);
     high.compute(1);
     low.compute(3);
     high.compute(3);
     low.compute(1);
-    check("missing high confirmation", high.compute(gap), gap);
-    check("missing low confirmation", low.compute(gap), gap);
+    check("missing high confirmation", high.compute(gap), 3);
+    check("missing low confirmation", low.compute(gap), 1);
     check("provisional high", high.recompute(2), 3);
     check("provisional low", low.recompute(2), 1);
-    check("withdraw high confirmation", high.recompute(gap), gap);
-    check("withdraw low confirmation", low.recompute(gap), gap);
+    check("withdraw high confirmation", high.recompute(gap), 3);
+    check("withdraw low confirmation", low.recompute(gap), 1);
     return ta_na_cases::failures != 0;
 }

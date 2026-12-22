@@ -283,26 +283,16 @@ double Lowest::recompute(double src) {
 
 namespace {
 
-// A left neighbour can tie the pivot, but every right neighbour must
-// confirm the turn. High and low differ only in the direction of order.
-template<class Better>
-double confirmed_pivot(const detail::TaSamples& window, int left, int right, Better better) {
-    const auto at = static_cast<std::size_t>(left);
-    const auto total = at + static_cast<std::size_t>(right) + 1;
-    if (window.size() < total) return na<double>();
-    const double pivot = window[at];
-    if (is_na(pivot)) return na<double>();
+long long pivot_length(int left, int right) {
+    return left < 0 || right < 0 ? 0 : static_cast<long long>(left) + right + 1;
+}
 
-    // Missing values in the left warmup do not compete with the pivot.
-    auto value = window.begin();
-    for (std::size_t i = 0; i < at; ++i, ++value) {
-        if (!is_na(*value) && better(*value, pivot)) return na<double>();
-    }
-    ++value; // the pivot itself
-    for (std::size_t i = at + 1; i < total; ++i, ++value) {
-        if (is_na(*value) || !better(pivot, *value)) return na<double>();
-    }
-    return pivot;
+// Rank present inputs, including a partial window after chart warm-up.
+// The newest tied extreme wins. Its age is in bars, even across skipped calls.
+double confirmed_pivot(detail::ExtremeCallWindow& window, long long length, int right,
+                       double src, bool advance, bool high) {
+    const auto result = window.sample(src, length, 1, advance, high);
+    return result.bars_back == right ? result.value : na<double>();
 }
 
 }  // namespace
@@ -310,56 +300,21 @@ double confirmed_pivot(const detail::TaSamples& window, int left, int right, Bet
 // --- PivotHigh ---
 
 PivotHigh::PivotHigh(int left_bars, int right_bars)
-    : left_bars_(left_bars), right_bars_(right_bars) {}
+    : length_(pivot_length(left_bars, right_bars)), right_bars_(right_bars),
+      buffer_(static_cast<std::size_t>(length_), WindowCacheScope::current()) {}
 
 double PivotHigh::compute(double src) {
-    // A negative bar count on either side describes no window: nothing is
-    // kept, no candidate slot exists, and the value is na on every bar.
-    if (left_bars_ < 0 || right_bars_ < 0) {
-        return na<double>();
-    }
-    buffer_.push_back(src);
-
-    const long long total = static_cast<long long>(left_bars_) + right_bars_ + 1;
-    while (static_cast<long long>(buffer_.size()) > total) {
-        buffer_.pop_front();
-    }
-
-    // Pivot candidate rules (validated against TradingView's `ta.pivothigh`
-    // semantics by exporting per-bar pivot_high values from a TV indicator
-    // and diffing against this engine).
-    //
-    // LEFT side: only a left VALUE above the candidate rejects it. Equal highs
-    // are allowed (non-strict): TV reports the right-most bar of a flat-top, one
-    // bar after the run. A left bar with no value (na: the source's own warm-up)
-    // does not compete, as on TradingView -- tests/test_ta_pivot_na_left_window.cpp.
-    //
-    // RIGHT side: equal-high right bars invalidate the candidate (strict).
-    // While the flat-top continues to the right, no pivot has yet been
-    // confirmed; the pivot is reported only on the bar AFTER the
-    // flat-top finishes.
-    return confirmed_pivot(buffer_, left_bars_, right_bars_, std::greater<double>{});
+    return confirmed_pivot(buffer_, length_, right_bars_, src, true, true);
 }
 
 // --- PivotLow ---
 
 PivotLow::PivotLow(int left_bars, int right_bars)
-    : left_bars_(left_bars), right_bars_(right_bars) {}
+    : length_(pivot_length(left_bars, right_bars)), right_bars_(right_bars),
+      buffer_(static_cast<std::size_t>(length_), WindowCacheScope::current()) {}
 
 double PivotLow::compute(double src) {
-    // A negative bar count on either side describes no window: nothing is
-    // kept, no candidate slot exists, and the value is na on every bar.
-    if (left_bars_ < 0 || right_bars_ < 0) {
-        return na<double>();
-    }
-    buffer_.push_back(src);
-
-    const long long total = static_cast<long long>(left_bars_) + right_bars_ + 1;
-    while (static_cast<long long>(buffer_.size()) > total) {
-        buffer_.pop_front();
-    }
-
-    return confirmed_pivot(buffer_, left_bars_, right_bars_, std::less<double>{});
+    return confirmed_pivot(buffer_, length_, right_bars_, src, true, false);
 }
 
 // --- Cum (Cumulative Sum) ---
@@ -501,10 +456,13 @@ double Median::compute(double src) {
     const bool ordered = std::exchange(ordered_, false);
     const bool entered = bar_.push(buffer_, src, length_);
     ordered_ = ordered;
-    if (!entered || (int)buffer_.size() < length_) {
+    if (length_ <= 0 || (int)buffer_.size() < length_) {
         return na<double>();
     }
 
+    // A gap keeps the sorted values. Withdrawing a provisional value
+    // invalidates them, so in that case sort the restored window below.
+    if (!entered && ordered_) return middle();
     return calculate(bar_.evicted(), src);
 }
 
@@ -872,10 +830,12 @@ double Mode::current_mode() const {
 }
 
 double Mode::compute(double src) {
-    if (!bar_.push(buffer_, src, length_) || buffer_.empty()) return na<double>();
-    if (!is_na(bar_.evicted())) remove_count(bar_.evicted());
-    add_count(src);
-    if ((int)buffer_.size() < length_) return na<double>();
+    bar_.push(buffer_, src, length_);
+    if (bar_.pushed()) {
+        if (!is_na(bar_.evicted())) remove_count(bar_.evicted());
+        add_count(src);
+    }
+    if (buffer_.empty() || (int)buffer_.size() < length_) return na<double>();
     return current_mode();
 }
 
@@ -893,16 +853,12 @@ double Range::compute(double src) {
 
 // --- PivotHigh ---
 double PivotHigh::recompute(double src) {
-    if (buffer_.empty()) return compute(src);
-    buffer_.replace_back(src);
-    return confirmed_pivot(buffer_, left_bars_, right_bars_, std::greater<double>{});
+    return confirmed_pivot(buffer_, length_, right_bars_, src, false, true);
 }
 
 // --- PivotLow ---
 double PivotLow::recompute(double src) {
-    if (buffer_.empty()) return compute(src);
-    buffer_.replace_back(src);
-    return confirmed_pivot(buffer_, left_bars_, right_bars_, std::less<double>{});
+    return confirmed_pivot(buffer_, length_, right_bars_, src, false, false);
 }
 
 // --- Cum ---
