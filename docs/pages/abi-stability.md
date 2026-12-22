@@ -52,7 +52,7 @@ need to know the script host's layout.
 
 | Scenario | Outcome |
 | --- | --- |
-| A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:2968`); probe a newer symbol with `dlsym` first. |
+| A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:2981`); probe a newer symbol with `dlsym` first. |
 | A consumer built for ABI 8 loads a strategy library stamped 7. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.15.0 consumer loads a strategy library stamped 5. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.8.0 consumer loads a strategy library stamped 4. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
@@ -194,7 +194,7 @@ the mark and returns -1, as do a NULL handle and a call made once
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
 and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:5443`). For a supported pair of different
+(`src/source/pine_strategy_host.cpp:5484`). For a supported pair of different
 currencies, they use the supplied scalar or the curve point in effect at the
 chart bar's open. The lookup never substitutes the ledger's 1.0 fallback for a
 missing rate. If the lookup fails, the direct conversion helpers stop the run
@@ -503,18 +503,18 @@ notice:
 - The shape of internal log lines (use them for humans, not parsers).
 
 Rebuild generated and native C++ objects against matching engine headers and
-runtime. R4-D advanced `BacktestEngine`, `NativeStrategyHost`, and the
+runtime. An earlier step advanced `BacktestEngine`, `NativeStrategyHost`, and the
 private consumer to `engine_script_run_v17`; the higher-timeframe update advanced the same three to <!-- verified HEAD -->
 `engine_script_run_v18` for the native higher-timeframe host surface <!-- verified HEAD -->
 (`on_native_timeframe_bar`, `native_series_bar`), joined by the margin
-surface (`resolve_margin_call_units`, `on_native_margin_call`,
-`native_liquidation_price`) and the calculation-timing surface
-(`on_native_recalculate`, `on_native_sub_bar`, `current_partial_bar`) and R5
-L7b's anchored-leg hook (`resolve_anchored_level` over
-`NativeAnchoredLevelView`) and R5 N5's generic host hash extension
+surface (`native_liquidation_price` and two hooks that 2.0.0 removed), the
+calculation-timing surface
+(`on_native_recalculate`, `on_native_sub_bar`, `current_partial_bar`), the
+anchored-leg hook (`resolve_anchored_level` over
+`NativeAnchoredLevelView`) and the generic host hash extension
 (`BacktestEngine::hash_host_extension`, with `BrokerStateHashSink` a
 complete public type and `hash_source_extension` kept as the deprecated
-spelling the default forwards to). N5 landed inside v18 rather than opening an
+spelling the default forwards to). That extension landed inside v18 rather than opening an
 epoch, and moved no fingerprint: a host that overrides nothing folds the same
 `"source:none"` marker, and the source host folds the same bytes through the
 generic hook. The v19 value epoch advances the same three to
@@ -524,8 +524,8 @@ generic hook. The v19 value epoch advances the same three to
 `relocation-manifest-v18-v19.json` beside it records that transition: no host
 virtual was added or removed, the request values moved from `native_order_v6` <!-- verified HEAD -->
 to the previous `native_order_v7` inside the epoch, and later work changed <!-- verified HEAD -->
-layouts inside v19. L3b removes the source compatibility
-order type; the source extension hashes adapter and scheduler state instead
+layouts inside v19. The source compatibility
+order type is gone; the source extension hashes adapter and scheduler state instead
 (under `pineforge-source-adapter/v3`, advanced to v4). <!-- verified HEAD -->
 Native request/core/event values are `native_order_v9`, the private
 consumer identity is
@@ -709,7 +709,7 @@ The C host always uses the kernel's fill admission.
 The shared-library export change adds four `BacktestEngine` virtuals inside v19, beside
 `set_aux_security_feed`: `set_symbol_feed`, `set_symbol_feed_column`,
 `set_symbol_facts` and `set_recorded_series`, the source host's doors for
-`strategy_set_symbol_feed` and its three siblings. Like N5's
+`strategy_set_symbol_feed` and its three siblings. Like
 `hash_host_extension` inside v18, they land without an epoch; they change the
 vtable, so a generated or native C++ object compiled against an earlier v19
 header is rebuilt with the library (the subclass contract is internal, as

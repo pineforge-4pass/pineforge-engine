@@ -411,7 +411,7 @@ a limit and tracks the best raw print. The run-spec digest includes
 - A leg born at a bar's calculation is first tested at the next point (its own
   birth print is excluded), so a `close_execution = AfterCalculation` leg reissued at the
   close and reached by that close's print fills at the next open
-  (the private test `test_native_price_grid`, sections L8b-1 to L8b-4).
+  (the private test `test_native_price_grid`).
 - **Native-only by ruling.** ADR-0001 reserves `price_grid` and
   `grid_rounding` for native hosts. `scripts/check_native_feature_rulings.py`
   checks that the Pine adapter leaves them unset and that the ruling
@@ -627,9 +627,9 @@ halts keeps its own price in the event, but the hook runs at the next halt,
 where an eligible reply can trade in the second round.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:9881`). **Lookahead warning:** the
+pass (`native_execution_consumer.cpp:9951`). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:9869-9873`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:9860-9864`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
@@ -1036,13 +1036,13 @@ has no adapter consumer. See `docs/design/native-feature-parity.md` §1.2 B3
 and A.6.
 
 The adapter records a partial exit by lot and exit ID (`reduced`,
-`include/orders/call.hpp:445-453`). Changing the percentage or cancelling
+`include/orders/call.hpp:453-461`). Changing the percentage or cancelling
 the remaining legs does not give that ID a fresh bracket on the same lot.
 When the caller repeats the exit, the adapter looks up the fill before
-choosing a reservation (`targets`, `include/orders/call.hpp:571-582`).
+choosing a reservation (`targets`, `include/orders/call.hpp:580-591`).
 An exit cancelled before it fills can still be replaced.
 The adapter drops the fill record when it
-retires the lot (`retire`, `include/orders/call.hpp:692-723`).
+retires the lot (`retire`, `include/orders/call.hpp:709-776`).
 Native hosts choose their own bracket policy.
 
 ### From strategy.exit to submit_bracket
@@ -1389,7 +1389,7 @@ transfers quota and closes at the fill or the bar's better extreme. The cap and
 both loss limits share a risk day. It starts at the first open and at each
 open after a comma in `session`; `U` continues the same day. Continuous
 or unset sessions roll at midnight in the exchange time zone.
-The kernel counts settled fills, closes at the evaluation point and uses the
+The kernel counts settled fills, books the cap's close at the next opening turn (`outcome` `tests/test_adapter_risk_relower.cpp:616`) and uses the
 day basis and time zone in its spec. `tests/test_adapter_risk_relower.cpp`
 compares the adapter and kernel outcomes; the rulings and the corpus measurement
 are in `docs/design/native-feature-parity.md` §3.6.
@@ -1531,7 +1531,7 @@ Native requests use `src/native_matching.hpp` through
 `NativeExecutionConsumer`. The old Pine path resolver was removed, along with
 the walk in `resolve_exit_path_fill`. The implementation of `entry_stop_first_touch`
 is gone; its declaration remains (`entry_stop_first_touch` `src/engine_internal.hpp:135`). The order machine
-now finds the next crossing in `next` (`src/order_machine.cpp:2717-2722`).
+now finds the next crossing in `next` (`src/order_machine.cpp:2744-2749`).
 
 Those rows are now a matcher-side projection. `tests/trail_exit_product_probe.hpp`
 builds each resolver scenario — a position at an entry price with a carried
@@ -1852,7 +1852,7 @@ default, set while no run is active — because each row is a full
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point and includes the position peaks reached so far
-(`record_script_report_point`, `native_execution_consumer.cpp:10863-10910`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:10849-10896`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -2847,7 +2847,7 @@ Only completed buckets are published, so this recipe has no lookahead by
 construction. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one the kernel's `script_bucket_completions` query
 feeds when the Pine scheduler asks how its input span buckets
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:16429-16446`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:16519-16536`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
@@ -2912,7 +2912,7 @@ These are existing refusals, not implied future features:
 - In-session gaps on a realtime stream, and in a `Canonical` stream warmup
 - Source `calc_on_every_tick` / `calc_on_order_fills` enabled (the runner
   rejects an explicit true override, and the Pine host refuses a stream begin
-  with `calc_on_order_fills`, `pine_strategy_host.cpp:494-498`). This is a
+  with `calc_on_order_fills`, `pine_strategy_host.cpp:500-504`). This is a
   **source-route** refusal, not a limit on the native hooks: `on_native_tick`
   and `on_native_applied` are delivered on a stream, and a native host's own
   `NativeRunSpec::calculation` is accepted there, where `EveryModeledPoint`
@@ -3193,8 +3193,8 @@ and quantities"); what a host sees:
   the whole lots and the rest, add up one ulp away (the exact-sum opening rule).
 - A close whose binary64 FIFO sum reaches its request at a lot -- the book's
   own held total, a FIFO prefix of it -- closes that lot whole and leaves no
-  dust lot (K-ULP3).
-- A crossing `Transact` is charged exactly its units (K-ULP1, above).
+  dust lot.
+- A crossing `Transact` is charged exactly its units, as described above.
 - A request the settlement cannot book exactly on the book it meets is refused,
   typed: a terminal `MatchRejectedEvent` with
   `MatchRejectReason::UnrepresentableQuantity` (C:
@@ -3207,7 +3207,7 @@ and quantities"); what a host sees:
   decimal quantities reach it: after open 1.5, `Reduce` 1.3 and open 2.9, a
   `Reduce 0.2` needs `2^-54` of the 2.9 lot, and a dust lot a close left at
   the head of the book refuses the next close and the next opening on its
-  side. Until K-ULP4 each of these stopped the run with code 6, discriminator
+  side. Earlier versions stopped the run on each of these, with code 6, discriminator
   5. `Flatten` is never refused for a quantity.
 - On a `quantity_grid` the book's own quantities are on the grid: a
   `ScopeFraction` whose product is its scope's held total as it stands
@@ -3255,7 +3255,7 @@ and quantities"); what a host sees:
   `ScopeFraction 1`: the fraction closes 2.2759572004815709e-14, below half an
   ulp of the resting member's 999.7, which keeps 999.70000000000005. A pending
   total below half an ulp of a later fill rounds into it, as binary64 addition
-  does. Until K-ULP5 each of these failed the run after the fill was booked,
+  does. In earlier versions each of these failed the run after the fill was booked,
   with code 6, discriminator 7 (`CoreFailure::UnrepresentableReservation`); a
   pending total that overflows binary64 -- fills near the largest finite
   double -- still does.
@@ -3425,10 +3425,10 @@ A native C++ host can submit or replace a `BindOpenings` close with either an
 inline list or an external reader. The order core freezes the accepted handles
 in canonical order. The continuation hash includes the same count and handles
 in either form, both for the request owner (`hash_owner`,
-`src/native_execution_consumer.cpp:1355-1384`) and for its authority (`hash_authority`,
-`src/native_execution_consumer.cpp:1452-1495`). Two such closes share a sibling claim
+`src/native_execution_consumer.cpp:1454-1483`) and for its authority (`hash_authority`,
+`src/native_execution_consumer.cpp:1551-1594`). Two such closes share a sibling claim
 only when their cycles and canonical lists match (`same_reduction_scope`,
-`src/native_execution_consumer.cpp:1256-1291`). If a required handle cannot be read,
+`src/native_execution_consumer.cpp:1355-1390`). If a required handle cannot be read,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`
