@@ -809,6 +809,32 @@ int64_t source::PineStrategyHost::requested_open_ms(
         // Its label may be in the break before the session.
         if (print) print = session_covered_instant_ms(*print, tz, session);
     }
+    if (!print && outside_request_data(open)) {
+        // The list of days names the sessions that were off and the hours of single dates.
+        const auto listed = internal::TradingCalendarScope::corrected_day(open, tz, session);
+        if (listed && (listed->carried || listed->hours != session)) open = std::max(open, listed->bounds.open);
+        // The bars show an off session too: its part behind the start has none, and the
+        // chart begins in the evening of its date. That part needs room for a chart bar,
+        // since an earlier one is missing anyway. Data that begin on a later date may just
+        // have been cut there.
+        static const auto one_day = *native_calendar::parse_timeframe("D");
+        const auto hours = native_calendar::interval_containing(*calendar, one_day, open);
+        const auto close = listed ? listed->bounds.close : hours ? hours->last_traded_close_ms : open;
+        const auto width = internal::tf_to_clock_seconds(input_tf_) * int64_t{1000};
+        if (outside_request_data(open) && width > 0 && close - width >= security_data_start_ms_) {
+            const auto input = scheduler_.retained_input();
+            const auto first = std::lower_bound(input.begin(), input.end(), open,
+                [](const Bar& bar, int64_t at) { return bar.timestamp < at; });
+            // A daily bar of its own shows that the session traded.
+            const auto* daily = trading_days.daily_feed();
+            const int held = daily ? native_day_partition_index(*daily, close - 1) : -1;
+            const bool traded = held >= 0
+                && internal::partition_day_close_ms(*daily, static_cast<std::size_t>(held)) > open;
+            if (!traded && first != input.end() && first->timestamp >= close
+                && session_close_date(first->timestamp + 1, tz) == session_close_date(close, tz))
+                print = session_covered_instant_ms(first->timestamp, tz, session);
+        }
+    }
     if (print) {
         const NativeDayPartitionScope session_only(nullptr);
         open = std::max(open, session_period_open_ms(*print, tz, session, CalendarPeriod::DAY));

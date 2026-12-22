@@ -228,7 +228,11 @@ For example, a Monday 22:00 UTC start includes the hours since Monday 00:00.
 It excludes a daily session that opened Sunday at 22:00 and includes the one
 opening Monday at 22:00. A label in a break represents the session it covers.
 Weeks and months start at the first session that trades, so a week can start
-on Tuesday after a Monday holiday. Groups of N days count trading dates from
+on Tuesday after a Monday holiday. At the start of the data a session counts as
+off when the holidays or the trading dates you supply say so, or when an
+intraday chart begins on the evening of its date without a bar of it. Any other
+first session without bars counts as missing, and the first request bar is that
+of the next whole week or month. Groups of N days count trading dates from
 the beginning of each year. Once one holiday is given with
 `strategy_add_syminfo_session_holiday`, list all of the run's: requests of two
 or more days then count every other scheduled day, with or without a bar.
