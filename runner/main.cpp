@@ -54,6 +54,7 @@ std::atomic<std::sig_atomic_t> stopped{0};
 static_assert(std::atomic<std::sig_atomic_t>::is_always_lock_free);
 void signal_stop(int) { stopped = 1; }
 constexpr std::size_t MAX_FRAME = 1024 * 1024;
+constexpr std::size_t MAX_ARTIFACT = 512 * MAX_FRAME;
 constexpr const char* kStreamEndRecord = "{\"type\":\"stream_end\"}";
 
 // A cumulative JSONL line goes to descriptor 1 as it is produced: scalar
@@ -499,19 +500,8 @@ Config args(int argc, char **argv) {
     return c;
 }
 std::string read_file(const std::string &path, std::size_t limit) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-        throw std::runtime_error("cannot read artifact: " + path);
     std::string out;
-    char buffer[65536];
-    while (in) {
-        in.read(buffer, sizeof buffer);
-        out.append(buffer, static_cast<std::size_t>(in.gcount()));
-        if (out.size() > limit)
-            throw std::runtime_error("artifact exceeds size limit");
-    }
-    if (!in.eof())
-        throw std::runtime_error("artifact read failed");
+    read_pieces(path, limit, [&](std::string_view piece) { out.append(piece); });
     return out;
 }
 bool line(std::istream &in, std::string &out) {
@@ -1276,11 +1266,11 @@ int run(Config c) {
         if (c.input_tf != "1")
             throw std::runtime_error("native runner input-tf currently must be 1 minute");
     }
-    auto original = read_file(c.warmup, 512ULL * 1024 * 1024);
-    auto library = read_file(c.strategy, 512ULL * 1024 * 1024);
+    auto original = read_warmup(c.warmup, MAX_ARTIFACT, !pine_minute_input(c));
+    const ArtifactDigests artifacts{original.sha256, file_sha256(c.strategy, MAX_ARTIFACT)};
     Strategy strategy;
     strategy.load(c.strategy, c.max_output_series, c.memory_limit);
-    if (sha256_hex(read_file(c.strategy, 512ULL * 1024 * 1024)) != sha256_hex(library))
+    if (file_sha256(c.strategy, MAX_ARTIFACT) != artifacts.library)
         throw std::runtime_error("strategy library changed during initialization");
     // Known at load, so refuse before the run rather than after its stop is recorded.
     if (!c.trade_text_path.empty() && !strategy.has_current_engine_layout)
@@ -1288,7 +1278,8 @@ int run(Config c) {
     if (c.order_events && !strategy.has_current_engine_layout)
         throw std::runtime_error("order-events requires the current engine layout; rebuild strategy");
     strategy.require_contract(c);
-    auto warmup = history(original, !pine_minute_input(c));
+    if (original.refused) std::rethrow_exception(original.refused);
+    auto& warmup = original.bars;
     if (chart_delivery(c)) {
         c.input_clock = pineforge::native_calendar::parse_timeframe(c.input_tf);
         c.input_calendar = pineforge::native_calendar::parse_session(c.session, c.timezone);
@@ -1327,7 +1318,7 @@ int run(Config c) {
     if (!c.native.present && c.input_tf != "1") {
         auto legacy = legacy_fields(c);
         legacy.input_tf = "1";
-        refuse_legacy_ledger(c.ledger, bind_deployment_identity(identity(legacy, original, library),
+        refuse_legacy_ledger(c.ledger, bind_deployment_identity(identity(legacy, artifacts),
             settings_receipt, capabilities_receipt, c.routing.routed, c.routing.file_identity, confirmed_bar_receipt));
     }
     if (chart_delivery(c))
@@ -1378,8 +1369,8 @@ int run(Config c) {
         require_native_warmup(clock, warmup);
     std::string deployment =
         c.native.present
-            ? native_identity(c.native, c.mode, c.name, c.webhook, original, library)
-            : identity(legacy_fields(c), original, library);
+            ? native_identity(c.native, c.mode, c.name, c.webhook, artifacts)
+            : identity(legacy_fields(c), artifacts);
     if (c.native.present && c.native_limit_fill_penetration_ticks > 0)
         deployment = sha256_hex(deployment + ":limit-fill-penetration-ticks-v1:" +
                                 std::to_string(c.native_limit_fill_penetration_ticks));
@@ -1414,6 +1405,10 @@ int run(Config c) {
     }
     if (c.native.present)
         require_native_warmup(c.native, warmup);
+    // A Pine strategy keeps its own copy of the bars and a native module keeps
+    // none. The runner reads only the time of the last one from here on.
+    const auto warmup_end = warmup.back().timestamp;
+    std::vector<pf_bar_t>().swap(warmup);
     OrderEventTracker order_event_tracker;
     if (c.order_events)
         order_event_tracker.sync_after_warmup(
@@ -1530,7 +1525,7 @@ int run(Config c) {
         verify_report(0);
     }
     Cursor cursor;
-    cursor.bar_timestamp = warmup.back().timestamp;
+    cursor.bar_timestamp = warmup_end;
     auto recorded = ledger.input_count();
     std::optional<CheckpointDiagnostic> checkpoint_diagnostic;
     const auto note_checkpoint_diagnostic = [&](std::optional<CheckpointDiagnostic> diagnostic) {
@@ -1602,7 +1597,7 @@ int run(Config c) {
                             [] { return stopped != 0; }, c.control_dir, deployment);
     bool storage_stop = false;
     bool prefix_verified = feed_recorded == 0 || c.from_input == feed_recorded;
-    std::uint64_t source_timestamp = static_cast<std::uint64_t>(input_close(c, warmup.back().timestamp));
+    std::uint64_t source_timestamp = static_cast<std::uint64_t>(input_close(c, warmup_end));
     std::uint64_t intake_bytes = 0;
     const auto source_time = [&](const Json& record, const auto& self) -> std::uint64_t {
         const auto type = record.at("type").text();
