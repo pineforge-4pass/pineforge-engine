@@ -119,8 +119,8 @@ int64_t timeframe_time_close(int64_t bar_ms,
 // window's open, the last cut at its close (time("240", "1800-1700") on
 // OANDA:XAUUSD opens at 18:00 ET, time(timeframe.period, "0930-1600") on
 // BINANCE:BTCUSDT 60 at 09:30), na outside every window.
-// With sym_tz="UTC" and an empty / "24x7" sym_session these are
-// bit-identical to the five-argument forms above.
+// With sym_tz="UTC" and an empty / "24x7" sym_session these equal the five-argument forms exactly.
+// "2D" reads a single day here: only a run counts periods of several (PineStrategyHost::pine_time).
 //
 // Feature macro: generated code tests this to decide whether the trailing
 // (sym_tz, sym_session) pair exists (`PF_PINE_TIME_SESSION_DAY_ARGS(tz, s)`

@@ -2256,6 +2256,32 @@ protected:
         if (on_first_bar()) return false;
         return pineforge::tf_change(prev_ms, curr_ms, tf);
     }
+    // Pine's time(tf, session, tz) and time_close(tf, session, tz), as the
+    // generated class-scope calls spell them. On a chart shorter than a day an
+    // N-day timeframe reads the period that tf_change compares: the opening of
+    // its first trading date, and the close of its last one. The symbol's own
+    // days are read, so a session argument with hours of its own keeps the
+    // namespace-level answer, as does every other timeframe, a daily or higher
+    // chart and a call outside a running run.
+    std::int64_t pine_time(std::int64_t bar_ms, const std::string& tf, const std::string& session,
+                           const std::string& tz, const std::string& chart_tf,
+                           const std::string& sym_tz, const std::string& sym_session) const;
+    std::int64_t pine_time_close(std::int64_t bar_ms, const std::string& tf,
+                                 const std::string& session, const std::string& tz,
+                                 const std::string& chart_tf, const std::string& sym_tz,
+                                 const std::string& sym_session) const;
+    // As above: the forms without the symbol's session stay the namespace's.
+    std::int64_t pine_time(std::int64_t bar_ms, const std::string& tf, const std::string& session,
+                           const std::string& tz, const std::string& chart_tf,
+                           const std::string& syminfo_tz = {}) const {
+        return pineforge::pine_time(bar_ms, tf, session, tz, chart_tf, syminfo_tz);
+    }
+    std::int64_t pine_time_close(std::int64_t bar_ms, const std::string& tf,
+                                 const std::string& session, const std::string& tz,
+                                 const std::string& chart_tf,
+                                 const std::string& syminfo_tz = {}) const {
+        return pineforge::pine_time_close(bar_ms, tf, session, tz, chart_tf, syminfo_tz);
+    }
 
 public:
     // During a source calculation, query the configured default entry units
@@ -2404,6 +2430,22 @@ private:
     // `keep`: the caller asks on every bar, so the answers are kept for it.
     internal::EarlyOpenings* early_openings(bool keep = false) const;
     internal::TradingCalendarScope scoped_trading_days(bool keep = false) const;
+    // The one count of an N-day timeframe's periods, for tf_change, pine_time
+    // and pine_time_close: the run's partition, or with `scheduled_from` the
+    // scheduled periods around that instant, which need no bar. With one day
+    // every trading date is a period.
+    std::shared_ptr<TimeframeAggregator::PeriodSource> counted_periods(
+        const std::string& tf, int days,
+        std::optional<std::int64_t> scheduled_from = std::nullopt) const;
+    struct CountedPeriods;
+    // Whether time() with these arguments reads the symbol's own days at `ms`.
+    bool reads_own_days(std::int64_t ms, const std::string& session, const std::string& tz) const;
+    // The opening or the close of the N-day period `steps` periods on from the
+    // one that holds `ms`, na where there is none. Empty where the count does
+    // not apply.
+    std::optional<std::int64_t> counted_time(std::int64_t ms, const std::string& tf,
+                                             const std::string& session, const std::string& tz,
+                                             std::int64_t steps, bool close) const;
     // Puts kScriptListLimits in force where the caller chose nothing, and
     // keeps the array's bound here, so that a push reads one plain number.
     std::size_t adopt_list_limits();

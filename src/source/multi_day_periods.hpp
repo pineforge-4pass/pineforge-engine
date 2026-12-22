@@ -81,7 +81,7 @@ inline constexpr std::size_t kUnorderedRescanDays = 366;
 
 /// What a run holds of the symbol the N-day request reads.
 struct MultiDayFeeds {
-    int days = 0;                    ///< N of the request, at least 2
+    int days = 0;                    ///< N of the request, at least 2 (see single_dates)
     const Bar* chart = nullptr;      ///< the chart's bars, strictly increasing
     int n_chart = 0;
     bool daily_chart = false;        ///< a chart bar's own open dates its session day
@@ -90,6 +90,10 @@ struct MultiDayFeeds {
     std::string tz;                  ///< the symbol's timezone
     std::string session;             ///< the symbol's session
     bool exchange_calendar = false;  ///< the held sessions are the trading dates
+    bool single_dates = false;       ///< with days = 1: every trading date is a period
+    /// Without bars: the scheduled periods from the last one of the year before
+    /// this instant's through the year after it.
+    std::optional<std::int64_t> scheduled_from;
 };
 
 namespace multi_day_detail {
@@ -757,15 +761,16 @@ inline bool continuous_symbol_session(const std::string& session) {
 }
 
 /// How many partitions this thread was asked to plan: the calls of
-/// make_multi_day_period_source for two or more days. A witness for
-/// tests/test_timeframe_change_partition_plans.cpp, which holds
-/// timeframe.change to one planning per N-day timeframe per run; nothing in
-/// the engine reads it.
+/// make_multi_day_period_source for two or more days, or for the single
+/// dates. A witness for tests/test_timeframe_change_partition_plans.cpp, which
+/// holds timeframe.change, time and time_close to one planning per timeframe
+/// per run; nothing in the engine reads it.
 inline thread_local std::uint64_t multi_day_plans_for_test = 0;
 
 /// The N-day partition of `feeds`, or null where TradingView's rule yields
-/// none: fewer than two days, a session that does not parse, no held session
-/// day, no period opening at or before the first held day, an open that does
+/// none: fewer than two days unless single dates are asked for, a session that
+/// does not parse, no held session day (a plan without bars needs none), no
+/// period opening at or before the first held day, an open that does
 /// not come after the one before it, or a date whose local noon does not
 /// exist. Ordered planning walks the feeds twice (the first and last held
 /// day, then every period once to prove the partition whole). An unordered
@@ -774,7 +779,7 @@ inline thread_local std::uint64_t multi_day_plans_for_test = 0;
 inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_source(
         const MultiDayFeeds& feeds, std::shared_ptr<const native_calendar::SessionCalendar> shared) {
     namespace detail = multi_day_detail;
-    if (feeds.days < 2) return nullptr;
+    if (feeds.days < (feeds.single_dates ? 1 : 2)) return nullptr;
     ++multi_day_plans_for_test;
     NativeDayPartitionScope nominal(nullptr);
     std::optional<native_calendar::SessionCalendar> parsed;
@@ -802,7 +807,13 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_
     // Reuse the feed's calendar for continuous sessions. Only explicit
     // windows that together cover the full day need a midnight clock.
     params->use_session = !params->every_day || calendar.all_day();
-    {
+    if (feeds.scheduled_from) {
+        const auto day = native_calendar::session_day_at(calendar, *feeds.scheduled_from);
+        if (!day) return nullptr;
+        const auto year = native_calendar::native_civil_date(day->ordinal).year;
+        params->first = native_calendar::native_civil_days(year, 1, 1) - 1;
+        params->last = day->ordinal;
+    } else {
         detail::HeldDays held(*params);
         detail::HeldDay day;
         bool any = false;

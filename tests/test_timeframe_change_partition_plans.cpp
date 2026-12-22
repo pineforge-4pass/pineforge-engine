@@ -24,6 +24,10 @@
 //    of the selected control in tests/test_n_day_chart_timeframe.cpp): each of
 //    the nine is planned once, and the capture state is still the run's at
 //    every bar.
+// 5. The same six bars, not selected, where time() asks each timeframe before
+//    timeframe.change does: they share one partition, which time() has planned.
+//    time_close() needs one more, that of the single trading dates, for the
+//    last date of a period.
 // In every run "D", which has no partition, plans nothing; nothing but these
 // calls plans one; and every timeframe pulses on its own days.
 //
@@ -145,8 +149,12 @@ public:
     std::vector<std::uint64_t> plans;  // Plannings per column in this run.
     std::size_t cached_bars = 0;       // Bars at which the consumer held a host cache.
     std::size_t capture_bars = 0;      // Bars at which the run's capture state was parked.
+    std::uint64_t time_plans = 0;      // Plannings that time() made,
+    std::uint64_t date_plans = 0;      // and time_close() after it.
+    const bool with_time;              // Whether the two ask in this probe.
 
-    explicit PlanProbe(std::vector<Column> columns) : columns_(std::move(columns)) {
+    explicit PlanProbe(std::vector<Column> columns, bool with_time_words = false)
+        : with_time(with_time_words), columns_(std::move(columns)) {
         source::PineStrategyConfig config;
         config.initial_capital = 1000000.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
@@ -158,10 +166,21 @@ public:
         Row row{bar.timestamp, {}};
         for (std::size_t c = 0; c < columns_.size(); ++c) {
             const std::uint64_t before = source::multi_day_plans_for_test;
+            if (with_time) {
+                pine_time(bar.timestamp, columns_[c].tf, "", "", script_tf_, syminfo_.timezone,
+                          syminfo_.session);
+                time_plans += source::multi_day_plans_for_test - before;
+            }
             const bool changed = tf_change(prev_bar_timestamp_, current_bar_.timestamp,
                                            columns_[c].tf, syminfo_.timezone, syminfo_.session);
             plans[c] += source::multi_day_plans_for_test - before;
             row.changed.push_back(changed ? 1 : 0);
+            if (with_time) {
+                const std::uint64_t planned = source::multi_day_plans_for_test;
+                pine_time_close(bar.timestamp, columns_[c].tf, "", "", script_tf_,
+                                syminfo_.timezone, syminfo_.session);
+                date_plans += source::multi_day_plans_for_test - planned;
+            }
         }
         // Read after the calls: they must leave both where the run put them.
         if (consumer().host_cache() != nullptr) ++cached_bars;
@@ -178,6 +197,8 @@ public:
         plans.assign(columns_.size(), 0);
         cached_bars = 0;
         capture_bars = 0;
+        time_plans = 0;
+        date_plans = 0;
     }
 
 private:
@@ -230,8 +251,11 @@ void observe_run(PlanProbe& probe, const Feed& feed, bool host_cache, bool selec
                         static_cast<unsigned long long>(want));
         }
     }
+    // time() came first and planned them all, and time_close() the single dates.
+    CHECK(probe.time_plans == (probe.with_time ? n_day_columns : 0u));
+    CHECK(probe.date_plans == (probe.with_time ? 1u : 0u));
     // Nothing but those calls planned a partition during the run.
-    CHECK(run_plans == n_day_columns);
+    CHECK(run_plans == n_day_columns + probe.date_plans);
 
     // Each timeframe pulses on its own days: never on the run's first bar,
     // then with the first bar of each day that opens one of its own periods
@@ -285,6 +309,11 @@ int main() {
         scenario = std::string("9 N-day timeframes, selected run, ")
             + (host_cache ? "host cache" : "no host cache");
         observe_run(probe, minutes, host_cache, true);
+    }
+    {
+        PlanProbe probe(columns_through(10), true);
+        scenario = "9 N-day timeframes, with time() and time_close()";
+        observe_run(probe, minutes, true, false);
     }
     if (failures != 0) {
         std::printf("test_timeframe_change_partition_plans: %d failure(s) in %d checks\n",
