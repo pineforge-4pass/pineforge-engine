@@ -72,6 +72,7 @@ constexpr std::size_t kTrailer = 16;
 constexpr std::size_t kCell = 64;
 constexpr std::size_t kCellPayload = 56;
 constexpr std::size_t kWorkPages = 6;
+constexpr std::size_t kDirtyWords = 16;
 constexpr std::uint64_t kLive = 1;
 constexpr std::uint64_t kGhost = 2;
 constexpr unsigned kMaxDepth = 48;
@@ -192,6 +193,7 @@ public:
         page_ = c.page_size;
         usable_ = page_ - kTrailer;
         slots_ = c.page_count;
+        while (((slots_ - 1) >> dirty_shift_) >= kDirtyWords * 64) ++dirty_shift_;
         nbuckets_ = bucket_count(slots_);
         leaf_cap_ = (usable_ - 32) / 8;
         node_cap_ = (usable_ - 24) / 16;
@@ -361,13 +363,31 @@ public:
         out = s;
         return Status::ok;
     }
+    // One bit for each group of slots that may hold changed bytes. A set bit
+    // says where to look; the slot's own flag decides. So a commit costs what
+    // its transaction changed, not what the cache could hold, and it still
+    // writes the changed pages in the order of their slots.
+    void mark_dirty(std::int32_t s) noexcept {
+        slot_[s].dirty = true;
+        const std::size_t group = static_cast<std::size_t>(s) >> dirty_shift_;
+        dirty_groups_[group / 64] |= std::uint64_t{1} << (group % 64);
+    }
     Status flush() noexcept {
-        for (std::size_t i = 0; i < slots_; ++i) {
-            const std::int32_t s = static_cast<std::int32_t>(i);
-            if (!slot_[s].valid || !slot_[s].dirty) continue;
-            const Status st = bwrite(slot_[s].id, page_at(s));
-            if (st != Status::ok) return st;
-            slot_[s].dirty = false;
+        for (std::size_t word = 0; word < kDirtyWords; ++word) {
+            std::uint64_t& groups = dirty_groups_[word];
+            for (; groups != 0; groups &= groups - 1) {
+                const std::size_t group = word * 64 + static_cast<std::size_t>(__builtin_ctzll(groups));
+                const std::size_t first = group << dirty_shift_;
+                const std::size_t width = std::size_t{1} << dirty_shift_;
+                const std::size_t last = slots_ - first < width ? slots_ : first + width;
+                for (std::size_t i = first; i < last; ++i) {
+                    const std::int32_t s = static_cast<std::int32_t>(i);
+                    if (!slot_[s].valid || !slot_[s].dirty) continue;
+                    const Status st = bwrite(slot_[s].id, page_at(s));
+                    if (st != Status::ok) return st;
+                    slot_[s].dirty = false;
+                }
+            }
         }
         return Status::ok;
     }
@@ -382,6 +402,7 @@ public:
             slot_[i].next = -1;
         }
         for (std::size_t i = 0; i < nbuckets_; ++i) bucket_[i] = -1;
+        for (std::uint64_t& groups : dirty_groups_) groups = 0;
     }
 
     // A handle entry occupies 32 bytes. Align from the page body so a
@@ -512,7 +533,7 @@ public:
         if (st != Status::ok) return st;
         forget_span(id, 8, 8);
         st64(page_at(s) + 8, txn_);
-        slot_[s].dirty = true;
+        mark_dirty(s);
         return Status::ok;
     }
     Status wr(std::uint64_t id, std::size_t off, std::size_t len, const Byte* source) noexcept {
@@ -523,7 +544,7 @@ public:
         if (st != Status::ok) return st;
         forget_span(id, off, len);
         std::memcpy(page_at(s) + off, source, len);
-        slot_[s].dirty = true;
+        mark_dirty(s);
         return Status::ok;
     }
     Status wr64(std::uint64_t id, std::size_t off, std::uint64_t value) noexcept {
@@ -547,7 +568,7 @@ public:
         if (st != Status::ok) return st;
         clear_stage();
         std::memcpy(page_at(s), buffer, page_);
-        slot_[s].dirty = true;
+        mark_dirty(s);
         return Status::ok;
     }
 
@@ -2241,6 +2262,9 @@ public:
     std::uint64_t used_count_ = 0;
     std::uint64_t tainted_slot_ = kNoSlot;
     std::uint32_t busy_ = 0;
+    // Fixed too: the changed groups of slots, see mark_dirty().
+    std::uint32_t dirty_shift_ = 0;
+    std::uint64_t dirty_groups_[kDirtyWords]{};
 
 private:
     bool backing_io_failed_ = false;

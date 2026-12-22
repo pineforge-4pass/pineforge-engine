@@ -2214,6 +2214,48 @@ void expect_unusable(CommandScratchStore& store, ScratchStatus open_status, cons
     (void)store.stats();
 }
 
+// A commit writes every changed page, whatever the size of the cache. The core
+// notes changed slots in at most 1,024 groups, so a cache above 1,024 pages
+// shares a group between neighbours, and 1,025 pages end in half a group.
+void commit_writes_every_changed_page_at_every_cache_size() {
+    const std::vector<Text> probes = numeric_probes();
+    std::uint64_t writes_when_all_fit = 0;
+    for (const std::size_t pages : {std::size_t{2}, std::size_t{64}, std::size_t{1024}, std::size_t{1025},
+                                    std::size_t{4000}, std::size_t{9000}}) {
+        const std::string label = "cache of " + std::to_string(pages) + " pages";
+        Rig rig(512, 8000);
+        Model model(cmp_numeric_text);
+        {
+            Session a(rig, config_for(512, pages, 1, 1, order_numeric(), ScratchOpenMode::create_empty));
+            require_status(a->status(), ScratchStatus::ok, label + ": create");
+            begin_ok(*a);
+            for (std::uint64_t i = 0; i < 600; ++i) {
+                const std::uint64_t k = mix(i);
+                put_ok(*a, model, key_u64(k), make_value(k, 1, 1200));
+            }
+            commit_ok(*a);
+            require(rig.memory.page_count() > 1100, label + ": the records take more than 1,100 pages");
+            for (std::size_t i = 0; i < 40; ++i) {
+                const Row row = model.rows[i * 15];
+                begin_ok(*a);
+                put_ok(*a, model, row.key, make_value(u64_of(row.key), 2, 1200));
+                commit_ok(*a);
+            }
+            a.check_io("every cache size");
+        }
+        const std::uint64_t writes = rig.counters.writes;
+        {
+            Session b(rig, config_for(512, 4, 1, 1, order_numeric(), ScratchOpenMode::reopen));
+            require_status(b->status(), ScratchStatus::ok, label + ": reopen");
+            verify(*b, model, 512, probes, 1, true, label + ": after reopen");
+        }
+        if (pages < 4000) continue;
+        // Nothing is evicted here, so the size of the cache changes no write.
+        if (writes_when_all_fit == 0) writes_when_all_fit = writes;
+        require(writes == writes_when_all_fit, label + ": the same writes as with the other cache that holds all");
+    }
+}
+
 void commit_then_reopen_and_abandon() {
     Rig rig(512, 12000);
     const std::vector<Text> probes = numeric_probes();
@@ -3199,6 +3241,7 @@ int main() {
         rollback_survives_torn_writes_at_every_phase();
         failed_commit_publishes_nothing();
         durability_failure_and_transaction_state_machine();
+        commit_writes_every_changed_page_at_every_cache_size();
         commit_then_reopen_and_abandon();
         digest_is_throughput_neutral();
         digest_covers_every_stored_byte();
