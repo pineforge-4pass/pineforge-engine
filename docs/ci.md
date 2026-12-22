@@ -104,9 +104,9 @@ classification selects the ordinary fast tier and fails the aggregate.
 also avoids the Doxygen build.
 
 The fast and full tiers run `verify-corpus-limits-tests`, `run-strategy-options-tests`
-and `run-strategy-feed-options-tests`. On Linux the command list has 78 fast
+and `run-strategy-feed-options-tests`. On Linux the command list has 80 fast
 and six slow stages. The full invocation adds the actionlint version check
-for a total of 85. Off Linux the two prebuilt checks drop out of the fast tier.
+for a total of 87. Off Linux the two prebuilt checks drop out of the fast tier.
 
 `preflight --tier fast` excludes `verifier-tests`, `kernel-residuals-tests`,
 `retired-test-sources-tests`, `unittest-shards-tests`, `run-json-harness-tests`
@@ -2302,3 +2302,11 @@ The range comes from `scripts/check_abi_pin_guard.py`'s `find_range` helper: the
 `scripts/check_weak_strategy_names.py` is the preflight stage `weak-strategy-names`; its tests are the stage `weak-strategy-names-tests`. Both run in the `fast` and default `all` tiers.
 
 The library asks a strategy for optional functions, such as `strategy_declares_bar_magnifier`, through a weak reference. On Linux that reference is a null pointer when the strategy leaves the function out. The linker of macOS refuses it, and no Linux build shows that. `PF_LINKED` in `src/strategy_module_symbol.hpp` leaves the reference out on macOS. The stage reads `include/` and `src/` and exits 1 for a weak declaration without `PF_WEAK_STRATEGY_EXPORT`, for a use of such a function outside `PF_LINKED(...)`, and when it finds no such function at all.
+
+## Guard for tests that the kernel-only build cannot link
+
+`scripts/check_kernel_registrations.py` is the preflight stage `kernel-registrations`; its tests are the stage `kernel-registrations-tests`. Both run in the `fast` and default `all` tiers.
+
+With `PINEFORGE_BUILD_SOURCE_LAYER=OFF` the library holds the kernel alone. `tests/CMakeLists.txt` leaves out every name of `TEST_SOURCES` whose source reaches a header of the Pine layer, but a registration in `tests/lanes.d`, or one that stands behind that filter, is not filtered. Without `if(PINEFORGE_BUILD_SOURCE_LAYER)` around it such a test builds in every default profile and fails to link in the `kernel` profile, which no GitHub job builds. The stage reads the registrations as text, follows the quoted includes of each test source as the filter does, and exits 1 with the file and line of the registration, the include and the cure. It builds nothing, so it does not see a test that includes nothing of the Pine layer and still calls into it: run `python3 scripts/ci_verify.py kernel` for that before a push.
+
+The `live-tsan` profile does not register `test_csv_read_memory_*` and `test_native_live_report_memory_budgeted`: their bounds are those of the plain program, and ThreadSanitizer keeps memory of its own beside each byte. The other profiles run them.

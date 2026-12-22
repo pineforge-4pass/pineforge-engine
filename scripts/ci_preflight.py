@@ -6579,6 +6579,15 @@ def check_commands(source: Path, output: Path | None = None,
         CheckCommand('weak-strategy-names',
                      [sys.executable, str(source / 'scripts/check_weak_strategy_names.py')],
                      parallel=True),
+        # A test that includes the Pine layer and is registered outside
+        # if(PINEFORGE_BUILD_SOURCE_LAYER) fails to link in the kernel profile
+        # only, and no GitHub job builds that profile.
+        CheckCommand('kernel-registrations-tests',
+                     [sys.executable, str(source / 'scripts/test_check_kernel_registrations.py')],
+                     parallel=True),
+        CheckCommand('kernel-registrations',
+                     [sys.executable, str(source / 'scripts/check_kernel_registrations.py')],
+                     parallel=True),
     ]
     if tier == 'github-only':
         return [entry for entry in commands if entry[0] in GITHUB_ONLY_PREFLIGHT_STAGES]

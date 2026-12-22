@@ -158,9 +158,10 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>)
             endforeach()
         endif()
-        # The peak is that of the plain program, so not under a checker that adds its own.
+        # The peak is that of the plain program, so not under a checker that adds its own:
+        # ThreadSanitizer keeps several bytes for each byte the program holds.
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS
-           AND NOT PINEFORGE_ENABLE_COVERAGE)
+           AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
             set(_pf_csv_roads native_chart native_chart_pipe native_symbol
                 run_json_chart run_json_quoted_chart run_json_chart_pipe run_json_request_bars run_json_symbol
                 run_strategy_chart_without_numpy run_strategy_pinned_symbol)
@@ -888,16 +889,21 @@ if(PINEFORGE_BUILD_TESTS)
         test_native_live_report_interval_ratio_recovery PROPERTIES TIMEOUT 0)
     add_test(NAME test_native_live_report_memory COMMAND test_native_live_report_cli
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_report_example> memory)
-    # The same flat-memory row under a finite --max-ledger-bytes (budgeted mode).
-    add_test(NAME test_native_live_report_memory_budgeted COMMAND test_native_live_report_cli
-        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_report_example> memory-budgeted)
+    set(_pf_live_memory_rows test_native_live_report_memory)
+    # The same flat-memory row under a finite --max-ledger-bytes (budgeted mode). Its bound is
+    # that of the plain program: ThreadSanitizer's own memory grows past it with the ledger.
+    if(NOT PINEFORGE_LIVE_TSAN)
+        add_test(NAME test_native_live_report_memory_budgeted COMMAND test_native_live_report_cli
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_report_example> memory-budgeted)
+        list(APPEND _pf_live_memory_rows test_native_live_report_memory_budgeted)
+    endif()
     # The sanitizer and Debug builds run two sizes (PINEFORGE_REPORT_MEMORY_SIZES in the
     # test); the other builds run its default three. LABELS memory-flat selects the rows.
     if(CMAKE_BUILD_TYPE STREQUAL "Debug" OR PINEFORGE_LIVE_TSAN OR PINEFORGE_ENABLE_SANITIZERS)
-        set_property(TEST test_native_live_report_memory test_native_live_report_memory_budgeted
+        set_property(TEST ${_pf_live_memory_rows}
             PROPERTY ENVIRONMENT "PINEFORGE_REPORT_MEMORY_SIZES=1000,10000")
     endif()
-    set_tests_properties(test_native_live_report_memory test_native_live_report_memory_budgeted PROPERTIES
+    set_tests_properties(${_pf_live_memory_rows} PROPERTIES
         TIMEOUT 0 SKIP_RETURN_CODE 77 LABELS memory-flat)
     add_test(NAME test_native_live_report_event_retention COMMAND test_native_live_report_cli
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_market_example> event-retention)

@@ -5241,6 +5241,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'kernel-seam-rows-tests', 'kernel-seam-rows', 'doc-pine-coverage',
             'doc-pine-coverage-tests', 'duplicate-test-names-tests', 'duplicate-test-names',
             'weak-strategy-names-tests', 'weak-strategy-names',
+            'kernel-registrations-tests', 'kernel-registrations',
         ]
         self.assertEqual(
             {entry[0]: entry[1] for entry in check_commands(ROOT, env={})}[
@@ -5270,8 +5271,10 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # the request calendar tests run in the full and fast tiers.
             # expectation corrected: 83 -> 85, 76 -> 78 and 74 -> 76, because
             # both weak strategy name stages run in the full and fast tiers.
-            self.assertEqual(len(expected) + 1, 85)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 78)
+            # expectation corrected: 85 -> 87, 78 -> 80 and 76 -> 78, because
+            # both kernel registration stages run in the full and fast tiers.
+            self.assertEqual(len(expected) + 1, 87)
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 80)
             self.assertEqual(len(check_commands(ROOT, tier='slow')), 6)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
@@ -5280,7 +5283,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 76)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 78)
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):
@@ -9763,6 +9766,7 @@ finally:
             'doc-anchors', 'doc-anchors-tests', 'doc-lint', 'doc-lint-tests',
             'kernel-seam-rows', 'kernel-seam-rows-tests', 'rerun-preempted-tests',
             'weak-strategy-names', 'weak-strategy-names-tests',
+            'kernel-registrations', 'kernel-registrations-tests',
         }
         for platform in ('linux', 'darwin', 'win32'):
             with mock.patch.object(ci_preflight.sys, 'platform', platform):
