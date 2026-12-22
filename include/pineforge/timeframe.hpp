@@ -1167,6 +1167,10 @@ struct EarlyOpenings {
 // day partition or several entries decide that.
 bool shares_session_day(int64_t a, int64_t b, const std::string& tz, const std::string& session,
                         FeedCalendar& clock);
+// session_period_open_ms, and until when every instant from `ms` on has the same
+// answer: `ms` itself where that is not known. `clock` serves one symbol.
+int64_t period_open_until(int64_t ms, const std::string& tz, const std::string& session,
+                          CalendarPeriod period, FeedCalendar& clock, int64_t& until);
 int session_trading_date_shift_days(const std::string& session);
 // The trading date of a day on file, read from its close: the local date of its
 // last instant, or a later one that all windows of the hours count from.
@@ -1242,6 +1246,10 @@ public:
     static bool counts_by(const TradingSessions& dates, const std::string& tz, const std::string& session);
     // What the answers for a request over `dates` rest on just now.
     static CalendarMark mark(const TradingSessions& dates);
+    // Until when, from `ms` on, the lists give each instant the same answer
+    // for a period of this unit. `ms` where that is not known.
+    static int64_t settled_until(int64_t ms, const std::string& tz, const std::string& session,
+                                 CalendarPeriod unit);
     // The opening of the trading day that holds `ms` when it began with
     // trading on a listed holiday; `filed` is corrected_day's answer. Without
     // bars to ask, the window that holds `ms` is the first one known. Hours of

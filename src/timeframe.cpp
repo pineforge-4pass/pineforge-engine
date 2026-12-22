@@ -2877,6 +2877,23 @@ int64_t internal::aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const
     return intraday_bucket_open_ms(ms, bucket_sec, tz, session, chart_late_day_opens(tz, session), ms);
 }
 
+int64_t internal::period_open_until(int64_t ms, const std::string& tz, const std::string& session,
+                                    CalendarPeriod period, FeedCalendar& clock, int64_t& until) {
+    const auto open = session_period_open_ms(ms, tz, session, period);
+    until = ms;
+    // A day partition and several entries have no kept clock. A day that begins
+    // on another evening, and a leg that trades for the next date, follow the
+    // calendar's own windows.
+    if (period == CalendarPeriod::NONE || !feed_calendar(ms, tz, session, clock)
+        || (period == CalendarPeriod::DAY ? clock.masked : clock.split)) return open;
+    // What is left depends on the session day and on the lists.
+    (void)FeedPeriod{&clock, false, &tz, &session}.first_day(ms, CalendarPeriod::DAY);
+    for (const auto& span : clock.spans)
+        if (span.begin <= ms && ms < span.end)
+            until = std::min(span.end, TradingCalendarScope::settled_until(ms, tz, session, period));
+    return open;
+}
+
 int tf_to_seconds(const std::string& tf) {
     if (!tf_is_monthly(tf)) return internal::tf_to_clock_seconds(tf);
 

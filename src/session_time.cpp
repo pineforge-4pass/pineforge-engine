@@ -2808,6 +2808,33 @@ internal::CalendarMark internal::TradingCalendarScope::mark(const TradingSession
             tl_day_roll};
 }
 
+int64_t internal::TradingCalendarScope::settled_until(
+        int64_t ms, const std::string& tz, const std::string& session, CalendarPeriod unit) {
+    // Nothing is listed for a date in this time.
+    const auto quiet = quiet_around(ms, tz, session);
+    if (!quiet.holds(ms)) return ms;
+    auto until = quiet.until;
+    const auto* clock = trading_calendar;
+    if (!clock || !clock->matches(tz, session)) return until;
+    // A week or month is dated by the day on file that holds the instant.
+    if (unit >= CalendarPeriod::WEEK) {
+        if (clock->daily_) return ms;
+        if (clock->days_) {
+            const auto day = std::upper_bound(clock->days_->begin(), clock->days_->end(), ms,
+                [](int64_t t, const auto& row) { return t < row.second; });
+            if (day != clock->days_->end())
+                until = std::min(until, day->first <= ms ? day->second : day->first);
+        }
+    }
+    // Trading on a holiday opened the day that follows it.
+    if (clock->openings_) {
+        const auto& holidays = clock->openings_->holidays;
+        const auto next = first_early_opening(holidays, floor_div(ms, kMsPerDay) - 1);
+        if (next != holidays.end()) until = std::min(until, std::max(ms, next->second));
+    }
+    return until;
+}
+
 std::optional<internal::TradingCalendarScope::CorrectedDay>
 internal::TradingCalendarScope::corrected_day(
         int64_t ms, const std::string& tz, const std::string& session,

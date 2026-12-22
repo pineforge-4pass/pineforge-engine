@@ -173,13 +173,13 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
     std::size_t chart_index = 0;
     if (calendar_chart) {
         const int64_t first_chart_timestamp = chart_bars[0].timestamp;
-        for (std::size_t aux_index = 0;
-             aux_index < aux_security_bars_.size(); ++aux_index) {
-            const int64_t aux_timestamp =
-                aux_security_bars_[aux_index].timestamp;
-            const int64_t period_key = session_period_open_ms(
-                aux_timestamp, syminfo_.timezone, syminfo_.session,
-                chart_period);
+        internal::FeedCalendar clock;
+        int64_t period_key = 0, until = std::numeric_limits<int64_t>::min();
+        for (std::size_t aux_index = 0; aux_index < aux_security_bars_.size(); ++aux_index) {
+            const int64_t aux_timestamp = aux_security_bars_[aux_index].timestamp;
+            // The bars go forward in time: ask again only where the answer can change.
+            if (aux_timestamp >= until) period_key = internal::period_open_until(
+                aux_timestamp, syminfo_.timezone, syminfo_.session, chart_period, clock, until);
             // History before the first chart open is fed independently.
             if (aux_timestamp < first_chart_timestamp || period_key < first_chart_key
                 || period_key > last_chart_key) {

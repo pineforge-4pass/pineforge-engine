@@ -6,13 +6,15 @@
 #include <cstdint>
 #include <iostream>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 // What the calendar says about an ordinary day is looked up once, not again for
-// each of its bars: for timeframe.change("D"), and for a daily request that is
-// built from finer bars. A symbol that lists a holiday and a short day in each
-// month needs no more lookups than one that lists none. The dates and prices are
-// made up.
+// each of its bars: for timeframe.change("D"), for a daily request that is built
+// from finer bars, and for the finer bars that a chart of days or weeks shares
+// out among its own. A symbol that lists a holiday and a short day in each month
+// needs no more lookups than one that lists none. The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -97,6 +99,33 @@ std::optional<std::uint64_t> count(Shape shape, bool lists) {
     constexpr std::size_t wednesday = 7 * bars_a_day;
     return host.lookups[wednesday + bars_a_day - 2] - host.lookups[wednesday + 1];
 }
+
+enum Dates { None, Listed, OnFile };
+
+const char* name_of(Dates dates) { return dates == None ? "no dates" : dates == Listed ? "dates listed" : "days on file"; }
+
+// The lookups before the first bar of a chart of days or weeks. No request reads
+// the finer bars beside it, but the run finds the chart bar of each.
+std::optional<std::uint64_t> count_before(const char* chart_tf, int minutes, Dates dates) {
+    const auto finer = bars_of(minutes);
+    std::vector<Bar> chart;
+    internal::TradingSessions::Values days;
+    for (const auto& bar : bars_of(6 * 60)) {  // one a day
+        days.emplace_back(bar.timestamp, bar.timestamp + 6 * 60 * minute);
+        if (chart_tf[1] == 'D' || (bar.timestamp - monday) % (7 * day_ms) < day_ms) chart.push_back(bar);
+    }
+    Host host(Change);
+    bool ok = dates != Listed || host.list_dates();
+    if (dates == OnFile) ok = host.set_symbol_calendar(internal::TradingSessions(std::move(days)));
+    ok = host.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), std::to_string(minutes)) && ok;
+    const auto before = tz_util::ZoneRestoreScope::calendar_lookups_for_test;
+    if (ok) host.run(chart.data(), static_cast<int>(chart.size()), chart_tf, chart_tf);
+    if (ok && host.last_run_status() == 0 && host.last_error().empty() && host.lookups.size() == chart.size())
+        return host.lookups.front() - before;
+    std::cerr << "NOT COMPARED finer bars of " << chart_tf << ", " << name_of(dates) << ": expected " << chart.size()
+              << " bars and no error, got " << host.lookups.size() << " bars, '" << host.last_error() << "'\n";
+    return std::nullopt;
+}
 }  // namespace
 
 int main() {
@@ -111,6 +140,16 @@ int main() {
         std::cerr << "FAIL " << name_of(shape) << ": expected at most " << most
                   << " lookups for the bars of a day and no more with listed dates, got " << *plain << " and "
                   << *listed << '\n';
+    }
+    for (const char* chart : {"1D", "1W"}) {
+        for (const auto dates : {None, Listed, OnFile}) {
+            const auto few = count_before(chart, 30, dates), many = count_before(chart, 1, dates);
+            if (few && many && *many <= *few) continue;
+            ok = false;
+            if (!few || !many) continue;
+            std::cerr << "FAIL finer bars of " << chart << ", " << name_of(dates) << ": expected no more than the "
+                      << *few << " lookups of bars of half an hour for bars of a minute, got " << *many << '\n';
+        }
     }
     return ok ? 0 : 1;
 }

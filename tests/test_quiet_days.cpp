@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -158,6 +159,16 @@ const char* name_of(Walk walk) {
     return walk == Forward ? "forward" : walk == Backward ? "backward" : "in jumps";
 }
 
+// The first of these dates is a Friday.
+internal::TradingSessions days_of(const Row& row) {
+    internal::TradingSessions::Values dates;
+    for (int i = 0; row.on_file && i < row.days; ++i) {
+        const Stamp date = row.first + i * day_ms;
+        if (i % 7 != 2) dates.emplace_back(date + 9 * hour_ms, date + (i % 7 == 1 ? 12 : 15) * hour_ms);
+    }
+    return internal::TradingSessions(std::move(dates));
+}
+
 bool same_answers(const Row& row) {
     const auto hours = native_calendar::parse_session(row.hours, row.zone);
     if (!hours) {
@@ -165,13 +176,7 @@ bool same_answers(const Row& row) {
         return false;
     }
     const auto symbol = symbol_of(row.zone, row.hours, row.dates);
-    // The first of these dates is a Friday.
-    internal::TradingSessions::Values dates;
-    for (int i = 0; row.on_file && i < row.days; ++i) {
-        const Stamp date = row.first + i * day_ms;
-        if (i % 7 != 2) dates.emplace_back(date + 9 * hour_ms, date + (i % 7 == 1 ? 12 : 15) * hour_ms);
-    }
-    const internal::TradingSessions file(std::move(dates));
+    const auto file = days_of(row);
 
     // Every minute, and the last instant before each quarter of an hour.
     std::vector<Stamp> instants;
@@ -235,6 +240,53 @@ bool same_answers(const Row& row) {
                   << ": expected a listed date and answers that were kept, got " << (listed ? "" : "no ")
                   << "listed date, " << (quiet ? "" : "no ") << "quiet time, " << (window ? "" : "no ") << "window, "
                   << (one_day ? "" : "no ") << "common day\n";
+    }
+    return ok;
+}
+
+// The opening of a day, a week or a month comes with the time for which it
+// stands. There is a bar at every quarter of an hour, on the listed holidays too.
+bool same_openings(const Row& row) {
+    const auto hours = native_calendar::parse_session(row.hours, row.zone);
+    if (!hours) return false;  // same_answers says it
+    const auto symbol = symbol_of(row.zone, row.hours, row.dates);
+    const auto file = days_of(row);
+    std::vector<Bar> bars;
+    for (Stamp ms = row.first; ms < row.first + row.days * day_ms; ms += 15 * minute)
+        bars.push_back({100, 100, 100, 100, 1, ms});
+
+    const Call call;
+    auto kept = keeper_of(*hours);
+    Scope::find_early_openings(symbol, bars.data(), bars.size(), kept);
+    auto searched = kept;
+    searched.hours = nullptr;  // without them nothing is kept
+    bool ok = true;
+    for (const auto unit : {CalendarPeriod::DAY, CalendarPeriod::WEEK, CalendarPeriod::MONTH}) {
+        const char* const name = unit == CalendarPeriod::DAY ? "day" : unit == CalendarPeriod::WEEK ? "week" : "month";
+        internal::FeedCalendar clock;
+        Stamp open = 0, until = std::numeric_limits<Stamp>::min();
+        std::size_t asked = 0;
+        bool equal = true;
+        for (std::size_t i = 0; equal && i < 2 * bars.size(); ++i) {
+            const Stamp ms = bars[i / 2].timestamp - (i % 2 == 0);
+            if (ms >= until) {
+                const Scope scope(nullptr, &file, &symbol, &kept);
+                open = internal::period_open_until(ms, symbol.timezone, symbol.session, unit, clock, until);
+                ++asked;
+            }
+            const Scope scope(nullptr, &file, &symbol, &searched);
+            const Stamp want = session_period_open_ms(ms, symbol.timezone, symbol.session, unit);
+            equal = open == want;
+            if (!equal) std::cerr << "FAIL " << row.name << ", the opening of the " << name << " that holds " << ms
+                                  << ": expected " << want << ", got " << open << '\n';
+        }
+        ok &= equal;
+        // Hours of several windows can ask for every bar.
+        const bool one_window = std::string(row.hours).find_first_of(",U|#") == std::string::npos;
+        if (!equal || !one_window || asked * 10 < 9 * 2 * bars.size()) continue;
+        ok = false;
+        std::cerr << "NOT COMPARED " << row.name << ", the opening of the " << name << ": expected a tenth of the "
+                  << 2 * bars.size() << " bars from a kept answer, got " << 2 * bars.size() - asked << '\n';
     }
     return ok;
 }
@@ -527,7 +579,7 @@ bool live_runs() {
 
 int main() {
     bool ok = true;
-    for (const auto& row : rows) ok &= same_answers(row);
+    for (const auto& row : rows) ok = same_answers(row) && same_openings(row) && ok;
     ok &= changed_symbol();
     ok &= declared_day_start();
     ok &= next_runs();
