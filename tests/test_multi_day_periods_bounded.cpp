@@ -144,6 +144,9 @@ std::vector<std::int64_t> reference_multi_day_stamps(
     const bool every_day = session.empty() || session == "24x7";
     const auto trades = [&](std::int64_t d) {
         if (exchange_calendar && d >= first && d <= last) return held.count(d) > 0;
+        // expectation corrected: skip weekends -> count a held weekend,
+        // because the weekday default fills gaps only. These feeds name no days.
+        if (held.count(d)) return true;
         const std::int64_t weekday = ((d % 7) + 7 + 4) % 7;  // 0 Sunday; 1970-01-01 a Thursday
         return every_day || (weekday >= 1 && weekday <= 5);
     };
@@ -1215,9 +1218,8 @@ void test_no_partition_where_the_table_was_empty() {
         CHECK(reference_of(sc, 3, false).empty());
         CHECK(make_partition(sc, 3, false) == nullptr);
     }
-    // A session that does not parse, and a chart whose first bar is a
-    // Saturday on a weekday rule (no period opens at or before it): whatever
-    // the stored table gave, the generated partition gives the same.
+    // A session that does not parse has no plan. A Saturday at the start
+    // of the year now opens a period when the feed has that day.
     {
         Scenario sc = crypto_daily("no-session", civil(2020, 1, 1), 400);
         sc.session = "not a session";

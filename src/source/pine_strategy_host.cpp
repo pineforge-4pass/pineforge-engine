@@ -3925,6 +3925,9 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::cou
     // Beyond the dated roster held dates count if no holiday is listed and no bar spans several dates, else scheduled ones.
     feeds.exchange_calendar = feeds.exchange_calendar && syminfo_.session_holidays.empty() && (feeds.daily_chart
         || feeds.n_aux || !tf_is_daily_or_higher(foreign_context_ ? foreign_context_->tf : input_tf_));
+    if (scheduler_.retains_stream() && !foreign_context_ && !feeds.scheduled_from) {
+        if (auto* run = detail::timeframe_change_state(*this)) feeds.live = &run->live_days;
+    }
     const auto trading_days = scoped_trading_days();
     auto fallback = make_multi_day_period_source(feeds);
     const auto tf = native_calendar::parse_timeframe(timeframe);
@@ -4215,7 +4218,26 @@ bool source::PineStrategyHost::scheduler_feed_security_input(
         const Bar& bar, std::optional<std::int64_t> next_input_ms, bool calling_bar_complete,
         bool defer_boundary_input) {
     // Publish the old caller's slice before staging any input for the next.
-    if (defer_boundary_input) return !security_eval_states_.empty();
+    if (defer_boundary_input && !security_eval_states_.empty()) return true;
+    // Only an actual input can extend the default week. Register it before
+    // the first request, even if only the chart's time() will read the date.
+    if (stream_is_realtime() && session_flag_calendar_) {
+        const auto& calendar = *session_flag_calendar_;
+        if (calendar.dated() || (!calendar.declared_days() && !calendar.all_day())) {
+            const auto trading_days = scoped_trading_days(true);
+            NativeDayPartitionScope nominal(nullptr);
+            auto* run = detail::timeframe_change_state(*this);
+            multi_day_detail::HeldDay day;
+            const bool daily = internal::tf_to_clock_seconds(input_tf_) == 86400;
+            if (run && run->live_reader.read(bar.timestamp, daily, calendar, syminfo_.timezone,
+                                              syminfo_.session, day)
+                && run->live_days.add(calendar, day)) {
+                // A cached interval can contain the new opening. Drop the
+                // predictions, leaving already delivered bars alone.
+                run->answers = {};
+            }
+        }
+    }
     for (auto& state : security_eval_states_)
         pine_feed_security_eval_state(state, bar, calling_bar_complete, next_input_ms);
     return false;

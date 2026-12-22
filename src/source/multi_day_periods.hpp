@@ -7,8 +7,9 @@
 // excluding listed holidays. Dates 1, 1 + N, 1 + 2N, ... open periods.
 // A session belongs to its trading date even when it opens the night before.
 // Use the hours in force on that date. Without declared days, ordinary
-// hours count Monday through Friday and a continuous midnight grid counts
-// every day. A break within the day does not change a declared day mask.
+// hours count Monday through Friday plus any other dates with bars in those
+// hours. A continuous midnight grid counts every day. A break within the
+// day does not change a declared day mask.
 //
 // Where held sessions supply the calendar and no holiday is listed, count the
 // feeds' dates in their range. Elsewhere a scheduled date needs no bar.
@@ -54,6 +55,7 @@
 
 #include <pineforge/bar.hpp>
 #include "../native_calendar_memo.hpp"
+#include "../timezone.hpp"
 #include <pineforge/timeframe.hpp>
 
 #include <algorithm>
@@ -81,6 +83,10 @@ inline constexpr std::size_t kMultiDayWindow = 16;
 /// beyond this window, replacing the slots rather than accumulating years.
 inline constexpr std::size_t kUnorderedRescanDays = 366;
 
+namespace multi_day_detail {
+class LiveDays;
+}
+
 /// What a run holds of the symbol the N-day request reads.
 struct MultiDayFeeds {
     int days = 0;                    ///< N of the request, at least 2 (see single_dates)
@@ -96,6 +102,7 @@ struct MultiDayFeeds {
     /// Without bars: the scheduled periods, beginning with the last one of the
     /// year before this instant's.
     std::optional<std::int64_t> scheduled_from;
+    const multi_day_detail::LiveDays* live = nullptr;  ///< Extra dates since the warmup.
 };
 
 namespace multi_day_detail {
@@ -117,6 +124,50 @@ std::shared_ptr<T> make_owned(Args&&... args) {
 struct HeldDay {
     std::int64_t ordinal = 0;
     std::int64_t value = 0;
+};
+
+inline bool includes_date(std::uint8_t mask, std::int64_t date) {
+    const auto day = static_cast<unsigned>((date % 7 + 11) % 7) + 1;  // Sunday = 1
+    return (mask & (1u << day)) != 0;
+}
+
+// A bar can extend an implicit week, but not an explicit one or a
+// stretch without hours (zero mask).
+inline bool allows_extra_date(const native_calendar::SessionCalendar& part, std::uint8_t mask) {
+    return mask && !part.declared_days();
+}
+
+// A stream keeps its warmup but not the bars pushed after it. Retain just
+// the extra dates those bars establish, shared by all the run's timeframes.
+// A forecast of the next input must never add a date here.
+class LiveDays {
+public:
+    bool add(const native_calendar::SessionCalendar& calendar, HeldDay day) {
+        const auto& part = calendar.on_day(day.ordinal);
+        const auto mask = part.trading_days();
+        if (!allows_extra_date(part, mask) || includes_date(mask, day.ordinal)) return false;
+        const auto it = at(day.ordinal);
+        if (it != extra_.end() && it->ordinal == day.ordinal) return false;
+        extra_.insert(it, day);
+        return true;
+    }
+
+    std::size_t size() const { return extra_.size(); }
+
+    bool find(std::int64_t date, std::int64_t& value) const {
+        if (extra_.empty() || date < extra_.front().ordinal || date > extra_.back().ordinal) return false;
+        const auto it = at(date);
+        if (it == extra_.end() || it->ordinal != date) return false;
+        value = it->value;
+        return true;
+    }
+
+private:
+    std::vector<HeldDay>::const_iterator at(std::int64_t date) const {
+        return std::lower_bound(extra_.begin(), extra_.end(), date,
+            [](const HeldDay& day, std::int64_t d) { return day.ordinal < d; });
+    }
+    std::vector<HeldDay> extra_;
 };
 
 // What planning learned of the run; immutable once the source exists.
@@ -145,6 +196,7 @@ struct Params {
     bool exchange_calendar = false;
     bool every_day = false;
     bool daily_chart = false;
+    const LiveDays* live = nullptr;
     const Bar* chart = nullptr;
     std::size_t n_chart = 0;
     FeedTimes aux;
@@ -174,9 +226,43 @@ private:
     OwnedAllocator<Params> allocation_;
 };
 
-// The session days one feed's bars fall in, in feed order. An intraday bar
-// trades inside its session day: one inside the day the bar before it
-// resolved is not resolved again (a daily chart resolves every bar).
+// Read the first bar of each session, whether it came with the feed or
+// arrived later. A daily chart supplies its own stamp on every bar.
+class SessionReader {
+public:
+    bool read(std::int64_t ts, bool own_open, const native_calendar::SessionCalendar& calendar,
+              const std::string& zone, const std::string& hours, HeldDay& out) {
+        if (!own_open && origin_ <= ts && ts < next_origin_) return false;
+        if (!own_open && !internal::TradingCalendarScope::holds_chart_open(
+                ts, zone, calendar.literal())) return false;
+        if (calendar.dated()) {
+            // The scheduled cycle can span the whole weekend. A bar in
+            // unlisted hours has its own date and opening inside that gap.
+            if (const auto own = native_calendar::day_at_hand(calendar, ts);
+                own && !internal::TradingCalendarScope::corrected_day(ts, zone, calendar.literal())) {
+                origin_ = wall_minute_ms(own->opens, calendar.timezone());
+                next_origin_ = wall_minute_ms(own->closes, calendar.timezone());
+                out = {own->date, own_open ? ts : origin_};
+                return true;
+            }
+        }
+        const auto day = native_calendar::session_day_at(
+            calendar, session_covered_instant_ms(ts, zone, hours));
+        if (!day) return false;
+        origin_ = day->origin_ms;
+        next_origin_ = calendar.dated() && !day->spans.empty()
+            ? day->spans.back().second : day->next_origin_ms;
+        out.ordinal = day->ordinal;
+        out.value = own_open ? ts : session_period_open_ms(ts, zone, calendar.literal(), CalendarPeriod::DAY);
+        return true;
+    }
+
+private:
+    std::int64_t origin_ = 0;
+    std::int64_t next_origin_ = 0;
+};
+
+// The session days one feed's bars fall in, in feed order.
 class FeedWalk {
 public:
     FeedWalk(const Params& params, FeedTimes bars, std::size_t n, bool own_open)
@@ -184,22 +270,8 @@ public:
 
     bool next(HeldDay& out) {
         while (index_ < n_) {
-            const std::int64_t ts = bars_[index_++];
-            if (!own_open_ && cycle_ && origin_ <= ts && ts < next_origin_) continue;
-            if (!own_open_ && !internal::TradingCalendarScope::holds_chart_open(
-                    ts, params_->zone(), params_->schedule().literal())) continue;
-            const auto day = native_calendar::session_day_at(
-                params_->schedule(),
-                session_covered_instant_ms(ts, params_->zone(), params_->hours()));
-            cycle_ = day.has_value();
-            if (!day) continue;
-            origin_ = day->origin_ms;
-            next_origin_ = day->next_origin_ms;
-            out.ordinal = day->ordinal;
-            out.value = own_open_
-                ? ts
-                : session_period_open_ms(ts, params_->zone(), params_->schedule().literal(), CalendarPeriod::DAY);
-            return true;
+            if (reader_.read(bars_[index_++], own_open_, params_->schedule(),
+                             params_->zone(), params_->hours(), out)) return true;
         }
         return false;
     }
@@ -210,9 +282,7 @@ private:
     std::size_t n_;
     bool own_open_;
     std::size_t index_ = 0;
-    bool cycle_ = false;
-    std::int64_t origin_ = 0;
-    std::int64_t next_origin_ = 0;
+    SessionReader reader_;
 };
 
 // One feed's observations in date order, with the next one read ahead.
@@ -377,6 +447,10 @@ public:
     // opening at or before the first held day.
     bool failed() const { return failed_; }
 
+    // The next opening is read ahead. A new live date can bring it forward
+    // even when the date itself is the last day of the current period.
+    bool stale() const { return params_->live && params_->live->size() != live_dates_; }
+
     void observe_owned_storage(OwnedStorage&) const noexcept {
         // Only scalar/inline walk state. params_, and the chart/aux pointers
         // inside held_, borrow the Params observed by the containing Source.
@@ -391,7 +465,7 @@ private:
 
     // The walk is already on trading dates. Select by that date, not by the
     // civil day of the opening instant. Cache the default mask per active part.
-    bool scheduled(std::int64_t date) {
+    bool scheduled(std::int64_t date, bool held) {
         if (const auto filed = internal::TradingCalendarScope::corrected_day(
                 0, params_->zone(), params_->schedule().literal(), date))
             return filed->date == date;
@@ -400,8 +474,7 @@ private:
             active_ = &part;
             mask_ = part.trading_days();
         }
-        const auto day = static_cast<unsigned>((date % 7 + 11) % 7) + 1;  // Sunday = 1
-        return (mask_ & (1u << day)) != 0;
+        return includes_date(mask_, date) || (held && allows_extra_date(part, mask_));
     }
 
     // The opens of every year from the first held day's on: the year's trading
@@ -421,7 +494,7 @@ private:
             }
             const std::int64_t d = day_++;
             std::int64_t value = 0;
-            const bool is_held = held_.find(d, value);
+            const bool is_held = held_.find(d, value) || (p.live && p.live->find(d, value));
             if (held_.failed()) {
                 failed_ = true;
                 return false;
@@ -430,7 +503,7 @@ private:
             if (p.exchange_calendar && d >= p.first && d <= p.last) {
                 trading = is_held;
             } else {
-                trading = scheduled(d);
+                trading = scheduled(d, is_held);
             }
             if (!trading) continue;
             if (count_++ % p.days == 0) {
@@ -444,6 +517,7 @@ private:
 
     const Params* params_;
     Days held_;
+    std::size_t live_dates_ = params_->live ? params_->live->size() : 0;
     const native_calendar::SessionCalendar* active_ = nullptr;
     std::uint8_t mask_ = 0;
     bool goes_on_;
@@ -476,7 +550,7 @@ public:
 
     bool stamp_at(std::int64_t ms, std::int64_t& stamp, bool& last) override {
         if (ms < first_stamp_ || ms >= kCalendarEnd * kMsPerDay) return false;
-        if (recent_.empty() || ms < recent_.front()) restart();
+        if (recent_.empty() || ms < recent_.front() || stamps_->stale()) restart();
         if (recent_.empty()) return false;
         while (has_next_ && next_ <= ms) advance();
         const auto after = std::upper_bound(recent_.begin(), recent_.end(), ms);
@@ -634,7 +708,7 @@ public:
 
     bool stamp_at(std::int64_t ms, std::int64_t& stamp, bool& last) override {
         if (ms < first_stamp_ || ms >= kCalendarEnd * kMsPerDay) return false;
-        if (recent_.empty() || ms < recent_.front()) restart();
+        if (recent_.empty() || ms < recent_.front() || stamps_->stale()) restart();
         if (recent_.empty()) return false;
         while (has_next_ && next_ <= ms) advance();
         const auto after = std::upper_bound(recent_.begin(), recent_.end(), ms);
@@ -808,6 +882,7 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_
     params->exchange_calendar = feeds.exchange_calendar;
     params->every_day = detail::covers_every_day(calendar);
     params->daily_chart = feeds.daily_chart;
+    params->live = feeds.live;
     params->chart = feeds.chart;
     params->n_chart = feeds.n_chart > 0 ? static_cast<std::size_t>(feeds.n_chart) : 0;
     params->aux = feeds.aux;

@@ -139,6 +139,9 @@ struct TimeframeChangeState : NativeHostState {
     };
     std::array<CountedAnswer, 8> answers;
     std::size_t next_answer = 0;
+    // The input shared by requests and time() beyond a stream's warmup.
+    multi_day_detail::SessionReader live_reader;
+    multi_day_detail::LiveDays live_days;
     // The last period of each call that wrote its hours itself, up to where
     // the next one opens, and whether the call shows it. The bars before it
     // decide that, so the next period asks here first.
