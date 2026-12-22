@@ -71,6 +71,22 @@ changes — concurrent backtests on different timezones are safe, but
 each handle should stay on a single thread. See [Lifecycle](@ref
 lifecycle) for the threading rule.
 
+### Holidays and dates with hours of their own
+
+`strategy_add_syminfo_session_holiday` lists a date as off, and
+`strategy_add_syminfo_session_correction` gives a single date hours of its own.
+A date with hours of its own is a trading date with exactly these hours, also
+when it is listed as off. Trading on any other date that is off belongs to the
+next trading date.
+
+One example each, for a market whose Monday begins on Friday evening. `F` and a
+number after a time count the days before the trading date:
+
+- A Monday that is off has the hours `1730F3-0715F2`. It is a trading date, and
+  it ends on Saturday at 07:15.
+- A Monday is only off. The Friday evening before it belongs to the Tuesday, so
+  `time("D")` names Friday 17:30 until Tuesday's session ends.
+
 ## request.security() interaction
 
 A `request.security(symbol, timeframe, expr)` call site has its own
