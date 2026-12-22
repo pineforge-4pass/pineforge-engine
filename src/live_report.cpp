@@ -90,7 +90,7 @@ report::LiveReportPatch LiveReportAccumulator::update(
 report::LiveReportPatch LiveReportAccumulator::visit_update(
         const BacktestEngine& engine, std::uint64_t input_index,
         const report::LiveReportVisitor& visitor, bool final_input) {
-    if (state_->visitor || !visitor.trade || !visitor.security || !visitor.name)
+    if (state_->visitor || !visitor.trade || !visitor.security || !visitor.name || !visitor.point || !visitor.hash)
         throw std::invalid_argument("live patch needs one complete visitor");
     struct Reset {
         State& state;
@@ -169,7 +169,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
                 std::memcpy(&value, &rows[i], sizeof rows[i]);
                 if constexpr (std::is_same_v<Row,pf_trade_t>) writer.trade(i,value);
                 else if constexpr (std::is_same_v<Row,pf_security_diag_t>) writer.security(i,value);
-                else to.rows.push_back(value);
+                else if (!writer.take(i,value)) to.rows.push_back(value);
                 ++counter;
             }
         };
@@ -310,7 +310,14 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
             ++state.work.ratio_points_supplied;
         }
         ++state.work.equity_rows_folded;
-        patch.equity.rows.push_back(point);
+        if (state.visitor && !patch.equity.rows.empty()) {
+            // Keep one point here: the last is still to be presented. The point
+            // before it is settled and goes to the visitor.
+            auto& kept = patch.equity.rows.back();
+            report::publish_point(kept);
+            state.visitor->point(point_index - 2, kept);
+            kept = point;
+        } else patch.equity.rows.push_back(point);
     });
 
     ReportC presented{};
@@ -439,6 +446,8 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     report::publish_scalars(presented);
     for (auto& point : patch.equity.rows) report::publish_point(point);
     const report::PatchWriter writer{patch,state.visitor};
+    if (!patch.equity.rows.empty() && writer.take(engine_points - 1, patch.equity.rows.back()))
+        patch.equity.rows.clear();
     auto trade_index = patch.trades.offset;
     internal::ReportTradeRows::visit(rows.get(),row_count,[&](const TradeC& row) {
         pf_trade_t value{};
@@ -464,8 +473,9 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         ? std::size_t{0} : hashes.size();
     patch.hashes.offset = state.hashes ? state.hashes - 1 : 0;
     patch.hashes.logical_length = hash_count;
+    auto hash_index = patch.hashes.offset;
     hashes.visit(patch.hashes.offset, hash_count - patch.hashes.offset, [&](std::uint64_t value) {
-        patch.hashes.rows.push_back(value);
+        if (!writer.take(hash_index++, value)) patch.hashes.rows.push_back(value);
         ++state.work.hash_rows_materialized;
     });
     const auto name_count = engine.optional_report_mode_ == report_sequence::ReportMode::SummaryOnly

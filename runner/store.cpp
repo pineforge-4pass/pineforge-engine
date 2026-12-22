@@ -407,9 +407,15 @@ struct PreparedCheckpoint {
     std::unique_ptr<SpooledReportDocument> document;
 };
 
+std::uint64_t first_report_bytes(sqlite3* database); // beside open_first_report
+
 PreparedCheckpoint prepare_report_checkpoint(sqlite3* database, std::uint64_t cursor,
                                              const std::string& spool_directory,
                                              bool stream_large) {
+    // Every fold begins at the first report, and no reader parses one above the
+    // JSON frame: give the parser's answer before a fold loads the whole text.
+    if (first_report_bytes(database) > max_json_frame_bytes)
+        throw std::runtime_error("JSON frame exceeds 1 MiB");
     const auto digest = stored_report_digest(database, cursor);
     if (!digest) throw std::runtime_error("native ledger report checkpoint lacks its integrity digest");
     std::optional<std::string> previous;
@@ -1521,6 +1527,12 @@ std::unique_ptr<sqlite3_blob, int (*)(sqlite3_blob*)> open_first_report(sqlite3*
     return blob;
 }
 
+// Zero while no report is stored.
+std::uint64_t first_report_bytes(sqlite3* database) {
+    if (!scalar(database, "SELECT COUNT(*) FROM report_snapshots WHERE input_cursor=0")) return 0;
+    return static_cast<std::uint64_t>(sqlite3_blob_bytes(open_first_report(database, false).get()));
+}
+
 // Tells whether the text it receives is the stored one.
 class StoredReportSink final : public ReportByteSink {
 public:
@@ -1613,12 +1625,24 @@ void Ledger::verify_first_report(const ReportPayloadSource& report,
     }
     std::function<void()> reservation;
     if (!stored || !stored_report_digest(impl_->db, 0)) reservation = impl_->reserve();
+    const bool in_pieces = !stored && counted.bytes > max_json_frame_bytes;
+    std::unique_ptr<sqlite3, void (*)(sqlite3*)> spilling(nullptr, [](sqlite3* database) {
+        sqlite3_exec(database, "PRAGMA cache_spill=OFF", nullptr, nullptr, nullptr);
+    });
+    if (in_pieces && reservation) {
+        // With a byte budget a transaction's pages wait in memory for COMMIT. As
+        // for a checkpoint, admit this text first and let its pages go to the
+        // WAL. admit() charges a payload eight times; this row holds it once.
+        impl_->admit(counted.bytes / 8 + 1, scalar(impl_->db, "PRAGMA page_count"));
+        reservation = {};
+        exec(impl_->db, "PRAGMA cache_spill=ON");
+        spilling.reset(impl_->db);
+    }
     Transaction transaction(impl_->db, std::move(reservation));
     if (!stored) {
         // SQLite takes a TEXT value only whole; a BLOB's bytes can be reserved
         // in the row and then filled, as write_report_checkpoint does.
-        if (impl_->stream_large_checkpoints && counted.bytes > max_json_frame_bytes
-            && counted.bytes <= static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+        if (in_pieces) {
             {
                 Statement insert(impl_->db, "INSERT INTO report_snapshots VALUES(0,zeroblob(?))");
                 insert.bind(1, counted.bytes); insert.done();

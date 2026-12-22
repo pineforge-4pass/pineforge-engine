@@ -136,9 +136,16 @@ inline Json native_report_json(const pf_report_t& report,
     return result;
 }
 
-// Without `with_trades` the caller took the trade rows as they were handed over.
+inline Json report_point(const pf_equity_point_t& point) {
+    return Json::object({{"time_ms", report_number(point.time_ms)},
+        {"equity", report_number(point.equity)},
+        {"open_profit", report_number(point.open_profit)}});
+}
+
+// Without `with_rows` the caller took the trades, the equity points and the
+// state hashes as they were handed over.
 inline Json native_report_json(const pineforge::report::LiveReportPatch& patch,
-                               bool with_trades = true) {
+                               bool with_rows = true) {
     // Reuse the scalar serializer with genuinely empty arrays. Only the
     // explicit patch views below ever index suffix storage.
     auto empty = patch.scalars;
@@ -160,21 +167,18 @@ inline Json native_report_json(const pineforge::report::LiveReportPatch& patch,
     fields.members["security_diag_len"] = report_number(patch.scalars.security_diag_len);
     fields.members["broker_state_hash_len"] = report_number(patch.scalars.broker_state_hash_len);
     fields.members["trace_names_len"] = report_number(patch.scalars.trace_names_len);
-    if (with_trades) fields.members["trades"] = array(patch.trades, report_trade);
-    else fields.members.erase("trades");
-    fields.members["equity_curve"] = array(patch.equity, [](const pf_equity_point_t& point) {
-        return Json::object({{"time_ms", report_number(point.time_ms)},
-            {"equity", report_number(point.equity)},
-            {"open_profit", report_number(point.open_profit)}});
-    });
+    if (with_rows) {
+        fields.members["trades"] = array(patch.trades, report_trade);
+        fields.members["equity_curve"] = array(patch.equity, report_point);
+        fields.members["broker_state_hash"] = array(patch.hashes, report_number<std::uint64_t>);
+    } else {
+        for (const auto* name : {"trades", "equity_curve", "broker_state_hash"}) fields.members.erase(name);
+    }
     fields.members["security_diag"] = array(patch.security, [](const pf_security_diag_t& diag) {
         return Json::object({{"sec_id", report_number(diag.sec_id)},
             {"feed_count", report_number(diag.feed_count)},
             {"complete_count", report_number(diag.complete_count)},
             {"partial_count", report_number(diag.partial_count)}});
-    });
-    fields.members["broker_state_hash"] = array(patch.hashes, [](std::uint64_t hash) {
-        return report_number(hash);
     });
     fields.members["trace_names"] = array(patch.trace_names, [](const std::string& name) {
         return Json::string(name);
@@ -291,19 +295,20 @@ public:
                        const std::function<void(const std::string&)>& commit = {}) {
         return carry(patch, deployment, cursor, state_hash, commit, false);
     }
-    // The first read of a run, which hands over every trade its warm-up closed.
-    // `read` reads the report with the visitor it is given and returns the
-    // patch; `state_hash` is called after it. A closed row goes to the retained
-    // document as it arrives, and only the last one stays here with the open
-    // rows, as after any later read. The document then is the one update()
-    // leaves, and write_first() gives the bytes update() returns.
+    // The first read of a run, which hands over every trade its warm-up closed
+    // and every equity point and state hash it recorded. `read` reads the report
+    // with the visitor it is given and returns the patch; `state_hash` is called
+    // after it. A row goes to the retained document as it arrives. Only the last
+    // one of each array stays here, and with the last closed trade the open ones,
+    // as after any later read. The document then is the one update() leaves, and
+    // write_first() gives the bytes update() returns.
     void begin(const std::function<pineforge::report::LiveReportPatch(
                    const pineforge::report::LiveReportVisitor&)>& read,
                const std::string& deployment,
                const std::function<std::uint64_t()>& state_hash) {
         if (!document_ || !array_sizes_.empty())
             throw std::logic_error("a first live report needs an empty retained document");
-        std::size_t rows = 0, closed = 0;
+        std::size_t rows = 0, closed = 0, points = 0, hashes = 0;
         std::vector<std::string> tail; // the last closed row, then the open rows
         std::vector<pf_security_diag_t> security;
         std::vector<std::string> names;
@@ -321,9 +326,19 @@ public:
         };
         visitor.security = [&](std::size_t, const pf_security_diag_t& row) { security.push_back(row); };
         visitor.name = [&](std::size_t, std::string_view name) { names.emplace_back(name); };
-        document_->append("closed_trades", {}); // present even when no trade closed
+        visitor.point = [&](std::size_t index, const pf_equity_point_t& row) {
+            if (index != points++) throw std::runtime_error("invalid carried report array patch");
+            document_->append("equity_curve", {report_point(row).dump()});
+        };
+        visitor.hash = [&](std::size_t index, std::uint64_t value) {
+            if (index != hashes++) throw std::runtime_error("invalid carried report array patch");
+            document_->append("broker_state_hash", {report_number(value).dump()});
+        };
+        for (const auto* name : {"closed_trades", "equity_curve", "broker_state_hash"})
+            document_->append(name, {}); // present even when no row comes
         auto patch = read(visitor);
-        if (rows != patch.trades.logical_length || closed != patch.closed_trades)
+        if (rows != patch.trades.logical_length || closed != patch.closed_trades
+            || points != patch.equity.logical_length || hashes != patch.hashes.logical_length)
             throw std::runtime_error("invalid carried report array patch");
         document_->append("trades", std::move(tail));
         patch.security.rows = std::move(security);
@@ -349,7 +364,8 @@ public:
         sink.write(std::string_view(first_delta_).substr(1));
     }
 private:
-    // `rows_taken`: begin() has already put the trade rows into the document.
+    // `rows_taken`: begin() has already put the trades, the equity points and
+    // the state hashes into the document.
     std::string carry(const pineforge::report::LiveReportPatch& patch,
                       const std::string& deployment, std::uint64_t cursor,
                       std::uint64_t state_hash,
@@ -383,10 +399,12 @@ private:
                 {"offset", report_number(offset)}, {"items", std::move(fields.members[name])}});
             fields.members.erase(name);
         };
-        if (!rows_taken) put("trades", patch.trades.offset);
-        put("equity_curve", patch.equity.offset);
+        if (!rows_taken) {
+            put("trades", patch.trades.offset);
+            put("equity_curve", patch.equity.offset);
+            put("broker_state_hash", patch.hashes.offset);
+        }
         put("security_diag", patch.security.offset);
-        put("broker_state_hash", patch.hashes.offset);
         put("trace", 0);
         put("trace_names", patch.trace_names.offset);
         Json closed;
