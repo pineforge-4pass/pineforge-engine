@@ -35,10 +35,10 @@ Three layers, two of them meant to be optional:
    members of `PINEFORGE_KERNEL_SOURCES` (`CMakeLists.txt:120`), including the
    `engine_*`, `native_*` and `ta_*` units, `reservation_expansion` (`CMakeLists.txt:134`)
    and `pending_order_mirror` (`CMakeLists.txt:141`). The kernel also has headers directly
-   under `include/pineforge/`. `add_library` (`CMakeLists.txt:192`) compiles the kernel
-   list into `pineforge_kernel`; `PineForge::kernel` is its alias (`CMakeLists.txt:192`).
+   under `include/pineforge/`. `add_library` (`CMakeLists.txt:193`) compiles the kernel
+   list into `pineforge_kernel`; `PineForge::kernel` is its alias (`CMakeLists.txt:193`).
    The adapter list and the kernel list are disjoint; the default `pineforge` library
-   compiles both (`CMakeLists.txt:203`).
+   compiles both (`CMakeLists.txt:204`).
    The kernel owns `ReservationExpansion` (`src/reservation_expansion.cpp:10`).
    Its old Pine population selector was removed. The birth policy header
    `include/pineforge/compat/pine/order_birth.hpp` includes the generic
@@ -373,7 +373,7 @@ citations, 264 are in `src/source/` and its headers; 6 sit in kernel files
 ## Current state vs. target (read before relying on "without Pine")
 
 - **The kernel is a separately linkable artifact.** `add_library`
-  (`CMakeLists.txt:192`) builds `pineforge_kernel` / `PineForge::kernel` from
+  (`CMakeLists.txt:193`) builds `pineforge_kernel` / `PineForge::kernel` from
   `PINEFORGE_KERNEL_SOURCES` alone, with the same flags `pineforge` uses, in **both**
   configurations. `libpineforge.a` still carries the adapter beside the kernel by default;
   `-DPINEFORGE_BUILD_SOURCE_LAYER=OFF` (`CMakeLists.txt:43`) compiles no source-layer
@@ -425,7 +425,7 @@ citations, 264 are in `src/source/` and its headers; 6 sit in kernel files
   (`float_band_eq` `ta_compare_band.hpp:38`), the TV-named fields of the frozen
   `pf_pending_order_v1_t` mirror, and the lot-flag pair above.
 - **The C API trades.** Two disjoint runtime inventories, both pinned.
-  `src/c_abi.cpp` implements the **116** codegen-facing runtime `PF_API` symbols that
+  `src/c_abi.cpp` implements the **117** codegen-facing runtime `PF_API` symbols that
   `scripts/check_c_abi_runtime.py` pins by name, and `src/native_c_host.cpp` implements the
   **43** additive symbols of `<pineforge/native_c_api.h>`. A C host creates a host from a
   callback table (`strategy_native_host_create_v1` `native_c_api.h:2574`), runs a batch
@@ -450,7 +450,7 @@ citations, 264 are in `src/source/` and its headers; 6 sit in kernel files
   `native_selected_strategy.cpp`), both of which include `native_host.hpp`. Each C host includes
   `<pineforge/pineforge.h>`, which includes `native_c_api.h`. Every one links `PineForge::kernel`
   and checks its own numbers before it prints its summary line. `PINEFORGE_BUILD_EXAMPLES`
-  (`CMakeLists.txt:37`, default OFF) builds them (`add_subdirectory` `CMakeLists.txt:488`) and
+  (`CMakeLists.txt:37`, default OFF) builds them (`add_subdirectory` `CMakeLists.txt:489`) and
   registers each as a CTest row that runs through `examples/native/run_example.cmake`, which
   fails on a nonzero exit, a signal **or** a missing summary line — so a row asserts
   both, which a bare `PASS_REGULAR_EXPRESSION` cannot. `scripts/test_example_runner.py` proves

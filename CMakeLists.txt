@@ -156,7 +156,8 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/math.cpp
     src/matrix.cpp
     src/session_time.cpp
-    src/str_utils.cpp src/str_match.cpp
+    src/str_utils.cpp
+    src/str_match.cpp
     src/ta_extremes_volume.cpp
     src/ta_misc.cpp
     src/ta_moving_averages.cpp
