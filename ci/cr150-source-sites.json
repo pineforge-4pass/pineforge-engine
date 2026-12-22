@@ -15923,20 +15923,6 @@
   },
   {
    "file": "include/pineforge/source/pine_strategy_host.hpp",
-   "symbol": "begin",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider , public StreamCalculationSchedule #1",
-    "class RequestCallerIds #1",
-    "private : std :: size_t other_size ( ) const noexcept #1",
-    "for ( const auto & entry : runs_ ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "begin = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_strategy_host.hpp",
    "symbol": "row",
    "scope": [
     "namespace pineforge :: source #1",
@@ -15957,7 +15943,7 @@
     "namespace pineforge :: source #1",
     "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider , public StreamCalculationSchedule #1",
     "class RequestCallerIds #1",
-    "template < typename Visit > void walk_other ( Visit && emit , std :: size_t skip ) const #1"
+    "template < typename Visit > void walk_rows ( Visit && emit , std :: size_t skip ) const #1"
    ],
    "cls": "assign",
    "spelling": "end = . . .",
@@ -15965,31 +15951,31 @@
   },
   {
    "file": "include/pineforge/source/pine_strategy_host.hpp",
-   "symbol": "first",
+   "symbol": "row",
    "scope": [
     "namespace pineforge :: source #1",
     "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider , public StreamCalculationSchedule #1",
     "class RequestCallerIds #1",
-    "template < typename Visit > void walk_other ( Visit && emit , std :: size_t skip ) const #1",
-    ") #1"
+    "template < typename Visit > void walk_rows ( Visit && emit , std :: size_t skip ) const #1",
+    "const auto load = [ & ] ( Cursor & at ) #1"
    ],
    "cls": "assign",
-   "spelling": "first = . . .",
+   "spelling": "row = . . .",
    "ordinal": 1
   },
   {
    "file": "include/pineforge/source/pine_strategy_host.hpp",
-   "symbol": "first",
+   "symbol": "end",
    "scope": [
     "namespace pineforge :: source #1",
     "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider , public StreamCalculationSchedule #1",
     "class RequestCallerIds #1",
-    "template < typename Visit > void walk_other ( Visit && emit , std :: size_t skip ) const #1",
+    "template < typename Visit > void walk_rows ( Visit && emit , std :: size_t skip ) const #1",
     ") #1"
    ],
    "cls": "assign",
-   "spelling": "first = . . .",
-   "ordinal": 2
+   "spelling": "end = . . .",
+   "ordinal": 1
   },
   {
    "file": "include/pineforge/source/pine_strategy_host.hpp",
@@ -15998,26 +15984,25 @@
     "namespace pineforge :: source #1",
     "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider , public StreamCalculationSchedule #1",
     "class RequestCallerIds #1",
-    "template < typename Visit > void walk_other ( Visit && emit , std :: size_t skip ) const #1",
+    "template < typename Visit > void walk_rows ( Visit && emit , std :: size_t skip ) const #1",
+    ") #1"
+   ],
+   "cls": "assign",
+   "spelling": "row = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_strategy_host.hpp",
+   "symbol": "at",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider , public StreamCalculationSchedule #1",
+    "class RequestCallerIds #1",
+    "template < typename Visit > void walk_rows ( Visit && emit , std :: size_t skip ) const #1",
     "const auto earlier = [ & ] ( const RequestCallerKey * stop ) #1"
    ],
    "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_strategy_host.hpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PineStrategyHost : public NativeStrategyHost , public BrokerStateHashProvider , public StreamCalculationSchedule #1",
-    "class RequestCallerIds #1",
-    "template < typename Visit > void walk_other ( Visit && emit , std :: size_t skip ) const #1",
-    "const auto earlier = [ & ] ( const RequestCallerKey * stop ) #1",
-    "do #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
+   "spelling": "at = . . .",
    "ordinal": 1
   },
   {
@@ -23050,8 +23035,19 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
     "bool masks_window_opens ( const SessionCalendar & cal ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "windows = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_calendar.cpp",
+   "symbol": "windows",
+   "scope": [
+    "namespace pineforge :: native_calendar #1",
+    "inline namespace native_calendar_v2 #1",
+    "bool opens_both_evenings ( const SessionCalendar & cal ) #1"
    ],
    "cls": "assign",
    "spelling": "windows = . . .",
@@ -23063,7 +23059,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #2",
     "void merge_spans ( std :: vector < EpochSpan > & spans ) #1"
    ],
    "cls": "grow",
@@ -23076,8 +23072,8 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
-    "bool resolve_day_from_open ( const SessionCalendar & schedule , const CivilDate & open_date , SessionDay & day ) #1"
+    "namespace #3",
+    "bool resolve_listed_day ( const SessionCalendar & calendar , const CivilDate & trading_date , SessionDay & day ) #1"
    ],
    "cls": "assign",
    "spelling": "spans = . . .",
@@ -23089,8 +23085,35 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
-    "bool resolve_day_from_open ( const SessionCalendar & schedule , const CivilDate & open_date , SessionDay & day ) #1",
+    "namespace #3",
+    "bool resolve_listed_day ( const SessionCalendar & calendar , const CivilDate & trading_date , SessionDay & day ) #1",
+    "const auto trade = [ & ] ( int64_t start_cm , int64_t minutes ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "spans . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_calendar.cpp",
+   "symbol": "spans",
+   "scope": [
+    "namespace pineforge :: native_calendar #1",
+    "inline namespace native_calendar_v2 #1",
+    "namespace #3",
+    "bool resolve_day_from_open ( const SessionCalendar & cal , const CivilDate & open_date , SessionDay & day ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "spans = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_calendar.cpp",
+   "symbol": "spans",
+   "scope": [
+    "namespace pineforge :: native_calendar #1",
+    "inline namespace native_calendar_v2 #1",
+    "namespace #3",
+    "bool resolve_day_from_open ( const SessionCalendar & cal , const CivilDate & open_date , SessionDay & day ) #1",
     "if ( cal . all_day ( ) ) #1"
    ],
    "cls": "grow",
@@ -23103,8 +23126,8 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
-    "bool resolve_day_from_open ( const SessionCalendar & schedule , const CivilDate & open_date , SessionDay & day ) #1",
+    "namespace #3",
+    "bool resolve_day_from_open ( const SessionCalendar & cal , const CivilDate & open_date , SessionDay & day ) #1",
     "else #1"
    ],
    "cls": "assign",
@@ -23117,8 +23140,8 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
-    "bool resolve_day_from_open ( const SessionCalendar & schedule , const CivilDate & open_date , SessionDay & day ) #1",
+    "namespace #3",
+    "bool resolve_day_from_open ( const SessionCalendar & cal , const CivilDate & open_date , SessionDay & day ) #1",
     "else #1",
     "+ + n ) #1",
     "for ( const SessionWindow & w : cal . windows ( ) ) #1"
@@ -23133,8 +23156,8 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
-    "bool resolve_day_from_open ( const SessionCalendar & schedule , const CivilDate & open_date , SessionDay & day ) #1",
+    "namespace #3",
+    "bool resolve_day_from_open ( const SessionCalendar & cal , const CivilDate & open_date , SessionDay & day ) #1",
     "if ( dense ) #1"
    ],
    "cls": "grow",
@@ -23147,8 +23170,8 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
-    "bool resolve_day_from_open ( const SessionCalendar & schedule , const CivilDate & open_date , SessionDay & day ) #1",
+    "namespace #3",
+    "bool resolve_day_from_open ( const SessionCalendar & cal , const CivilDate & open_date , SessionDay & day ) #1",
     "if ( dense ) #1",
     "+ + i ) #1"
    ],
@@ -23162,7 +23185,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "struct IntervalDays #1"
    ],
    "cls": "decl",
@@ -23175,7 +23198,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "struct IntervalDays #1"
    ],
    "cls": "decl",
@@ -23188,7 +23211,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1"
+    "namespace #3"
    ],
    "cls": "decl",
    "spelling": "std :: vector < std :: unique_ptr < IntervalDays > >",
@@ -23200,7 +23223,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "std :: optional < SessionDay > read_session_day_from_open ( const SessionCalendar & cal , const CivilDate & open_date ) #1",
     "if ( where = = kept -> days . end ( ) || where -> open_day ! = open_day ) #1"
    ],
@@ -23214,7 +23237,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "IntervalDays & join_round ( std :: size_t at ) noexcept #1",
     "if ( tl_round_sets > = kIntervalDaySets && tl_interval_days_reading . kept = = nullptr ) #1"
    ],
@@ -23228,7 +23251,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "IntervalDays & interval_days_set ( const SessionCalendar & calendar ) #1"
    ],
    "cls": "alloc",
@@ -23241,7 +23264,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "IntervalDays & interval_days_set ( const SessionCalendar & calendar ) #1"
    ],
    "cls": "grow",
@@ -23254,7 +23277,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "IntervalDays & interval_days_set ( const SessionCalendar & calendar ) #1"
    ],
    "cls": "grow",
@@ -23267,7 +23290,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "std :: optional < int64_t > known_period_seconds ( const Timeframe & tf ) #1"
    ],
    "cls": "assign",
@@ -23280,7 +23303,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "std :: optional < int64_t > first_tradable_open ( const SessionCalendar & cal , const Timeframe & tf , int64_t at_or_after ) #1",
     "+ + i ) #1"
    ],
@@ -23294,7 +23317,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "bool tz_parse_uint_bounded ( std :: string_view s , int max_digits , int max_value , int & out ) #1"
    ],
    "cls": "assign",
@@ -23307,7 +23330,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "bool tz_parse_uint_bounded ( std :: string_view s , int max_digits , int max_value , int & out ) #1",
     "for ( char c : s ) #1"
    ],
@@ -23321,7 +23344,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "bool tz_parse_uint_bounded ( std :: string_view s , int max_digits , int max_value , int & out ) #1"
    ],
    "cls": "assign",
@@ -23334,7 +23357,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "[ [ noreturn ] ] void tz_raise_lookup_failure ( const TzLookupFailure & failure ) #1"
    ],
    "cls": "decl",
@@ -23347,7 +23370,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "[ [ noreturn ] ] void tz_raise_lookup_failure ( const TzLookupFailure & failure ) #1",
     "if ( failure . directory ! = nullptr ) #1"
    ],
@@ -23361,7 +23384,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "[ [ noreturn ] ] void tz_raise_lookup_failure ( const TzLookupFailure & failure ) #1",
     "if ( failure . directory ! = nullptr ) #1"
    ],
@@ -23375,7 +23398,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "[ [ noreturn ] ] void tz_raise_lookup_failure ( const TzLookupFailure & failure ) #1",
     "if ( failure . directory ! = nullptr ) #1"
    ],
@@ -23389,7 +23412,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "[ [ noreturn ] ] void tz_raise_lookup_failure ( const TzLookupFailure & failure ) #1",
     "if ( failure . directory ! = nullptr ) #1"
    ],
@@ -23403,7 +23426,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "[ [ noreturn ] ] void tz_raise_lookup_failure ( const TzLookupFailure & failure ) #1",
     "if ( failure . directory ! = nullptr ) #1"
    ],
@@ -23417,7 +23440,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "[ [ noreturn ] ] void tz_raise_lookup_failure ( const TzLookupFailure & failure ) #1",
     "else #1"
    ],
@@ -23431,7 +23454,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "[ [ noreturn ] ] void tz_raise_lookup_failure ( const TzLookupFailure & failure ) #1",
     "else #1"
    ],
@@ -23445,7 +23468,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "bool tzdir_realpath_dir ( const char * path , std :: string & out , TzLookupFailure * failure = nullptr ) #1"
    ],
    "cls": "grow",
@@ -23458,7 +23481,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1"
+    "namespace #3"
    ],
    "cls": "decl",
    "spelling": "std :: string",
@@ -23470,7 +23493,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "std :: string tzdir_canonical ( TzLookupFailure * failure = nullptr ) #1"
    ],
    "cls": "decl",
@@ -23483,7 +23506,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "bool tz_read_resource ( const std :: string & path , std :: string & bytes ) #1",
     ") #1"
    ],
@@ -23497,7 +23520,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "bool tz_read_resource ( const std :: string & path , std :: string & bytes ) #1",
     ") #1",
     "try #1"
@@ -23512,7 +23535,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "std :: optional < std :: uint64_t > tz_resource_digest ( const std :: vector < std :: string > & paths ) #1",
     "for ( const std :: string & path : paths ) #1"
    ],
@@ -23526,7 +23549,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1"
+    "namespace #3"
    ],
    "cls": "decl",
    "spelling": "std :: optional < std :: string >",
@@ -23538,7 +23561,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "std :: optional < std :: string > tz_file_actual_path ( std :: string_view name , TzLookupFailure * failure = nullptr ) #1"
    ],
    "cls": "decl",
@@ -23551,7 +23574,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "std :: optional < std :: string > tz_file_actual_path ( std :: string_view name , TzLookupFailure * failure = nullptr ) #1"
    ],
    "cls": "decl",
@@ -23564,7 +23587,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "std :: optional < std :: string > tz_file_actual_path ( std :: string_view name , TzLookupFailure * failure = nullptr ) #1"
    ],
    "cls": "grow",
@@ -23577,7 +23600,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "std :: optional < std :: string > tz_file_actual_path ( std :: string_view name , TzLookupFailure * failure = nullptr ) #1"
    ],
    "cls": "grow",
@@ -23590,7 +23613,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "std :: optional < std :: string > tz_file_actual_path ( std :: string_view name , TzLookupFailure * failure = nullptr ) #1"
    ],
    "cls": "decl",
@@ -23603,7 +23626,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "std :: optional < std :: string > tz_file_actual_path ( std :: string_view name , TzLookupFailure * failure = nullptr ) #1",
     "do #3"
    ],
@@ -23617,7 +23640,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "std :: optional < std :: string > tz_file_actual_path ( std :: string_view name , TzLookupFailure * failure = nullptr ) #1",
     "do #3",
     "do #1"
@@ -23632,7 +23655,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "bool posix_consume_rule ( std :: string_view s , std :: size_t & p ) #1",
     "if ( s [ p ] = = ) #1"
    ],
@@ -23646,7 +23669,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "bool posix_consume_rule ( std :: string_view s , std :: size_t & p ) #1",
     "if ( s [ p ] = = ) #1"
    ],
@@ -23660,7 +23683,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "bool posix_consume_rule ( std :: string_view s , std :: size_t & p ) #1",
     "else if ( s [ p ] = = ) #1"
    ],
@@ -23674,7 +23697,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "bool posix_consume_rule ( std :: string_view s , std :: size_t & p ) #1",
     "else if ( s [ p ] = = ) #1",
     "while ( p < s . size ( ) && std :: isdigit ( static_cast < unsigned char > ( s [ p ] ) ) ) #1"
@@ -23689,7 +23712,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "bool posix_consume_rule ( std :: string_view s , std :: size_t & p ) #1",
     "else if ( std :: isdigit ( static_cast < unsigned char > ( s [ p ] ) ) ) #1"
    ],
@@ -23703,7 +23726,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #1",
+    "namespace #3",
     "bool posix_consume_rule ( std :: string_view s , std :: size_t & p ) #1",
     "else if ( std :: isdigit ( static_cast < unsigned char > ( s [ p ] ) ) ) #1",
     "while ( p < s . size ( ) && std :: isdigit ( static_cast < unsigned char > ( s [ p ] ) ) ) #1"
@@ -23869,7 +23892,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #2",
+    "namespace #4",
     "bool take_day_shift ( std :: string_view & suffix , int & offset ) #1"
    ],
    "cls": "assign",
@@ -23882,7 +23905,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #2",
+    "namespace #4",
     "bool take_day_shift ( std :: string_view & suffix , int & offset ) #1",
     "while ( digits < suffix . size ( ) && suffix [ digits ] > = && suffix [ digits ] < = ) #1"
    ],
@@ -23896,7 +23919,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #2",
+    "namespace #4",
     "std :: string_view take_part ( std :: string_view & text , int64_t & until ) #1",
     "if ( hash = = text . npos ) #1"
    ],
@@ -24173,7 +24196,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #3",
+    "namespace #5",
     "bool memo_local_day ( const SessionCalendar & cal , int64_t ms , MemoState & m , int64_t & out ) #1",
     "if ( m . utc ) #1"
    ],
@@ -24187,7 +24210,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #3",
+    "namespace #5",
     "bool memo_local_day ( const SessionCalendar & cal , int64_t ms , MemoState & m , int64_t & out ) #1",
     "for ( const MemoState :: LocalSlot & slot : m . locals ) #1",
     "if ( slot . used && slot . seconds = = secs ) #1"
@@ -24202,7 +24225,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #3",
+    "namespace #5",
     "bool memo_local_day ( const SessionCalendar & cal , int64_t ms , MemoState & m , int64_t & out ) #1"
    ],
    "cls": "assign",
@@ -24215,7 +24238,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #3",
+    "namespace #5",
     "std :: optional < int64_t > memo_first_tradable_open ( const SessionCalendar & cal , const Timeframe & tf , int64_t at_or_after , MemoState & m ) #1",
     "+ + i ) #1"
    ],
@@ -24229,7 +24252,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #3",
+    "namespace #5",
     "bool parse_tzif ( const std :: string & b , std :: vector < std :: int64_t > & at , bool & constant_tail ) #1"
    ],
    "cls": "decl",
@@ -24242,7 +24265,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #3",
+    "namespace #5",
     "bool parse_tzif ( const std :: string & b , std :: vector < std :: int64_t > & at , bool & constant_tail ) #1"
    ],
    "cls": "grow",
@@ -24255,7 +24278,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #3",
+    "namespace #5",
     "bool parse_tzif ( const std :: string & b , std :: vector < std :: int64_t > & at , bool & constant_tail ) #1",
     "+ + i ) #1"
    ],
@@ -24269,7 +24292,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #3",
+    "namespace #5",
     "bool parse_tzif ( const std :: string & b , std :: vector < std :: int64_t > & at , bool & constant_tail ) #1"
    ],
    "cls": "assign",
@@ -24282,7 +24305,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #3",
+    "namespace #5",
     "void zone_load ( const SessionCalendar & cal , MemoState & m ) #1"
    ],
    "cls": "decl",
@@ -24295,7 +24318,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #3",
+    "namespace #5",
     "void zone_load ( const SessionCalendar & cal , MemoState & m ) #1"
    ],
    "cls": "decl",
@@ -24308,7 +24331,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #3",
+    "namespace #5",
     "void zone_load ( const SessionCalendar & cal , MemoState & m ) #1"
    ],
    "cls": "grow",
@@ -24321,7 +24344,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #3",
+    "namespace #5",
     "void zone_load ( const SessionCalendar & cal , MemoState & m ) #1"
    ],
    "cls": "assign",
@@ -24334,7 +24357,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "namespace #3",
+    "namespace #5",
     "bool zone_window_certified ( const SessionCalendar & cal , MemoState & m , std :: int64_t lo , std :: int64_t hi ) #1"
    ],
    "cls": "assign",
@@ -24859,18 +24882,6 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "void NativeExecutionConsumer :: store_rendered ( NativeStrategyHost & engine , const char * text , RunFailureValue value ) const #1"
-   ],
-   "cls": "assign",
-   "spelling": "args = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
    "symbol": "<temp:string>",
    "scope": [
     "namespace pineforge #2",
@@ -24930,18 +24941,6 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "void NativeExecutionConsumer :: note_failure_record ( BacktestEngine & engine , std :: string text , RunFailureValue value ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "args = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
    "symbol": "code",
    "scope": [
     "namespace pineforge #2",
@@ -24951,19 +24950,6 @@
    ],
    "cls": "assign",
    "spelling": "code = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "void NativeExecutionConsumer :: latch_void_setter_refusal ( BacktestEngine & engine , const std :: exception * error ) noexcept #1",
-    "try #1"
-   ],
-   "cls": "assign",
-   "spelling": "args = . . .",
    "ordinal": 1
   },
   {
@@ -25476,18 +25462,6 @@
    ],
    "cls": "assign",
    "spelling": "code = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "bool NativeExecutionConsumer :: preflight_bars ( NativeStrategyHost & engine , const Bar * bars , int n , bool stream , bool preserve_status ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "args = . . .",
    "ordinal": 1
   },
   {
@@ -26668,6 +26642,20 @@
    ],
    "cls": "assign",
    "spelling": "held = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "earlier",
+   "scope": [
+    "namespace pineforge #2",
+    "inline namespace engine_script_run_v23 #1",
+    "void NativeExecutionConsumer :: present_session_day ( NativeDecisionContext & context , int64_t label ) const #1",
+    "if ( ! run_start && ! before && slot ) #1",
+    ") #1"
+   ],
+   "cls": "assign",
+   "spelling": "earlier = . . .",
    "ordinal": 1
   },
   {
@@ -27913,30 +27901,6 @@
    ],
    "cls": "decl",
    "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge :: engine_script_run_v23 #2",
-    "void NativeExecutionConsumer :: begin_run_warnings ( ) noexcept #1",
-    "try #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge :: engine_script_run_v23 #2",
-    "void NativeExecutionConsumer :: begin_run_warnings ( ) noexcept #1",
-    "try #1"
-   ],
-   "cls": "grow",
-   "spelling": "args . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -37626,7 +37590,7 @@
     "namespace pineforge #1",
     "namespace #2",
     "bool read_arg_session ( const std :: string & text , const native_calendar :: SessionCalendar * calendar , ArgSession & out ) #1",
-    "const auto append = [ & ] ( int sm , int em ) #1"
+    "const auto append = [ & ] ( int sm , int em , int opens , int closes ) #1"
    ],
    "cls": "grow",
    "spelling": "windows . push_back ( . . . )",
@@ -38011,6 +37975,41 @@
    ],
    "cls": "assign",
    "spelling": "days = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "holidays",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #5",
+    "bool note_holiday ( int64_t ms , const SymInfo & symbol , SessionDates & holidays ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "holidays . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #5",
+    "void note_weekend ( const native_calendar :: WeekendNight & night , const native_calendar :: SessionCalendar & hours , internal :: EarlyOpenings & openings ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "tz",
+   "scope": [
+    "namespace pineforge #1",
+    "void internal :: TradingCalendarScope :: find_early_openings ( const SymInfo & symbol , const Bar * bars , std :: size_t n , EarlyOpenings & openings ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "tz = . . .",
    "ordinal": 1
   },
   {
@@ -42270,6 +42269,33 @@
    "ordinal": 1
   },
   {
+   "file": "src/source/pine_host_reads.hpp",
+   "symbol": "held_",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "namespace detail #1",
+    "template < class Row > class RowBuffer #1",
+    "void clear ( ) noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "held_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_host_reads.hpp",
+   "symbol": "aside_",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "namespace detail #1",
+    "template < class Rows > class GrowingRows #1",
+    "public : GrowingRows ( Rows & live , std :: size_t most ) : live_ ( live ) #1",
+    ") #1"
+   ],
+   "cls": "grow",
+   "spelling": "aside_ . insert ( . . . )",
+   "ordinal": 1
+  },
+  {
    "file": "src/source/pine_intent_state.hpp",
    "symbol": "adopt_host_state",
    "scope": [
@@ -45014,19 +45040,7 @@
    "scope": [
     "namespace pineforge #1",
     "struct source :: PineStrategyHost :: RequestCallerIds :: Frozen #1",
-    "Row read ( std :: size_t index ) const noexcept #1"
-   ],
-   "cls": "decl",
-   "spelling": "Row",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "struct source :: PineStrategyHost :: RequestCallerIds :: Frozen #1",
-    "bool precedes ( const RequestCallerKey & key ) const noexcept #1",
+    "bool precedes ( const RequestCallerKey & key ) const #1",
     ") #1",
     "while ( lo < hi ) #1"
    ],
@@ -45039,7 +45053,7 @@
    "symbol": "row",
    "scope": [
     "namespace pineforge #1",
-    "auto source :: PineStrategyHost :: RequestCallerIds :: frozen_row ( std :: size_t i ) const noexcept -> std :: pair < RequestCallerKey , std :: uint64_t > #1"
+    "auto source :: PineStrategyHost :: RequestCallerIds :: frozen_row ( std :: size_t i ) const -> std :: pair < RequestCallerKey , Run > #1"
    ],
    "cls": "assign",
    "spelling": "row = . . .",
@@ -45050,8 +45064,8 @@
    "symbol": "row",
    "scope": [
     "namespace pineforge #1",
-    "std :: optional < std :: uint64_t > source :: PineStrategyHost :: RequestCallerIds :: frozen_lookup ( const RequestCallerKey & key ) const noexcept #1",
-    ") #1",
+    "bool source :: PineStrategyHost :: RequestCallerIds :: merge ( std :: size_t & total , const RequestCallerKey * insert , std :: uint64_t caller ) #1",
+    "if ( kept && kept < frozen_size ( ) && ! frozen_ -> text_bytes && ! runs_ . empty ( ) ) #1",
     "while ( lo < hi ) #1"
    ],
    "cls": "assign",
@@ -45063,7 +45077,7 @@
    "symbol": "next",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: freeze ( const RequestCallerKey * insert , std :: uint64_t caller ) #1"
+    "bool source :: PineStrategyHost :: RequestCallerIds :: merge ( std :: size_t & total , const RequestCallerKey * insert , std :: uint64_t caller ) #1"
    ],
    "cls": "assign",
    "spelling": "next = . . .",
@@ -45074,10 +45088,22 @@
    "symbol": "next",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: freeze ( const RequestCallerKey * insert , std :: uint64_t caller ) #1"
+    "bool source :: PineStrategyHost :: RequestCallerIds :: merge ( std :: size_t & total , const RequestCallerKey * insert , std :: uint64_t caller ) #1"
    ],
    "cls": "alloc",
    "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "make_unique",
+   "scope": [
+    "namespace pineforge #1",
+    "bool source :: PineStrategyHost :: RequestCallerIds :: merge ( std :: size_t & total , const RequestCallerKey * insert , std :: uint64_t caller ) #1",
+    "else #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_unique",
    "ordinal": 1
   },
   {
@@ -45167,7 +45193,7 @@
    "symbol": "bars_",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace ( const RequestCallerKey & key , std :: uint64_t caller , std :: size_t beside ) #1",
     "if ( key . kind = = 1 || key . kind = = 2 ) #1"
    ],
    "cls": "alloc",
@@ -45179,7 +45205,7 @@
    "symbol": "unpaired",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace ( const RequestCallerKey & key , std :: uint64_t caller , std :: size_t beside ) #1",
     "if ( key . kind = = 1 || key . kind = = 2 ) #1",
     "if ( ! bars_ -> unpaired ) #1"
    ],
@@ -45192,7 +45218,7 @@
    "symbol": "next",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller ) #1"
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller , std :: size_t beside ) #1"
    ],
    "cls": "assign",
    "spelling": "next = . . .",
@@ -45203,7 +45229,7 @@
    "symbol": "next",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller , std :: size_t beside ) #1",
     "if ( next ! = runs_ . begin ( ) ) #1",
     "if ( first . kind = = input_kind && key . kind = = input_kind ) #1",
     "if ( key . first < = run . last ) #1",
@@ -45218,7 +45244,7 @@
    "symbol": "runs_",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller , std :: size_t beside ) #1",
     "if ( next ! = runs_ . begin ( ) ) #1",
     "if ( first . kind = = input_kind && key . kind = = input_kind ) #1",
     "if ( key . first < = run . last ) #1",
@@ -45233,7 +45259,7 @@
    "symbol": "next",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller , std :: size_t beside ) #1",
     "if ( next ! = runs_ . begin ( ) ) #1",
     "else if ( first . kind = = key . kind && first . first = = key . first && key . second < = run . last ) #1",
     "if ( split ) #1"
@@ -45247,7 +45273,7 @@
    "symbol": "runs_",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller ) #1",
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller , std :: size_t beside ) #1",
     "if ( next ! = runs_ . begin ( ) ) #1",
     "else if ( first . kind = = key . kind && first . first = = key . first && key . second < = run . last ) #1",
     "if ( split ) #1"
@@ -45261,7 +45287,7 @@
    "symbol": "runs_",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller ) #1"
+    "void source :: PineStrategyHost :: RequestCallerIds :: emplace_other ( const RequestCallerKey & key , std :: uint64_t caller , std :: size_t beside ) #1"
    ],
    "cls": "grow",
    "spelling": "runs_ . emplace_hint ( . . . )",
@@ -46169,6 +46195,18 @@
    ],
    "cls": "temp",
    "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "kept",
+   "scope": [
+    "namespace pineforge #3",
+    "internal :: EarlyOpenings * source :: PineStrategyHost :: early_openings ( ) const #1",
+    "if ( ! * kept ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "kept . emplace ( . . . )",
    "ordinal": 1
   },
   {
