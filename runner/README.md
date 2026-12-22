@@ -284,7 +284,9 @@ checkpoints unchanged. Interval-mode ledgers bind K into their deployment
 identity, so resuming requires the same K; K = 1 retains the existing identity.
 
 The ratio recomputation is still O(series), including its batch return mean and
-variance/downside passes. K = 1 pays that cost at every input; K > 1 pays it at
+variance/downside passes. K = 1 pays that cost at every new input; a restart
+takes the ratios of the inputs it replays from their committed reports and
+computes only the newest. K > 1 pays it at
 the scheduled boundaries and final/export reads. Other ordinary-live report
 materialization and folding are O(new/replaced rows) per input, plus current
 open lots and security diagnostics. A fixed K > 1 reduces ratio work frequency;

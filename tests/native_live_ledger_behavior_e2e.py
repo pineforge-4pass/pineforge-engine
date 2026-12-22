@@ -676,6 +676,23 @@ def report_default_delta_work(f):
                 assert row[key] <= row["v1_delta"][key], ("v2 ratio work exceeds v1 delta", key, row)
 
 
+def restart_ratio_work(f):
+    count = 40
+    feed = f.root / "restart.jsonl"
+    feed.write_text("".join(json.dumps(row) + "\n" for row in f.bars(count)))
+    ledger = f.root / "restart.sqlite"
+    rows = "SELECT input_cursor,payload FROM report_snapshots ORDER BY input_cursor"
+    f.run(f.command(ledger, feed=feed))
+    before = query(ledger, rows)
+    restart, observed = f.run(f.command(ledger, feed=feed), observed=True)
+    assert json.loads(restart.stdout.splitlines()[-1])["inputs_processed"] == 0
+    # The ledger states the ratios of every replayed input. Only those of the
+    # first report and of the newest input walk the curve.
+    passes = [row["points"] for row in observed if row["type"] == "ratio"]
+    assert len(passes) == 2 and passes[1] >= count, passes
+    assert query(ledger, rows) == before
+
+
 def report_jsonl_delta_v2_contract(f):
     count = 31
     feed = f.root / "contract.jsonl"
@@ -791,7 +808,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("row", choices=["delivery_pending_tail_work", "ledger_observability_status",
         "ledger_observability_check_selftest", "report_default_delta_work",
-        "report_jsonl_delta_v2_contract"])
+        "report_jsonl_delta_v2_contract", "restart_ratio_work"])
     parser.add_argument("--runner")
     parser.add_argument("--strategy")
     parser.add_argument("--fixture-writer")

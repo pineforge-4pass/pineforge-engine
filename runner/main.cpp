@@ -1704,6 +1704,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
     }
     if (!accumulator) accumulator = std::make_unique<pineforge::LiveReportAccumulator>(c.ratio_interval);
     auto& report_accumulator = *accumulator;
+    auto recorded = ledger.input_count();
     const auto verify_report = [&](std::uint64_t report_cursor,
                                    const std::string& stored = std::string{},
                                    std::optional<std::uint64_t> checkpoint = std::nullopt) {
@@ -1714,6 +1715,13 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
         if (c.ratio_interval > 1 && !stored.empty()) {
             if (const auto as_of = stored_report_ratio_cursor(stored, compare_report))
                 final_input = *as_of == report_cursor;
+        } else if (!stored.empty() && report_cursor < recorded) {
+            // The committed delta states the four ratios. Computing them would
+            // walk the whole equity curve at every replayed input, so only the
+            // newest input's are computed. A whole report of an older ledger
+            // has no fields and is computed as well.
+            if (const auto delta = parse_json(stored); delta.find("fields"))
+                replay_ratios(delta, report_accumulator.committed_ratios(report_cursor));
         }
         cumulative_report(strategy, deployment, report_cursor, report_deltas, report_accumulator,
             [&](const std::string& payload) {
@@ -1742,7 +1750,6 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
     }
     Cursor cursor;
     cursor.bar_timestamp = warmup_end;
-    auto recorded = ledger.input_count();
     std::optional<CheckpointDiagnostic> checkpoint_diagnostic;
     const auto note_checkpoint_diagnostic = [&](std::optional<CheckpointDiagnostic> diagnostic) {
         if (!diagnostic || (checkpoint_diagnostic &&

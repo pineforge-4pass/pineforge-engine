@@ -1064,7 +1064,7 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
     target_compile_options(native_live_ledger_work_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
     set_target_properties(native_live_ledger_work_strategy PROPERTIES PREFIX "")
     add_dependencies(pineforge-live-observed native_live_ledger_fixture_writer native_live_ledger_work_strategy)
-    set(_pf_ledger_rows delivery_pending_tail_work ledger_observability_status report_default_delta_work)
+    set(_pf_ledger_rows delivery_pending_tail_work ledger_observability_status report_default_delta_work restart_ratio_work)
     if(PINEFORGE_ENABLE_SANITIZERS OR PINEFORGE_LIVE_TSAN)
         # These two count work and take about 14 minutes each even in Release: native and kernel run them.
         list(REMOVE_ITEM _pf_ledger_rows delivery_pending_tail_work report_default_delta_work)
