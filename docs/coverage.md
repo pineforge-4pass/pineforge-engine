@@ -344,8 +344,8 @@ and individual scalar accessors (`_bar_year()`, `_bar_hour()`, …) are
 exposed for the consumer to read. A `Bar` stores a single `int64_t`
 timestamp; the Pine host's `time_close()` answers the chart bar's close
 from the session calendar (`pine_time_close` on the chart's trading hours and
-`syminfo.timezone`), and inside another symbol's request payload the feed's
-own close.
+`syminfo.timezone`), and inside a request payload the requested bar's: from
+the same hours for the chart's own symbol, the feed's own for another symbol.
 
 `barstate` flags the runtime tracks (`barstate_islast_` on the engine, the
 tick flags on the Pine host's language state):

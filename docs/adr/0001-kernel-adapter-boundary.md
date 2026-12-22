@@ -341,11 +341,11 @@ and supplies the account, market and calculation settings to the order machine.
   `SessionFlags::update` (`pine_strategy_host.cpp:4526-4598`) also uses the chart's
   trading dates to detect a new day. The plain `session.isfirstbar` / `islastbar` pair
   includes extended hours (`update_extended_session_day`, a Pine policy). Generated code reads two of them;
-  a generated chart `session.ismarket` asks the session calendar at the bar's open through the
-  transpiler's own helper, and only one inside a `request.security` payload still calls the
-  time-of-day predicate (`pine_session_ismarket` `pine_strategy_host.hpp:967-973`), which on
-  TradingView's tapes misses the week's opening bar of a weekday-masked overnight session and
-  every bar of an all-day session, where the kernel's fact is right on every bar (the kernel/adapter differential study).
+  a generated chart `session.ismarket` asks the session calendar at the bar's open through the transpiler's
+  own helper, and one inside a `request.security` payload asks the host for the requested bar's own flag
+  (`pine_session_ismarket` `pine_strategy_host.hpp:967-973`). A request that reads the chart's clock still
+  gets the time-of-day predicate, which on TradingView's tapes misses the week's opening bar of a weekday-masked
+  overnight session and every bar of an all-day session, where the kernel's fact is right on every bar (the kernel/adapter differential study).
   A check at the bar's open also puts a bar that opens
   inside a break out of market, which the kernel's fact holds in market; `barstate_islast_`, still a
   BacktestEngine member (`engine.hpp:1810`) only this host writes; the live-tail /

@@ -2833,6 +2833,9 @@ int64_t partition_day_close_ms(const NativeDayPartition& days, std::size_t index
 // The calling thread's declared day roll (runtime_ambient.hpp, DayRollScope):
 // kDayRollUnset outside every scope, the session string's rule.
 thread_local signed char tl_day_roll = kDayRollUnset;
+
+// The calling thread's requested bar (runtime_ambient.hpp, RequestedBarScope).
+thread_local const RequestedBar* tl_requested_bar = nullptr;
 }  // namespace internal
 
 } // namespace pineforge

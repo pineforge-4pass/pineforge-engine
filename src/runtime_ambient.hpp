@@ -190,4 +190,48 @@ private:
 };
 
 }  // namespace internal
+
+inline namespace engine_script_run_v23 { class BacktestEngine; }
+
+namespace internal {
+
+// The bar a request's expression is reading, whichever symbol was requested.
+// The expression can run another engine, so a reader checks that `engine` is
+// its own.
+struct RequestedBar {
+    const BacktestEngine& engine;
+    int sec_id;                             // -1: a request made while the script runs
+    const std::string& timeframe;           // as registered; empty is the chart's
+    const TimeframeAggregator& aggregator;  // cuts the request's bars from its rows
+    std::int64_t index;                     // in the request's own series, from 0
+    std::int64_t open_ms;
+};
+
+// The calling thread's requested bar, null outside every request; defined in
+// timeframe.cpp.
+extern thread_local const RequestedBar* tl_requested_bar;
+
+// Names the requested bar on the calling thread for its lifetime, then the
+// one named before.
+class RequestedBarScope {
+public:
+    explicit RequestedBarScope(const RequestedBar& bar) noexcept
+        : bar_(bar), prior_(tl_requested_bar) {
+        tl_requested_bar = &bar_;
+    }
+    template<class State>
+    RequestedBarScope(const BacktestEngine& engine, const State& state, std::int64_t index,
+                      std::int64_t open_ms) noexcept
+        : RequestedBarScope(RequestedBar{engine, state.sec_id, state.tf, state.aggregator,
+                                         index, open_ms}) {}
+    ~RequestedBarScope() { tl_requested_bar = prior_; }
+    RequestedBarScope(const RequestedBarScope&) = delete;
+    RequestedBarScope& operator=(const RequestedBarScope&) = delete;
+
+private:
+    RequestedBar bar_;
+    const RequestedBar* prior_;
+};
+
+}  // namespace internal
 }  // namespace pineforge

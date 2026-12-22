@@ -3675,7 +3675,7 @@ void source::PineRuntimeSecurityCursor::feed(
             PineRequestDeliveryScope delivery_scope(*owner, *this, facts, bar.timestamp);
             internal::AmbientEmaSeedingScope warmup(
                 NativeExecutionConsumer::bound(*owner).pump_ambient(), true);
-            deliver(bar, complete);
+            owner->evaluate_runtime_request(*this, bar, complete, deliver);
         } catch (...) {
             selected_request_available = previous_selected;
             selected_request_delivery = previous_delivery;
@@ -4528,7 +4528,7 @@ void source::PineStrategyHost::SessionFlags::update(
         const native_calendar::SessionCalendar* calendar, int seconds,
         std::optional<std::int64_t> before, Next next, Slot calendar_slot, Edges clipped_edges) {
     auto& clock = host.chart_clock_;
-    const bool chart = !host.foreign_context_ && clock.period.has_value();
+    const bool chart = !host.requested_bar() && clock.period.has_value();
     const bool fixed = (chart ? *clock.period : calendar_period_for(host.session_timeframe()))
         == CalendarPeriod::NONE;
     if (fixed && calendar && !facts.in_session)
@@ -4826,27 +4826,38 @@ void source::PineStrategyHost::SessionFlags::update_extended_session_day(
 }
 
 struct source::PineStrategyHost::RequestedSession {
-    RequestedSession(const SymInfo& symbol, const std::string& tf)
-        : calendar(native_calendar::parse_session(symbol.session, symbol.timezone)),
-          timeframe(native_calendar::parse_timeframe(tf).value()), seconds(request_clock_seconds(tf)) {
+    explicit RequestedSession(const SymInfo& symbol)
+        : calendar(native_calendar::parse_session(symbol.session, symbol.timezone)) {
         // A session kind without hours supplies no intraday restriction.
         if (!calendar && (symbol.session == "regular" || symbol.session == "extended"))
             calendar = native_calendar::parse_session("", symbol.timezone);
     }
+    void read_in(const std::string& tf) {
+        if (frame.literal() == tf) return;
+        frame = native_calendar::parse_timeframe(tf).value();
+        seconds = request_clock_seconds(tf);
+        at.reset();
+    }
     std::optional<native_calendar::SessionCalendar> calendar;
-    native_calendar::Timeframe timeframe;
-    int seconds;
+    native_calendar::Timeframe frame;
+    int seconds = 0;
     native_calendar::SessionDayMemo memo;
     // What the symbol's bars tell about openings that the hours leave open.
     std::optional<internal::EarlyOpenings> openings;
-    std::int64_t row = -1;
+    // The request and the opening `flags` belong to.
+    int sec_id = 0;
+    std::optional<std::int64_t> at;
     SessionFlags flags;
 };
 
-source::PineStrategyHost::RequestedSession&
-source::PineStrategyHost::requested_session(const ForeignSecuritySite& site) const {
-    if (!site.session) site.session = std::make_shared<RequestedSession>(syminfo_, site.tf);
-    return *site.session;
+// A site of another symbol keeps its own hours. Requests of the chart's own
+// symbol share the chart's and read them in their timeframe in turn.
+source::PineStrategyHost::RequestedSession& source::PineStrategyHost::requested_session() const {
+    const auto* site = foreign_context_;
+    auto& session = site ? site->session : chart_clock_.request;
+    if (!session) session = std::make_shared<RequestedSession>(syminfo_);
+    session->read_in(site ? site->tf : session_timeframe());
+    return *session;
 }
 
 source::PineScheduler::InputView source::PineStrategyHost::calendar_input() const {
@@ -4868,30 +4879,27 @@ source::PineStrategyHost::requested_input(const ForeignSecuritySite& site) const
 
 const std::optional<native_calendar::SessionCalendar>&
 source::PineStrategyHost::calendar_hours() const {
-    return foreign_context_ ? requested_session(*foreign_context_).calendar : session_flag_calendar_;
+    return foreign_context_ ? requested_session().calendar : session_flag_calendar_;
 }
 
 std::optional<native_calendar::Timeframe> source::PineStrategyHost::calendar_frame() const {
-    if (foreign_context_) return requested_session(*foreign_context_).timeframe;
+    if (requested_bar()) return requested_session().frame;
     return chart_clock_.period ? chart_clock_.frame : native_calendar::parse_timeframe(script_tf_);
 }
 
 const source::PineStrategyHost::SessionFlags&
-source::PineStrategyHost::requested_session_flags(const ForeignSecuritySite& site) const {
-    auto& cache = requested_session(site);
-    if (cache.row == site.column_row) return cache.flags;
+source::PineStrategyHost::requested_session_flags(const internal::RequestedBar& bar) const {
+    auto& cache = requested_session();
+    const auto at = bar.open_ms;
+    if (cache.at == at && cache.sec_id == bar.sec_id) return cache.flags;
 
-    const auto views = NativeExecutionConsumer::bound(*this).bar_views();
-    const auto* view = views.instrument_feed_count ? views.instrument_feeds[site.feed] : nullptr;
-    const auto bars = native_instrument_feed_view(installed_symbol_feed(site.feed), view).bars;
-    const auto row = static_cast<std::size_t>(site.column_row);
-    const auto at = bars.data[row].timestamp;
-    std::optional<std::int64_t> before, after;
-    if (row > 0 && !outside_request_data(bars.data[row - 1].timestamp))
-        before = bars.data[row - 1].timestamp;
-    if (row + 1 < bars.size) after = bars.data[row + 1].timestamp;
+    std::optional<std::int64_t> before;
+    if (const auto open = pine_time_offset(at, 1, "", "", "", 0, false); !is_na(open)) before = open;
+    const auto after = requested_row_after(bar);
+    // More bars can follow the rows a stream has kept.
+    const bool ended = !after && (foreign_context_ || !scheduler_.retains_stream());
 
-    // A feed supplies prints, not decision callbacks. Read the held neighbours
+    // A request supplies prints, not decision callbacks. Read the held neighbours
     // against the same calendar day and clipped cells as a chart decision.
     NativeDecisionContext facts{};
     facts.script_bar_open_ms = facts.script_interval.open_ms = at;
@@ -4899,12 +4907,12 @@ source::PineStrategyHost::requested_session_flags(const ForeignSecuritySite& sit
     const auto* calendar = cache.calendar ? &*cache.calendar : nullptr;
     std::optional<native_calendar::NativeInterval> slot;
     native_calendar::ClippedDayEdges edges;
-    if (cache.timeframe.is_calendar()) {
+    if (cache.frame.is_calendar()) {
         facts.in_session = facts.opens_session_day = facts.closes_session_day =
             facts.closes_session_day_open_ended = true;
     } else if (calendar) {
         const auto interval = [&](std::int64_t ms) {
-            return native_calendar::interval_containing(*calendar, cache.timeframe, ms, cache.memo);
+            return native_calendar::interval_containing(*calendar, cache.frame, ms, cache.memo);
         };
         slot = interval(at);
         const auto instant = slot ? std::max(at, slot->eligible_open_ms) : at;
@@ -4916,17 +4924,18 @@ source::PineStrategyHost::requested_session_flags(const ForeignSecuritySite& sit
                 return day->in_session_at(cell ? std::max(ms, cell->eligible_open_ms) : ms);
             };
             edges = native_calendar::clipped_day_edges(
-                *calendar, cache.timeframe, at, cache.memo);
+                *calendar, cache.frame, at, cache.memo);
             facts.in_session = true;
             facts.opens_session_day = edges.opens || !before || !holds(*before);
             facts.closes_session_day_open_ended = edges.closes
                 || (after ? !holds(*after) : slot && !holds(slot->next_input_open_ms));
-            facts.closes_session_day = !after || facts.closes_session_day_open_ended;
+            facts.closes_session_day = ended || facts.closes_session_day_open_ended;
         }
     }
     cache.flags.update(*this, facts, calendar, cache.seconds, before,
                        [&] { return after; }, [&] { return slot; }, [&] { return edges; });
-    cache.row = site.column_row;
+    cache.sec_id = bar.sec_id;
+    cache.at = at;
     return cache.flags;
 }
 
@@ -5026,35 +5035,66 @@ void source::PineStrategyHost::scheduler_record_broker_hash() {
     broker_state_hashes_.push_back(broker_state_hash());
 }
 
+const internal::RequestedBar* source::PineStrategyHost::running_request() const noexcept {
+    const auto* bar = internal::tl_requested_bar;
+    return bar && &bar->engine == this ? bar : nullptr;
+}
+
+// Every clock and session word in a request speaks of the requested bar, for any
+// symbol. Three requests of the chart's own symbol still read the chart's clock: one
+// in the chart's own timeframe and, not recorded on TradingView, one that looks ahead
+// and one on a chart with extended hours. A tuple, not recorded either, reads its bar.
+const internal::RequestedBar* source::PineStrategyHost::requested_bar() const {
+    const auto* bar = running_request();
+    if (!bar || foreign_context_) return bar;
+    const auto period = internal::native_feed_period(bar->timeframe);  // none: empty or unreadable
+    const bool chart_timeframe = !period || period == internal::native_feed_period(script_tf_);
+    const auto* cursor = request_delivery_stack_.empty()
+        ? nullptr : request_delivery_stack_.back().runtime_cursor;
+    const bool lookahead = cursor ? cursor->lookahead_on
+                                  : pine_security_state(bar->sec_id).lookahead_on;
+    return chart_timeframe || lookahead || syminfo_.session_kind == "extended" ? nullptr : bar;
+}
+
+const std::string& source::PineStrategyHost::session_timeframe() const {
+    const auto* bar = requested_bar();
+    return bar ? bar->timeframe : script_tf_;
+}
+
+bool source::PineStrategyHost::reads_requested_bar(std::int64_t open_ms) const {
+    const auto* bar = requested_bar();
+    return bar && bar->open_ms == open_ms;
+}
+
+bool source::PineStrategyHost::on_first_bar() const {
+    const auto* bar = requested_bar();
+    return (bar ? bar->index : source_bar_index_) == 0;
+}
+
+void source::PineStrategyHost::evaluate_runtime_request(
+        const PineRuntimeSecurityCursor& cursor, const Bar& bar, bool complete,
+        const PineRuntimeSecurityCursor::Delivery& deliver) const {
+    // Inside a request of another symbol, that symbol's bar keeps the clock.
+    if (foreign_context_) return deliver(bar, complete);
+    const internal::RequestedBarScope requested(internal::RequestedBar{
+        *this, -1, cursor.timeframe, cursor.aggregator, cursor.requested_index, bar.timestamp});
+    deliver(bar, complete);
+}
+
 // A request reads the closing time of the bar whose expression is running.
 int64_t source::PineStrategyHost::time_close() const {
     if (foreign_context_) return foreign_context_->close_ms;
-    if (!request_delivery_stack_.empty()) {
-        const auto& body = request_delivery_stack_.back();
-        const std::string* tf = nullptr;
-        if (body.runtime_cursor) tf = &body.runtime_cursor->timeframe;
-        else {
-            for (const auto& state : security_eval_states_) {
-                if (state.sec_id == body.sec_id) {
-                    tf = &state.tf;
-                    break;
-                }
-            }
-        }
-        if (tf && !tf->empty()) {
-            if (!symbol_calendar_.empty()) {
-                const auto requested = native_calendar::parse_timeframe(*tf);
-                if (requested) {
-                    const auto period = dated_period(symbol_calendar_, body.body_open_ms, *requested,
-                                                     syminfo_.timezone, syminfo_.session);
-                    if (period) return period->close;
-                }
-            }
-            return pine_time_close(body.body_open_ms, *tf, "", "", *tf,
-                                   syminfo_.timezone, syminfo_.session);
+    const auto* bar = running_request();
+    if (!bar || bar->timeframe.empty()) return chart_time_close();
+    if (!symbol_calendar_.empty()) {
+        if (const auto requested = native_calendar::parse_timeframe(bar->timeframe)) {
+            const auto period = dated_period(symbol_calendar_, bar->open_ms, *requested,
+                                             syminfo_.timezone, syminfo_.session);
+            if (period) return period->close;
         }
     }
-    return chart_time_close();
+    return pine_time_close(bar->open_ms, bar->timeframe, "", "", bar->timeframe,
+                           syminfo_.timezone, syminfo_.session);
 }
 
 int64_t source::PineStrategyHost::chart_time_close() const {
@@ -5120,13 +5160,14 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     const std::string& sym_tz = syminfo_.timezone;
     const std::string& sym_session = syminfo_.session;
     const auto* site = foreign_context_;
+    const auto* requested = requested_bar();
     const auto input = site ? requested_input(*site) : scheduler_.retained_input();
-    const bool input_is_chart = site || scheduler_.retained_input_is_chart();
+    const bool input_is_chart = site || (!requested && scheduler_.retained_input_is_chart());
     const auto& clock_tf = session_timeframe();
-    const int clock_seconds = site ? requested_session(*site).seconds : script_tf_seconds_;
+    const int clock_seconds = requested ? requested_session().seconds : script_tf_seconds_;
     const bool daily_chart = calendar_period_for(clock_tf) != CalendarPeriod::NONE;
     const auto chart_interval = [&](std::int64_t ms) {
-        return site ? std::nullopt : detail::run_consumer(*this).script_period_interval(ms);
+        return requested ? std::nullopt : detail::run_consumer(*this).script_period_interval(ms);
     };
     // A chart bar's own open (the input's stamp) and close, as the chart's
     // time and time_close read them (chart_time_close).
@@ -5285,6 +5326,11 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     // Read chart history within the retained range, na before its first
     // bar (time[bars_back]). Past its end, step on the calendar.
     const auto prior_chart_open = [&](std::int64_t open_ms) -> std::int64_t {
+        if (requested) {
+            // A request steps through its own bars, not the chart's rows.
+            const auto prior = requested_open_before(*requested, open_ms);
+            return prior ? *prior : chart_open_before(open_ms);
+        }
         auto it = input_from(open_ms);
         if (it == input.end()) return chart_open_before(open_ms);
         while (it != input.begin()) {
@@ -5640,7 +5686,7 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
                                          const std::string& tf, const std::string& tz,
                                          const std::string& session) const {
     // Several requested bars can arrive on one chart bar, with or without a day list.
-    if (foreign_context_ ? foreign_context_->eval.ta_bar_index == 0 : source_bar_index_ == 0) return false;
+    if (on_first_bar()) return false;
     using Unit = native_calendar::TimeframeUnit;
     const auto period = native_calendar::parse_timeframe(tf);
     // Every day count needs two held opens. Only a single day can be
@@ -5675,7 +5721,7 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
     const int days = period->count();
     const auto build_partition = [&] {
         const auto bars = calendar_input();
-        const auto* request = foreign_context_ ? &requested_session(*foreign_context_) : nullptr;
+        const auto* request = foreign_context_ ? &requested_session() : nullptr;
         MultiDayFeeds feeds;
         feeds.days = days;
         feeds.chart = bars.data();
@@ -5723,7 +5769,7 @@ internal::EarlyOpenings* source::PineStrategyHost::early_openings() const {
     }();
     if (syminfo_.session_holidays.empty() && !evenings) return nullptr;
     std::optional<internal::EarlyOpenings>* kept = nullptr;
-    if (foreign_context_) kept = &requested_session(*foreign_context_).openings;
+    if (foreign_context_) kept = &requested_session().openings;
     else if (auto* run = detail::timeframe_change_state(*this)) kept = &run->openings;
     if (!kept) return nullptr;
     if (!*kept) {

@@ -298,7 +298,7 @@ void source::PineStrategyHost::dispatch_requested_slot(
         && same_requested_bucket(state, bar);
     frame.slot_write = open ? SlotWrite::Rewrite : SlotWrite::Append;
     if (foreign_context_ && &state == &foreign_context_->eval) {
-        // Session reads need this stamp, but close[1] still needs the prior close.
+        // close[1] still needs the prior close, so only the opening moves on.
         state.current_bar.timestamp = bar.timestamp;
     } else {
         state.current_bar = bar;
@@ -365,6 +365,7 @@ void source::PineStrategyHost::dispatch_pine_request(
             if (auto* publisher = dynamic_cast<PineSecurityChartPublisher*>(this)) {
                 internal::AmbientBarContextScope bar_scope(
                     NativeExecutionConsumer::bound(*this).pump_ambient(), requested_slot, 0);
+                const internal::RequestedBarScope requested(*this, state, requested_slot, bar.timestamp);
                 // A sparse bucket can start trading after its requested label.
                 // Project the values, not the first child's chart timestamp.
                 Bar projected = *chart_bar;
@@ -379,7 +380,6 @@ void source::PineStrategyHost::dispatch_pine_request(
     }
     pine.last_request_delivery = delivery;
 }
-
 
 #ifndef NDEBUG
 thread_local std::uint64_t source::detail::lower_tf_index_lookups_for_test = 0;
@@ -2656,6 +2656,155 @@ bool source::PineStrategyHost::set_symbol_feed_borrowed(
 BacktestEngine::SecurityEvalAmbient source::PineStrategyHost::security_eval_ambient(
         const SecurityEvalState&) const {
     return {true};
+}
+
+namespace {
+
+// Which of a request's bars a row falls in. Listed trading dates say so where
+// they reach, else the request's aggregator, as when the bars were cut.
+class RequestCut {
+public:
+    RequestCut(const internal::RequestedBar& bar, const std::string& tf,
+               const SessionDates& dates, const SymInfo& symbol)
+        : aggregator_(bar.aggregator), dates_(dates), symbol_(symbol),
+          timeframe_(aggregator_.is_active() && !dates.empty()
+                         ? native_calendar::parse_timeframe(tf) : std::nullopt) {}
+    // Rows of one bar share a bucket.
+    std::int64_t bucket(std::int64_t row) const {
+        const auto period = listed(row);
+        return period ? period->open : aggregator_.bucket_open_ms(row);
+    }
+    // The first row gives the bar its opening: a week opens on its first
+    // traded day.
+    std::int64_t opening(std::int64_t first_row) const {
+        const auto period = listed(first_row);
+        return period ? period->open : aggregator_.bar_label_ms(first_row);
+    }
+
+private:
+    std::optional<SessionPeriod> listed(std::int64_t row) const {
+        if (!timeframe_) return std::nullopt;
+        return dated_period(dates_, row, *timeframe_, symbol_.timezone, symbol_.session);
+    }
+    const TimeframeAggregator& aggregator_;
+    const SessionDates& dates_;
+    const SymInfo& symbol_;
+    std::optional<native_calendar::Timeframe> timeframe_;
+};
+
+}  // namespace
+
+// One run of ordered rows. A row wider than the requested bar stands for
+// several equal ones.
+struct source::PineStrategyHost::RequestRows {
+    PineScheduler::InputView view;
+    const ::pineforge::detail::AuxBars* column = nullptr;
+    std::size_t parts = 1;
+    std::int64_t part_ms = 0;
+
+    void split(const std::string& width, int seconds) {
+        const int held = request_clock_seconds(width);
+        if (seconds <= 0 || held <= seconds) return;
+        parts = static_cast<std::size_t>(held / seconds);
+        part_ms = std::int64_t{seconds} * 1000;
+    }
+    std::size_t size() const { return (column ? column->size() : view.size()) * parts; }
+    std::int64_t open(std::size_t i) const {
+        const auto row = i / parts;
+        return (column ? column->timestamp(row) : view[row].timestamp)
+            + static_cast<std::int64_t>(i % parts) * part_ms;
+    }
+    // The first row whose opening `reached` accepts; it accepts every later one.
+    template<class Reached>
+    std::size_t first(const Reached& reached) const {
+        std::size_t low = 0, high = size();
+        while (low < high) {
+            const auto middle = low + (high - low) / 2;
+            if (reached(open(middle))) high = middle;
+            else low = middle + 1;
+        }
+        return low;
+    }
+};
+
+auto source::PineStrategyHost::request_rows(const internal::RequestedBar& bar) const
+        -> std::array<RequestRows, 3> {
+    std::array<RequestRows, 3> rows;
+    auto& [own, finer, input] = rows;
+    if (foreign_context_) {
+        own.view = calendar_input();
+        return rows;
+    }
+    const auto& tf = session_timeframe();
+    const int seconds = request_clock_seconds(tf);
+    // A request made while the script runs is cut from the run's input alone.
+    if (bar.sec_id >= 0) {
+        const auto& site = pine_security_state(bar.sec_id);
+        const int feed = requested_feed_index(native_security_feeds_, tf);
+        if (feed >= 0) {
+            const auto& supplied = native_security_feeds_[static_cast<std::size_t>(feed)].bars;
+            own.view = {supplied.data(), supplied.size()};
+        }
+        if (site.uses_native_intrabar_feed()) return rows;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        if (aux_security_feed_enabled()) {
+            finer.column = site.finer_feed_served ? &aux_security_finer_feed_->rows()
+                                                  : &aux_security_bars_;
+            finer.split(site.finer_feed_served ? aux_security_finer_feed_->timeframe()
+                                               : aux_security_input_tf_, seconds);
+            // A chart bar without such rows stands in for them, except in a
+            // request shorter than the chart's bars.
+            if (seconds > 0 && (script_tf_seconds_ <= 0 || seconds < script_tf_seconds_))
+                return rows;
+        }
+#endif
+    }
+    input.view = scheduler_.retained_input();
+    input.split(input_tf_, seconds);
+    return rows;
+}
+
+std::optional<std::int64_t> source::PineStrategyHost::requested_open_before(
+        const internal::RequestedBar& bar, std::int64_t open_ms) const {
+    const auto trading_days = scoped_trading_days();
+    const RequestCut cut(bar, session_timeframe(), symbol_calendar_, syminfo_);
+    const auto from = [](const RequestRows& rows, std::int64_t ms) {
+        return rows.first([ms](std::int64_t open) { return open >= ms; });
+    };
+    bool reached = false;
+    auto before = na<std::int64_t>();
+    for (const auto& rows : request_rows(bar)) {
+        auto row = from(rows, open_ms);
+        reached = reached || row < rows.size();
+        while (row > 0) {
+            const auto last = rows.open(--row);
+            const auto first = from(rows, cut.bucket(last));
+            const auto open = cut.opening(rows.open(std::min(first, row)));
+            if (open >= open_ms) continue;
+            if (!outside_request_data(open))
+                before = is_na(before) ? open : std::max(before, open);
+            break;
+        }
+    }
+    if (!reached) return std::nullopt;
+    return before;
+}
+
+std::optional<std::int64_t> source::PineStrategyHost::requested_row_after(
+        const internal::RequestedBar& bar) const {
+    const auto trading_days = scoped_trading_days();
+    const RequestCut cut(bar, session_timeframe(), symbol_calendar_, syminfo_);
+    const auto bucket = cut.bucket(bar.open_ms);
+    std::optional<std::int64_t> after;
+    for (const auto& rows : request_rows(bar)) {
+        const auto row = rows.first([&](std::int64_t open) {
+            return open > bar.open_ms && cut.bucket(open) > bucket;
+        });
+        if (row == rows.size()) continue;
+        const auto open = rows.open(row);
+        after = after ? std::min(*after, open) : open;
+    }
+    return after;
 }
 
 }  // namespace pineforge

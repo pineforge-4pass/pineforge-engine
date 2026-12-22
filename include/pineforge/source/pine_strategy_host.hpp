@@ -44,7 +44,7 @@
 // orders (max_unfilled_orders); generated code sets it only behind this macro.
 #define PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1 1
 #define PINEFORGE_HAS_RECORDED_READER_CHARGE 1
-
+namespace pineforge::internal { struct RequestedBar; }
 namespace pineforge::source {
 
 class PineStrategyHost;
@@ -966,14 +966,14 @@ protected:
     // The last chart bar the symbol calendar opens before `before`, or na
     // outside the calendar's span.
     std::int64_t symbol_calendar_open_before(std::int64_t before) const;
-    // The bar being read determines whether the session spans whole days.
-    const std::string& session_timeframe() const {
-        return foreign_context_ ? foreign_context_->tf : script_tf_;
-    }
+    // The timeframe of the bar being read: the requested one while a request's
+    // expression runs, whichever symbol it asks for, else the chart's. It
+    // determines whether the session spans whole days.
+    const std::string& session_timeframe() const;
     bool pine_session_ismarket(const std::string& session,
                                const std::string& timezone,
                                std::int64_t bar_ms) const {
-        if (foreign_context_ && bar_ms == foreign_context_->eval.current_bar.timestamp
+        if (reads_requested_bar(bar_ms)
             && session == syminfo_.session && timezone == syminfo_.timezone)
             return session_ismarket_;
         return pineforge::pine_session_ismarket(session, timezone, bar_ms, session_timeframe());
@@ -1625,7 +1625,7 @@ private:
         SecurityEvalState eval{};
         SymInfo syminfo{};
         std::shared_ptr<const internal::TradingSessions> dates;
-        // Derived on first read. The physical row also identifies repeated reads.
+        // Derived on first read. The bar's opening identifies repeated reads.
         mutable std::shared_ptr<RequestedSession> session;
     };
 
@@ -1833,8 +1833,8 @@ private:
     // chart's day by the pre- and post-market bars an extended chart holds.
     void scheduler_update_session_state();
     void set_chart_session_flags(const SessionFlags&);
-    RequestedSession& requested_session(const ForeignSecuritySite&) const;
-    const SessionFlags& requested_session_flags(const ForeignSecuritySite&) const;
+    RequestedSession& requested_session() const;  // of the request being read
+    const SessionFlags& requested_session_flags(const internal::RequestedBar&) const;
     PineScheduler::InputView requested_input(const ForeignSecuritySite&) const;
     PineScheduler::InputView calendar_input() const;
     const std::optional<native_calendar::SessionCalendar>& calendar_hours() const;
@@ -2119,8 +2119,8 @@ protected:
         const PineStrategyHost& host;
         bool chart = false;
         operator bool() const {
-            const auto* site = host.foreign_context_;
-            return site ? host.requested_session_flags(*site).*Value : chart;
+            const auto* bar = host.requested_bar();
+            return bar ? host.requested_session_flags(*bar).*Value : chart;
         }
     };
     SessionFlag<&SessionFlags::market> session_ismarket_{*this};
@@ -2139,6 +2139,8 @@ protected:
         std::optional<bool> daily_ticks;
         std::optional<native_calendar::NativeSessionDay> day;
         std::uint64_t day_generation = 0;
+        // For requests of the chart's own symbol; made on first read.
+        std::shared_ptr<RequestedSession> request;
     };
     mutable ChartClock chart_clock_;
     // Map nodes keep their addresses when another series is installed.
@@ -2239,7 +2241,7 @@ protected:
     // A class-scope name hides every namespace-level overload: the UTC form
     // stays the namespace's.
     bool tf_change(std::int64_t prev_ms, std::int64_t curr_ms, const std::string& tf) const {
-        if (foreign_context_ ? foreign_context_->eval.ta_bar_index == 0 : source_bar_index_ == 0) return false;
+        if (on_first_bar()) return false;
         return pineforge::tf_change(prev_ms, curr_ms, tf);
     }
 
@@ -2350,6 +2352,23 @@ private:
                                            const std::string& account_currency,
                                            std::int64_t at_ms) const;
     static bool ordered_sessions(const internal::TradingSessions& sessions);
+    // The bar whose request expression is running, null on the chart's own
+    // bars. The second form answers for the script's clock and session words:
+    // it is null too where they still speak of the chart's bar.
+    const internal::RequestedBar* running_request() const noexcept;
+    const internal::RequestedBar* requested_bar() const;
+    bool reads_requested_bar(std::int64_t open_ms) const;  // whether it opens there
+    bool on_first_bar() const;  // of the series being read
+    void evaluate_runtime_request(const PineRuntimeSecurityCursor&, const Bar&, bool complete,
+                                  const PineRuntimeSecurityCursor::Delivery&) const;
+    // The rows a request's bars are cut from. They name the requested bar
+    // before an opening (na before the first bar, empty where the rows end
+    // before that opening) and the first row past the bar being read.
+    struct RequestRows;
+    std::array<RequestRows, 3> request_rows(const internal::RequestedBar&) const;
+    std::optional<std::int64_t> requested_open_before(const internal::RequestedBar&,
+                                                      std::int64_t open_ms) const;
+    std::optional<std::int64_t> requested_row_after(const internal::RequestedBar&) const;
     // A request without dates uses its own repeating hours.
     const internal::TradingSessions* trading_dates() const noexcept {
         return foreign_context_ ? foreign_context_->dates.get() : &symbol_calendar_;

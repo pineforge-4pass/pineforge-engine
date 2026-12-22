@@ -73,6 +73,8 @@ void BacktestEngine::dispatch_security_eval(SecurityEvalState& state,
     // pump's runtime block when it has one (the per-pump state cache).
     AmbientBarContextScope bar_scope(NativeExecutionConsumer::bound(*this).pump_ambient(),
                                      static_cast<long long>(bar_index), 0);
+    // The host answers for the clock of this bar while its expression runs.
+    const RequestedBarScope requested(*this, state, bar_index, bar.timestamp);
     evaluate_security(state.sec_id, bar, publish);
 }
 
