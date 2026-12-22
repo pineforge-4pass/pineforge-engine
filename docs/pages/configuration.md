@@ -6,7 +6,7 @@ PineForge exposes three configuration surfaces:
 
 1. **Pine inputs** — anything declared with `input.*()` in the source script.
 2. **Strategy declaration overrides** — fields of the script's `strategy(...)` call.
-3. **Runtime knobs** — bar magnifier, trade-start gating, trace recording.
+3. **Runtime knobs** — bar magnifier, trade-start gating, trace recording, the rate of an account in another currency.
 
 All three are set on the **strategy handle**, before calling
 #run_backtest. Calls made after a run are queued for the next run.
@@ -111,6 +111,45 @@ Only order commands are ignored. Use this to leave room for indicators
 to stabilize before trades start.
 
 **Unfilled order cap.** The run parameter `max_unfilled_orders` (default 100000; set through `NativeRunSpec::max_unfilled_orders`, in C the `pf_native_run_spec_ext_v1` field under `PF_NATIVE_SPEC_EXT_MAX_UNFILLED_ORDERS`) caps the orders open in the book that have not filled any part: placing one more stops the run with the failure code `max_unfilled_orders_exceeded`, and a run at the cap exactly goes on. A standing exit instruction counts as one as well, with or without units: an exit called again under its name and entry replaces itself, and it stops counting when it is cancelled or its lots are gone. A Pine run takes it from its strategy overrides (`StrategyOverrides::max_unfilled_orders`, the record `set_strategy_override` installs), which the adapter carries into the run spec; unset, the run keeps 100000.
+
+### An account in another currency
+
+If the account's currency is not the chart's, the run needs the rate of the
+currency pair: what one unit of the chart's currency is worth in the account's.
+
+```c
+strategy_set_account_currency_fx_series(s, times_ms, rates, n);
+```
+
+A point counts from the first chart bar that opens at or after its time. A
+native C++ strategy decides for itself what its points mean. On TradingView:
+
+> The rate on a bar is the closing price of the pair's last daily bar that had
+> ended when the bar opened. A daily bar of the pair that began before the run's
+> first bar isn't there. Until the first whole one has ended, the rate counts as
+> 1 and `strategy.convert_to_account()` gives na.
+
+So for a Pine script give one point for each daily bar of the pair, at the time
+that bar **ends**, and only for bars that **began** at or after the run's first
+bar, which is the first at or after `series_origin_ms` when that is set. The day
+is the pair's own, not the chart's. If no bar is left, give one point later than
+the run: without a curve `strategy.convert_to_account()` gives its argument back.
+
+`scripts/run_strategy.py` builds these points from the pair's daily closes. Name
+the file in `inputs.json`, as
+`runtime_overrides.account_currency_fx_daily_close_json`:
+
+```json
+{"timezone": "America/New_York", "trading_hours": "1700-1700",
+ "closes": {"2026-01-05": 1.25, "2026-01-06": 1.26}}
+```
+
+Each date is the day on which the bar ends in that time zone. A pair whose day
+ends at 17:00 New York should name its hours, as in the first line above. A file
+with nothing but `{"2026-01-05": 1.25, "2026-01-06": 1.26}` means days from
+midnight to midnight UTC, right for a pair that trades around the clock. Ready
+points go into a file named as `account_currency_fx_series_json` and reach the
+engine as they are. A Python host of your own can call `daily_rate_points`.
 
 ## Configuration is per-handle
 

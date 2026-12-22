@@ -1,9 +1,12 @@
 """Runner compatibility checks, independent of a reference trade export."""
 
 import csv
+import json
 import os
 import tempfile
 import unittest
+from bisect import bisect_right
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -120,6 +123,159 @@ class RuntimeTests(unittest.TestCase):
         self.execute(magnifier_volume_weighted=True)
         self.lib.strategy_set_magnifier_volume_weighted.assert_called_once_with(
             self.lib.strategy_create.return_value, 1)
+
+
+def _at(text):
+    return datetime.strptime(text, "%Y-%m-%d %H:%M %z")
+
+
+def _ms(moment):
+    return round(moment.timestamp() * 1000)
+
+
+def _opens(first, count, minutes, is_open=lambda local: True):
+    bars = (first + index * timedelta(minutes=minutes) for index in range(count))
+    return [opened for opened in bars if is_open(opened)]
+
+
+class AccountRateTests(unittest.TestCase):
+    """The first three rows are TradingView recordings: where the run begins, when
+    its sessions open, and the bars with a new rate. The closes and the ends of
+    the sessions in Asia are made up."""
+
+    DAILY = "account_currency_fx_daily_close_json"
+    NEW_YORK = {"timezone": "America/New_York", "trading_hours": "1700-1700"}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.strategy = runner.Strategy.__new__(runner.Strategy)
+        self.strategy.lib = Mock(spec=[
+            "strategy_create", "run_backtest_full", "report_free", "strategy_free",
+            "strategy_set_syminfo_metadata", "strategy_set_account_currency_fx_series"])
+        self.curve = self.strategy.lib.strategy_set_account_currency_fx_series
+        self.curve.return_value = 0
+
+    def options(self, document, key=DAILY, **runtime):
+        (self.root / "rates.json").write_text(json.dumps(document), encoding="utf-8")
+        return runner.inputs_run_kwargs({"runtime_overrides": {key: "rates.json", **runtime}},
+                                        self.root, self.root / "bars.csv", env={})[1]
+
+    def points(self, feed, options):
+        """Runs, and returns the times and the rates the engine was handed."""
+        with patch.dict(os.environ, {runner.REPORT_SINK_ENV: "0"}):
+            self.strategy.run(feed, **options)
+        _, times, rates, count = self.curve.call_args.args
+        return times[:count], rates[:count]
+
+    def steps(self, opens, document, key=DAILY, **runtime):
+        """The bars on which the rate changes, with the new rate. The run begins at 1."""
+        bars = (runner.BarC * len(opens))()
+        for index, opened in enumerate(opens):
+            bars[index].timestamp = _ms(opened)
+        times, rates = self.points(Path("bars.csv"), {
+            **self.options(document, key, **runtime), "preloaded_bars": (bars, len(opens))})
+        found, last = [], 1.0
+        for opened in opens:
+            point = bisect_right(times, _ms(opened))
+            rate = rates[point - 1] if point else 1.0
+            if rate != last:
+                found.append((opened, rate))
+                last = rate
+        return found
+
+    def test_chart_and_pair_around_the_clock(self):
+        # Recorded: from midnight UTC, the first rate comes after 96 bars of 15 minutes.
+        opens = _opens(_at("2026-01-06 00:00 +0000"), 2 * 96 + 1, 15)
+        closes = {"2026-01-05": 2.0, "2026-01-06": 1.25, "2026-01-07": 1.6}
+        self.assertEqual(self.steps(opens, closes), [(opens[96], 1.25), (opens[192], 1.6)])
+
+    def test_day_and_evening_session_in_asia(self):
+        # Recorded: from a Thursday morning, the first rate comes on Monday at 09:15,
+        # then a new one every day at 09:15. The pair's day ends at 17:00 in New York,
+        # 06:00 here. Thursday's began at 06:00, before the run; Friday's ends on
+        # Saturday at 06:00, after the evening session.
+        def is_open(local):
+            minute, weekday = local.hour * 60 + local.minute, local.weekday()
+            return (weekday < 5 and (555 <= minute < 990 or minute >= 1035)
+                    or 0 < weekday < 6 and minute < 180)
+
+        opens = _opens(_at("2026-01-08 09:15 +0800"), 6 * 96 + 1, 15, is_open)
+        closes = {"2026-01-08": 2.0, "2026-01-09": 1.25, "2026-01-12": 1.6, "2026-01-13": 1.75}
+        self.assertEqual(self.steps(opens, {**self.NEW_YORK, "closes": closes}), [
+            (_at("2026-01-12 09:15 +0800"), 1.25),
+            (_at("2026-01-13 09:15 +0800"), 1.6),
+            (_at("2026-01-14 09:15 +0800"), 1.75)])
+
+    def test_new_york_session_from_18_to_17(self):
+        # Recorded: from a Tuesday at 19:00, the first rate comes on Thursday at 18:00,
+        # then a new one every day at 18:00. Wednesday's day of the pair began at
+        # 17:00, two hours before the run. Friday's rate waits for Sunday at 18:00.
+        def is_open(local):
+            weekday, hour = local.weekday(), local.hour
+            return hour != 17 and weekday != 5 and not (
+                weekday == 4 and hour > 17 or weekday == 6 and hour < 17)
+
+        opens = _opens(_at("2026-01-06 19:00 -0500"), 6 * 24, 60, is_open)
+        closes = {"2026-01-07": 2.0, "2026-01-08": 1.25, "2026-01-09": 1.6, "2026-01-12": 1.75}
+        self.assertEqual(self.steps(opens, {**self.NEW_YORK, "closes": closes}), [
+            (_at("2026-01-08 18:00 -0500"), 1.25),
+            (_at("2026-01-11 18:00 -0500"), 1.6),
+            (_at("2026-01-12 18:00 -0500"), 1.75)])
+
+    def test_the_pairs_hours_follow_its_local_clock(self):
+        # New York puts its clocks forward on 8 March 2026: 17:00 there is 22:00 UTC
+        # on the 6th and 21:00 UTC on the 9th.
+        opens = _opens(_at("2026-03-05 00:00 +0000"), 6 * 24, 60)
+        closes = {"2026-03-06": 1.25, "2026-03-09": 1.6}
+        self.assertEqual(self.steps(opens, {**self.NEW_YORK, "closes": closes}), [
+            (_at("2026-03-06 22:00 +0000"), 1.25), (_at("2026-03-09 21:00 +0000"), 1.6)])
+
+    def test_bars_loaded_before_the_declared_origin_do_not_count(self):
+        # pineforge.h: the chart script starts on the first bar at or after
+        # series_origin_ms. The day of the 5th began with the loaded bars, before it.
+        opens = _opens(_at("2026-01-05 00:00 +0000"), 3 * 24, 60)
+        origin = _ms(_at("2026-01-05 22:00 +0000"))
+        self.assertEqual(
+            self.steps(opens, {"2026-01-05": 2.0, "2026-01-06": 1.25},
+                       syminfo_metadata={"series_origin_ms": origin}),
+            [(_at("2026-01-07 00:00 +0000"), 1.25)])
+
+    def test_a_magnified_run_begins_with_the_charts_first_bar(self):
+        # The chart's first bar opens with the pair's day. Its first minute has no price.
+        midnight, minute = _ms(_at("2026-01-06 00:00 +0000")), 60_000
+        for name, stamps in (("chart.csv", (0, 15)), ("minutes.csv", (1, 15))):
+            rows = "".join(f"{midnight + stamp * minute},1,1,1,1,1\n" for stamp in stamps)
+            (self.root / name).write_text("timestamp,open,high,low,close,volume\n" + rows,
+                                          encoding="utf-8")
+        plan = runner._declared_magnifier_plan(
+            {"script_tf": "15"}, self.root / "chart.csv",
+            self.options({"2026-01-05": 2.0, "2026-01-06": 1.25}),
+            {runner.MAGNIFIER_FEED_ENV: str(self.root / "minutes.csv")})
+        self.assertEqual(self.points(plan.ohlcv_path, plan.run_kwargs),
+                         ([midnight + 24 * 60 * minute], [1.25]))
+
+    def test_a_run_without_a_whole_day_gets_a_curve_that_begins_after_it(self):
+        # A conversion is na only before the first point of a curve, so there has to be one.
+        opens = _opens(_at("2026-01-06 10:00 +0000"), 8, 60)
+        self.assertEqual(self.steps(opens, {"2026-01-05": 2.0, "2026-01-06": 1.25}), [])
+        self.assertGreater(self.curve.call_args.args[1][0], _ms(opens[-1]))
+
+    def test_ready_points_are_handed_on_as_they_are(self):
+        opens = _opens(_at("2026-01-06 00:00 +0000"), 24, 60)
+        before, inside = _at("2026-01-02 08:00 +0000"), _at("2026-01-06 08:00 +0000")
+        ready = {"timestamps_ms": [_ms(before), _ms(inside)], "rates": [2.0, 1.25]}
+        self.assertEqual(self.steps(opens, ready, key="account_currency_fx_series_json"),
+                         [(opens[0], 2.0), (inside, 1.25)])
+
+    def test_unreadable_hours_of_the_pair_are_refused(self):
+        for hours in ({"timezone": "America/New_York"}, {"trading_hours": "1700-1700"},
+                      {**self.NEW_YORK, "trading_hours": "17-17"},
+                      {**self.NEW_YORK, "trading_hours": "2400-1700"},
+                      {**self.NEW_YORK, "timezone": "Missing/Zone"}):
+            with self.subTest(hours=hours), self.assertRaisesRegex(ValueError, "rates.json"):
+                self.options({**hours, "closes": {"2026-01-06": 1.25}})
 
 
 class TapeTimeTests(unittest.TestCase):

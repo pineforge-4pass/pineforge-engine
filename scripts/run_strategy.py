@@ -60,6 +60,19 @@ computed bar when the feed starts there. _tv_entry_emit_window states the exact
 rule. Trades are written inside the served range when recorded, or inside the
 reference entry window otherwise.
 
+An account in another currency needs the rate of the currency pair. Name a file
+of the pair's daily closes in inputs.json, as
+runtime_overrides.account_currency_fx_daily_close_json:
+    {"timezone": "America/New_York", "trading_hours": "1700-1700",
+     "closes": {"2026-01-05": 1.25, "2026-01-06": 1.26}}
+As on TradingView, a close counts from the end of its day on, and a day that
+began before the run's first bar is left out; until the first whole day has
+ended the rate counts as 1. A pair whose day ends at 17:00 New York should name
+its hours as above. A file with nothing but {"2026-01-05": 1.25} means days from
+midnight to midnight UTC. account_currency_fx_series_json names a file of ready
+points instead, which reach the engine as they are; daily_rate_points says how
+to build them.
+
 PINEFORGE_RUN_JSON_PROFILE=jailed excludes this driver before any run or
 output staging: run_request_invalid, strategy_driver_no_jailed_route.
 """
@@ -1312,8 +1325,10 @@ def _load_account_currency_fx_series_json(path: Path):
       {"timestamps_ms": [int, ...], "rates": [float, ...], ...}
       {"points": [{"t"|"timestamp_ms"|"timestamp": int, "rate"|"c2a1": float}, ...]}
 
-    Unlike the daily-close loader, this path does **not** apply a D+1 shift —
-    the file is the production as-of curve copied straight into the C ABI.
+    The points are handed on as they are: what a point means is the caller's.
+    For TradingView's results build them as daily_rate_points does: one point
+    for each daily bar of the pair, at the time that bar ends, and only for bars
+    that began at or after the run's first bar.
     """
     raw_bytes = path.read_bytes()
     payload = json.loads(raw_bytes)
@@ -1371,12 +1386,64 @@ def _load_account_currency_fx_series_json(path: Path):
     )
 
 
-def _load_account_currency_fx_daily_closes(path: Path):
-    """Load ``{"YYYY-MM-DD": close}`` and shift each close to D+1 00:00Z.
+def daily_rate_points(days, first_bar_ms):
+    """Build the rate curve of a Pine run from the daily bars of the currency pair.
 
-    TradingView applies the previous UTC day's quote/account close. The C ABI
-    deliberately accepts effective timestamps instead of provider-specific
-    daily semantics; this harness adapter owns the one-day shift.
+    TradingView: "The rate on a bar is the closing price of the pair's last
+    daily bar that had ended when the bar opened. A daily bar of the pair that
+    began before the run's first bar isn't there. Until the first whole one has
+    ended, the rate counts as 1 and strategy.convert_to_account() gives na."
+
+    ``days`` holds ``(begin_ms, end_ms, close)`` for each daily bar, oldest
+    first. Returns the times and the rates that
+    strategy_set_account_currency_fx_series takes. If no bar is left, the curve
+    is one point later than any run: a conversion is na before the first point
+    of a curve, but gives its amount back when there is no curve.
+    """
+    points = [(end, close) for begin, end, close in days if begin >= first_bar_ms]
+    points = points or [(_JS_MAX_SAFE_INTEGER, 1.0)]
+    return [end for end, _ in points], [close for _, close in points]
+
+
+def _first_bar_ms(opens, metadata):
+    """The open of the run's first bar: the first of ``opens`` or, with a
+    declared series_origin_ms, the first at or after it. inf if there is none."""
+    origin = 0.0
+    with suppress(TypeError, ValueError):
+        origin = float((metadata or {}).get(SERIES_ORIGIN_KEY, 0))
+    if not 0 < origin < math.inf:  # the engine ignores such an origin
+        origin = -math.inf
+    return next((opened for opened in opens if opened >= origin), math.inf)
+
+
+def _daily_bar_hours(payload: dict, path: Path):
+    """The pair's zone, and the minutes of its day at which a daily bar begins and ends."""
+    from zoneinfo import ZoneInfo
+    try:
+        clock = re.fullmatch(r"([0-9]{2})([0-5][0-9])-([0-9]{2})([0-5][0-9])",
+                             payload["trading_hours"])
+        begin, end = (int(clock[i]) * 60 + int(clock[i + 1]) for i in (1, 3))
+        zone = ZoneInfo(payload["timezone"])
+        if begin >= 1440 or end > 1440:
+            raise ValueError(payload["trading_hours"])
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        raise ValueError(
+            'account_currency_fx_daily_close_json needs "timezone": "America/New_York" and '
+            f'"trading_hours": "1700-1700", or the like, beside "closes": {path}') from exc
+    return zone, begin, end or 1440
+
+
+def _load_account_currency_fx_daily_closes(path: Path, begins: "list | None" = None):
+    """Load the pair's daily closes, each at the time its bar ends.
+
+    In ``{"YYYY-MM-DD": close}`` every day runs from midnight to midnight UTC,
+    as it does for a pair that trades around the clock. A pair whose day ends at
+    17:00 New York should name its hours: ``{"timezone": "America/New_York",
+    "trading_hours": "1700-1700", "closes": {"YYYY-MM-DD": close}}``. The date is
+    then the day on which the bar ends there: Monday's begins on Sunday at 17:00.
+
+    ``begins`` receives the time each bar begins. Strategy.run needs it to leave
+    out the bars that began before the run (daily_rate_points).
     """
     raw_bytes = path.read_bytes()
 
@@ -1390,6 +1457,10 @@ def _load_account_currency_fx_daily_closes(path: Path):
         return obj
 
     payload = json.loads(raw_bytes, object_pairs_hook=reject_duplicate_keys)
+    zone, begin, end = timezone.utc, 0, 1440
+    if isinstance(payload, dict) and "closes" in payload:
+        zone, begin, end = _daily_bar_hours(payload, path)
+        payload = payload["closes"]
     if not isinstance(payload, dict) or not payload:
         raise ValueError(
             f"account_currency_fx_daily_close_json must contain a non-empty object: {path}")
@@ -1397,17 +1468,20 @@ def _load_account_currency_fx_daily_closes(path: Path):
     for day, raw_rate in payload.items():
         try:
             date = datetime.strptime(str(day), "%Y-%m-%d").replace(
-                tzinfo=timezone.utc)
+                tzinfo=zone)
             rate = float(raw_rate)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"invalid account-currency FX point {day!r}: {raw_rate!r}") from exc
         if isinstance(raw_rate, bool) or not math.isfinite(rate) or rate <= 0.0:
             raise ValueError(f"invalid account-currency FX rate {day!r}: {raw_rate!r}")
-        effective_ms = int((date + timedelta(days=1)).timestamp() * 1000)
-        points.append((effective_ms, rate))
+        effective_ms = int((date + timedelta(minutes=end)).timestamp() * 1000)
+        began = date + timedelta(days=0 if begin < end else -1, minutes=begin)
+        points.append((effective_ms, rate, int(began.timestamp() * 1000)))
     points.sort()
     if any(points[i][0] <= points[i - 1][0] for i in range(1, len(points))):
         raise ValueError(f"duplicate account-currency FX dates: {path}")
+    if begins is not None:
+        begins.extend(point[2] for point in points)
     return (
         ([point[0] for point in points], [point[1] for point in points]),
         hashlib.sha256(raw_bytes).hexdigest(),
@@ -1748,6 +1822,7 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         syminfo_metadata.update(calendar)
 
     fx_series = None
+    fx_day_begins = None
     fx_source_sha256 = None
     fx_series_json = runtime_overrides.get(
         "account_currency_fx_series_json")
@@ -1768,8 +1843,9 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         fx_path = Path(str(fx_daily_json))
         if not fx_path.is_absolute():
             fx_path = (strategy_dir / fx_path).resolve()
+        fx_day_begins = []
         fx_series, fx_source_sha256 = \
-            _load_account_currency_fx_daily_closes(fx_path)
+            _load_account_currency_fx_daily_closes(fx_path, fx_day_begins)
 
     kwargs = dict(
         strategy_overrides=strategy_overrides or None,
@@ -1798,6 +1874,8 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         magnifier_volume_weighted=bool(
             runtime_overrides.get("magnifier_volume_weighted", False)),
     )
+    if fx_day_begins is not None:
+        kwargs["account_currency_fx_day_begins"] = fx_day_begins
     if aux_security_ohlcv_csv is not None:
         kwargs["aux_security_ohlcv_csv"] = aux_security_ohlcv_csv
         kwargs["aux_security_input_tf"] = aux_security_input_tf
@@ -3177,6 +3255,7 @@ class Strategy:
             syminfo_mintick: float | None = None,
             syminfo_pointvalue: float | None = None,
             account_currency_fx_series: "tuple | None" = None,
+            account_currency_fx_day_begins: "list | None" = None,
             account_currency_fx_source_sha256: str | None = None,
             input_tf: str | None = None, script_tf: str | None = None,
             aux_security_ohlcv_csv: Path | None = None,
@@ -3199,6 +3278,7 @@ class Strategy:
             probe_requests: dict | None = None,
             ohlcv_tail_bar: "tuple | None" = None,
             magnifier_chart: dict | None = None,
+            chart_opens: "list | None" = None,
             on_report=None,
             loop_timing: dict | None = None,
             fingerprint_settings: dict | None = None) -> dict:
@@ -3243,6 +3323,15 @@ class Strategy:
 
         ``magnifier_chart`` supplies the daily bars in the chart window.
         Only actual minutes contribute to the hourly path.
+
+        ``account_currency_fx_series`` holds the times and the rates of a
+        curve, which the engine gets as they are. With
+        ``account_currency_fx_day_begins`` they are the ends and the closes of
+        the pair's daily bars, which began at those times. The engine then gets
+        the curve daily_rate_points builds from the run's first bar, and the
+        returned dict carries it as ``account_currency_fx_series``.
+        ``chart_opens`` lists the opens of the chart's bars when the input is
+        finer; without it the input's first bar is the run's.
 
         ``on_report`` (when given) is invoked with the live ``ReportC``
         after the engine-error check and BEFORE ``report_free``, so
@@ -3289,6 +3378,11 @@ class Strategy:
                 ohlcv_end_ms=ohlcv_end_ms)
         if ohlcv_tail_bar is not None:
             bars, n = _with_tail_bar(bars, n, ohlcv_tail_bar)
+        if account_currency_fx_day_begins is not None:
+            opens = chart_opens or (bars[i].timestamp for i in range(n))
+            account_currency_fx_series = daily_rate_points(
+                zip(account_currency_fx_day_begins, *account_currency_fx_series),
+                _first_bar_ms(opens, syminfo_metadata))
         aux_requested = (aux_security_ohlcv_csv is not None
                          or aux_security_input_tf is not None)
         aux_bars = None
@@ -3677,6 +3771,8 @@ class Strategy:
                     finer_source_feed_sha256 or "")
                 if finer_n == 0:
                     result["aux_security_finer_no_rows_before_end"] = True
+            if account_currency_fx_day_begins is not None:
+                result["account_currency_fx_series"] = account_currency_fx_series
             if native_feed_report:
                 result["native_security_feeds"] = native_feed_report
             if probe_requests is not None:
@@ -5332,7 +5428,8 @@ def _declared_magnifier_plan(params: dict, chart_ohlcv: Path, run_kwargs: dict,
     magnified = dict(run_kwargs)
     magnified.update(input_tf="1", script_tf=chart_tf, bar_magnifier=True,
                      ohlcv_start_ms=chart_ts[0],
-                     ohlcv_end_ms=chart_ts[-1] + chart_seconds * 1000 - 1)
+                     ohlcv_end_ms=chart_ts[-1] + chart_seconds * 1000 - 1,
+                     chart_opens=chart_ts)
     detail = (f"run on the 1m feed {feed.name} (sha256 {feed_sha}), input_tf=1 "
               f"script_tf={chart_tf}, magnifier on")
     if chart_seconds == 86400:
@@ -6303,6 +6400,8 @@ def _main_run(args, resources) -> int:
                     report["aux_security_finer_source_feed_sha256"]
             if report.get("native_security_feeds"):
                 runtime_kwargs["native_security_feeds"] = report["native_security_feeds"]
+            if report.get("account_currency_fx_series"):
+                runtime_kwargs["account_currency_fx_series"] = report["account_currency_fx_series"]
             runtime = build_runtime_provenance(runtime_kwargs, trade_start_ms)
             if report.get("probe_requests"):
                 runtime["requests"] = report["probe_requests"]

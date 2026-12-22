@@ -1843,6 +1843,11 @@ PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key,
  *  setter; native confirmed-bar streams can declare a #pf_native_fx_curve_v1.
  *  An unused curve remains installed for a later run on the same handle.
  *
+ *  For TradingView's results give a Pine strategy one point for each daily bar
+ *  of the currency pair, at the time that bar ends, and only for bars that
+ *  began at or after the run's first bar. If none is left, give one point later
+ *  than the run: a conversion is na before the first point of a curve.
+ *
  *  @return 0 on success, -1 for a null strategy or invalid arrays. */
 PF_API int strategy_set_account_currency_fx_series(
     pf_strategy_t s, const int64_t* effective_from_ms,
