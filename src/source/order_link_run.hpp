@@ -446,6 +446,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     bool book_children();
     void book_fill(const order_machine::Fill& fill, pine::orders::Sender sender);
     void publish(native_order::ExecutionAppliedEvent event, const order_machine::Fill& fill);
+    bool stops_margin_call() const override { return risk.stops_margin_call(); }
 
     // Ends the run: the machine can't decide this yet.
     [[noreturn]] static void missing(const std::string& name);

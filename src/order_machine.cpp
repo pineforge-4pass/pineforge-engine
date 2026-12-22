@@ -1112,10 +1112,10 @@ void Machine::issue_waiting_call() {
         [](const Order& o) { return o.margin && awaiting_number(o); });
     if (pending == state_.orders.end()) return;
     const Steps position = held();
-    if (!position) {
-        removing(*pending);
-        state_.orders.erase(pending);
-        return;
+    // A stopped call takes its number even with no unit left to keep (derived).
+    if (!position || keeps_nothing(*pending)) {
+        state_.margin_calls += position != 0;
+        return erase_order(pending);
     }
     changed_prices();
     auto& order = *pending;
@@ -1138,6 +1138,7 @@ void Machine::issue_waiting_call() {
     Round round{match_, mark(state_.here), state_.here};
     for (auto row : ranked({})) attach(state_.lots[row.index], call, round, false, 0, order.steps);
     keep_cover(std::move(call), state_.cover.end());
+    if (call_stopped()) erase_order(pending); // its exits keep their units without it
 }
 
 void Machine::look(double price) {
@@ -1153,9 +1154,8 @@ void Machine::look_with_position(double price, Steps position) {
         return; // The account close replaces any waiting or new margin call.
     }
     check_due(due);
-    // Nothing held, or a new shortage, takes the waiting call away: a later
-    // shortfall is a new call with a new place and the next number. The
-    // order is made at every halt's look, also when the account recovered.
+    // Nothing held, or a new shortage, takes the waiting call away: a later one is a new call, with
+    // a new place and the next number. It is made at every halt's look, also after a recovery.
     if (!position || due.sent) withdraw_call();
     if (!position) return;
     if (due.steps) update(due, position);
@@ -3328,6 +3328,18 @@ std::pair<bool, std::size_t> Machine::rounds(Round& round, Fills& fills, const A
         pass_ended();
         arm(); // a reduction can put a limit back at its stop
     }
+}
+
+// A stopped call takes only what the closes before it have left on each lot. Without this test a
+// shortage that lasts would add an exit at every look.
+bool Machine::keeps_nothing(const Order& call) const {
+    if (call.terms.highest || !call_stopped()) return false;
+    return std::all_of(lots().begin(), lots().end(), [](const Lot& lot) {
+        LotClaims claims{lot};
+        for (const auto& x : lot.exits)
+            if (!x.sender && is_close(x.legs) && !lot.spent_exit(x.number)) claims.take(x);
+        return !claims.take(0, 1);
+    });
 }
 
 } // namespace pineforge::order_machine

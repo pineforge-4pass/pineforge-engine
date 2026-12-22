@@ -793,7 +793,7 @@ The paid entry fee counts. No second fee is reserved.
 
 **22. Risk limits.** Check whether trading is blocked where a script order would be made.
 A limit leaves the script's waiting orders in place. They can trade later and open a position that no rule closes again. Daily loss, drawdown and the daily filled-order limit replace a margin call still waiting to join a round or made at the look after the breach, even if the close waits for the next open or nothing is held.
-While one of these limits holds, the account makes no margin call, also for a lot that a waiting order opens later.
+While one of these limits holds, a margin call makes no order, also for a lot that a waiting order opens later. Under FIFO the account makes no call at all. Under ANY each look that finds money missing still makes one: it takes the next number and, like any other close, keeps its units of each lot while some are left. Nothing is made up for when the limit ends; an order comes with a later call. That the numbers go on when no unit is left to keep is derived.
 Calls made after it don't trade, for the rest of the run or, with the daily limits, of the day.
 A daily block ends with the next day's first bar. Drawdown and consecutive losing days block trading for the run.
 

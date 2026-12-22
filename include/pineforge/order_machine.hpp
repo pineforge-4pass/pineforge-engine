@@ -1681,8 +1681,7 @@ public:
     // Mark the position carried to a halt, before its first round trades.
     // Orders from the account still take their turn at look().
     virtual void arrive(double) {}
-    // Without a projection, require finite absolute prices, compare raw
-    // levels and round the winner.
+    // Without a projection, need finite absolute prices, compare raw levels and round the winner.
     virtual ExitLevel exit_level() const { return nullptr; }
     // The caller may have a different required distance for this order.
     virtual double limit_distance(const Instruction&, double distance) const { return distance; }
@@ -1690,6 +1689,7 @@ public:
     virtual std::optional<double> trail_seed(const Instruction&) const { return {}; }
     // A price seen by one lot alone is not a mark of the whole account.
     virtual void observe_lot(Ticket, double) {}
+    virtual bool stops_margin_call() const { return false; } // while true, its exits get no order
 };
 
 // Lots: one balance cannot tell how much of a particular id is left.
@@ -2069,10 +2069,19 @@ private:
         return standing_.margin || standing_.counted != orders().size();
     }
 
+    // An account can also stop its own market call on the lots. The call still
+    // takes its number, and its exits take their units like any other close,
+    // but no order is made. After the stop they wait for a new look at the lot.
+    bool call_stopped() const { return money_ && money_->stops_margin_call(); }
+    bool keeps_nothing(const Order& call) const;
+    void erase_order(std::vector<Order>::iterator order) {
+        removing(*order);
+        state_.orders.erase(order);
+    }
     // A risk limit stops the script's calls, not the account's own call
     // (main gates only the script's entries after a limit).
     Steps reducible(const Instruction& terms) const {
-        if (is_account_call(terms)) return projected();
+        if (is_account_call(terms)) return call_stopped() ? 0 : projected();
         const Steps available = call_steps();
         return std::clamp(projected(), -available, available);
     }

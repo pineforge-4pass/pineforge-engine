@@ -145,13 +145,18 @@ public:
         if (at_cap()) reach(Reason::FillsPerDay, fills_reached_, due);
         if (due != Reason::None) pending_ = Reason::None;
         // While the limit holds, even a lot opened later by a waiting
-        // order cannot trigger a margin call.
-        if (daily_blocked() || drawdown_reached_) {
+        // order cannot trigger a margin call that is one order, with a price
+        // cap. A call that is an exit on each lot stays: it takes its units
+        // and gets no order, like any other exit.
+        if (stops_margin_call() && margin.highest) {
             margin = {};
             machine.withdraw_call();
         }
         return held ? due : Reason::None;
     }
+
+    // Consecutive losing days stop the script's calls only.
+    bool stops_margin_call() const { return daily_blocked() || drawdown_reached_; }
 
     om::Steps call_steps() const {
         if (daily_blocked() || drawdown_reached_ ||
