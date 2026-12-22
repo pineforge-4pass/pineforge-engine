@@ -614,24 +614,34 @@ void PineExecutionAdapter::reset_for_run() {
 
 
 void PineExecutionAdapter::set_configuration(const PineStrategyConfig& config) noexcept {
-    PineStrategyConfig normalized = config;
+    // With the gaps between the fields: follow_configuration() compares all bytes.
+    static_assert(std::is_trivially_copyable_v<PineStrategyConfig>);
+    std::memcpy(&config_, &config, sizeof config);
     history_declared_pooc_ = config.calc_on_every_history_tick && config.process_orders_on_close;
     history_declared_coof_ = config.calc_on_every_history_tick && config.calc_on_order_fills;
     if (config.calc_on_every_history_tick) {
         // Only the adapter normalizes these switches. The order walk gets
         // the declared values, just as it does at the start of a run.
-        normalized.process_orders_on_close = false;
-        normalized.calc_on_order_fills = false;
+        config_.process_orders_on_close = false;
+        config_.calc_on_order_fills = false;
     }
-    if (normalized.backtest_fill_limits_assumption < 0) {
+    if (config.backtest_fill_limits_assumption < 0) {
         std::fprintf(stderr,
                      "pineforge: warning: backtest_fill_limits_assumption=%d clamped to 0\n",
-                     normalized.backtest_fill_limits_assumption);
-        normalized.backtest_fill_limits_assumption = 0;
+                     config.backtest_fill_limits_assumption);
+        config_.backtest_fill_limits_assumption = 0;
     }
-    config_ = normalized;
     if (auto* pine = pine_view_of(host_)) pine->link_.run_->configure_calls(config);
 }
+
+void PineExecutionAdapter::follow_configuration(const PineStrategyConfig& config) noexcept {
+    // Bytes, since a margin nobody declared is no number and equals nothing.
+    const auto* pine = pine_view_of(host_);
+    if (pine && pine->link_.run_->configured
+        && std::memcmp(&config_, &config, sizeof config) == 0) return;
+    set_configuration(config);
+}
+
 void PineExecutionAdapter::reset_projection() noexcept {
     projection_ = {};
     if (trade_scratch_run_) {

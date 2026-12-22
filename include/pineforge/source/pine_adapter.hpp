@@ -1456,6 +1456,9 @@ public:
     void bind_exit_scratch(detail::ExitScratchContext& context);
     void reset_for_run();
     void set_configuration(const PineStrategyConfig& config) noexcept;
+    // For every calculation and order call. The run keeps its settings until
+    // the declaration is another one than it has taken.
+    void follow_configuration(const PineStrategyConfig& config) noexcept;
     void set_staged_configuration(const StagedConfiguration& staged);
     void set_staged_configuration(const StagedConfiguration& staged, const CacheDefaults::LinkWindows&);
     // Actual optional cache bytes: input strings and ordering, then FX.

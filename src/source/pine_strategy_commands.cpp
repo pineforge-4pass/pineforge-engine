@@ -21,7 +21,7 @@ double opening_price(double price) noexcept {
 // Rule 25: calls before the trade start leave no orders at the first open.
 bool PineStrategyHost::begin_order_command() {
     if (current_bar_.timestamp < trade_start_time_) return false;
-    adapter_.set_configuration(config_);
+    adapter_.follow_configuration(config_);
     return true;
 }
 

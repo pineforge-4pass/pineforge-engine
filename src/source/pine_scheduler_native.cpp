@@ -702,7 +702,7 @@ void PineScheduler::publish_calculation(const Bar& bar, PineStrategyHost& host) 
         NativeExecutionConsumer::CalculationBody body(consumer);
         host.on_source_bar(bar);
     }
-    host.adapter_.set_configuration(host.config_);
+    host.adapter_.follow_configuration(host.config_);
     if (capturing) host.selected_finish_evaluation();
 }
 
@@ -937,7 +937,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
         auto& run = *link.run_;
         run.source_time_ms = context.coordinate.source_price_time_ms;
         host.finish_stream_prices(chart);
-        const OrderLink::Calculate stream_calculation = std::cref(calculate);
+        const OrderLink::Calculate stream_calculation = calculate;
         OrderLink::Run::ScriptScope scope(run, stream_calculation);
         if (reason == NativeCalculationReason::Tick) {
             run.walk.calculate(chart.close);
@@ -954,7 +954,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
             if (first) publish_requests();
             calculate(so_far, closing);
         };
-        link.bar(chart_path(chart, context, host), std::cref(on_piece));
+        link.bar(chart_path(chart, context, host), on_piece);
     }
     if (reason == NativeCalculationReason::BarClose) {
         // The walk settles immediate and on-close orders after the script returns.

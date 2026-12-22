@@ -221,6 +221,7 @@ pine::orders::Settings OrderLink::Run::call_settings(const PineStrategyConfig& c
 }
 
 void OrderLink::Run::configure_calls(const PineStrategyConfig& config) noexcept {
+    configured = true;
     settings = call_settings(config);
     // A margin call divides by the percent itself, everything else uses its share.
     terms.declare_margins(settings.margin_long, settings.margin_short, 100);
@@ -450,9 +451,10 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     };
     // A smaller bar can straddle two charts. The running range ends
     // with the chart's own prices, not the union of the smaller bars.
-    const Calculate at_close = [&](const Piece& so_far, bool closing) {
+    const auto whole_bar = [&](const Piece& so_far, bool closing) {
         calculate(closing ? Piece{bar.open, bar.high, bar.low, bar.close} : so_far, closing);
     };
+    const Calculate at_close = whole_bar;
 
     const double last_rate = run_->rate;
     const bool same_day = run_->risk.day_equity() && run_->bar.day == bar.day;

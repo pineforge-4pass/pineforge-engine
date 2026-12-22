@@ -71,6 +71,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     pine::orders::Settings call_settings(const PineStrategyConfig& config) const noexcept;
     // Refresh call settings, margins, fill slippage and the closing round.
     void configure_calls(const PineStrategyConfig& config) noexcept;
+    bool configured = false; // a new or restored run takes its declaration once
     order_machine::Market market;
     pine::orders::Settings settings;
     order_machine::Terms terms;

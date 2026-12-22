@@ -23,9 +23,9 @@
 //   * sort_same_bar_exit_trades' first test -- the last two closed rows are
 //     bracket exits of one entry at one exit time -- in front of that call,
 //     which otherwise sorts a one-row group and answers nothing.
-// The adapter's configuration stays published after every source evaluation,
-// as it was: an exact comparison of what set_configuration copies costs more
-// than the copy (measured), so that call is not gated.
+// The adapter's configuration is compared after every source evaluation and
+// published again only when the script has written another one: publishing it
+// fills all settings of the order calls, which costs far more than comparing.
 //
 // This TU is the witness. Every run below reproduces the values pinned from
 // the base tree (6c081f5d): at every source callback the source layer's fold

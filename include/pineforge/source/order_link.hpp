@@ -116,8 +116,26 @@ public:
         std::size_t piece_count = 1; // smaller bars inside; a live bar is one
     };
     // Runs the whole script once, on the prices reached so far. The last
-    // calculation of a bar is the one at its close.
-    using Calculate = std::function<void(const Piece& so_far, bool closing)>;
+    // calculation of a bar is the one at its close. This borrows the caller's
+    // function, which has to outlive the step it is given to.
+    class Calculate {
+    public:
+        Calculate() noexcept : function_(nullptr), call_(nullptr) {}
+        template<class F, std::enable_if_t<!std::is_same_v<std::decay_t<F>, Calculate>, int> = 0>
+        Calculate(F&& run) noexcept
+            : function_(const_cast<void*>(static_cast<const void*>(std::addressof(run)))),
+              call_([](void* function, const Piece& so_far, bool closing) {
+                  (*static_cast<std::remove_reference_t<F>*>(function))(so_far, closing);
+              }) {}
+        void operator()(const Piece& so_far, bool closing) const {
+            if (!call_) throw std::bad_function_call();
+            call_(function_, so_far, closing);
+        }
+
+    private:
+        void* function_;
+        void (*call_)(void*, const Piece&, bool);
+    };
     bool started() const;
     void start(double open, Stamp stamp);
     // Supply the calculation on each step that can call the script.
