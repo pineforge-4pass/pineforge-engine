@@ -2245,7 +2245,9 @@ class RealTree(unittest.TestCase):
         # run's work files. They remain OPEN.
         # expectation corrected: 1854 -> 1860, because the hours of the two session kinds are
         # kept as texts in three records: U2939 to U2944.
-        expected_open = 1860
+        # expectation corrected: 1860 -> 1868, because of the lent finer feed, the ends of lists
+        # as settings and the alert texts of an exit: U2945 to U2953 come, U2557 goes.
+        expected_open = 1868
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
