@@ -145,6 +145,11 @@ The same rules apply across strategies. References use the numbers in this docum
 The low comes first when `open − low ≤ high − open`. Use the chart's own prices in double arithmetic.
 On each move visit the working prices and trail starts in the order the path meets them.
 Look up the next one again after each visit. An open that gaps past a price does not visit it.
+On each look take the nearest waiting stop and the nearest waiting limit, and go to the nearer one.
+If the nearest level of a kind is exactly 0, no order of that kind is seen on that step.
+At the next point reached, every stop that has been reached fills at that point's price, and every limit that has been reached fills at its own level.
+An order whose level the bar opens beyond fills at that open, also at 0.
+Stops at 0 were measured this way. For limits, stop-limits and trails at 0 it is derived.
 
 With the magnifier, skip empty intervals in which nothing traded.
 Jump from the preceding smaller close to the next actual smaller open.
@@ -485,6 +490,7 @@ For fills without a gap, Pine reads `count × tick` and the export shows `count 
 A host can change slippage during a run, and each fill uses the value in force at that fill; turning off `calc_on_order_fills` stops calculations after fills, and turning it on resumes them only if the run began with it on.
 The run keeps the `process_orders_on_close` and the `close_entries_rule` it began with.
 Limits have no slippage. A limit needs n ticks beyond its level in every round, where n is `backtest_fill_limits_assumption`.
+This is the script's rule. A native request's `fill_through` and `ignore_penetration` do what the request header says.
 Compare the extreme with a finite trigger in whole ticks before choosing the booking price (rule 12a).
 A touch that is not enough leaves no trace.
 Exactly at the trigger, book the limit's own price. Farther past it, book the price here.
@@ -823,6 +829,7 @@ For consecutive losing days (rule 22), a limit of zero stops the run with `RE100
 With `int(na)` the count comparison fails from the first day. With one, the first losing day trades in full.
 For daily loss and drawdown, `na` adds no limit.
 Without a call there is no position cap. `strategy.risk.max_position_size(na)` stops the run at the call with `RE10001`, just like a zero or negative size, even before trading starts.
+An order at a price opens at most the whole limit. Entries that wait under other ids don't count.
 Without a call there is no daily fill limit. `strategy.risk.max_intraday_filled_orders(na)` sets a limit of one: the first fill each day sends the limit's own close, and later calls that day do not trade.
 The tighter count stands in either call order. A zero or negative count stops the run with `RE10001`.
 Positive infinity adds no limit for daily loss or cash drawdown. A missing or unlimited setting cannot lift a tighter limit.
@@ -918,6 +925,7 @@ If results differ, use the rule in the last column. Each row gives the expected 
 | Orders from calculations | At the exact trigger, book the limit price. At an open before its calculation or a close after its calculation, use that point's price. | 13 |
 | Orders from calculations | With only the minimum move and tick, use `minmove / tick` for the scale. | 1, 12a |
 | Risk limits | During a trading stop keep the terms of closes and exits without making new orders. | 22 |
+| Risk limits | With `strategy.risk.max_position_size`, TradingView counts a waiting limit or stop entry against the limit when the script calls it again under its id. The new order can be smaller there, or be missing after every second call. PineForge keeps it waiting, with at most the whole limit. | 22 |
 
 An opening print is booked on the tick grid before slippage. Apply the same booking rule at an interpolated opening print.
 

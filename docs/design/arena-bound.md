@@ -1007,14 +1007,14 @@ python3 scripts/ci_preflight.py
 cmake -S . -B build-arena -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DPINEFORGE_BUILD_TESTS=ON -DPINEFORGE_BUILD_CORPUS_STRATEGIES=ON
 cmake --build build-arena -j4
 ctest --test-dir build-arena -R '^test_arena_bound_formulas$' --output-on-failure
-ctest --test-dir build-arena -R '^test_arena_bound_corpus$' -V
+python3 -B tests/test_arena_bound.py --build-dir build-arena --corpus corpus
 python3 scripts/ci_verify.py release --build-dir build-verify --jobs 4
 ./scripts/run_corpus.sh
 ```
 
 Run the arena harness and run_corpus.sh sequentially. Derived feeds must
-be fresh before independent consumers fan out. Runtime/corpus CTest rows
-are labelled slow;arena-bound, with corpus added on the full row. The
-runtime-only row is test_arena_bound_runtime. Both runtime modes explicitly
+be fresh before independent consumers fan out. The runtime CTest row,
+test_arena_bound_runtime, is labelled slow;arena-bound; the full corpus
+check is run by hand with the command above. Both modes explicitly
 return skip code 77 on non-Linux hosts; unavailable corpus/proof inputs on
 Linux fail. Logs and measured receipts live under build-arena/arena-bound.

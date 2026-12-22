@@ -63,7 +63,7 @@ each with a `.sha256`. A tarball unpacks to one directory,
 `VERSION` beside them:
 
 ```bash
-V=1.15.0   # the release you want
+V=2.0.0   # the release you want
 curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/pineforge-v$V-linux-x86_64.tar.gz
 curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/pineforge-v$V-linux-x86_64.tar.gz.sha256
 sha256sum -c pineforge-v$V-linux-x86_64.tar.gz.sha256

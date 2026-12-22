@@ -49,8 +49,8 @@ preserve some numerical values.
 
 Each parent's indices cover `0..slice_count-1` exactly once. All slices with
 the same R2 agree on their original whole operands. The marker belongs to
-the row: assign it before amendment publication, move it with the row through
-`sort_same_bar_exit_trades`, and write it before the ledger seals or retires
+the row: assign it before amendment publication, keep it with the row if the
+row moves, and write it before the ledger seals or retires
 its resident prefix. Later reads preserve the same identity and operands.
 
 Indices and counts use checked exact JSON integers, at most `2**53-1`.

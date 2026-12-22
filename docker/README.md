@@ -14,11 +14,11 @@ never leaves the container**. A pre-transpiled `strategy.cpp` is still
 accepted for back-compat. JSON report on stdout, build/transpile noise on
 stderr.
 
-This checkout documents the **1.4.0 release (2026-10-08)**, pairing engine
-1.4.0 with codegen 1.4.0. The release adds typed/unresolved provenance
-and coded failures, and the harness uses checked settings when the strategy
-exports that API. Use the same-version engine/codegen pair,
-regenerate the C++ and relink; an older image keeps its own harness behavior.
+This checkout documents the **2.0.0 release**, pairing engine 2.0.0 with
+codegen 2.0.0. [CHANGELOG.md](../CHANGELOG.md) lists what changed. The
+harness uses checked settings when the strategy exports that API.
+Use the same-version engine/codegen pair, regenerate the C++ and
+relink; an older image keeps its own harness behavior.
 
 ## Pull (prebuilt)
 
@@ -32,7 +32,7 @@ pair; same-version pairing starts at 1.0.0), for Linux `amd64` and `arm64`.
 docker pull ghcr.io/pineforge-4pass/pineforge-release:latest
 # or pin a hub release (its own X.Y.Z) or an engine/codegen pair:
 docker pull ghcr.io/pineforge-4pass/pineforge-release:X.Y.Z
-docker pull ghcr.io/pineforge-4pass/pineforge-release:engine1.0.0-codegen1.0.0
+docker pull ghcr.io/pineforge-4pass/pineforge-release:engine2.0.0-codegen2.0.0
 ```
 
 A stable release is tagged `X.Y.Z`, `X.Y`, `latest`,
@@ -116,6 +116,10 @@ copy against the host's digest, checks it with the same allowlist used for
 Pine translation, and compiles the copy. The local opt-out skips only the
 digest check. Empty or whitespace-only source, a finding from the allowlist,
 or an allowlist check that cannot run stops the request before compilation.
+
+The container compiles the strategy first, and that needs about 700 MB,
+whatever limit is set for the run (`PINEFORGE_MEMORY_LIMIT_BYTES`). Give it
+1 GB or more.
 
 ### Check the compiled strategy before loading
 
@@ -511,7 +515,7 @@ header) are configured via separate env vars:
 | ----------------------------- | -------------- | --------------------------------------------------------------------- |
 | `PINEFORGE_INPUT_TF`          | auto-detect    | Chart bar timeframe: `'1'`, `'5'`, `'15'`, `'60'`, `'D'`, `'W'`, ...  |
 | `PINEFORGE_SCRIPT_TF`         | = input_tf     | Strategy timeframe; **must be ≥ input_tf** (engine throws otherwise)  |
-| `PINEFORGE_BAR_MAGNIFIER`     | `false`        | `true` enables intra-bar OHLC path sampling for stop/limit fills      |
+| `PINEFORGE_BAR_MAGNIFIER`     | `false`        | `true` enables intra-bar OHLC path sampling for stop/limit fills; a script that declares `use_bar_magnifier = true` runs with it in any case. In the report, `applied_runtime` shows the setting that was given, `diagnostics` what the run used |
 | `PINEFORGE_MAGNIFIER_SAMPLES` | `4`            | Sub-bar sample count when magnifier is on (≥2)                        |
 | `PINEFORGE_MAGNIFIER_DIST`    | `endpoints`    | `uniform`, `cosine`, `triangle`, `endpoints`, `front_loaded`, `back_loaded` |
 | `PINEFORGE_REPORT_SINK_FD`    | unset          | Raw `--report-sink-fd` value; set-empty is forwarded                    |

@@ -38,15 +38,35 @@ trade and account rows, the equity curve, state hashes, report construction
 buffers, output and trace rows, request and calendar caches, script history, container caches and the shared
 scratch pages. Overflow goes to local scratch storage and is read back when
 needed. This can slow the run. It does not shorten history, cap orders or
-trades, or change results, state hashes or continuation data. Speed and
-process memory with the limit: not measured yet.
+trades, or change results, state hashes or continuation data. Results are the
+same with every limit; a small limit takes longer (the smallest took 24 seconds
+where the run without a limit took 8).
 
-Allow separately for the program, fixed work buffers, up to 64 KiB of
-settings changed during a live stream, input bars supplied by the caller,
-pages the caller reads from a mapped report, arrays of a second report held
-at the same time, orders waiting and lots open at one instant, live script
-values and one oversized row. The number is a store budget, not a process
-RSS limit.
+A limit higher than the default lets the stores use more memory than without a
+limit: with ten symbols, 215 MB under a limit of 1 GiB, 115 MB without one. Set
+it to what you want to spend, not as high as possible.
+
+The limit covers the engine's own stores. The price bars, the program itself,
+waiting orders, open positions and the script's own lists come on top, so the
+process uses more than this number. Allow as well for fixed work buffers, up
+to 64 KiB of settings changed during a live stream, pages the caller reads
+from a mapped report, arrays of a second report held at the same time and one
+oversized row.
+
+The container compiles the strategy first, and that needs about 700 MB,
+whatever limit is set for the run. Give it 1 GB or more.
+
+With binary files one bar of another symbol costs the process about 64 bytes,
+and each symbol about 2 MB more. CSV files need more while they are read,
+because each one is read whole. Measured with ten symbols of 200,000 bars:
+`pineforge-run` 162 MB with binary files and 199 MB with CSV, `run_json.py`
+207 MB and 291 MB.
+
+The first report of a live run holds every trade closed before the start for a
+moment, about 10 KB each: 10,000 trades take about 100 MB. Later reports cover
+only new trades. A script that builds a new session text on every bar keeps
+about 13 KB for each different text until the next run. These two figures are
+counted from the code, not measured.
 
 ## Text windows and migration {#memory_text_windows}
 

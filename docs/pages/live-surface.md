@@ -146,7 +146,7 @@ timestamp, as the same tape with the flag off. That row is the kernel's
 path liquidation; the close pass books its own: a carried 9.5 @ 100 short
 with a 0.1 % fee whose tail bar reaches 105 books the adapter's margin call
 1.7504761904761923 @ 105 at the post-script checkpoint, flag on or off
-(the private test `test_adapter_margin_schedule_differential`, E20 f1; `ab9714be`
+(the private test `test_adapter_margin_schedule_differential`; an earlier build
 booked neither route on the tail).
 
 This paragraph used to promise the opposite ("surfaces only at settlement")
@@ -198,7 +198,7 @@ A one-bar array is all tail, so `run(bars, 1)` skips its only ordinary script ca
 Under `process_orders_on_close`, a carried position's margin checkpoints are
 not skipped on the suppressed last bar: the bar-open slice, the kernel's path
 liquidation and the adapter's post-script close pass all run there, as on any
-settled bar (the E20 f1 rows of
+settled bar (see
 the private test `test_adapter_margin_schedule_differential`). Only the ordinary
 script calculation is suppressed.
 
@@ -291,16 +291,17 @@ handle or an out-of-range trade index.
 - a real `strategy.exit` bracket leg — the user's own id, unchanged.
 - a named `strategy.close(id, ...)` — `"Close entry(s) order " + id`.
 - `strategy.close_all()` or an empty target — `"Close position order"`.
-- a margin-call forced liquidation — the sentinel `"__margin_call__"`.
-- an intraday-cap close (`risk.max_intraday_loss`, or the max-filled-orders
-  cap) — empty (`""`).
+- a margin call — `"Close position order"`, with the exit comment `"Margin call"`.
+- a close by a risk limit or the daily filled order limit — its reason, for
+  example `"Close Position (Max Drawdown)"`.
 
 If a close opens a lot on the other side, `strategy_closed_trade_entry_id`
 returns that close's displayed name for the new lot.
 
 A caller matching exit ids back to its own `strategy.close` calls should
 compare with `"Close entry(s) order " + id`. Versions before 2.0.0 returned
-`"__close__" + id` for a named close and `"__close__"` for a position close.
+`"__close__" + id` for a named close, `"__close__"` for a position close,
+`"__margin_call__"` for a margin call and `""` for the daily loss and order limits.
 From 2.0.0 on, `"__close__"` is only an internal label.
 
 `pf_pending_order_v1_t` string fields (`id`, `from_entry`, `oca_name`,
