@@ -260,13 +260,17 @@ void drive_crossing() {
     CHECK(close.closed_units == 3 && close.closed_trade_count == 1);
 }
 
-// Every fill costs 10, so the three entries leave a loss of 30. The cuts of
-// the closing calculation bring it past the drawdown limit of 35 with 2 units
-// held, while the older order waits for the next open.
-struct DrawdownBook final : source::PineStrategyHost {
-    bool buy, older;
+// The orders of the recorded script. Every fill costs 10, so the two entries
+// leave a loss of 20. The closing calculation sends a market close of the 2
+// units, then an immediate close of the 1. That cut brings the loss past the
+// drawdown limit of 25 with 2 units held, while the older close still waits.
+enum class Older { None, Shuts, Turns };
 
-    DrawdownBook(bool is_long, bool with_older) : buy(is_long), older(with_older) {
+struct DrawdownBook final : source::PineStrategyHost {
+    bool buy;
+    Older older;
+
+    DrawdownBook(bool is_long, Older what) : buy(is_long), older(what) {
         source::PineStrategyConfig config;
         config.initial_capital = 100'000;
         config.margin_long = config.margin_short = 0;
@@ -277,36 +281,36 @@ struct DrawdownBook final : source::PineStrategyHost {
         set_syminfo_mintick(1);
         set_syminfo_pointvalue(1);
         set_syminfo_timezone("UTC");
-        set_pine_risk_max_drawdown(35, false);
+        set_pine_risk_max_drawdown(25, false);
     }
 
     void on_source_bar(const Bar&) override {
         constexpr double none = std::numeric_limits<double>::quiet_NaN();
         if (pine_bar_index() == 0) {
             strategy_order("first", buy, 1);
-            strategy_order("second", buy, 1);
             strategy_order("lot", buy, 2);
         }
         if (pine_bar_index() != 1) return;
-        if (older) strategy_order("older", !buy, 3);
-        strategy_close("first", "", none, none, true);
-        strategy_close("second", "", none, none, true);
+        // The last argument is the call's place in the script, as generated code
+        // passes it. Two closes with one place are one order, the later call's.
+        if (older == Older::Shuts) strategy_close("lot", "", none, none, false, 1);
+        strategy_close("first", "", none, none, true, 2);
+        // Sent after the immediate close, which counts only the units that the
+        // waiting orders leave. It is still older than the account's order.
+        if (older == Older::Turns) strategy_order("older", !buy, 3);
     }
 };
 
-// The older order trades 3 first at the next open. It takes the lot of 2 and
-// opens 1 on the other side. The account's close still trades its own 2, so
-// 3 are left there, in lots of 1 and 2. With no older order nothing is left.
-// Next open in a new day, recorded on TradingView on daily bars, where each
-// open starts a day: an older order shuts the lot at the open, and the
-// account's order still trades its full size and opens the other side; without
-// the older order it shuts the position.
-// Next open in the same day, recorded on TradingView on hourly bars, with the
-// limit reached and the next open in one session: the account's order still
-// trades its full size. docs/order-machine.md, Drawdown, says the same: the size
-// is set once, with the units held at the look that detects the breach, and the
-// order trades at the next open after a closing fill.
-void drawdown_at_next_open(bool new_day, bool buy, bool older) {
+// Older::Shuts, recorded on TradingView on daily bars (the next open starts a
+// day) and on hourly bars (limit and next open in one session): the older close
+// shuts the 2 at the open, and the account's order still sells its full 2 and
+// opens one lot on the other side. Older::None, their controls: the account's
+// order shuts the 2 and nothing is left.
+// Older::Turns: the older order of 3 shuts the 2 and opens 1, then the account's
+// order opens 2 more. Two lots: docs/order-machine.md, "What a fill opens": what
+// is left of a fill opens a lot with the id of the order that fills. Recorded on
+// TradingView in this shape for the limit of consecutive losing days.
+void drawdown_at_next_open(bool new_day, bool buy, Older older) {
     const Bar bars[] = {
         {100, 100, 100, 100, 1, T},
         {100, 100, 100, 100, 1, T + 60'000},
@@ -316,25 +320,39 @@ void drawdown_at_next_open(bool new_day, bool buy, bool older) {
     book.run(bars, static_cast<int>(std::size(bars)), "1", "1");
     CHECK(book.last_run_status() == 0 && book.last_error().empty());
     const auto got = book.physical_position();
-    const double units = older ? (buy ? -3 : 3) : 0;
-    const std::size_t lots = older ? 2 : 0;
-    if (got.signed_units == units && got.lot_count == lots) return;
+    const std::size_t lots = older == Older::None ? 0 : older == Older::Shuts ? 1 : 2;
+    const double units = (buy ? -1.0 : 1.0) * (older == Older::None ? 0 : older == Older::Shuts ? 2 : 3);
+    // Which order shut the 2: the account's own, or the older one before it.
+    const auto cause = older == Older::None ? execution::CloseCause::RiskLimit : execution::CloseCause::Script;
+    const bool in_turn = book.closed_trade_count() == 2 && book.get_trade(1).entry_id == "lot"
+        && book.closed_trade_close_cause(1) == static_cast<int>(cause);
+    if (got.signed_units == units && got.lot_count == lots && in_turn) return;
     ++failures;
     std::cerr << "FAIL drawdown " << (buy ? "long" : "short")
               << (new_day ? ", next open in a new day" : ", next open in the same day")
-              << ": expected " << units << " in " << lots << " lots, got "
-              << got.signed_units << " in " << got.lot_count << '\n';
+              << ", older order " << static_cast<int>(older) << ": expected " << units << " in " << lots
+              << " lots, got " << got.signed_units << " in " << got.lot_count
+              << "; the 2 units closed by cause " << static_cast<int>(cause) << " expected\n";
+    for (int i = 0; i < book.report_trade_count(); ++i) {
+        const auto row = book.get_report_trade(i);
+        std::cerr << "  row " << i << ": entry '" << row.entry_id << "' " << (row.is_long ? "long " : "short ")
+                  << row.qty << " bar " << row.entry_bar_index << ", exit '" << row.exit_id << "' bar "
+                  << row.exit_bar_index << ", cause " << book.closed_trade_close_cause(i)
+                  << (row.open_at_end ? ", open at the end\n" : "\n");
+    }
 }
 } // namespace
 
 int main() {
-    for (const bool new_day : {false, true}) {
-        for (const bool buy : {true, false})
-            r4_test::test("drawdown close after an older market order",
-                          [=] { drawdown_at_next_open(new_day, buy, true); });
-        r4_test::test("drawdown close with no older order",
-                      [=] { drawdown_at_next_open(new_day, true, false); });
-    }
+    for (const bool new_day : {false, true})
+        for (const bool buy : {true, false}) {
+            r4_test::test("drawdown close with no older order",
+                          [=] { drawdown_at_next_open(new_day, buy, Older::None); });
+            r4_test::test("drawdown close after an older close of the lot",
+                          [=] { drawdown_at_next_open(new_day, buy, Older::Shuts); });
+            r4_test::test("drawdown close after an older order that turns the position",
+                          [=] { drawdown_at_next_open(new_day, buy, Older::Turns); });
+        }
     r4_test::test("risk close at the opening halt", drive_opening);
     r4_test::test("risk close after a limit fills on the way to the high", drive_crossing);
     return r4_test::failures ? 1 : 0;
