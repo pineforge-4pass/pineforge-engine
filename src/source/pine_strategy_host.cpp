@@ -4870,7 +4870,7 @@ bool source::PineStrategyHost::reads_requested_bar(std::int64_t open_ms) const {
 }
 
 bool source::PineStrategyHost::on_first_bar() const {
-    const auto* bar = requested_bar();
+    const auto* bar = running_request(); // also where its words read the chart's clock
     return (bar ? bar->index : source_bar_index_) == 0;
 }
 
@@ -5489,7 +5489,7 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
                                          const std::string& tf, const std::string& tz,
                                          const std::string& session) const {
     // Several requested bars can arrive on one chart bar, with or without a day list.
-    if (on_first_bar()) return false;
+    if (is_na(prev_ms) || on_first_bar()) return false;
     using Unit = native_calendar::TimeframeUnit;
     const auto period = native_calendar::parse_timeframe(tf);
     // Every day count needs two held opens. Only a single day can be

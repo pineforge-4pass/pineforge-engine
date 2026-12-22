@@ -2253,7 +2253,7 @@ protected:
     // A class-scope name hides every namespace-level overload: the UTC form
     // stays the namespace's.
     bool tf_change(std::int64_t prev_ms, std::int64_t curr_ms, const std::string& tf) const {
-        if (on_first_bar()) return false;
+        if (is_na(prev_ms) || on_first_bar()) return false;
         return pineforge::tf_change(prev_ms, curr_ms, tf);
     }
     // Pine's time(tf, session, tz) and time_close(tf, session, tz), as the
