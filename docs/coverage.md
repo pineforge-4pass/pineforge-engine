@@ -42,7 +42,7 @@
 | Strategy risk               | Supported                                                                  | All six `strategy.risk.*` gates are wired (the Pine adapter's risk state + the fill/order gates): `allow_entry_in` direction allow-list, `max_position_size`, `max_drawdown` (abs / % of peak equity), `max_intraday_loss` (abs / % of equity), `max_cons_loss_days`, and `max_intraday_filled_orders` (latch-till-day-rollover cap-close).                                      |
 | Inputs                      | Value support only                                                         | `unordered_map<string,string>` injection plus typed getters (`get_input_*`). UI metadata is the consumer's problem.                                                                                                                                                                                                                                                 |
 | `ta.*`                      | Broad runtime support                                                      | 59 official Pine v6 `ta.*` functions plus 8 official `ta.*` series variables backed by stateful runtime classes, and a free `pivot_point_levels(...)`. Stateful classes expose both `compute(...)` (advance state) and `recompute(...)` (re-run on the same bar without permanently advancing history).                                                             |
-| `math.*`                    | Narrow runtime backing                                                     | Runtime owns only deterministic `pine_random(...)` and rolling `math::Sum`; everything else is left to consumer-emitted code.                                                                                                                                                                                                                                       |
+| `math.*`                    | Narrow runtime backing                                                     | Runtime owns only the random numbers (`math::RandomStream`) and rolling `math::Sum`; everything else is left to consumer-emitted code.                                                                                                                                                                                                                              |
 | `str.*`                     | Narrow runtime backing                                                     | Runtime owns `pine_str_format`, `pine_str_format_time`, `pine_str_match`, `pine_str_split`, `pine_str_tostring`. `pine_str_format_time` keeps a single-quoted span literal and writes a single `Z` outside quotes as the numeric UTC offset.                                                                                                                                                                                                                                                    |
 | `request.security()`        | Partial                                                                    | Runtime owns the security state machine, ratio / calendar aggregation, lookahead / gaps semantics, lower-TF emulation, per-security diagnostics, and the merge of another symbol's installed bars, which pineforge-codegen 1.0.0 lowers a site of another symbol onto (0.10.4 refuses it).                                                                                                                                                                                                                |
 | Bar magnifier               | Supported                                                                  | TradingView's own intrabars, built from a feed finer than the chart (`source/magnifier_intrabars.hpp`); with the chart's own bars only, OHLC-path sampling with 6 distribution modes plus optional volume-weighted sample density.                                                                                                                                                                                                                                                                          |
@@ -139,7 +139,7 @@ single `.hpp`):
 | Engine             | `engine.hpp`             | `engine_run.cpp`, `engine_stream.cpp`, `engine_execution.cpp`, `engine_orders.cpp`, `engine_path_resolve.cpp`, `engine_trade_accessors.cpp`, `engine_security.cpp`, `engine_lower_tf.cpp`, `engine_report.cpp`, `native_execution_consumer.cpp` | One-shot and continuous lifecycle, native request matching/settlement, orders, reports, inputs / syminfo, magnifier, TF aggregation, and `request.security` plumbing.                  |
 | Engine internals   | `engine_internal.hpp`    | (private cross-TU header)                                                                                                                                                                                                                | `pineforge::internal::*` types and helpers shared between engine `.cpp` partitions; not part of the public ABI.                                               |
 | Technical analysis | `ta.hpp`                 | `ta_moving_averages.cpp`, `ta_oscillators.cpp`, `ta_volatility_trend.cpp`, `ta_extremes_volume.cpp`, `ta_misc.cpp`                                                                                                                       | Official `ta.*` functions and series variables backed by stateful runtime classes with `compute` / `recompute`, plus `pivot_point_levels(...)` free function. |
-| Math               | `math.hpp`               | `math.cpp`                                                                                                                                                                                                                               | Inline `pine_random(...)` PRNG and rolling `math::Sum` class.                                                                                                 |
+| Math               | `math.hpp`               | `math.cpp`                                                                                                                                                                                                                               | Inline `math::RandomStream` generator and rolling `math::Sum` class.                                                                                          |
 | Strings            | `str_utils.hpp`          | `str_utils.cpp`, `str_match.cpp`                                                                                                                                                                                                         | Format, format-time, regex match, split, and numeric-to-string helpers.                                                                                       |
 | Timeframe          | `timeframe.hpp`          | `timeframe.cpp`                                                                                                                                                                                                                          | TF string parsing, ratio computation, calendar detection, `TimeframeAggregator`.                                                                              |
 | Session / time     | `session_time.hpp`       | `session_time.cpp`                                                                                                                                                                                                                       | `pine_time(...)`, `pine_time_close(...)` with session and timezone gating.                                                                                    |
@@ -554,7 +554,7 @@ The runtime exposes only two pieces under math:
 
 | Symbol                                            | Signature                                    | Notes                                                                                                          |
 | ------------------------------------------------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `pine_random(lo, call_site, hi, seed, bar_index)` | inline free function                         | Deterministic SplitMix64-style mixer. Stable across platforms / runs; **not** TradingView's PRNG.              |
+| `math::RandomStream`                              | class with `draw(min, max, seed, place)` / `draw(min, max, seed)` | The numbers of `math.random(min, max, seed)`, one object for each place in the script that calls it. The call with `place`, the number of that place, is for a seed that is fixed before the first bar, 0 if there is none; the other is for a seed that is worked out on each bar. |
 | `math::Sum(length)`                               | class with `compute(src)` / `recompute(src)` | Rolling sum used to back PineScript `math.sum(source, length)`. `na` sources are ignored: output stays `na` until `length` non-`na` values exist, then retains the sum of the last `length` non-`na` values, including on `na`-input bars. |
 
 
@@ -562,6 +562,40 @@ Order-fill rounding to mintick lives on `BacktestEngine::round_to_mintick(price)
 Every other Pine math function is the consumer compiler's responsibility
 — the runtime intentionally provides no `abs`, `sqrt`, trig, `min` /
 `max`, etc. PineForge's transpiler emits those inline against `<cmath>`.
+
+### The numbers of `math.random`
+
+`math.random(min, max, seed)` gives `min + u * (max - min)`, where `u` is the
+next number of Java's standard generator (`java.util.Random`, `nextDouble`)
+that began with the seed. With the same seed these are TradingView's numbers.
+
+- Each place in the script that calls `math.random` has a stream for each seed
+  that it has met. The first call with a seed begins the stream, and a seed that
+  comes back goes on where its stream stood. So `seed = bar_index + 1` gives the
+  first number of each seed, bar by bar.
+- As in Java, the low 48 bits of a seed count. A seed that is `na` draws the
+  numbers of Java's seed 0.
+- A function that is called from two places counts as two places. A request is a
+  place of its own: it takes its numbers on the requested bars and begins with
+  the first of them. A requested bar that is still open gives the same number
+  each time it is worked out.
+- Every execution takes the next number, so a loop gets a new number on every
+  pass. The calculation after a fill (`calc_on_order_fills`) takes the next
+  number too: no recalculation gives one back. For the ticks inside a forming
+  bar the same is taken over from there; no recording shows it.
+- `max` may lie below `min`. An end that is `na` gives `na`, and the number is
+  taken all the same.
+- The numbers count from the first bar the script runs on, so a run with a seed
+  gives TradingView's numbers only when it begins on the same first bar as
+  TradingView's chart.
+- Without a seed, or with a 0 that is fixed before the first bar (a constant, an
+  input, a `syminfo` value, a `var` that never changes), TradingView begins
+  anywhere and cannot repeat its own run; ours begins at a fixed number for each
+  place, so a run gives the same trades each time.
+- A seed that is worked out on each bar and is 0 begins no stream: the place goes
+  on with the stream that it drew from last, and before its first seed it draws
+  from state 0 of the generator. So `seed = bar_index` gives 0.0000000000 on the
+  first bar, and after it the first number of each seed.
 
 ## Strings (`<pineforge/str_utils.hpp>`)
 
@@ -1049,14 +1083,6 @@ Currently `ensure_supported_lower_tf_emulation_flags(...)` throws when
 - **Feasibility:** *Out of scope by design*. Mechanically possible — just remove the guard — but `lookahead_on` combined with synthesized intrabar bars exposes information from a not-yet-complete sub-bar. That is a backtest-validity footgun.
 - **Future story:** No plan to enable it. Higher-TF aggregation already honours `lookahead_on` for partial updates (which is the legitimate use case); the lower-TF synthesis path is fundamentally incompatible with backtest-honest lookahead.
 - **Why not done yet:** Intentional rejection, not an oversight.
-
-#### TradingView-exact PRNG parity
-
-`math.random(...)` byte-for-byte matching TradingView's stream.
-
-- **Feasibility:** *Out of scope by design*. PRNG is deterministic and reproducible across runs / platforms; that is the contract PineForge advertises for paid-parity. TV's PRNG is undocumented and would need black-box reverse engineering to match exactly.
-- **Future story:** None. Determinism is preferred over TV-byte parity. If TradingView publishes their generator we can revisit.
-- **Why not done yet:** Trade-off was made explicitly; see the `pine_random` SplitMix64 comment in `math.hpp`.
 
 ## Deliberate differences from TradingView
 

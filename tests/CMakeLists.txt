@@ -2801,7 +2801,7 @@ add_test(
 )
 
 # When PINEFORGE_ENABLE_COVERAGE is ON we also instrument the test
-# binaries — header-only code (Series, na, color, log, math::pine_random)
+# binaries — header-only code (Series, na, color, log, math::RandomStream)
 # is otherwise reported as 0% because it's only inlined into test TUs.
 if(PINEFORGE_ENABLE_COVERAGE)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")

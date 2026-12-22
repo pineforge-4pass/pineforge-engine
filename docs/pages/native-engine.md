@@ -4396,7 +4396,7 @@ surface"); the short version:
   ones: `NumericMatrix` / `GenericMatrix<T>` (`matrix.hpp`,
   `generic_matrix.hpp`), `timeframe_time` / `local_hour` /
   `session_in_market` (`session_time.hpp`), `str_format` / `str_tostring`
-  (`str_utils.hpp`), `deterministic_random` (`math.hpp`) and
+  (`str_utils.hpp`) and
   `float_band_eq` … (`ta_compare_band.hpp`). The `Pine*` / `pine_*`
   spellings are exact deprecated aliases kept for generated code; the
   `pine_float_*` shim ships only with the source layer

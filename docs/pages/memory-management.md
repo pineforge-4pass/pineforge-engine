@@ -2117,6 +2117,7 @@ profile it is the inherited arena, which counts as memory.
 | Open lots | Open lots: 400 bytes for a lot in all three books, and its text | They stay in memory. `pyramiding` limits the lots of `strategy.entry` |
 | Order names and their pairs | Different names, by [the formula](#memory_formula) | Scratch, or the slab. The admitted maxima bound them |
 | History of series and indicators | The bars back that the script asks for | Scratch. All of them share one cache |
+| Seeds of `math.random` | Different seeds: 16 bytes for each one after the first of a place, and the free slots of its table | Scratch, in the same cache |
 | Maps, matrices and drawings of the script | What the script stores | Scratch, above their [windows](#memory_script_windows) |
 | Lists, texts and objects of the script | What the script stores | They stay in memory |
 | Request and calendar caches, work buffers | Nothing | A cache drops an entry and works it out again |

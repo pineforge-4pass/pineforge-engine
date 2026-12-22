@@ -617,7 +617,7 @@ safe; ✅ here is not a claim that those rejected boundaries are supported.
 | `math.max()` | fn | 🔧 Transpiler | Variadic max inline | |
 | `math.min()` | fn | 🔧 Transpiler | Variadic min inline | |
 | `math.pow()` | fn | 🔧 Transpiler | `std::pow()` | |
-| `math.random()` | fn | ✅ Runtime | `pine_random(...)` in `math.hpp` (SplitMix64, not TV-exact) | |
+| `math.random()` | fn | ✅ Runtime | `math::RandomStream` in `math.hpp` (with a seed, TradingView's numbers) | |
 | `math.round()` | fn | 🔧 Transpiler | `std::round()` | |
 | `math.round_to_mintick()` | fn | ✅ Runtime | `round_to_mintick()` on `BacktestEngine` | 2026-06-10: codegen now actually calls the guarded engine method (NaN / `mintick<=0` safe); previously inlined an unguarded `std::round` |
 | `math.sign()` | fn | 🔧 Transpiler | Inline signum | |
