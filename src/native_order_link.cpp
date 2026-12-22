@@ -1126,10 +1126,10 @@ NativeOrderLink::Due NativeOrderLink::look(double price, Steps waiting) {
     if (!owner.record_breach(*owner.downcast_host_, event)
         || owner.risk_limits()->action == NativeRiskAction::BlockOpenings)
         return std::move(next.due);
-
-    // The account takes the balance at its turn in place of a call.
-    const auto held = om::AccountTurn::position(account_);
-    if (!held) {
+    // The account takes the balance at its turn in place of a call. One such close waits at a time.
+    const bool waits = std::any_of(machine_.orders().begin(), machine_.orders().end(),
+        [](const om::Order& order) { return order.margin && order.close; });
+    if (waits || !om::AccountTurn::position(account_)) {
         withdraw_call();
         return {};
     }
