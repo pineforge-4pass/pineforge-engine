@@ -1103,7 +1103,7 @@ def check_texts(files):
     if ('spec.timeframe_undetected' not in spec_src
             or 'InvalidUndetectedTimeframe' not in spec_src
             or 'spec.slot_label_policy' not in spec_src
-            or 'spec.legacy_tolerance' not in spec_src
+            or 'valid_legacy_tolerance(spec.legacy_tolerance)' not in spec_src
             or 'spec.path_order' not in spec_src
             or 'spec.abort_reporting' not in spec_src
             or 'spec.report_policy' not in spec_src
