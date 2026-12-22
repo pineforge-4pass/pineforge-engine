@@ -1039,10 +1039,10 @@ The adapter records a partial exit by lot and exit ID (`reduced`,
 `include/orders/call.hpp:453-461`). Changing the percentage or cancelling
 the remaining legs does not give that ID a fresh bracket on the same lot.
 When the caller repeats the exit, the adapter looks up the fill before
-choosing a reservation (`targets`, `include/orders/call.hpp:580-591`).
+choosing a reservation (`targets`, `include/orders/call.hpp:581-592`).
 An exit cancelled before it fills can still be replaced.
 The adapter drops the fill record when it
-retires the lot (`retire`, `include/orders/call.hpp:709-776`).
+retires the lot (`retire`, `include/orders/call.hpp:710-777`).
 Native hosts choose their own bracket policy.
 
 ### From strategy.exit to submit_bracket
@@ -1531,7 +1531,7 @@ Native requests use `src/native_matching.hpp` through
 `NativeExecutionConsumer`. The old Pine path resolver was removed, along with
 the walk in `resolve_exit_path_fill`. The implementation of `entry_stop_first_touch`
 is gone; its declaration remains (`entry_stop_first_touch` `src/engine_internal.hpp:135`). The order machine
-now finds the next crossing in `next` (`src/order_machine.cpp:2744-2749`).
+now finds the next crossing in `next` (`src/order_machine.cpp:2760-2765`).
 
 Those rows are now a matcher-side projection. `tests/trail_exit_product_probe.hpp`
 builds each resolver scenario — a position at an entry price with a carried
@@ -1972,13 +1972,13 @@ under the ticket the model or the run named. A host running its own forced
 close states the cause on the row it produced.
 
 `closed_trade_close_cause(i)` (`engine.hpp:2808`) is the C++ read and
-`strategy_closed_trade_close_cause` (`pineforge.h:1651`) the C one, with the
+`strategy_closed_trade_close_cause` (`pineforge.h:1654`) the C one, with the
 same numbering: `-1` for a bad index or a NULL handle, `0` UNKNOWN, `1`
 SCRIPT, `2` BRACKET, `3` MARGIN_CALL, `4` INTRADAY_LOSS_CAP, `5`
 INTRADAY_FILL_CAP, `6` RANGE_END. A row closed at the end of the run
 (`open_at_end`) always answers `6`, ahead of every other cause. The ticket a
 row was booked under is `strategy_closed_trade_entry_id` /
-`_exit_id` / `_exit_comment` (`pineforge.h:1570-1584`), which index exactly the
+`_exit_id` / `_exit_comment` (`pineforge.h:1573-1587`), which index exactly the
 rows of `fill_report`'s trade array and take any handle this engine produces
 — including a `pf_strategy_t` from `strategy_native_host_create_v1`, which is
 how a C host reads back the machine's numbered margin call.

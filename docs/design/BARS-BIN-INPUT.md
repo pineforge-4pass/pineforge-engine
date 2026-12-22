@@ -399,8 +399,8 @@ separately. The runner sets it to `0` even when it supports binary extra feeds.
 | Always emits `capabilities.selected_window_bars_bin_version = 0`, including when the borrowed runtime export is absent. | `selected_window_bars_bin_version` docker/run_json.py:5344; `selected_window_bars_bin_version` tests/test_run_json_bin.py:462 |
 
 Version/info surfaces are separate: the C API exposes `pf_version_get`
-include/pineforge/pineforge.h:2082 and `pf_version_string`
-include/pineforge/pineforge.h:2096. The runner's `engine_version`
+include/pineforge/pineforge.h:2085 and `pf_version_string`
+include/pineforge/pineforge.h:2099. The runner's `engine_version`
 docker/run_json.py:2593 collects `version_string`, `major`, `minor`, `patch`,
 `commit_sha`; none of those fields is the binary-input feature indicator
 (`eng` docker/run_json.py:2596-2597; `eng` docker/run_json.py:2601;

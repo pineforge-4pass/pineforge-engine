@@ -37,11 +37,11 @@ order path. Placement evidence still distinguishes stop and limit holds in
 and `ExitActivationPolicy::holds_limit` (`src/compat/pine/exit_activation.cpp:26`).
 
 The order link hands the exit call to the order rules in `OrderLink::exit`
-(`src/source/order_link_calls.cpp:375-399`). The machine puts existing exits
-to sleep for a market exit (`sleep_exits` `src/order_machine.cpp:2399-2401`) and
-reviews reservations per lot (`review` `src/order_machine.cpp:2249-2268`).
+(`src/source/order_link_calls.cpp:378-402`). The machine puts existing exits
+to sleep for a market exit (`sleep_exits` `src/order_machine.cpp:2415-2417`) and
+reviews reservations per lot (`review` `src/order_machine.cpp:2265-2284`).
 When it rebuilds the working legs, a repeated call can keep a matching
-record's place (`make` `src/order_machine.cpp:2130-2204`).
+record's place (`make` `src/order_machine.cpp:2146-2220`).
 
 One observation window owns its current and pre-observation extrema. It omits the
 selected decline observation in the reducer itself, keeps disabled-trail observations for historical
