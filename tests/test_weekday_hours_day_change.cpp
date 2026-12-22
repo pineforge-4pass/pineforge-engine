@@ -188,7 +188,7 @@ bool early_bars_step(int back) {
 bool closed_end_returns() {
     Steps chart;
     chart.bars_back = -1;
-    if (!run_steps(chart, "0930-1600:23456#20240113/")) {
+    if (!run_steps(chart, "0930-1600:23456#20240113/x")) {
         std::cerr << "NOT COMPARED: the run did not finish\n";
         return false;
     }
