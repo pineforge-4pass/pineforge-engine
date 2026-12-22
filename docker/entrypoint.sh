@@ -12,7 +12,7 @@
 # Mount points:
 #   /in/strategy.pine  user's PineScript v6 source   (preferred)
 #   /in/strategy.cpp   pre-transpiled TU             (back-compat; used if no .pine)
-#   /in/ohlcv.csv      required (unless transpile-only or memory plan): timestamp,open,high,low,close,volume
+#   /in/ohlcv.csv      required (unless transpile-only or memory plan): timestamp,open,high,low,close,volume, or TradingView's chart export (time, volume shown)
 #   (provide exactly one of strategy.pine / strategy.cpp)
 #
 # Transpile-only mode:

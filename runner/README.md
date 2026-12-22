@@ -35,7 +35,8 @@ computed order actions, not an exchange connection.
 For `pineforge-run`, supply both flags together or omit both:
 
 - `--aux-security-feed <path>` supplies a CSV for same-symbol `request.security`
-  calls. Use `timestamp` in milliseconds and `open,high,low,close,volume` columns.
+  calls. Use `timestamp` in milliseconds and `open,high,low,close,volume` columns, or
+  TradingView's chart export (`time` in seconds or dated, volume shown).
 - `--aux-security-input-tf <tf>` gives the CSV bar interval. It must be finer
   than the chart interval and divide it evenly.
 

@@ -2951,6 +2951,75 @@ def _aux_timestamp(cell: str) -> int:
     return stamp
 
 
+_BAR_NAMES = ("open", "high", "low", "close", "volume", "timestamp", "time_close")
+_TIME_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_TIME_OF_DATE = re.compile(r"T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:Z|([+-])([0-9]{2}):([0-9]{2}))")
+
+
+class _BadTime(ValueError):
+    """A cell of a `time` column that gives no open time; the text says why."""
+
+
+def _time_reader(whole):
+    """What gives the open time, in milliseconds, of a cell of a `time` column: whole seconds,
+    read by `whole`, or a date with a time and an offset such as 2024-01-02T09:30:00-05:00.
+    The first row says which of the two the column holds."""
+    dated = None
+
+    def read(cell):
+        nonlocal dated
+        text = (cell or "").strip(" \t\r\n\v\f")
+        date = _TIME_DATE.match(text) is not None
+        if date and len(text) == 10:
+            raise _BadTime("time is a date without a time, which does not say when the bar "
+                           "opened; export the file with UNIX timestamp")
+        if dated is not None and dated != date:
+            raise _BadTime("time is not a date with a time and an offset, as in the first row"
+                           if dated else "time is not whole seconds, as in the first row")
+        dated = date
+        if not date:
+            seconds = whole(text)
+            if abs(seconds) >= 10**11:  # twelve digits or more are no seconds
+                raise _BadTime("a column named time holds seconds; "
+                               "milliseconds belong in a column named timestamp")
+            return seconds * 1000
+        match = _TIME_OF_DATE.fullmatch(text, 10)
+        if match:
+            hours, minutes = int(match[5] or 0), int(match[6] or 0)
+            if hours <= 23 and minutes <= 59:
+                with suppress(ValueError):  # there is no such day or hour
+                    at = datetime(int(text[:4]), int(text[5:7]), int(text[8:10]),
+                                  int(match[1]), int(match[2]), int(match[3]), tzinfo=timezone.utc)
+                    ahead = (hours * 60 + minutes) * 60
+                    return (int(at.timestamp()) - (-ahead if match[4] == "-" else ahead)) * 1000
+        raise _BadTime("time is not a date with a time and an offset, "
+                       "such as 2024-01-02T09:30:00-05:00")
+
+    return read
+
+
+def _price_columns(header, whole):
+    """How the rows of a price file are read: the header's own spelling for each of our names,
+    what gives the open time of a cell in milliseconds, and whether that is a `time` column.
+
+    A file with `timestamp`, and one with neither, is read by our names and its open time by
+    `whole`. One with `time` and no `timestamp` is TradingView's: `time` is the open time of
+    each bar. Its other names count in any capitals; the name as we write it goes before other
+    spellings, and of equals the last counts."""
+    columns = {name: name for name in _BAR_NAMES}
+    if "timestamp" not in header:
+        # TradingView's file may begin with a byte-order mark.
+        spelt = [(own if at else own.removeprefix("\ufeff"), own) for at, own in enumerate(header)]
+        exact = dict(spelt)
+        if "time" in exact:
+            loose = {title.lower(): own for title, own in spelt}
+            for name in _BAR_NAMES:
+                columns[name] = exact.get(name, loose.get(name, name))
+            columns["timestamp"] = exact["time"]
+            return columns, _time_reader(whole), True
+    return columns, whole, False
+
+
 def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
     """The original DictReader path; each row goes straight into the one array."""
     option = "--aux-security-feed" if auxiliary else "--ohlcv"
@@ -2961,19 +3030,25 @@ def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
     try:
         with source.text(encoding) as f:
             reader = csv.DictReader(f)
+            columns, opened, by_time = _price_columns(reader.fieldnames or [], timestamp)
             for row in reader:
                 try:
                     parsed = (
-                        float(row["open"]),
-                        float(row["high"]),
-                        float(row["low"]),
-                        float(row["close"]),
-                        float(row["volume"]),
-                        timestamp(row["timestamp"]),
+                        float(row[columns["open"]]),
+                        float(row[columns["high"]]),
+                        float(row[columns["low"]]),
+                        float(row[columns["close"]]),
+                        float(row[columns["volume"]]),
+                        opened(row[columns["timestamp"]]),
                     )
                 except KeyError as e:
+                    advice = ("; show the volume on the chart and export again"
+                              if by_time and e.args[0] == "volume" else "")
                     raise _bars_unreadable(
-                        f"{option}: {csv_path}: no column {e.args[0]}", "columns") from None
+                        f"{option}: {csv_path}: no column {e.args[0]}{advice}", "columns") from None
+                except _BadTime as e:
+                    raise _bars_unreadable(
+                        f"{option}: {csv_path} line {reader.line_num}: {e}", "value") from None
                 except (TypeError, ValueError):
                     raise _bars_unreadable(
                         f"{option}: {csv_path} line {reader.line_num}: not a number",
@@ -4127,7 +4202,8 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
     """One feed CSV -> ctypes bars and closes plus its record. Columns:
     timestamp (open, unix ms), open, high, low, close, optional volume (empty or
     NaN when the symbol publishes none) and optional time_close (unix ms); other
-    columns are ignored."""
+    columns are ignored. TradingView's file has `time` in place of timestamp
+    (`_price_columns`)."""
     where = f"--symbol-feeds: feed {symbol}@{tf} ({path})"
 
     def misplaced(line, ts, close, next_line=None, next_open=None):
@@ -4152,21 +4228,25 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
                 source.count()
             bars, closes = _Records(BarC, source.rows), _Records(ctypes.c_int64, source.rows)
             reader = csv.DictReader(source.text("utf-8-sig"))
-            columns = reader.fieldnames or []
+            header = reader.fieldnames or []
+            columns, opened, _ = _price_columns(header, int)
             missing = [c for c in ("timestamp", "open", "high", "low", "close")
-                       if c not in columns]
+                       if columns[c] not in header]
             if missing:
                 raise SymbolFeedsError(f"{where}: no column {', '.join(missing)}",
                                        "feed_columns_missing")
             for row in reader:
                 line = reader.line_num
                 try:
-                    ts = int(row["timestamp"])
-                    o, h, l, c = (float(row[k]) for k in ("open", "high", "low", "close"))
-                    vol = (row.get("volume") or "").strip()
+                    ts = opened(row[columns["timestamp"]])
+                    o, h, l, c = (float(row[columns[k]]) for k in ("open", "high", "low", "close"))
+                    vol = (row.get(columns["volume"]) or "").strip()
                     v = float(vol) if vol else math.nan
-                    cell = (row.get("time_close") or "").strip()
+                    cell = (row.get(columns["time_close"]) or "").strip()
                     close = int(cell) if cell else None  # empty: open + timeframe
+                except _BadTime as e:
+                    raise SymbolFeedsError(f"{where} line {line}: {e}",
+                                           "feed_value_not_number") from None
                 except (TypeError, ValueError):
                     raise SymbolFeedsError(f"{where} line {line}: not a number",
                                            "feed_value_not_number") from None
@@ -6062,7 +6142,10 @@ def _main(argv, binary_inputs) -> int:
     ap = _MetricsArgumentParser(description=__doc__,
                          formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--so",        type=Path, default=None, help="strategy.so path")
-    ap.add_argument("--ohlcv", type=Path, default=None, help="OHLCV CSV path")
+    ap.add_argument("--ohlcv", type=Path, default=None,
+                    help="OHLCV CSV path: timestamp (unix ms),open,high,low,close,volume, or "
+                         "TradingView's chart export (time in unix seconds or as a date with a "
+                         "time and an offset; volume shown)")
     ap.add_argument("--inputs",    default="",
                     help='JSON object overriding input.*() values, e.g. \'{"Fast Length": "8"}\'')
     ap.add_argument("--overrides", default="",

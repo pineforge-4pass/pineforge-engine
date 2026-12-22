@@ -279,6 +279,91 @@ void validate_feed(const Bars& bars) {
     }
 }
 
+// The columns of a price file that has `time` and no `timestamp`, as TradingView writes it:
+// `time` is the open time of each bar. The other names count in any capitals; the name as
+// written here goes before other spellings, and of equals the last counts. False, with
+// `index` as it was, for a file without `time`.
+bool time_columns(const vector<string_view>& header, const char* const (&names)[7],
+                  std::array<std::size_t, 7>& index) {
+    auto found = index;
+    for (std::size_t k = 0; k < found.size(); ++k) {
+        const string_view name = k == 5 ? "time" : names[k];
+        auto exact = string::npos, other = string::npos;
+        for (std::size_t i = 0; i < header.size(); ++i) {
+            auto title = header[i];
+            // TradingView's file may begin with a byte-order mark.
+            if (!i && title.substr(0, 3) == "\xef\xbb\xbf") title.remove_prefix(3);
+            if (title == name) exact = i;
+            else if (k != 5 && lowercase(string(title)) == name) other = i;
+        }
+        found[k] = exact != string::npos ? exact : other;
+    }
+    if (found[5] == string::npos) return false;
+    index = found;
+    return true;
+}
+
+// Whether `text` begins as `shape` does: a `d` there stands for a digit, any other
+// character for itself.
+bool shaped(string_view text, string_view shape) {
+    if (text.size() < shape.size()) return false;
+    for (std::size_t i = 0; i < shape.size(); ++i)
+        if (shape[i] == 'd' ? text[i] < '0' || text[i] > '9' : text[i] != shape[i]) return false;
+    return true;
+}
+
+// A cell of a `time` column that gives no open time, with the words for it.
+struct BadTime { const char* why; };
+
+// One cell of a `time` column in milliseconds: whole seconds, or a date with a time and an
+// offset such as 2024-01-02T09:30:00-05:00. The first row says which of the two the column
+// holds; `dated` keeps that.
+int64_t time_cell(string_view cell, std::optional<bool>& dated) {
+    constexpr auto space = " \t\r\n\v\f";
+    const auto first = cell.find_first_not_of(space);
+    const auto text = first == cell.npos
+        ? string_view{} : cell.substr(first, cell.find_last_not_of(space) + 1 - first);
+    const bool date = shaped(text, "dddd-dd-dd");
+    if (date && text.size() == 10)
+        throw BadTime{"time is a date without a time, which does not say when the bar opened; "
+                      "export the file with UNIX timestamp"};
+    if (dated && *dated != date)
+        throw BadTime{*dated ? "time is not a date with a time and an offset, as in the first row"
+                             : "time is not whole seconds, as in the first row"};
+    dated = date;
+    if (!date) {
+        const auto seconds = number<int64_t>(text);
+        // Twelve digits or more are no seconds.
+        if (seconds >= 100000000000 || seconds <= -100000000000)
+            throw BadTime{"a column named time holds seconds; "
+                          "milliseconds belong in a column named timestamp"};
+        return seconds * 1000;
+    }
+    const BadTime bad{"time is not a date with a time and an offset, "
+                      "such as 2024-01-02T09:30:00-05:00"};
+    const bool utc = text.size() == 20 && shaped(text, "dddd-dd-ddTdd:dd:ddZ");
+    const bool offset = text.size() == 25 && (text[19] == '+' || text[19] == '-')
+        && shaped(text, "dddd-dd-ddTdd:dd:dd") && shaped(text.substr(20), "dd:dd");
+    if (!utc && !offset) throw bad;
+    const auto two = [&](std::size_t i) { return (text[i] - '0') * 10 + (text[i + 1] - '0'); };
+    const int year = two(0) * 100 + two(2), month = two(5), day = two(8);
+    const int hour = two(11), minute = two(14), second = two(17);
+    const int ahead_hours = utc ? 0 : two(20), ahead_minutes = utc ? 0 : two(23);
+    std::tm t{};
+    t.tm_year = year - 1900;
+    t.tm_mon = month - 1;
+    t.tm_mday = day;
+    t.tm_hour = hour;
+    t.tm_min = minute;
+    t.tm_sec = second;
+    const std::time_t local = ::timegm(&t);
+    // timegm carries a field that is too large into the next one.
+    if (year < 1 || t.tm_mon != month - 1 || t.tm_mday != day || hour > 23 || minute > 59
+        || second > 59 || ahead_hours > 23 || ahead_minutes > 59) throw bad;
+    const int64_t ahead = (ahead_hours * 60 + ahead_minutes) * 60;
+    return (static_cast<int64_t>(local) - (offset && text[19] == '-' ? -ahead : ahead)) * 1000;
+}
+
 enum class CsvMode { Values, Snapshot, AuxSecurity };
 
 Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
@@ -295,10 +380,13 @@ Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
     for (std::size_t k = 0; k < index.size(); ++k) {
         index[k] = string::npos;
         for (std::size_t i = 0; i < header.size(); ++i) if (header[i] == names[k]) index[k] = i;
+    }
+    // Without `timestamp`, a column `time` gives the open times.
+    const bool by_time = index[5] == string::npos && time_columns(header, names, index);
+    for (std::size_t k = 0; k < index.size(); ++k)
         if (aux && k != 4 && k != 6 && index[k] == string::npos)
             throw Failure(string("no column ") + names[k], "symbol_feeds_refused",
                           object({{"reason","feed_columns_missing"}}));
-    }
     Array<pf_bar_t> rows(expected);
     Array<int64_t> closes(aux ? expected : 0);
     auto hash = identity(aux);
@@ -308,18 +396,28 @@ Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
         hash_rows(hash, rows.data() + hashed, aux ? closes.data() + hashed : nullptr, rows.size - hashed);
         hashed = rows.size;
     };
+    std::optional<bool> dated;  // whether a `time` column holds dates
     while (csv.more()) {
         const auto& row = csv.next();
         if (row.empty()) continue;
         auto cell = [&](std::size_t k) -> string_view {
             if (!aux && index[k] == string::npos)
-                throw Failure(label + path + ": no column " + names[k], "chart_bars_unreadable",
-                              object({{"reason","columns"}}));
+                throw Failure(label + path + ": no column " + names[k] +
+                                  (by_time && k == 4 ? "; show the volume on the chart and export again" : ""),
+                              "chart_bars_unreadable", object({{"reason","columns"}}));
             return index[k] < row.size() ? row[index[k]] : string_view{};
+        };
+        auto open_time = [&] {
+            return by_time ? time_cell(cell(5), dated) : number<int64_t>(cell(5));
+        };
+        auto bad_row = [&](const char* why) {
+            throw Failure(label + path + " line " + std::to_string(csv.line) + ": " + why,
+                          aux ? "symbol_feeds_refused" : "chart_bars_unreadable",
+                          object({{"reason", aux ? "feed_value_not_number" : "value"}}));
         };
         pf_bar_t b{};
         try {
-            if (aux) b.timestamp = number<int64_t>(cell(5));
+            if (aux) b.timestamp = open_time();
             b.open = number<double>(cell(0));
             b.high = number<double>(cell(1));
             b.low = number<double>(cell(2));
@@ -328,7 +426,7 @@ Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
                                                     : number<double>(cell(4));
             if (security && cell(5).find('_') != string_view::npos)
                 throw std::invalid_argument("expected a decimal timestamp");
-            if (!aux) b.timestamp = number<int64_t>(cell(5));
+            if (!aux) b.timestamp = open_time();
             else {
                 if (!valid(b)) throw FeedInputError("invalid auxiliary row", "feed_value_invalid");
                 if (!within(b.timestamp)) throw FeedInputError("invalid auxiliary row", "feed_time_out_of_range");
@@ -337,10 +435,9 @@ Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
                 closes.push(close);
             }
         } catch (const std::invalid_argument&) {
-            throw Failure(label + path + " line " +
-                          std::to_string(csv.line) + ": not a number",
-                          aux ? "symbol_feeds_refused" : "chart_bars_unreadable",
-                          object({{"reason", aux ? "feed_value_not_number" : "value"}}));
+            bad_row("not a number");
+        } catch (const BadTime& bad) {
+            bad_row(bad.why);
         }
         rows.push(b);
         if (rows.size - hashed == 4096) flush();

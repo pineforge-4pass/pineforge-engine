@@ -359,10 +359,13 @@ GOOD = csv_text(bars(T0, H4, 2))
      "syminfo.session must be a non-empty string"),
     ({"E": {"syminfo": {"trading_hours": 5}, "feeds": {"240": "f.csv"}}}, {"f.csv": GOOD},
      "syminfo.trading_hours must be a non-empty string"),
+    ({"E": {"feeds": {"240": "f.csv"}}}, {"f.csv": "time,open,high,low,close\n2024-01-02,1,2,3,4\n"},
+     "line 2: time is a date without a time, which does not say when the bar opened"),
 ], ids=["4h", "60m", "D-and-1D", "unknown-entry-key", "feeds-list", "empty-symbol",
         "control-char", "empty-path", "missing-file", "missing-column", "not-a-number",
         "infinite-price", "negative-volume", "decreasing", "wrong-timeframe", "mintick-zero",
-        "mintick-string", "syminfo-list", "session-number", "trading-hours-number"])
+        "mintick-string", "syminfo-list", "session-number", "trading-hours-number",
+        "time-date-only"])
 def test_bad_index_or_feed_is_refused_by_name(tmp_path, symbols, files, message):
     with pytest.raises(run_json.SymbolFeedsError, match=None) as e:
         run_json.load_symbol_feeds(index(tmp_path, symbols, files))

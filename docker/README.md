@@ -109,7 +109,7 @@ Mount points (provide exactly one of `strategy.pine` / `strategy.cpp`):
 | ---------------- | --------------------- | :------: | --------------------------------- |
 | `strategy.pine`  | `/in/strategy.pine`   | preferred | PineScript v6 source; transpiled in-container |
 | `strategy.cpp`   | `/in/strategy.cpp`    | back-compat | Pre-transpiled PineForge translation unit (used only if no `.pine`). Must pass the bundled codegen allowlist. The host must set `PINEFORGE_STRATEGY_CPP_SHA256` to the SHA-256 of those exact bytes unless `PINEFORGE_ALLOW_UNATTESTED_CPP=1` (local trust only; a hosted caller must never set it). |
-| `ohlcv.csv`      | `/in/ohlcv.csv`       | yes      | `timestamp,open,high,low,close,volume` |
+| `ohlcv.csv`      | `/in/ohlcv.csv`       | yes      | `timestamp,open,high,low,close,volume`, or TradingView's "Download chart data" file as it is: `time` (UNIX seconds, or dates with a time and an offset) in place of `timestamp`, with the volume shown on the chart |
 
 The entrypoint copies mounted C++ into its work directory. It verifies that
 copy against the host's digest, checks it with the same allowlist used for
@@ -762,7 +762,7 @@ docker run --rm \
   whole minutes as a bare integer (`"240"`, never `"4h"`), else `<n>D|W|M|S`;
   a bare `D`/`W`/`M`/`S` is folded to `1D`/`1W`/`1M`/`1S`. A request at
   `timeframe.period` (or `""`) reads the feed at the chart's timeframe.
-- A feed is a CSV like `ohlcv.csv` (`timestamp,open,high,low,close,volume`; an
+- A feed is a CSV like `ohlcv.csv` (`timestamp,open,high,low,close,volume`, or TradingView's file; an
   empty volume is a symbol that publishes none), paths relative to the index.
   Each bar's close is its open plus the timeframe (calendar months for `M`),
   right for a 24x7 symbol; give a session-bound symbol a `time_close` column

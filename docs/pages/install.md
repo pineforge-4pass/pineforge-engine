@@ -108,6 +108,9 @@ docker run --rm \
   ghcr.io/pineforge-4pass/pineforge-release:latest > report.json
 ```
 
+The price file may also be TradingView's "Download chart data" file as it is,
+with the volume shown on the chart.
+
 See [`docker/README.md`](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md)
 for the full mount + JSON schema reference. This tree keeps that harness
 (`docker/entrypoint.sh`, `docker/run_json.py`) but no Dockerfile; the image's

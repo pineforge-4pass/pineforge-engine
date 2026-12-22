@@ -832,8 +832,21 @@ def test_help_is_not_a_failure(monkeypatch):
      ": not a UTF-8 CSV ("),
     ("open,high,low,close,volume,timestamp\n", "empty", ": no bars"),
     ("", "empty", ": no bars"),
+    ("time,open,high,low,close,Volume\n2024-01-02,1,2,0.5,1.5,3\n", "value",
+     " line 2: time is a date without a time, which does not say when the bar opened; "
+     "export the file with UNIX timestamp"),
+    ("time,open,high,low,close,Volume\n1710053940000,1,2,0.5,1.5,3\n", "value",
+     " line 2: a column named time holds seconds; milliseconds belong in a column named timestamp"),
+    ("time,open,high,low,close\n1710053940,1,2,0.5,1.5\n", "columns",
+     ": no column volume; show the volume on the chart and export again"),
+    ("time,open,high,low,close,Volume\n2024-02-30T09:30:00Z,1,2,0.5,1.5,3\n", "value",
+     " line 2: time is not a date with a time and an offset, such as 2024-01-02T09:30:00-05:00"),
+    ("time,open,high,low,close,Volume\n2024-03-10T01:59:00-05:00,1,2,0.5,1.5,3\n"
+     "1710054000,1,2,0.5,1.5,3\n", "value",
+     " line 3: time is not a date with a time and an offset, as in the first row"),
 ], ids=["missing", "no-volume", "not-a-number", "short-row", "not-utf8", "header-only",
-        "empty-file"])
+        "empty-file", "time-date-only", "time-milliseconds", "time-no-volume", "time-no-such-day",
+        "time-two-kinds"])
 def test_an_unreadable_ohlcv_is_chart_bars_unreadable(harness, tmp_path, content, reason, text):
     path = tmp_path / "bars.csv"
     if isinstance(content, bytes):
@@ -852,6 +865,49 @@ def test_an_unreadable_ohlcv_is_chart_bars_unreadable(harness, tmp_path, content
 def test_load_bars_failures_stay_value_errors(tmp_path):
     with pytest.raises(ValueError):
         run_json.load_bars(tmp_path / "missing.csv")
+
+
+# TradingView's price file: `time` in place of timestamp, `Volume` with a capital and further
+# columns. The clock changes between the two dates.
+TIME_HEADER = "time,open,high,low,close,Volume,Volume MA,note\n"
+TIME_DATES = (TIME_HEADER + "2024-03-10T01:59:00-05:00,1,2,0.5,1.5,3,,x\n"
+              "2024-03-10T03:00:00-04:00,1.5,2.5,1,2,4,3.5,y\n")
+TIME_SECONDS = TIME_HEADER + "1710053940,1,2,0.5,1.5,3,,x\n1710054000,1.5,2.5,1,2,4,3.5,y\n"
+
+
+@pytest.mark.parametrize("text", [
+    TIME_SECONDS,
+    TIME_DATES,
+    TIME_DATES.replace("01:59:00-05:00", "06:59:00Z").replace("03:00:00-04:00", "12:30:00+05:30"),
+    "\ufeff" + TIME_SECONDS,
+    "time,open,Open,HIGH,low,close,Volume,VOLUME\n"
+    "1710053940,1,9,2,0.5,1.5,9,3\n1710054000,1.5,9,2.5,1,2,9,4\n",
+], ids=["seconds", "offsets", "utc-and-ahead", "mark", "our-names-first"])
+def test_a_price_file_with_a_time_column_gives_our_bars_and_sum(tmp_path, text):
+    ours, theirs = tmp_path / "ours.csv", tmp_path / "theirs.csv"
+    ours.write_text("timestamp,open,high,low,close,volume\n1710053940000,1,2,0.5,1.5,3\n"
+                    "1710054000000,1.5,2.5,1,2,4\n", encoding="utf-8")
+    theirs.write_text(text, encoding="utf-8")
+
+    def chart(path):
+        bars, count, digest = run_json.load_bars(path)
+        return bytes(bars), count, digest
+
+    def auxiliary(path):
+        with path.open("rb", buffering=0) as file:
+            source = run_json._CsvFile(file)
+            source.count()
+            bars, count, digest = run_json._load_bars_legacy(path, source, auxiliary=True)
+        return bytes(bars), count, digest
+
+    def other_symbol(path):
+        return run_json._load_symbol_feed(path, "TEST:OTHER", "1")["record"]
+
+    expected = chart(ours)
+    assert expected[1] == 2
+    assert chart(theirs) == expected
+    assert auxiliary(theirs) == expected
+    assert other_symbol(theirs) == other_symbol(ours)
 
 
 def test_harness_abi_constants_follow_the_header():

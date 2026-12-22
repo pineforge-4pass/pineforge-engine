@@ -52,6 +52,8 @@ def load(runner, work, chart, feed=None):
             if what == "bar":
                 close = b"".join(struct.pack("<q", int(cell)) for cell in fields[2:])
                 rows[kind].append(bytes.fromhex(fields[1]) + close)
+            elif what == "total":
+                rows[kind + " sum"] = fields[0]
     return result, rows
 
 
@@ -105,6 +107,29 @@ def rows(runner, work):
         path.write_bytes(text.encode())
         got = read(runner, work, plain, path)["feed"]
         assert got == expected, (name, got)
+    # TradingView's price file: `time` in seconds or as dates, `Volume` with a capital and two
+    # further columns. Each gives the bars and the sum of the same file written our way.
+    theirs = "time,open,high,low,close,Volume,Volume MA,note\n"
+    seconds = theirs + "1710053940,1,2,0.5,1.5,3,,x\n1710054000,1.5,2.5,1,2,4,3.5,y\n"
+    dates = (theirs + "2024-03-10T01:59:00-05:00,1,2,0.5,1.5,3,,x\n"  # the clock changes here
+             "2024-03-10T03:00:00-04:00,1.5,2.5,1,2,4,3.5,y\n")
+    path.write_bytes((HEADER + "1710053940000,1,2,0.5,1.5,3\n"
+                      "1710054000000,1.5,2.5,1,2,4\n").encode())
+    ours = read(runner, work, path, path)
+    assert ours["chart"] == packed([(*FIRST[:5], 1710053940000), (*SECOND[:5], 1710054000000)]), ours
+    assert ours["chart sum"] and ours["feed sum"], "NOT COMPARED: no sums"
+    for name, text in (
+            ("seconds", seconds),
+            ("dates with an offset", dates),
+            ("dates in UTC and ahead of it", dates.replace("01:59:00-05:00", "06:59:00Z")
+                                                  .replace("03:00:00-04:00", "12:30:00+05:30")),
+            ("a mark at the start", "\ufeff" + seconds),
+            ("our names go first, then the last", "time,open,Open,HIGH,low,close,Volume,VOLUME\n"
+                                                  "1710053940,1,9,2,0.5,1.5,9,3\n"
+                                                  "1710054000,1.5,9,2.5,1,2,9,4\n")):
+        path.write_bytes(text.encode())
+        got = read(runner, work, path, path)
+        assert got == ours, (name, got)
 
 
 def border(runner, work):
@@ -151,6 +176,25 @@ def refusals(runner, work):
                                   " line 2: not a number", "value"),
         "a short row behind blank lines and a cell of two lines": (
             HEADER + '\n\r\n"1000\n",1,2,0.5,1.5,3\n61000,1\n', " line 6: not a number", "value"),
+        "a date without a time": (
+            "time,open,high,low,close,Volume\n2024-01-02,1,2,0.5,1.5,3\n",
+            " line 2: time is a date without a time, which does not say when the bar opened; "
+            "export the file with UNIX timestamp", "value"),
+        "milliseconds under the name time": (
+            "time,open,high,low,close,Volume\n1710053940000,1,2,0.5,1.5,3\n",
+            " line 2: a column named time holds seconds; milliseconds belong in a column named "
+            "timestamp", "value"),
+        "no volume on the chart": (
+            "time,open,high,low,close\n1710053940,1,2,0.5,1.5\n",
+            ": no column volume; show the volume on the chart and export again", "columns"),
+        "a date without an offset": (
+            "time,open,high,low,close,Volume\n2024-01-02T09:30:00,1,2,0.5,1.5,3\n",
+            " line 2: time is not a date with a time and an offset, such as "
+            "2024-01-02T09:30:00-05:00", "value"),
+        "a date behind seconds": (
+            "time,open,high,low,close,Volume\n1710053940,1,2,0.5,1.5,3\n"
+            "2024-03-10T03:00:00-04:00,1,2,0.5,1.5,3\n",
+            " line 3: time is not whole seconds, as in the first row", "value"),
     }
     for name, (text, error, reason) in chart.items():
         path.write_bytes(text.encode())
@@ -178,6 +222,10 @@ def refusals(runner, work):
         "a bad price behind rows in the wrong order": (
             HEADER + NEXT + GOOD + "121000,x,2,0.5,1.5,3\n",
             f"--symbol-feeds: {path} line 4: not a number", "feed_value_not_number"),
+        "a date without a time": (
+            "time,open,high,low,close\n2024-01-02,1,2,0.5,1.5\n",
+            f"--symbol-feeds: {path} line 2: time is a date without a time, which does not say "
+            "when the bar opened; export the file with UNIX timestamp", "feed_value_not_number"),
     }
     for name, (text, error, reason) in feed.items():
         path.write_bytes(text.encode())
