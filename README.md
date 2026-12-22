@@ -34,6 +34,17 @@ This builds the engine and our example strategy, and runs it on a week of
 net profit and the largest drawdown. The [tutorial](tutorial/README.md) goes on
 from there.
 
+## Validation scoreboard
+
+**Measured <!-- pf:scoreboard.date -->2026-12-10<!-- /pf -->** on engine <!-- pf:scoreboard.engineCommit|short-code -->`3c492b11`<!-- /pf --> with codegen <!-- pf:scoreboard.codegenCommit|short-code -->`b6561907`<!-- /pf -->: <!-- pf:scoreboard.excellent|int -->10,927<!-- /pf --> of <!-- pf:scoreboard.graded|int -->10,938<!-- /pf --> comparisons with TradingView are graded excellent and <!-- pf:scoreboard.strong|int -->7<!-- /pf --> strong; <!-- pf:scoreboard.belowStrong|int -->4<!-- /pf --> are below that. <!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more are held out as anomalies on TradingView's side.
+
+One comparison is one strategy on one market and timeframe: the list of trades that
+TradingView exports, against the trades of the same script here on the same prices.
+Excellent means that no trade is missing and none is extra, and that in nine trades out
+of ten the entry and exit prices differ by less than 0.01% and the profit by less than 1%;
+a strategy with a trailing stop has 0.02% for its exits
+([the exact limits](docs/coverage.md#grading-profiles-and-sweep-limits)).
+
 ## Release and C ABI
 
 The current release is the version named in [`VERSION`](VERSION). See the [changelog](CHANGELOG.md)
