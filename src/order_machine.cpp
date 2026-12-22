@@ -769,7 +769,11 @@ struct Machine::Round {
           From from = From::NextPoint, Visit visit = Visit::Point)
         : price(price), chart(chart), from(from), visit(visit),
           turn(pool), later(borrow(pool)), collected(borrow(pool)),
-          made(borrow(pool)), reduced(borrow(pool)), met(borrow(pool)) {}
+          made(borrow(pool)), reduced(borrow(pool)), met(borrow(pool)) {
+#ifndef NDEBUG
+        if (auto* work = order_action::TradeWork::active) ++work->rounds;
+#endif
+    }
 
     void enqueue(const Turn& due, const TieRank& rank) {
         const auto& order = due.order;
@@ -1009,6 +1013,9 @@ bool Machine::erase_exits(Lot& lot, Predicate drop) {
 }
 
 double Machine::mark(double price) const {
+#ifndef NDEBUG
+    if (auto* work = order_action::TradeWork::active) ++work->marks;
+#endif
     return order_action::nearest_tick(price, market_.tick, 0).mark;
 }
 
@@ -1291,7 +1298,7 @@ bool Machine::may_reach(double price) const {
     return !standing_.ticks.contains(tick);
 }
 
-bool Machine::index_band(double opening) {
+bool Machine::index_band(double from) {
     index_orders();
     if (standing_.market || may_have_margin()) return false;
     for (const auto& plan : cover())
@@ -1307,7 +1314,7 @@ bool Machine::index_band(double opening) {
                 const double start = index(trail.start);
                 if (!std::isfinite(start)) return false;
                 // Even on the way back a pending pause splits the leg.
-                if (trail.pending()) band.ticks.add(start >= index(opening), start);
+                if (trail.pending()) band.ticks.add(start >= from, start);
                 if (!trail.best) {
                     if (initial_best(trail)) return false;
                     band.ticks.add(up, start);
@@ -1336,7 +1343,9 @@ void Machine::start() {
     // Reuse each workspace only when the machine is its last owner.
     for (auto* pool : {&match_, &output_})
         if (pool->use_count() == 1) (*pool)->rewind();
-    reset_book();
+    // Without a play or a trade since the last calculation the projected
+    // book still repeats the lots, and what was read from both holds.
+    if (common_ != lots().size() || state_.book.size() != common_) reset_book();
     index_orders();
     for (auto it = state_.orders.begin() + standing_.rested; it != state_.orders.end(); ++it)
         it->first_leg = Passage::Continuous;

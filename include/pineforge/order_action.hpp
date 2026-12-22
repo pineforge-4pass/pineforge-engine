@@ -26,6 +26,7 @@ struct TradeWork {
     std::uint64_t quotients = 0, replacements = 0, label_walks = 0, texts = 0;
     std::uint64_t lookups = 0, indexed = 0; // tickets a cancel looked up, orders put on their tick
     std::uint64_t lot_looks = 0; // a lot counted at a price
+    std::uint64_t marks = 0, rounds = 0; // prices put on their tick, rounds opened
     inline static thread_local TradeWork* active = nullptr;
 };
 

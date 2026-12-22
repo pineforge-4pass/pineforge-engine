@@ -33,10 +33,13 @@ struct BookMark {
     double open, fees, units;
 
     double equity(double closed) const { return closed + (open - fees); }
-    // Round the requirement only: what is missing keeps every digit.
+    // Round the requirement only: what is missing keeps every digit. The
+    // cut moves it by half a unit at most, so with a whole unit to spare
+    // nothing is missing either way, and no more than that is read.
     double shortage(double price, const Terms& terms, double fx, double fraction,
                     double equity) const {
-        return money_round(units * price * terms.point_value * fx * fraction) - equity;
+        const double required = units * price * terms.point_value * fx * fraction;
+        return (required + 1 <= equity ? required : money_round(required)) - equity;
     }
 };
 

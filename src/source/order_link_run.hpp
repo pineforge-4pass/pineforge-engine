@@ -151,7 +151,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     memlink_a::Activations opening_starts{order_pool};
     std::optional<pine::orders::Call> close_for(pine::orders::Risk::Reason reason);
     void send_account_close(pine::orders::Risk::Reason reason);
-    bool quiet_piece(const Bar& piece, bool high_first);
+    std::optional<double> quiet_piece(const Bar& piece, bool high_first); // the mark of its close
 
     // Check the proposed working key before keeping any part of its call.
     void require_live_id(const std::string& id) const;

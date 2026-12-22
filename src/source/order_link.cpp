@@ -404,8 +404,8 @@ void OrderLink::walk_piece(const Bar& piece, std::size_t index, const Calculate&
         move(piece.close, calculate, NativePathPhase::Close);
 }
 
-bool OrderLink::Run::quiet_piece(const Bar& piece, bool high_first) {
-    if (closing || !children.empty() || !pending_children.empty()) return false;
+std::optional<double> OrderLink::Run::quiet_piece(const Bar& piece, bool high_first) {
+    if (closing || !children.empty() || !pending_children.empty()) return {};
     const order_machine::Machine::Prints prices{piece.open, high_first ? piece.high : piece.low,
                                               high_first ? piece.low : piece.high, piece.close};
     order_machine::Machine::Prints marks;
@@ -413,7 +413,7 @@ bool OrderLink::Run::quiet_piece(const Bar& piece, bool high_first) {
     const bool position = !account.state().lots.empty();
     const double last = account.state().last;
     if (!walk.quiet_prices(prices, marks) || !account.values(marks, values)
-        || !risk.quiet(values, position, last)) return false;
+        || !risk.quiet(values, position, last)) return {};
 
     // Keep the operands in path order. A peak must precede the low it
     // measures, and equal prices still give four distinct visits.
@@ -431,7 +431,7 @@ bool OrderLink::Run::quiet_piece(const Bar& piece, bool high_first) {
     here = so_far.close = destination = piece.close;
     at_point = false;
     phase = NativePathPhase::Close;
-    return true;
+    return marks.back();
 }
 
 void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
@@ -464,19 +464,20 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     // waiting orders, then the first piece opens with what the look
     // and the calculation at the chart open sent.
     if (bar.open != piece_at(0).open) open(bar.open, calculate);
-    bool quiet = false;
+    std::optional<double> quiet;
     for (std::size_t i = 0; i < count; ++i) {
         const Bar piece = piece_at(i);
         run_->source_time_ms = piece.timestamp;
         run_->source_index = first ? static_cast<int>(i) : 0;
-        quiet = band && (i || steady) && run_->quiet_piece(piece, driver.path_high_first(piece));
+        quiet = {};
+        if (band && (i || steady)) quiet = run_->quiet_piece(piece, driver.path_high_first(piece));
         if (!quiet) walk_piece(piece, i, calculate);
     }
     const double last = piece_at(count - 1).close;
     if (quiet) {
         if (last != bar.close) return jump_to_close(bar.close, at_close);
         Run::ScriptScope script(*run_, at_close);
-        run_->walk.closing_print(last);
+        run_->walk.closing_print(last, quiet);
         return finish_bar();
     }
     if (last == bar.close) return close_bar(last, at_close);

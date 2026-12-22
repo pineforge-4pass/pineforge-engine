@@ -1837,24 +1837,25 @@ public:
     using Prints = std::array<double, 4>;
     // In path order. Only the caller knows whether a calculation or the
     // account needs a stop along the way.
-    template<std::size_t N>
-    bool inside_band(const std::array<double, N>& prices, std::array<double, N>& marks) {
-        static_assert(N != 0);
-        if (!std::isfinite(prices.front())) return false;
-        if ((!standing_.band || standing_.band->revision != book_revision_)
-            && !index_band(mark(prices.front()))) return false;
-        const auto& band = *standing_.band;
-        for (std::size_t i = 0; i < N; ++i) {
-            if (!band.prints.contains(prices[i])) return false;
-            const double price = mark(prices[i]);
-            const double tick = order_action::tick_index(price, market_.tick);
-            // The round, its look and the account each put the price on
-            // the grid. Walk if the product moves on the next conversion.
-            if (!band.ticks.contains(tick) || order_action::tick_price(tick, market_.tick) != price)
-                return false;
-            marks[i] = price;
+    bool inside_band(const Prints& prices, Prints& marks) {
+        for (std::size_t i = 0; i < prices.size(); ++i) {
+            marks[i] = mark(prices[i]);
+            if (!inside_band(prices[i], marks[i], i == 0)) return false;
         }
         return true;
+    }
+    // One print with its mark. The band stands until the book changes. Only
+    // a pending trail start depends on the side it was read from: a path
+    // opens with a jump, so an opening outside the band reads it again.
+    bool inside_band(double print, double price, bool opening = false) {
+        const double tick = order_action::tick_index(price, market_.tick);
+        const auto& band = standing_.band;
+        if ((!band || band->revision != book_revision_ || (opening && !band->ticks.contains(tick)))
+            && (!std::isfinite(tick) || !index_band(tick))) return false;
+        // The round, its look and the account each put the price on
+        // the grid. Walk if the product moves on the next conversion.
+        return band->ticks.contains(tick) && band->prints.contains(print)
+            && order_action::tick_price(tick, market_.tick) == price;
     }
     void pass_print(double price) { begin_tick(price); }
     // A visit borrows its receiver. Only the machine discovers a reached
@@ -2115,7 +2116,7 @@ private:
     }
     void removing(const Order& order);
     void index_orders();
-    bool index_band(double opening);
+    bool index_band(double from); // the tick it is read from
     bool may_reach(double price) const;
     std::optional<double> next_to_tick(double from, double to, double end) const;
     bool may_have_margin() const noexcept {

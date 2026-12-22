@@ -194,11 +194,17 @@ void Run::pass_prices(double last) {
     machine_.state_.here = last;
 }
 
-void Run::closing_print(double price) {
+void Run::closing_print(double price, std::optional<double> mark) {
     point(price, true);
-    if (!machine_.lots().empty()) machine_.stands(machine_.mark(price), 0);
-    deliver(machine_.immediate());
-    machine_.closing_look();
+    // Only the account looks when the calculation left nothing that could
+    // trade, start or move a trail at the close.
+    if (mark && machine_.inside_band(price, *mark)) {
+        machine_.look(*mark);
+    } else {
+        if (!machine_.lots().empty()) machine_.stands(machine_.mark(price), 0);
+        deliver(machine_.immediate());
+        machine_.closing_look();
+    }
     if (when_.on_close) deliver(machine_.on_close());
     // The last orders wait for the next opening. Only trades at that
     // opening can earn a calculation there.
