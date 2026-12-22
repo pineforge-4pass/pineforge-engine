@@ -286,7 +286,7 @@ After a fill, with no order waiting under the id, the other side is a new order 
 In either direction after a limit or stop-limit fills, a tied order already on the new side fills first.
 A held lot does not prevent this. An entry reverses by rule 4. A plain order trades the request alone.
 
-Rule 5d has one exception inside a calculation: as long as the function, group, price kind and prices stay the same, the first priced call of an id sets the order's place and the last call sets its size. Once the order has rested, a change of units or price sends it to the back, and changing them back does not bring it forward. The comment follows the last call.
+Rule 5d also holds inside a calculation: a second priced call of an id with other units or another price goes to the back, and changing them back does not bring it forward. The comment follows the last call.
 Changing sides under a pending id stops the run with `RE10028` for both `strategy.entry` and `strategy.order`.
 This applies to a market order still waiting in its own calculation, a plain stop, a limit and both armed and unarmed stop-limits.
 Pine also refuses the change for a waiting limit, stop or stop-limit in the recalculation after a fill at the open.

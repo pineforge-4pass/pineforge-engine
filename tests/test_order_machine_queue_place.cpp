@@ -154,7 +154,9 @@ void same_calculation() {
     for (auto side : {Side::Buy, Side::Sell}) {
         auto m = two_limits(side);
         m.order(leader, side, 5, {Price::Limit, level});
-        expect_limits(m, side, {"L", 5}, {"M", 1});
+        // expectation corrected: L first -> M first, because an order called again with
+        // other units goes to the back in its own calculation, too (recorded on TradingView).
+        expect_limits(m, side, {"M", 1}, {"L", 5});
     }
 }
 
@@ -240,9 +242,10 @@ void first_price(Side opening, Price price, bool at_market) {
         expect_limits(m, side, {"V", 5}, {"Q", 3}, price.level);
         require(m.held() == -sign * 2, "Q did not reverse the last unit");
     } else {
-        // Same limit: Q keeps its turn and takes three. V can now take only three.
-        expect_limits(m, side, {"Q", 3}, {"V", 3}, price.level);
-        require(m.held() == 0, "resized limit did not leave a flat position");
+        // expectation corrected: Q 3, V 3 -> V 6, Q 3, because Q's other size puts it behind V.
+        // V closes all six, and Q opens three on the other side.
+        expect_limits(m, side, {"V", 6}, {"Q", 3}, price.level);
+        require(m.held() == -sign * 3, "resized limit did not open its three units");
     }
 }
 
@@ -255,8 +258,8 @@ void first_price_in_calculation() {
     }
 }
 
-// Rule 5: a size edit may keep a fresh order's turn. A different
-// working tick or kind has to queue behind the already posted rival.
+// Only the same order called again keeps its turn. A different working tick
+// or kind has to queue behind the already posted rival.
 void replace_terms() {
     for (const auto side : {Side::Buy, Side::Sell}) {
         const auto direction = side == Side::Buy ? 1 : -1;
@@ -288,7 +291,8 @@ void resize_stop() {
         auto rested = fresh;
 
         fresh.order(leader, side, 5, stop);
-        expect_limits(fresh, side, {"L", 5}, {"M", 1});
+        // expectation corrected: L first -> M first, as in same_calculation.
+        expect_limits(fresh, side, {"M", 1}, {"L", 5});
 
         require(rested.jump(side == Side::Buy ? 106 : 110).empty(),
                 "a stop filled before the next call");
@@ -342,7 +346,7 @@ int main() {
         {"new units go behind", change_units},
         {"new price goes behind", change_price},
         {"restored terms stay behind", restore_terms},
-        {"one calculation keeps first call order", same_calculation},
+        {"new units go behind in one calculation, too", same_calculation},
         {"first waiting ticket after queue edits", first_waiting_ticket},
         {"first price queues behind the renewed exit", first_price_in_calculation},
         {"new terms take a new turn", replace_terms},

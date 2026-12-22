@@ -1721,12 +1721,12 @@ Outcomes Machine::submit(Quote quote, Address target, Ticket continuing, storage
     if (why == Why::UnrepresentableQuantity || why == Why::DirectionChange || (amend && why == Why::Money))
         return {{What::Refused, next.terms.key, before, before, why, state_.here}};
     const bool correction = amend && next.price.kind == Price::Market;
-    // A fresh priced order can change size in place. Compare the working
-    // ticks, not the raw call prices. Replacing an existing working
-    // tick, function or group takes a new turn.
+    // The same order called again keeps its turn. Compare the working ticks,
+    // not the raw call prices. Another size, tick, function or group takes a
+    // new turn, also in the calculation that sent the first one.
     const bool keep_place = amend && next.steps && member(target, *old, next)
         && old->price.level == next.price.level && old->price.limit == next.price.limit
-        && (old->steps == next.steps || (!correction && old->first_leg == Passage::Jump));
+        && old->steps == next.steps;
     if (keep_place) {
         if (old->terms.key != next.terms.key) changed_orders();
         else if (old->side != next.side) changed_prices();

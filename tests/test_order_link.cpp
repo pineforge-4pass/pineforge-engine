@@ -711,10 +711,10 @@ void change_size_with_room(int) {
             || !check("NOT COMPARED: original size", 1, orders.front().steps)) return;
         s.enter("A", 1, 3, 99);
         if (check("resized bid remains", 2u, orders.size())) {
-            // expectation corrected: back -> front, because A's first call sets its place.
-            check("resized order", "A", orders.front().terms.key);
-            // expectation corrected: back -> front, because A's last call sets its size in that place.
-            check("full increase fits the room", 3, orders.front().steps);
+            // expectation corrected: front -> back, because another size takes a new turn,
+            // also in the same calculation (recorded on TradingView).
+            check("resized order", "A", orders.back().terms.key);
+            check("full increase fits the room", 3, orders.back().steps);
         }
     });
     s.link.end();

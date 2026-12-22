@@ -356,6 +356,30 @@ void trails_after_spent_exit() {
                 "trail look missed a survivor or split the seven units with spent X");
     }
 }
+
+// Recorded on TradingView with stops; the prices are our own. Four units are held and three
+// orders at one price close them. An order called again keeps its place with the same units.
+// With other units it goes to the back, also in the calculation that sent the first one.
+void called_again(Side side, Price::Kind kind, Steps units) {
+    const double d = side == Side::Buy ? 1 : -1;
+    const Side out = side == Side::Buy ? Side::Sell : Side::Buy;
+    const Price at{kind, 100 + (kind == Price::Limit ? 5 * d : -5 * d)};
+    Machine m({1, 1}, in_order);
+    m.start();
+    m.order({"lot", "lot"}, side, 4);
+    require(m.jump(100).size() == 1, "NOT COMPARED: expected one opening");
+    m.start();
+    m.order({"first", "first"}, out, 3, at);
+    m.order({"rival", "rival"}, out, 2, at);
+    m.order({"first", "first"}, out, units, at);
+    const auto fills = m.point(at.level);
+    require(fills.size() == 2, "NOT COMPARED: expected both orders to fill");
+    const std::size_t first = units == 3 ? 0 : 1;
+    require(fills[first].terms.key == "first" && fills[first].steps == units
+            && fills[1 - first].terms.key == "rival" && fills[1 - first].steps == 2,
+            units == 3 ? "the same order called again lost its place"
+                       : "an order with other units kept its place");
+}
 } // namespace
 
 int main() {
@@ -372,6 +396,9 @@ int main() {
         no_units();
         spent_before_division();
         trails_after_spent_exit();
+        for (auto side : {Side::Buy, Side::Sell})
+            for (auto kind : {Price::Stop, Price::Limit})
+                for (Steps units : {2, 3}) called_again(side, kind, units);
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
