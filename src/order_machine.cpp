@@ -249,6 +249,7 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Slice<Leg>& legs, co
         return 1;
     }
     const auto prices = grid.grid(tick);
+    double fixed = std::numeric_limits<double>::quiet_NaN(); // the nearest fixed stop's bare number
     const auto level = [&](Price::Kind kind) {
         const int d = Price{kind}.reached_above(side) ? 1 : -1;
         const auto project_level = [&](double value) {
@@ -272,6 +273,7 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Slice<Leg>& legs, co
                 next.offset = leg.offset;
             }
             const double value = leg.from_opening ? lot.opened_at + d * leg.level : leg.level;
+            if (kind == Price::Stop) fixed = d > 0 ? std::fmin(fixed, value) : std::fmax(fixed, value);
             // Count a start toward zero, one tick farther out for a rising price.
             // Reflect only a negative fraction so whole counts keep their signed range.
             const double ticks = kind == Price::Trail && tick > 0 ? value / tick : 0;
@@ -308,7 +310,9 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Slice<Leg>& legs, co
         }
         if (next.best && !std::isnan(next.offset)) {
             const double p = trail_stop(*next.best, next.offset, side, tick, grid);
-            if (!stop.level || sign(side) * (p - *stop.level) <= 0)
+            const double bare = prices.trail_level(*next.best, next.offset, side == Side::Buy);
+            // At one tick the nearer of the bare numbers counts, the fixed one when they are equal.
+            if (!stop.level || sign(side) * (p == *stop.level ? bare - fixed : p - *stop.level) < 0)
                 stop = {Price::Stop, p, start.leg};
         } else if (!stop.level) stop.leg = start.leg;
     }
