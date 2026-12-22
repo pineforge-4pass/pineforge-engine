@@ -536,9 +536,9 @@ with extra keys (for example a full instrument record) can be passed as is, keys
 other than those the harness recognizes are ignored. The harness prepares
 the setter arguments before applying them. The flat catalog fields are lot
 metadata, `series_origin_ms`, `mintick`, `pointvalue`, `timezone`, `session`
-and `session_kind`. On the chart `session` gives the local trading hours.
+and `session_kind`. On the chart `session` gives the local trading hours. Hours without days mean Monday to Friday; a market that trades at the weekend names its days, `1700-1600:1234567`, or uses `24x7`.
 `session_kind` sets `syminfo.session` to `regular` (default) or `extended`
-through `strategy_set_syminfo_string`.
+through `strategy_set_syminfo_string`. `session_holidays` lists the symbol's holidays, `[20260101, 20260403]`: list all of the run's, or none. `session_corrections` lists the days with other hours, `[[20261127, "0930-1300"]]`.
 A full instrument record may also contain `type`, `ticker`, `tickerid`, `currency`,
 `basecurrency`, `description` and `volumetype`; these catalog fields are ignored.
 
@@ -1338,8 +1338,8 @@ docker run --rm \
 
 ## Notes
 
-- Linux-only image (Debian bookworm-slim). Run on macOS / Windows via
-  Docker Desktop or any other amd64/arm64 OCI runtime.
+- Linux-only image (Debian 13, trixie). Run on macOS / Windows via Docker Desktop
+  ([how](https://github.com/pineforge-4pass/pineforge-release#on-windows-and-on-a-mac)) or any other amd64/arm64 OCI runtime.
 - The image bundles `libeigen3-dev` for the matrix-typed PineScript
   surface, even when your strategy does not touch it; `<Eigen/...>`
   must resolve at compile time because `<pineforge/engine.hpp>`

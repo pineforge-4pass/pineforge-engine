@@ -5,12 +5,14 @@
 ## From source
 
 The canonical install path. Supported platforms: Linux x86_64 and arm64.
+On Windows or a Mac, run [the ready image](https://github.com/pineforge-4pass/pineforge-release#on-windows-and-on-a-mac)
+with Docker instead.
 
 ```bash
 git clone https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DPINEFORGE_BUILD_TESTS=OFF
+cmake --build build -j 4
 sudo cmake --install build --prefix /usr/local
 ```
 

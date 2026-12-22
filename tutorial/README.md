@@ -1,6 +1,6 @@
 # PineForge tutorial — MACD on BTCUSDT 15m, 7 days
 
-End-to-end backtest you can run from a fresh clone in under a minute.
+End-to-end backtest you can run from a fresh clone.
 
 ```
 tutorial/
@@ -32,7 +32,8 @@ bash tutorial/run.sh
 ```
 
 Configures CMake (first time only), builds
-`tutorial/macd/strategy.so`, then runs `tutorial/run.py`. Expected:
+`tutorial/macd/strategy.so`, then runs `tutorial/run.py`. The output looks like
+this; the figures are those of engine 1.0.0, later versions can print others:
 
 ```
 MACD(12,26,9) on BTCUSDT 15m — 672 bars, 2026-04-29 18:15 → 2026-05-06 18:00 UTC
@@ -148,7 +149,7 @@ Two extra `.so` files demonstrate the runtime's two MTF surfaces:
 Build and run:
 
 ```bash
-cmake --build build --target strategy_tutorial_mtf_htf strategy_tutorial_mtf_ltf -j
+cmake --build build --target strategy_tutorial_mtf_htf strategy_tutorial_mtf_ltf -j 4
 python3 tutorial/run_mtf.py
 ```
 

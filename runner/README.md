@@ -16,10 +16,10 @@ execution, SQLite journaling, recovery and HTTP delivery run in C++.
 
 Both hand-written C++ strategies and `pineforge-codegen-oss` output can expose
 the same strategy C ABI. The new additive native stream API is version 1;
-rebuild strategy libraries against this engine's ABI 8 before using the runner.
-A library stamped 7 or older is refused at the ABI check, and a matching library without
+rebuild strategy libraries against this engine's ABI 10 before using the runner.
+A library stamped 9 or older is refused at the ABI check, and a matching library without
 the native stream extension is refused before execution.
-<!-- expectation corrected: 7 -> 8, because the old host-sized intent is rejected. -->
+<!-- expectation corrected: 8 -> 10, because pineforge.h defines 10 and this page had stayed behind. -->
 The engine and runner are Apache-2.0. The separately distributed compiler
 retains its own source-available/commercial terms.
 
