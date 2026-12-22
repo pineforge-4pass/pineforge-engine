@@ -327,8 +327,14 @@ bool has_window_break(const SessionCalendar& cal) {
     return false;
 }
 
+// Named days, or a comma between two sessions, choose the days on which a
+// window opens. Hours joined by U that name no days are one trading day: its
+// date decides, so Sunday evening trades as Monday and Friday evening is shut.
 bool masks_window_opens(const SessionCalendar& cal) {
-    return cal.day_mask() != 0xFE && has_window_break(cal);
+    if (cal.day_mask() == 0xFE || !has_window_break(cal)) return false;
+    const auto& windows = cal.windows();
+    return cal.declared_days() || std::any_of(windows.begin(), windows.end(),
+        [](const SessionWindow& w) { return w.separator_before() == ','; });
 }
 
 // Every nominal date after the previous allowed date rolls into this
