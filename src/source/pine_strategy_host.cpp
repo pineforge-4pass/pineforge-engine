@@ -5240,25 +5240,31 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     // A step ends at the next distinct requested open, however many chart
     // slots intervene. Stop if the chart itself can no longer advance.
     // Recorded on TradingView (clock reading).
+    // A period's close is asked at a chart bar inside it: the usual opening can
+    // lie before the trading of a day that a list lets begin later.
+    std::int64_t inside = chart_open;
     const auto adjacent_open = [&](std::int64_t at, const auto& advance, const auto& beyond) {
         std::int64_t previous = open;
         while (!is_na(at) && beyond(at, previous)) {
             const auto candidate = tf_open_of(at);
-            if (!is_na(candidate) && beyond(candidate, open)) return candidate;
+            if (!is_na(candidate) && beyond(candidate, open)) {
+                inside = at;
+                return candidate;
+            }
             previous = at;
             at = std::llabs(at - open) <= 800LL * 1440 * kTimeOffsetMinuteMs ? advance(at) : na<std::int64_t>();
         }
         return na<std::int64_t>();
     };
     for (int k = 0; k < -timeframe_bars_back && !is_na(open); ++k) {
-        const auto at = chart_open_past(open, past_close(open, tf_close_of(open)));
+        const auto at = chart_open_past(open, past_close(open, tf_close_of(inside)));
         open = adjacent_open(at, next_chart_open, std::greater<>{});
     }
     for (int k = 0; k < timeframe_bars_back && !is_na(open); ++k) {
         open = adjacent_open(chart_open_before(open), chart_open_before, std::less<>{});
     }
     if (is_na(open)) return na<int64_t>();
-    return close ? tf_close_of(open) : open;
+    return close ? tf_close_of(inside) : open;
 }
 
 void source::PineStrategyHost::stage_symbol_feed_views() {
