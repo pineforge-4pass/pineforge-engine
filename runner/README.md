@@ -1067,10 +1067,9 @@ input period equal to the script's, session `24x7` and both time zones `UTC`.
 Another symbol, a period below the chart's or one that is only known while the
 script runs, `barmerge.lookahead_on`, lower-timeframe arrays and unpinned requests
 are refused by name before any ledger exists, each with
-[its reason](../docs/strategy-capabilities.md#confirmed-bar-extension). `process_orders_on_close=true` is
-refused for every order shape, including request-plus-POOC compositions.
-Retained POOC equivalence rows are evidence for future admission, not admitted
-shapes. CLI overrides cannot enable POOC or erase its compiled declaration.
+[its reason](../docs/strategy-capabilities.md#confirmed-bar-extension).
+With the same receipt a live run takes `process_orders_on_close=true` (POOC) on closed
+bars, declared or set with `--override`, with every kind of order; on ticks it is refused.
 Libraries with only the original receipt keep their previous request, POOC and
 varip refusals. A library without any receipt still warns and runs; that
 compatibility path does not prove eligibility.
@@ -1082,6 +1081,12 @@ same-chart confirmed-bar shapes are no parity claim
 for foreign/auxiliary requests, lower-timeframe arrays or future look-ahead data.
 The error otherwise names the declaration or requirement.
 An override cannot erase an unsupported compiled declaration.
+
+**Orders on the close and a broker.** With `process_orders_on_close=true` an order
+fills at the close of the bar it was given on. The runner reports it once it has that
+closed bar, and then that price can no longer be had from a broker: whatever the
+broker trades at comes later. An order given on the last warmup bar fills inside the
+warmup, so no action reports it.
 
 The receipt does not prove arbitrary batch-versus-stream equivalence. For requests
 `tests/live_request_equivalence.py` compares whole reports of compiled strategies,

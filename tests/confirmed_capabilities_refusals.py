@@ -24,28 +24,22 @@ def main():
         for index, argument in enumerate(libraries):
             name, library = argument.split("=", 1)
             pooc = name.startswith(("pooc_", "refused_pooc_")) or name == "htf15_sma_pooc"
-            declaration = "process_orders_on_close" if pooc else "request.security"
-            refused = name.startswith("refused_") and name not in TAKEN
-            contexts = [("bars", "1", [])] if refused or pooc else [("ticks", "1", [])]
-            if not refused:
-                if pooc:
-                    contexts.append(("ticks", "1", []))
+            declaration = ("process_orders_on_close" if pooc else
+                           "intrabar_persistence" if name == "varip" else "request.security")
+            taken = [("bars", TAKEN[name], [])] if name in TAKEN else []
+            if pooc:
+                # Orders on the close are taken on closed bars, whatever the order and the override.
+                taken = [("bars", "1", [])] + [("bars", "1", ["--override", setting]) for setting in (
+                    "slippage=1", "process_orders_on_close=false", "process_orders_on_close=true")]
+                if name == "pooc_dual_stop":
+                    taken.append(("bars", "5", []))
+            refused = name.startswith("refused_") and not taken
+            contexts = [("bars", "1", [])] if refused else [("ticks", "1", [])]
+            if not refused and not pooc:
                 contexts.extend(("bars", "1", options) for options in (
                     ["--timezone", "Asia/Taipei"], ["--chart-timezone", "America/New_York"],
                     ["--session", "0930-1600"]))
-            if pooc:
-                contexts.extend(("bars", "1", ["--override", setting]) for setting in (
-                    "slippage=1", "process_orders_on_close=false", "process_orders_on_close=true"))
-            if name == "pooc_dual_stop":
-                contexts.append(("bars", "5", []))
-            taken = ("bars", TAKEN.get(name), [])
-            if name in TAKEN:
-                contexts.append(taken)
-            for context_index, (mode, timeframe, options) in enumerate(contexts):
-                if name == "varip":
-                    declaration = "intrabar_persistence"
-                elif not name.startswith("refused_"):
-                    declaration = "process_orders_on_close" if pooc else "request.security"
+            for context_index, (mode, timeframe, options) in enumerate(contexts + taken):
                 ledger = root / f"{index}-{context_index}.sqlite"
                 controls = root / f"{index}-{context_index}.control"
                 health = root / f"{index}-{context_index}.status"
@@ -54,9 +48,9 @@ def main():
                     "--script-tf", timeframe, "--symbol", "BINANCE:ETHUSDT.P",
                     "--control-dir", str(controls), "--status-file", str(health)] + options,
                     capture_output=True, text=True)
-                if (mode, timeframe, options) == taken:
+                if (mode, timeframe, options) in taken:
                     assert result.returncode == 0 and ledger.exists(), (name, result)
-                    print(f"confirmed admission {name} script={timeframe}: ledger PASS", flush=True)
+                    print(f"confirmed admission {name} script={timeframe} options={options}: ledger PASS", flush=True)
                     continue
                 assert result.returncode == 1 and declaration in result.stderr, (name, result)
                 assert not ledger.exists() and not list(root.glob(ledger.name + "*"))

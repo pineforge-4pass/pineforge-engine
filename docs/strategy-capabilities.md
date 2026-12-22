@@ -104,8 +104,8 @@ mutable clocks remain unresolved. The runner checks agreement between both
 receipts and fails closed on malformed fields or missing proofs. It takes a
 receipt with `expression` and `orders`, but reads neither. An unknown optional
 confirmed-bar version is ignored: ordinary strategies retain their original
-eligibility, while requests and varip still require a recognized proof.
-POOC remains refused regardless of the optional receipt.
+eligibility, while requests, varip and `process_orders_on_close=true` (POOC)
+still require a recognized proof.
 
 A live run takes every `request.security` of the chart's own symbol whose period
 isn't below the chart's, with any expression, any `gaps` and any number of them,
@@ -123,18 +123,18 @@ a live run can't work out is refused before a ledger exists, with the reason:
 `tests/live_request_equivalence.py` shows that the rule holds. It runs compiled
 strategies once over all bars and then live from several starting places, one of
 them inside a bar of each requested period, and compares every number and every
-text of the two reports, to the last bit.
+text of the two reports, to the last bit. The order actions have to be the
+entries and exits of the trades in the run over all bars, each handed out with
+its own bar.
 
-`process_orders_on_close=true` remains refused by name for every order shape,
-including market-only entries, priced entries, short brackets, market closes
-and request-plus-POOC compositions. CLI overrides cannot erase that compiled
-declaration. Nullable price legs, brackets issued with their entry, and empty
-entry identifiers need a systematic proof before any POOC admission.
-POOC batch/stream rows remain in-tree
-as evidence for future admission, not admitted shapes. Their runner E2Es
-assert refusal before any ledger, control directory or status file exists.
-The receipt's modeled call/argument allowlist remains metadata, not a runtime
-certificate for nullable prices or pending/global exits.
+A live run takes `process_orders_on_close=true` on closed bars, from the script or
+from `--override`, with every kind of order, alone or beside requests and `varip`,
+and in a market with trading hours too. On observed ticks it is refused before a
+ledger exists: only closed bars are compared with a backtest. The same program
+shows that this holds, also for a stop or a limit that the close has passed
+already, for price legs that are `na`, for brackets issued with their entry and
+for exits without an entry identifier. What it means for a broker stands under
+[Confirmed OHLCV mode](../runner/README.md#confirmed-ohlcv-mode).
 
 On closed bars a bar is worked out once, so a `varip` value lives from bar to
 bar. It is admitted on every chart period, alone or beside requests, with the
@@ -180,7 +180,7 @@ original runner/library for that ledger, or create a new deployment and ledger.
 | --- | --- | --- |
 | Old | Original receipt or new dual receipts | Original policy; extra symbols ignored |
 | New | Original receipt only | Original request/POOC/varip refusals preserved |
-| New | Both version-1 receipts | Requests by the rule above and close-only varip admitted; POOC refused |
+| New | Both version-1 receipts | Requests by the rule above, close-only varip and POOC admitted |
 | Either | No capability receipt | Existing warning and legacy behavior retained |
 
 The additional receipt is hashed as `SHA256(previous_identity +
@@ -223,7 +223,7 @@ Close-only scripts without those requirements remain eligible. The generated
 plain market-order class, with no POOC or requests, has batch-versus-stream
 equivalence CTests at three warmup boundaries, including both values of the
 declaration-only clock/dynamic-request flags. No POOC order
-shape is admitted until a separate equivalence test proves it. Unknown receipt versions, missing
+shape is admitted without the additional receipt. Unknown receipt versions, missing
 fields, invalid types or unknown schema fields refuse instead of falling back.
 Only absence of the extension uses legacy behavior: the runner prints a warning
 that close-only eligibility cannot be proved and continues, like settings v1.

@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace pineforge::live {
 
@@ -16,7 +18,7 @@ struct BooleanPolicy { const char* name; bool refuse_true; const char* reason; }
 inline constexpr BooleanPolicy close_only_boolean_policy[] = {
     {"calc_on_every_tick", true, ""},
     {"calc_on_order_fills", true, ""},
-    {"process_orders_on_close", true, " (priced-entry fill attribution is not batch-equivalent)"},
+    {"process_orders_on_close", true, " (taken on closed bars only, from a library with the confirmed-bar receipt)"},
     {"use_bar_magnifier", true, ""},
     {"fill_orders_on_standard_ohlc", true, ""},
     {"calc_on_every_history_tick", true, ""},
@@ -24,7 +26,9 @@ inline constexpr BooleanPolicy close_only_boolean_policy[] = {
     {"dynamic_requests", false, ""},
 };
 
-inline void require_close_only_boolean(const std::string& name, bool enabled) {
+inline void require_close_only_boolean(const std::string& name, bool enabled, bool closed_bars) {
+    if (closed_bars && name == "process_orders_on_close")
+        return;
     for (const auto& policy : close_only_boolean_policy)
         if (name == policy.name && enabled && policy.refuse_true)
             throw std::runtime_error("close-only stream cannot honour compiled declaration: " +
@@ -85,7 +89,8 @@ inline void require_close_only_capabilities(const std::string& receipt,
                                             const std::string& mode,
                                             const std::string& input_tf,
                                             const std::string& script_tf,
-                                            bool proven_calendar) {
+                                            bool proven_calendar,
+                                            const std::vector<std::pair<std::string, std::string>>& overrides = {}) {
     const auto document = parse_json(receipt);
     only_fields(document, {"version", "declarations", "requests", "requirements", "unresolved"});
     const auto refuse = [](const std::string& name) {
@@ -106,6 +111,8 @@ inline void require_close_only_capabilities(const std::string& receipt,
             confirmed.at("intrabar_persistence").kind != Json::Kind::Bool)
             refuse("confirmed-bar capabilities metadata");
     }
+    // Each bar comes closed and is worked out once.
+    const bool closed_bars = has_confirmed && mode == "bars" && input_tf == script_tf;
     const auto& version = document.at("version");
     if (version.kind != Json::Kind::Number || version.value != "1")
         throw std::runtime_error("capabilities receipt version mismatch");
@@ -117,7 +124,7 @@ inline void require_close_only_capabilities(const std::string& receipt,
     const auto& pooc_declaration = declarations.at("process_orders_on_close");
     if (pooc_declaration.kind != Json::Kind::Bool)
         refuse("process_orders_on_close");
-    require_close_only_boolean("process_orders_on_close", pooc_declaration.value == "true");
+    require_close_only_boolean("process_orders_on_close", pooc_declaration.value == "true", closed_bars);
     const auto& requests = document.at("requests");
     if (requests.kind != Json::Kind::Array)
         refuse("request.security metadata");
@@ -176,7 +183,7 @@ inline void require_close_only_capabilities(const std::string& receipt,
         const auto& value = declarations.at(policy.name);
         if (value.kind != Json::Kind::Bool)
             refuse(policy.name);
-        require_close_only_boolean(policy.name, value.value == "true");
+        require_close_only_boolean(policy.name, value.value == "true", closed_bars);
     }
     const auto& assumption = declarations.at("backtest_fill_limits_assumption");
     if (assumption.kind != Json::Kind::Number)
@@ -198,15 +205,16 @@ inline void require_close_only_capabilities(const std::string& receipt,
     for (const auto& name : {"auxiliary_security_feeds", "native_security_feeds", "fx_curve",
                              "recorded_series", "historical_probe_overrides", "intrabar_persistence"}) {
         const auto& value = requirements.at(name);
-        // On closed bars a bar is worked out once, so this value lives from bar to bar.
+        // On closed bars this value lives from bar to bar.
         if (std::string(name) == "intrabar_persistence" && value.kind == Json::Kind::Bool &&
-            value.value == "true" && has_confirmed && mode == "bars" &&
-            input_tf == script_tf && proven_calendar &&
+            value.value == "true" && closed_bars && proven_calendar &&
             confirmed.at("intrabar_persistence").value == "true")
             continue;
         if (value.kind != Json::Kind::Bool || value.value != "false")
             refuse(name);
     }
+    for (const auto& [name, value] : overrides)
+        require_close_only_boolean(name, value == "true" || value == "1", closed_bars);
 }
 
 inline void require_close_only_capabilities(const std::string& receipt) {

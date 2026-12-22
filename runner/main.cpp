@@ -1550,19 +1550,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
         require_close_only_capabilities(capabilities_receipt, confirmed_bar_receipt,
                                        c.mode, c.input_tf, c.script_tf,
                                        !c.native.present && c.session == "24x7" &&
-                                       c.timezone == "UTC" && c.chart_timezone == "UTC");
+                                       c.timezone == "UTC" && c.chart_timezone == "UTC", c.overrides);
         const auto declared_limit_penetration =
             capabilities_limit_fill_penetration(capabilities_receipt);
-        for (const auto& [name, value] : c.overrides) {
-            require_close_only_boolean(name, value == "true" || value == "1");
-            if (name == "backtest_fill_limits_assumption")
-                (void)parse_limit_fill_penetration_assumption(value);
-        }
-        if (parse_json(capabilities_receipt).at("declarations").at("process_orders_on_close").value == "true") {
-            for (const auto& [name, value] : c.overrides) {
-                throw std::runtime_error("close-only stream cannot honour compiled declaration: process_orders_on_close override " + name);
-            }
-        }
         if (!c.native.present && !override_limit_penetration)
             strategy.apply_limit_fill_penetration(declared_limit_penetration);
     } else if (!c.native.present) {
