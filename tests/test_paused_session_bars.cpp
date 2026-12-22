@@ -34,6 +34,8 @@ using Cells = std::vector<Cell>;
 
 // S counts only trading minutes. A full bar stops at the break; an unfinished
 // bar keeps its morning open and takes its remaining minutes after the break.
+// Recorded on TradingView on 23 December 2026: charts of 15, 45, 60 and 90
+// minutes, and time(), time_close() and requests of 45, 60, 90, 120, 180 and 240.
 const Cells width45{{stamp(930), stamp(1015)}, {stamp(1015), stamp(1100)},
                     {stamp(1100), stamp(1315)}, {stamp(1315), stamp(1400)},
                     {stamp(1400), stamp(1445)}, {stamp(1445), stamp(1501)}};
@@ -42,6 +44,7 @@ const Cells width75{{stamp(930), stamp(1045)}, {stamp(1045), stamp(1330)},
 const Cells width90{{stamp(930), stamp(1100)}, {stamp(1100), stamp(1400)},
                     {stamp(1400), stamp(1501)}};
 const Cells width180{{stamp(930), stamp(1400)}, {stamp(1400), stamp(1501)}};
+const Cells width240{{stamp(930), stamp(1501)}};
 
 // A comma starts a fresh count. The extra minute extends the last bar only.
 Cells controls(int width, bool split) {
@@ -97,17 +100,6 @@ bool grid(const char* hours, int width, const Cells& cells) {
         }
     }
     return true;
-}
-
-void observe240() {
-    std::vector<Time> opens;
-    for (const auto& child : controls(15, true)) {
-        const Time label = session_intraday_bucket_open_ms(child.open, 240 * 60, "UTC", paused);
-        if (opens.empty() || label != opens.back()) opens.push_back(label);
-    }
-    std::cout << "240 observed bars=" << opens.size() << " opens (minutes from midnight):";
-    for (const auto open : opens) std::cout << ' ' << (open - stamp(0)) / minute;
-    std::cout << '\n';
 }
 
 std::vector<Bar> inputs(int width, bool split) {
@@ -336,8 +328,10 @@ int main() {
     bool ok = grid(paused, 45, width45);
     ok &= grid(paused, 90, width90);
     ok &= grid(paused, 180, width180);
-    observe240();
-    for (int width : {5, 15, 30, 60}) ok &= grid(paused, width, controls(width, true));
+    ok &= grid(paused, 240, width240);
+    ok &= chart(paused, 120, controls(120, true));
+    ok &= chart(paused, 240, width240);
+    for (int width : {5, 15, 30, 60, 120}) ok &= grid(paused, width, controls(width, true));
     for (int width : {5, 15, 30, 45, 60, 75, 90, 180}) {
         ok &= grid(restart, width, controls(width, true));
         ok &= grid(continuous, width, controls(width, false));
