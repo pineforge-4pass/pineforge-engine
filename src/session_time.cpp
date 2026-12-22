@@ -2429,15 +2429,17 @@ struct TradingDays {
     const NativeDayPartition* partition;
     const internal::TradingSessions* listed;
     std::size_t prefix, suffix, index;
+    std::size_t ended;  // 1 when the last stamp only ends the last day that the chart's bars show
 
     static std::optional<TradingDays> at(int64_t ms, const std::string& tz, const std::string& session,
                                         const NativeDayPartition* daily, const internal::TradingSessions* calendar) {
         // A session whose chart dates its legs already has a day partition.
-        if (!daily && (calendar ? calendar->empty() : !trading_calendar))
-            daily = active_native_day_partition();
+        const bool charted = !daily && (calendar ? calendar->empty() : !trading_calendar);
+        if (charted) daily = active_native_day_partition();
         if (daily && (daily->empty() || daily->tz != tz || daily->session != session)) daily = nullptr;
-        TradingDays rows{daily, calendar, 0, 0, 0};
+        TradingDays rows{daily, calendar, 0, 0, 0, 0};
         if (daily) {
+            rows.ended = charted && daily->stamps.back() == daily->last_bound;
             if (calendar) {
                 const auto left = std::lower_bound(calendar->begin(), calendar->end(), daily->stamps.front(),
                     [](const auto& day, int64_t t) { return day.first < t; });
@@ -2465,7 +2467,7 @@ struct TradingDays {
         return std::nullopt;
     }
 
-    std::size_t feed_end() const { return prefix + (partition ? partition->stamps.size() : 0); }
+    std::size_t feed_end() const { return prefix + (partition ? partition->stamps.size() - ended : 0); }
     std::size_t size() const { return feed_end() + (listed ? listed->size() - suffix : 0); }
     bool in_feed(std::size_t n) const { return prefix <= n && n < feed_end(); }
     std::size_t listed_index(std::size_t n) const { return n < prefix ? n : suffix + (n - feed_end()); }
@@ -3157,6 +3159,13 @@ bool internal::TradingPeriod::has_dates(const std::string& tz, const std::string
         && (clock->daily_ || (clock->days_ && !clock->days_->empty()));
 }
 
+const NativeDayPartition* internal::TradingPeriod::charted_days(
+        const std::string& tz, const std::string& session) {
+    const auto* days = has_dates(tz, session) ? nullptr : active_native_day_partition();
+    return days && !days->empty() && days->tz == tz && days->session == session
+        && days->stamps.back() == days->last_bound ? days : nullptr;
+}
+
 std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
         int64_t ms, const std::string& tz, const std::string& session,
         CalendarPeriod unit, int count) {
@@ -3191,6 +3200,10 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
     };
     const auto rows = TradingDays::at(ms, tz, session, same_clock ? clock->daily_ : nullptr,
                                       same_clock ? clock->days_ : dates);
+    // The chart's own bars show no end of the period in which they stop. That one
+    // follows from the hours.
+    const auto* charted = dates ? nullptr : charted_days(tz, session);
+    std::optional<TradingPeriod> seen;
     if (rows) {
         const auto group = [&](std::size_t n) { return dates_of(rows->date_at(n, tz, session)).first; };
         const int64_t current = group(rows->index);
@@ -3214,7 +3227,13 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
             result.last_close = rows->close_at(next - 1);
             result.next_open = rows->stamp_at(next);
         }
-        return result;
+        if (result.next_open || !charted) return result;
+        seen = result;
+    } else if (charted && ms >= charted->last_bound) {
+        // The period in which the chart's bars stop goes on after them.
+        const auto date = floor_div(session_trading_day_open_ms(ms, session, tz), kMsPerDay);
+        const auto begun = at(charted->last_bound - 1, tz, session, unit, count, dates, weeks);
+        if (begun && begun->first_date == dates_of(date).first) return begun;
     }
 
     // A split day starting at night trades for the next listed date.
@@ -3222,21 +3241,22 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
     // not be the preceding civil date.
     const auto* calendar = native_calendar::kept_calendar(session, tz);
     if (calendar && calendar->dated()) {
-        if (!native_calendar::splits_overnight(native_calendar::schedule_at(*calendar, ms))) return std::nullopt;
-        const auto [start_date, next_date] = dates_of(
-            floor_div(session_trading_day_open_ms(ms, session, tz), kMsPerDay));
+        if (!native_calendar::splits_overnight(native_calendar::schedule_at(*calendar, ms))) return seen;
+        const auto [start_date, next_date] = dates_of(seen ? seen->first_date
+            : floor_div(session_trading_day_open_ms(ms, session, tz), kMsPerDay));
         const auto first = native_calendar::listed_from(*calendar, start_date);
         const auto last = native_calendar::listed_before(*calendar, next_date);
         const auto next = native_calendar::listed_from(*calendar, next_date);
-        if (!first || !last || !next) return std::nullopt;
-        return TradingPeriod{start_date, opened(start_date, wall_minute_ms(first->opens, tz)),
+        if (!first || !last || !next) return seen;
+        return TradingPeriod{start_date, seen ? seen->open : opened(start_date, wall_minute_ms(first->opens, tz)),
                              wall_minute_ms(last->closes, tz), wall_minute_ms(next->opens, tz)};
     }
     // One entry gives every day the same text.
     const auto& parsed = arg_cache(session, tz, ms).parsed;
     if (parsed.windows.size() < 2 || std::none_of(parsed.windows.begin(), parsed.windows.end(),
-            [](const ArgWindow& w) { return w.day_offset < 0; })) return std::nullopt;
-    const int64_t date = floor_div(session_trading_day_open_ms(ms, session, tz), kMsPerDay);
+            [](const ArgWindow& w) { return w.day_offset < 0; })) return seen;
+    const int64_t date = seen ? seen->first_date
+        : floor_div(session_trading_day_open_ms(ms, session, tz), kMsPerDay);
     const auto hours_at = [&](int64_t) -> ArgCache& { return arg_cache(session, tz, ms); };
     const auto listed = [&](int64_t d) {
         const auto& days = hours_at(d).parsed.days;
@@ -3246,6 +3266,9 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
         // Each leg opens on its trading date or on the trading date before it.
         int64_t trading = boundary;
         while (!listed(trading)) ++trading;
+        // No bar shows yet whether that date trades. The run's list can name it as off.
+        if (charted)
+            if (const auto day = TradingCalendarScope::corrected_day(ms, tz, session, trading)) trading = day->date;
         int64_t before = trading - 1;
         while (!listed(before)) --before;
         int64_t opened = std::numeric_limits<int64_t>::max();
@@ -3259,8 +3282,11 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
     auto last = next_date - 1;
     while (!listed(last)) --last;
     const auto start = TradingCalendarScope::evening_open(ms, open_on(start_date), tz, session);
-    return TradingPeriod{start_date, opened(start_date, start),
-                         arg_day_bar(hours_at(last), last, false).close_ms, open_on(next_date)};
+    // The next one opens on the evening that the bars have shown to trade so far.
+    const auto next = !charted ? open_on(next_date) : TradingCalendarScope::evening_open(
+        std::numeric_limits<int64_t>::max(), open_on(next_date), tz, session);
+    return TradingPeriod{start_date, seen ? seen->open : opened(start_date, start),
+                         arg_day_bar(hours_at(last), last, false).close_ms, next};
 }
 
 std::uint64_t detail::session_argument_bytes() noexcept {

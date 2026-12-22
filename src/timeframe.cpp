@@ -816,13 +816,13 @@ int native_day_partition_index(const NativeDayPartition& p, int64_t ms) {
     return stamp_index(p.stamps, p.last_bound, ms);
 }
 
-static std::optional<int64_t> partition_trade_day(int64_t ms, const std::string& tz,
-                                                   const std::string& session) {
-    if (const auto* p = matching_day_partition(tz, session)) {
-        const int k = native_day_partition_index(*p, ms);
-        if (k >= 0) return p->trade_day[static_cast<std::size_t>(k)];
-    }
-    return std::nullopt;
+static std::optional<int64_t> day_by_hours(int64_t ms, const std::string& tz, const std::string& session);
+static std::optional<int64_t> partition_trade_day(int64_t ms, const std::string& tz, const std::string& session) {
+    const auto* p = matching_day_partition(tz, session);
+    const int k = p ? native_day_partition_index(*p, ms) : -1;
+    if (k >= 0) return p->trade_day[static_cast<std::size_t>(k)];
+    // The chart's own bars date its days only as far as they reach.
+    return p && ms >= p->last_bound ? day_by_hours(ms, tz, session) : std::nullopt;
 }
 
 const NativeDayPartition* set_active_native_day_partition(const NativeDayPartition* p) {
@@ -1473,15 +1473,15 @@ bool crosses_boundary(int64_t prev_ms, int64_t curr_ms, CalendarPeriod period,
                 return session_day_index(prev_ms, tz, session) != session_day_index(curr_ms, tz, session);
             // Under the chart's native daily partition two instants share a
             // D period exactly when their partitioned ordinals agree (the
-            // Mon 05-26 17:00 CT reopen stays in Sunday's stamp); an instant
-            // the partition does not hold keeps its nominal ordinal, which a
-            // held period's trade day never repeats.
-            if (const NativeDayPartition* p = matching_day_partition(tz, session)) {
-                if (native_day_partition_index(*p, prev_ms) >= 0
-                    || native_day_partition_index(*p, curr_ms) >= 0) {
-                    return session_day_index(prev_ms, tz, session)
-                           != session_day_index(curr_ms, tz, session);
-                }
+            // Mon 05-26 17:00 CT reopen stays in Sunday's stamp). Where only
+            // the chart's bars date its days, a night after the last of them
+            // agrees with the day part it counts for in the same way. Any
+            // other instant the partition does not hold keeps its nominal
+            // ordinal, which a held period's trade day never repeats.
+            if (partition_trade_day(prev_ms, tz, session)
+                || partition_trade_day(curr_ms, tz, session)) {
+                return session_day_index(prev_ms, tz, session)
+                       != session_day_index(curr_ms, tz, session);
             }
             return prev_tm.tm_yday != curr_tm.tm_yday ||
                    prev_tm.tm_year != curr_tm.tm_year;
@@ -2923,6 +2923,21 @@ static int64_t civil_session_day(int64_t ms, int64_t d, const std::string& tz,
     return before(session_day_close_real_ms(d + 1, tz, session)) ? d + 1 : d;
 }
 
+/// The session-day of `ms` by the hours and the run's two lists, for an instant after the last day
+/// that the chart's own bars date. A night counts for the next day part that trades, and that one
+/// need not have come. Hours that keep a night and its day together have nothing to decide here, and
+/// neither have rows from supplied dates.
+static std::optional<int64_t> day_by_hours(int64_t ms, const std::string& tz, const std::string& session) {
+    if (!internal::TradingPeriod::charted_days(tz, session)) return std::nullopt;
+    const auto* calendar = native_calendar::kept_calendar(session, tz);
+    if (!calendar || !native_calendar::splits_overnight(native_calendar::schedule_at(*calendar, ms)))
+        return std::nullopt;
+    const auto date = native_calendar::session_day_ordinal(
+        *calendar, ms, native_calendar::window_calendar_memo(*calendar));
+    if (!date) return std::nullopt;
+    return *date - trading_date_shift(session);
+}
+
 /// The session-day the D/W/M readers and the D/W/M keys attribute `ms` to, so that a period's
 /// open, close and covered instant hold the instant asked about: session_day_index under the
 /// chart's native daily partition, civil_session_day of the nominal ordinal otherwise.
@@ -3043,7 +3058,9 @@ internal::PeriodStamps internal::two_leg_trading_day_stamps(const std::string& t
         prev_day = day;
         prev_night = night;
     }
-    stamps.push_back(session_day_stamp_real_ms(prev_day + 1, tz, session));
+    // No bar shows yet for which day part a night at the end counts. Its own
+    // stamp ends the day before, and the hours date it.
+    if (!prev_night) stamps.push_back(session_day_stamp_real_ms(prev_day + 1, tz, session));
     return stamps;
 }
 

@@ -461,7 +461,7 @@ struct NativeDayPartition {
     detail::FeedProjection<int64_t> trade_day;  // per stamp: session-day ordinal
     detail::FeedProjection<int64_t> week_open;  // per stamp: W group's first stamp
     detail::FeedProjection<int64_t> month_open; // per stamp: M group's first stamp
-    int64_t last_bound = 0;            // nominal session-day close of the last stamp
+    int64_t last_bound = 0;            // nominal session-day close of the last stamp, or that stamp
     internal::PeriodStamps late_opens; // the stamps that open their session-day late
     bool empty() const { return stamps.empty(); }
 };
@@ -631,7 +631,7 @@ struct KeptPeriods {
 }
 
 /// Index of the native period holding `ms` under `p`: -1 before the first
-/// stamp and at / after the last stamp's nominal session-day close.
+/// stamp and at / after `last_bound`.
 int native_day_partition_index(const NativeDayPartition& p, int64_t ms);
 
 /// The calling thread's active chart partition, read by session_day_index /
@@ -1112,8 +1112,8 @@ int64_t session_day_stamp_open_ms(int64_t ms, const std::string& tz, const std::
 /// has no native daily feed. A trading day opens with a night leg and holds the day leg that
 /// follows it, on whatever date that day leg trades: a night leg before a weekend or a holiday
 /// belongs to the next trading day. A day leg with no night leg before it opens its own trading
-/// day. Each stamp is its session-day's day stamp, so no stamp is a late open; one more stamp,
-/// the next session-day's, bounds the chart's last trading day. Empty on every other session.
+/// day. Each stamp is its session-day's day stamp, so no stamp is a late open. The last one only
+/// ends the last day: a night with no day leg yet, or the next session-day. Empty on others.
 PeriodStamps two_leg_trading_day_stamps(const std::string& tz, const std::string& session,
                                        const Bar* bars, int n, const std::string& directory = {});
 
@@ -1307,6 +1307,9 @@ struct TradingPeriod {
     std::optional<int64_t> last_close, next_open;
     // A supplied roster can override a nominal week or month at any input.
     static bool has_dates(const std::string& tz, const std::string& session);
+    // The rows in force where no dates are supplied and the chart's own bars date its days.
+    // Their last stamp only ends the last day that those bars show.
+    static const NativeDayPartition* charted_days(const std::string& tz, const std::string& session);
     static std::optional<TradingPeriod> at(int64_t ms, const std::string& tz,
                                            const std::string& session,
                                            CalendarPeriod unit, int count = 1);

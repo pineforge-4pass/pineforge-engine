@@ -581,15 +581,15 @@ void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
                                    report_scratch_directory(), daily_stamp_calendar_);
         return;
     }
-    // No "D" feed: on a two-leg session of the recorded window-grid list the
-    // chart's own bars date its trading days (a night leg before a weekend or
-    // a holiday belongs to the next trading day); every other session keeps
-    // the nominal calendar.
+    // No "D" feed: on a two-leg session the chart's own bars date its trading
+    // days (a night leg before a weekend or a holiday belongs to the next one);
+    // every other session keeps the nominal calendar. The last stamp ends the
+    // last day and opens none: a live run goes on there by its hours and lists.
     const auto stamps = internal::two_leg_trading_day_stamps(
         syminfo_.timezone, syminfo_.session, input_bars, n_input, report_scratch_directory());
-    if (!stamps.empty())
-        build_native_day_partition(chart_day_partition_, syminfo_.timezone, syminfo_.session,
-                                   stamps, input_bars, n_input, report_scratch_directory());
+    if (!stamps.empty() && build_native_day_partition(chart_day_partition_, syminfo_.timezone,
+            syminfo_.session, stamps, input_bars, n_input, report_scratch_directory()))
+        chart_day_partition_.last_bound = stamps.back();
 }
 
 
