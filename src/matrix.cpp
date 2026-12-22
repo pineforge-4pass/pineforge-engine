@@ -1276,12 +1276,28 @@ int NumericMatrix::rank() const {
             RunFailureCode::pine_matrix_error,
             {{"function", "matrix.rank"}, {"reason", "column_index_out_of_range"}},
             "matrix.rank: column index out of range");
+    const auto work = s.workspace(s.cells());
     DenseInput input;
-    const auto& matrix = s.read_dense(input);
-    if (!all_coeffs_finite(matrix))
-        return 0;
-    const auto work = s.workspace(s.cells() + s.rows() + s.cols());
-    return static_cast<int>(Eigen::FullPivLU<Eigen::MatrixXd>(matrix).rank());
+    Eigen::MatrixXd m = s.read_dense(input);
+    // Divide by the first cell that isn't exactly zero, not by the largest. A
+    // missing cell isn't zero. A column without such a cell gives its place to
+    // the last counted one. Rows and columns past the count are never read.
+    Eigen::Index count = m.rows();
+    for (Eigen::Index k = 0; k < count;) {
+        Eigen::Index top = k;
+        while (top < count && m(top, k) == 0) ++top;
+        if (top == count) {
+            --count;
+            m.col(k) = m.col(count);
+            continue;
+        }
+        if (top != k) m.row(top).swap(m.row(k));
+        for (Eigen::Index r = k + 1; r < count; ++r) m(r, k) /= m(k, k);
+        for (Eigen::Index c = k + 1; c < count; ++c)
+            for (Eigen::Index r = k + 1; r < count; ++r) m(r, c) -= m(r, k) * m(k, c);
+        ++k;
+    }
+    return static_cast<int>(count);
 }
 
 double NumericMatrix::trace() const {

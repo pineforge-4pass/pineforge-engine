@@ -539,6 +539,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: `matrix.add_col` can add the first column to an empty matrix, and `matrix.add_row` the first row to an empty float matrix, of any length; 1.16.0 stopped the run.
 - Fixed: a row or column index outside a float matrix stops the run with `pine_matrix_error`, `row_index_out_of_range` or `column_index_out_of_range`, in `matrix.get`, `matrix.set`, `matrix.row`, `matrix.col`, `matrix.add_row`, `matrix.add_col`, `matrix.remove_row`, `matrix.remove_col`, `matrix.swap_rows`, `matrix.swap_columns`, `matrix.submatrix` and `matrix.sort`. 1.16.0 read or wrote memory outside the matrix, and a removal past the end took the last row or column.
 - Fixed: `matrix.mode`, `matrix.min`, `matrix.max` and `matrix.avg` leave missing cells out, wherever they stand, and give `na` when no cell holds a number. In 1.16.0 `matrix.avg` gave `na`, `matrix.mode` gave `na` when the first cell was missing, and the lowest and highest cell depended on the processor. An infinite cell counts for `matrix.mode` only, and `matrix.det` calculates with it (#1762).
+- Fixed: `matrix.rank` reads only as many columns as the matrix has rows, only an exact 0 counts as zero, and a missing cell counts as not zero. `[1, 2, 3; 2, 4, 7]` gives 1; 1.16.0 gave 2, and always 0 with a missing or infinite cell (#1769).
 
 ### Text formatting
 

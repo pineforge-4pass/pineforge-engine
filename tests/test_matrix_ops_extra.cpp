@@ -327,7 +327,7 @@ static void test_inv_singular_stops() {
     std::printf("  PASS test_inv_singular_stops\n");
 }
 
-// ── pinv / rank guarded returns on non-finite (lines 242-254) ─────────────────
+// ── pinv guarded return on non-finite, and the rank ───────────────────────────
 
 static void test_pinv_non_finite_empty() {
     auto m = PineMatrix::new_(2, 3, 1.0);
@@ -338,11 +338,59 @@ static void test_pinv_non_finite_empty() {
     std::printf("  PASS test_pinv_non_finite_empty\n");
 }
 
-static void test_rank_non_finite_zero() {
-    auto m = PineMatrix::new_(3, 3, 1.0);
-    m.set(2, 2, std::numeric_limits<double>::quiet_NaN());
-    assert(m.rank() == 0 && "rank of non-finite matrix is 0");
-    std::printf("  PASS test_rank_non_finite_zero\n");
+// Every rank is recorded on TradingView. Expectation corrected for a missing
+// cell: always 0 -> the rank below, because such a cell counts as not zero.
+static void test_rank_counts() {
+    constexpr double na = std::numeric_limits<double>::quiet_NaN();
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    struct Case {
+        int rows, columns;
+        std::vector<double> cells;
+        int rank;
+    };
+    const Case table[] = {
+        // Only as many columns as there are rows are read.
+        {1, 3, {0, 0, 5}, 0},
+        {2, 3, {1, 2, 3, 2, 4, 7}, 1},
+        {2, 3, {0, 0, 1, 0, 1, 0}, 0},
+        {2, 4, {1, 2, 3, 4, 2, 4, 6, 8.5}, 1},
+        {3, 4, {1, 2, 0, 3, 2, 4, 0, 1, 3, 6, 1, 5}, 1},
+        {3, 5, {0, 0, 1, 2, 3, 0, 1, 0, 4, 5, 0, 0, 0, 6, 7}, 2},
+        // A column without a pivot lowers the count; the last row goes with it.
+        {3, 3, {0, 0, 0, 0, 0, 0, 0, 0, 1}, 0},
+        {3, 3, {0, 0, 0, 0, 0, 1, 0, 2, 0}, 1},
+        {3, 3, {0, 0, 3, 0, 0, 6, 7, 8, 9}, 2},
+        {3, 3, {1, 2, 3, 4, 5, 6, 7, 8, 9}, 2},
+        // Nothing is rounded to zero.
+        {2, 2, {1e-20, 0, 0, 1}, 2},
+        {2, 2, {1, 1, 1, 1 + 1e-12}, 2},
+        {2, 2, {3, 7, 1.2, 2.8}, 1},
+        {2, 2, {0.7, 0.1, 2.1, 0.3}, 2},
+        {3, 3, {0.2, 0.4, 0.6, 0.1, 0.2, 0.3, 0.7, 0.8, 0.9}, 2},
+        {3, 3, {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9}, 3},
+        {4, 4, {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8,
+                0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6}, 4},
+        // Missing and infinite cells.
+        {1, 1, {na}, 1},
+        {2, 2, {0, 0, 0, na}, 0},
+        {2, 2, {0, na, 0, 1}, 1},
+        {2, 2, {na, 0, 0, 0}, 2},
+        {3, 3, {1, 2, 3, 2, 4, 6, 3, 6, na}, 1},
+        {2, 2, {inf, 0, 0, 0}, 1},
+        {2, 2, {inf, inf, inf, inf}, 2},
+    };
+    int differences = 0;
+    for (const Case& row : table) {
+        auto m = PineMatrix::new_(row.rows, row.columns, 0.0);
+        for (int i = 0; i < row.rows * row.columns; ++i)
+            m.set(i / row.columns, i % row.columns, row.cells[i]);
+        const int got = m.rank();
+        if (got == row.rank) continue;
+        std::fprintf(stderr, "FAIL: row %d of the table: got %d, want %d\n",
+                     static_cast<int>(&row - table) + 1, got, row.rank);
+        ++differences;
+    }
+    finish_matrix_table(__func__, differences);
 }
 
 // ── eigenvalues / eigenvectors guarded returns (lines 258-310) ────────────────
@@ -817,7 +865,7 @@ int main() {
     test_eigenvalues_missing_element_stops();
     test_rank_more_rows_than_columns_stops();
     test_pinv_non_finite_empty();
-    test_rank_non_finite_zero();
+    test_rank_counts();
     test_eigenvalues_non_square_empty();
     test_eigenvectors_non_square_empty();
     test_eigenvectors_non_finite_empty();
