@@ -1,0 +1,45 @@
+name: Something is wrong
+description: A script is refused, a run stops, or a result differs from TradingView.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Everything you write here is public. Leave out passwords and keys, and any script
+        or price data that you don't want to show. Please report a security problem
+        privately; SECURITY.md says how.
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, what did you expect, and what happened?
+      description: Paste the command and the whole message, or the numbers that differ.
+    validations:
+      required: true
+  - type: textarea
+    id: script
+    attributes:
+      label: The smallest script that shows it
+      description: Ten lines are often enough. Leave this empty if no script is involved.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The tag of the image, or the number in the file VERSION.
+      placeholder: ghcr.io/pineforge-4pass/pineforge-release:2.0.0
+    validations:
+      required: true
+  - type: input
+    id: market
+    attributes:
+      label: Market, timeframe and period
+      description: Only if a result differs from TradingView.
+      placeholder: EXCHANGE:SYMBOL, 15 minutes, 1 to 7 May 2026
+  - type: textarea
+    id: trades
+    attributes:
+      label: TradingView's list of trades
+      description: >-
+        Only if a result differs. Export the list from TradingView and drop the file here.
+        It is the quickest way to the cause.
