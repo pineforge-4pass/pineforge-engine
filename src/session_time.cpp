@@ -339,6 +339,18 @@ void decompose_ms_local(int64_t bar_ms, const std::string& tz, struct tm& out) {
     slot.hi = at;
 }
 
+// The interval that answers for `ms` ends with its last whole second.
+int64_t local_offset_until(int64_t ms, const std::string& tz) {
+    if (plain_utc_spelling(tz)) return std::numeric_limits<int64_t>::max();
+    const int64_t at = floor_div(ms, 1000);
+    for (const ZoneInterval& slot : tl_zones) {
+        if (!holds_zone(slot, tz)) continue;
+        if (slot.utc) return std::numeric_limits<int64_t>::max();
+        if (slot.lo <= at && at <= slot.hi) return (slot.hi + 1) * 1000;
+    }
+    return ms;
+}
+
 // Pine time/date extraction — value-identical to the codegen's former inline
 // setenv+tzset lambda (pineforge-codegen tables.py TIME_FIELD_EXPRS) but
 // churn-free. hour()/minute()/... route through these instead of open-coding it.

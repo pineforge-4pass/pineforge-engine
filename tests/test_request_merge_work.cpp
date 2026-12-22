@@ -10,8 +10,8 @@
 
 // A request on a finer feed asks the calendar at the edges of a stretch. The bars
 // between them join its bucket and ask nothing: one-minute bars need no more
-// questions than five-minute bars of the same hours. The symbol has a list of
-// trading days. The dates and prices are made up.
+// questions than five-minute bars of the same hours, whether or not the symbol has
+// a list of trading days. The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -72,7 +72,8 @@ std::vector<Bar> bars_of(int minutes) {
 
 struct Request {
     const char* timeframe;
-    int completed;  // in a week
+    int completed;       // in a week
+    bool listed = true;  // the symbol has a list of its days
 };
 
 // What the hours from the first to the last bar of the chart ask, with finer bars of `minutes`.
@@ -84,7 +85,7 @@ std::optional<Asked> run(const Request& request, int minutes) {
         days.emplace_back(midnight + opens * minute, midnight + closes * minute);
     });
     Host host(request.timeframe);
-    const bool taken = host.set_symbol_calendar(days)
+    const bool taken = (!request.listed || host.set_symbol_calendar(days))
         && host.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), std::to_string(minutes));
     if (taken) host.run(chart.data(), static_cast<int>(chart.size()), "60", "60");
     if (!taken || host.last_run_status() != 0 || !host.last_error().empty() || host.asked.size() != chart.size()
@@ -102,7 +103,9 @@ std::optional<Asked> run(const Request& request, int minutes) {
 
 int main() {
     bool ok = true;
-    for (const auto& request : {Request{"120", 15}, Request{"240", 10}, Request{"D", 5}, Request{"W", 1}}) {
+    for (const auto& request : {Request{"120", 15}, Request{"240", 10}, Request{"1440", 5}, Request{"D", 5},
+             Request{"W", 1}, Request{"120", 15, false}, Request{"240", 10, false}, Request{"1440", 5, false},
+             Request{"D", 5, false}, Request{"W", 1, false}}) {
         const auto five = run(request, 5), one = run(request, 1);
         if (!five || !one) {
             ok = false;
@@ -111,7 +114,8 @@ int main() {
         const bool same = one->texts <= five->texts && one->searches <= five->searches
             && one->lookups <= five->lookups;
         (same ? std::cout : std::cerr)
-            << (same ? "" : "FAIL ") << request.timeframe << ": texts read, days searched and calendars looked up: "
+            << (same ? "" : "FAIL ") << request.timeframe << (request.listed ? "" : ", no list")
+            << ": texts read, days searched and calendars looked up: "
             << five->texts << ", " << five->searches << ", " << five->lookups << " with bars of five minutes, "
             << one->texts << ", " << one->searches << ", " << one->lookups << " with bars of one, expected no more\n";
         ok = ok && same;

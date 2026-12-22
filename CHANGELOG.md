@@ -16,6 +16,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: a price that reaches no waiting order no longer reads the order index. A run with orders that wait for a long time takes less time. Results are unchanged.
 - Changed: on a symbol with a list of trading days, `request.security` on finer bars asks the calendar only where its answer can change. Such a run takes less time. Values are unchanged.
 - Changed: before the run begins, a daily or weekly chart with finer bars asks the calendar once for each session day, not for every finer bar. Results are unchanged.
+- Changed: a request for a longer time frame asks the calendar once for each period, also on a symbol without a list of trading days. It asked about every finer bar. Values are unchanged.
 - Added: A run can supply the chart instrument's own higher-timeframe bars as `own_feeds` in the `--symbol-feeds` index. Requests on the chart's instrument at those timeframes then take the supplied bars instead of the aggregate of the chart's bars, and the report's fingerprint records them.
 - Changed: A native run with risk limits now checks them at every price the account looks at along the bar, and a breach takes effect at the account's next turn. The drawdown and the daily loss are also tested at the price of a fill that closes units.
 - Changed: in a native run, `max_consecutive_loss_days` now counts a day that closes with less equity than the day before, open lots and fees included. 1.16.0 counted the day's closed trades alone, so a day without a closed trade ended the streak.

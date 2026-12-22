@@ -1515,8 +1515,9 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         open_is_held, &request.periods);
     // A request that shows its bucket in progress, or takes another way for some
     // inputs, needs the whole step for each of them. So does a day whose chart
-    // bar is looked up by the input, or whose close is looked up below.
-    if (!pine.lookahead_on && !reads_periods && pine.historical_projections.empty()
+    // bar is looked up by the input. One whose close is looked up is judged there.
+    const bool only_buckets = !pine.lookahead_on && !reads_periods && pine.historical_projections.empty();
+    if (only_buckets
         && (open_is_held || state.aggregator.calendar_period() != CalendarPeriod::DAY)
         && (state.aggregator.target_seconds() != kSecPerDay || request.periods.target.holds(input_bar.timestamp)))
         request.periods.merges = ab.merges;
@@ -1528,9 +1529,11 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (!ab.is_complete && !pine.lookahead_on && state.aggregator.has_pending_partial()
         && state.aggregator.target_seconds() == kSecPerDay && !symbol_calendar_day(input_bar.timestamp)) {
         const int input_seconds = internal::tf_to_clock_seconds(security_input_tf_);
-        const auto session_open = session_period_open_ms(
+        internal::FeedCalendar clock;
+        int64_t same_day = 0;  // until when the inputs have this session day
+        const auto session_open = internal::period_open_until(
             input_bar.timestamp, syminfo_.timezone, syminfo_.session,
-            CalendarPeriod::DAY);
+            CalendarPeriod::DAY, clock, same_day);
         const bool next_session = state.aggregator.early_close_completes()
             && next_ms && *next_ms > input_bar.timestamp
             && session_period_open_ms(*next_ms, syminfo_.timezone,
@@ -1544,6 +1547,11 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
                 >= session_close;
         if (next_session || reaches_close) {
             ab = state.aggregator.complete_pending_partial();
+        } else if (only_buckets && input_seconds > 0) {
+            // A later input that stays short of this close doesn't end the cell either.
+            const auto last = std::min(same_day, session_close) - input_seconds * int64_t{1000};
+            request.periods.merges = ab.merges;
+            request.periods.merges.until = std::min(ab.merges.until, last + 1);
         }
     }
     state.feed_count++;

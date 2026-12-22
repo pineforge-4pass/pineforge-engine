@@ -12,6 +12,9 @@ namespace pineforge {
 
 // Internal exchange clock shared by the calendar readers and aggregation.
 void decompose_ms_local(int64_t ms, const std::string& tz, std::tm& out);
+// Until when, from `ms` on, the clock above has the offset it has at `ms`:
+// `ms` itself where that is not known.
+int64_t local_offset_until(int64_t ms, const std::string& tz);
 int64_t wall_minute_ms(int64_t civil_minute, const std::string& tz);
 
 namespace native_calendar {
