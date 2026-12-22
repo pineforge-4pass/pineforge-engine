@@ -2763,10 +2763,11 @@ void source::PineStrategyHost::RequestCallerIds::emplace_other(
 }
 
 // Inputs, chart keys and chart rows have different positions in the hash.
-// Each prefix must accept the seed left by all preceding fields.
+// Each prefix must accept the seed left by all preceding fields. It is made
+// only for a run that is asked for its digest again and again: a row costs
+// one hash per possible seed there, and most runs never ask while they run.
 struct source::PineStrategyHost::BarCallers::Retired {
     using Prefix = ::pineforge::detail::HashPrefix;
-    Prefix inputs, opens, charts;
 
     // The two kinds of key and the editable chart have independent order.
     // Repeated blocks cover both alternating offsets and periodic callers.
@@ -2824,8 +2825,14 @@ struct source::PineStrategyHost::BarCallers::Retired {
     };
     struct History {
         ::pineforge::detail::ScratchArray<Span> spans;
-        std::size_t used = 0;
+        std::size_t used = 0, rows = 0;
+        // The first `prefix.folded` rows are in the prefix; the next one is
+        // row `offset` of span `span`. `walked` counts the rows hashed
+        // directly since the last fold.
+        Prefix prefix;
+        std::size_t span = 0, offset = 0, walked = 0;
         void append(PineStrategyHost& host, const Words& row) {
+            ++rows;
             if (used && spans[used - 1].append(row)) return;
             if (used == spans.size()) {
                 const auto capacity = std::max<std::size_t>(8, 2 * used);
@@ -2863,16 +2870,40 @@ struct source::PineStrategyHost::BarCallers::Retired {
             for (std::size_t i = 0; i < used; ++i)
                 for (std::size_t j = 0; j < spans[i].count; ++j) visit(spans[i].at(j));
         }
-        // Only a late edit needs to replay a prefix. Stream it in sorted
+        // Continue `sink` over every row, as one hash per row would. Walking
+        // the rows behind the prefix costs one hash each, folding them one
+        // per seed. Fold once the walks have cost as much as that.
+        template<class Write> void apply(BrokerStateHashSink& sink, Write write) noexcept {
+            const auto pending = rows - prefix.folded;
+            const bool fold = walked / prefix.basis.size() >= pending;
+            if (fold) {
+                for (; span < used; ++span, offset = 0) {
+                    for (; offset < spans[span].count; ++offset) {
+                        const auto row = spans[span].at(offset);
+                        for (auto& seed : prefix.basis) write(seed, row);
+                    }
+                    if (span + 1 == used) break;
+                }
+                prefix.folded = rows;
+                walked = 0;
+            }
+            // Use the same seed expansion as HashPrefix::apply. The caller
+            // already wrote the count for the entire sequence.
+            const auto h = sink.h;
+            const auto& basis = prefix.basis;
+            sink.h = basis[h % 256].h + (h / 256) * (basis[256].h - basis[0].h);
+            if (fold) return;
+            for (auto i = span; i < used; ++i)
+                for (auto j = i == span ? offset : 0; j < spans[i].count; ++j) write(sink, spans[i].at(j));
+            walked += pending;
+            if (used - span > 256) spans.discard_pages();
+        }
+        // Only a late edit needs to replay the rows. Stream them in sorted
         // order into new spans, never a flat copy of the chart history.
-        template<class Less, class Fold>
-        void edit(PineStrategyHost& host, const Words& value, Less less, Prefix& prefix, Fold fold) {
+        template<class Less>
+        void edit(PineStrategyHost& host, const Words& value, Less less) {
             History next;
-            Prefix rebuilt;
-            const auto emit = [&](const Words& row) {
-                next.append(host, row);
-                fold(rebuilt, row);
-            };
+            const auto emit = [&](const Words& row) { next.append(host, row); };
             bool pending = true;
             walk([&](const Words& row) {
                 if (pending && !less(row, value)) {
@@ -2884,7 +2915,6 @@ struct source::PineStrategyHost::BarCallers::Retired {
             });
             if (pending) emit(value);
             *this = std::move(next);
-            prefix = rebuilt;
         }
     };
     History input_rows, open_rows, chart_rows;
@@ -2896,14 +2926,11 @@ struct source::PineStrategyHost::BarCallers::Retired {
         read = chart(*row);
         return &read;
     }
-    static void fold_key(Prefix& prefix, const RequestCallerKey& key, std::int64_t second,
-                         std::uint64_t caller) {
-        for (auto& seed : prefix.basis) hash_caller_key(seed, key, second, caller);
-        ++prefix.folded;
-    }
-    static void fold_chart(Prefix& prefix, const RequestChartCaller& row) {
-        for (auto& seed : prefix.basis) hash_chart_caller(seed, row);
-        ++prefix.folded;
+    static void apply_keys(BrokerStateHashSink& sink, History& history, std::uint8_t kind) noexcept {
+        history.apply(sink, [kind](BrokerStateHashSink& f, const Words& row) {
+            const auto key = unpack(row, kind);
+            hash_caller_key(f, key, key.second, row[4]);
+        });
     }
     bool insert(PineStrategyHost& host, const RequestCallerKey& key, std::uint64_t caller) {
         auto& history = key.kind == 1 ? input_rows : open_rows;
@@ -2912,26 +2939,13 @@ struct source::PineStrategyHost::BarCallers::Retired {
         };
         const auto value = pack(key, key.second, caller);
         if (!history.lower_bound([&](const Words& row) { return less(row, value); })) return false;
-        history.edit(host, value, less, key.kind == 1 ? inputs : opens,
-            [&](Prefix& prefix, const Words& row) {
-                const auto prior = unpack(row, key.kind);
-                fold_key(prefix, prior, prior.second, row[4]);
-            });
+        history.edit(host, value, less);
         return true;
     }
     void revise(PineStrategyHost& host, const RequestChartCaller& row) {
         chart_rows.edit(host, pack(row),
-            [](const Words& a, const Words& b) { return number(a[0]) < number(b[0]); },
-            charts, [](Prefix& prefix, const Words& value) { fold_chart(prefix, chart(value)); });
+            [](const Words& a, const Words& b) { return number(a[0]) < number(b[0]); });
         read = row;
-    }
-
-    static void apply(BrokerStateHashSink& sink, const Prefix& prefix) noexcept {
-        // Use the same seed expansion as HashPrefix::apply. The caller
-        // already wrote the count for the entire sequence.
-        const auto h = sink.h;
-        const auto& basis = prefix.basis;
-        sink.h = basis[h % 256].h + (h / 256) * (basis[256].h - basis[0].h);
     }
 };
 
@@ -2957,15 +2971,17 @@ std::optional<std::uint64_t> source::PineStrategyHost::BarCallers::retired_id(
 }
 
 std::size_t source::PineStrategyHost::BarCallers::retired_keys() const noexcept {
-    return retired ? retired->inputs.folded + retired->opens.folded : 0;
+    return retired ? retired->input_rows.rows + retired->open_rows.rows : 0;
 }
 
 std::size_t source::PineStrategyHost::BarCallers::retired_charts() const noexcept {
-    return retired ? retired->charts.folded : 0;
+    return retired ? retired->chart_rows.rows : 0;
 }
 
 void source::PineStrategyHost::BarCallers::apply_charts(BrokerStateHashSink& sink) const noexcept {
-    if (retired) Retired::apply(sink, retired->charts);
+    if (retired) retired->chart_rows.apply(sink, [](BrokerStateHashSink& f, const Retired::Words& row) {
+        hash_chart_caller(f, Retired::chart(row));
+    });
 }
 
 std::size_t source::PineStrategyHost::RequestCallerIds::chart_bytes_for_test() const noexcept {
@@ -3006,16 +3022,16 @@ void source::PineStrategyHost::hash_chart_caller(
 
 void source::PineStrategyHost::RequestCallerIds::hash(BrokerStateHashSink& f) const {
     f.u(size());
-    const auto* retired = bars_ ? bars_->retired.get() : nullptr;
-    if (retired) BarCallers::Retired::apply(f, retired->inputs);
+    auto* retired = bars_ ? bars_->retired.get() : nullptr;
+    if (retired) BarCallers::Retired::apply_keys(f, retired->input_rows, 1);
     for_each([&](const RequestCallerKey& key, std::int64_t second, std::uint64_t caller) {
         if (retired && key.kind > input_kind) {
-            BarCallers::Retired::apply(f, retired->opens);
+            BarCallers::Retired::apply_keys(f, retired->open_rows, 2);
             retired = nullptr;
         }
         hash_caller_key(f, key, second, caller);
     });
-    if (retired) BarCallers::Retired::apply(f, retired->opens);
+    if (retired) BarCallers::Retired::apply_keys(f, retired->open_rows, 2);
 }
 
 void source::PineStrategyHost::RequestCallerIds::retire_before(
@@ -3028,8 +3044,6 @@ void source::PineStrategyHost::RequestCallerIds::retire_before(
         if (key.first < (input ? last_input_ : live.open_ms)) {
             auto& history = input ? next.input_rows : next.open_rows;
             history.append(host, BarCallers::Retired::pack(key, second, caller));
-            auto& prefix = input ? next.inputs : next.opens;
-            BarCallers::Retired::fold_key(prefix, key, second, caller);
         } else if (!paired || caller != live.caller + input) {
             if (!remaining) {
                 remaining = std::make_unique<RequestCallerIds>();
@@ -3070,7 +3084,6 @@ void source::PineStrategyHost::advance_chart_callers(std::int64_t open_ms) {
     auto next = bars->retired ? bars->retired : std::make_shared<BarCallers::Retired>();
     const auto fold = [&](const RequestChartCaller& row) {
         next->chart_rows.append(*this, BarCallers::Retired::pack(row));
-        BarCallers::Retired::fold_chart(next->charts, row);
     };
     prefix.walk([&](const auto* rows, std::size_t n) {
         for (std::size_t i = 0; i < n; ++i) fold(rows[i]);
