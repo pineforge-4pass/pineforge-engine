@@ -487,6 +487,10 @@ int main(int argc, char** argv) {
                     }
                 }
                 write_all(output, doc.dump() + "\n");
+                // An unreadable chart names its path and the system's error on stderr too.
+                if (failure && failure->code == "chart_bars_unreadable"
+                    && failure->args.get("reason").value == "io")
+                    std::fprintf(stderr, "run_json: %s\n", failure->what());
             } catch (...) {
                 std::fputs("pineforge-run: failure publication failed\n", stderr);
             }

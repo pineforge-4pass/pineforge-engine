@@ -8,21 +8,22 @@ refuses before g++ runs: exit 2 and one stdout line {"engine":"pineforge","error
 "run_request_invalid","args":{"option":"generated_cpp"}}. PINEFORGE_ALLOW_UNATTESTED_CPP=1 is the
 documented local-only opt-out. The .pine route is not touched.
 
-The toolchain is stubbed: g++ records that it was called, so "refused before g++" is observable.
+The compiler records each call before compiling the strategy for the real runner.
 """
 import errno
 import hashlib
 import json
 import os
+import shlex
 import stat
 import subprocess
 from pathlib import Path
 
 import pytest
 
-ENTRYPOINT = Path(__file__).resolve().parents[1] / "docker" / "entrypoint.sh"
-CPP_BYTES = b"// user supplied translation unit\nint user_main_marker = 1;\n"
-REPORT = '{"ok": true, "marker": "ran"}'
+TESTS = Path(__file__).resolve().parent
+ENTRYPOINT = TESTS.parent / "docker" / "entrypoint.sh"
+CPP_BYTES = (TESTS / "replay_strategy.cpp").read_bytes()
 
 
 class Box:
@@ -33,8 +34,13 @@ class Box:
         self.bin = root / "bin"
         self.packages = root / "packages"
         self.called = root / "gxx-called"
-        for d in (self.indir, self.prefix / "bin", self.prefix / "lib", self.prefix / "include", self.bin):
+        for d in (self.indir, self.prefix / "bin", self.prefix / "lib", self.bin):
             d.mkdir(parents=True)
+        (self.prefix / "bin" / "pineforge-run").symlink_to(
+            Path(os.environ["PINEFORGE_ATTEST_RUNNER"]).resolve(strict=True))
+        (self.prefix / "lib" / "libpineforge.a").symlink_to(
+            Path(os.environ["PINEFORGE_ATTEST_ARCHIVE"]).resolve(strict=True))
+        (self.prefix / "include").symlink_to(TESTS.parent / "include")
         package = self.packages / "pineforge_codegen"
         package.mkdir(parents=True)
         (package / "__init__.py").touch()
@@ -42,19 +48,18 @@ class Box:
             "def check_generated_cpp(text):\n"
             f"    return [] if text == {CPP_BYTES.decode()!r} else [object()]\n",
             encoding="utf-8")
-        (self.prefix / "lib" / "libpineforge.a").write_bytes(b"")
+        # The snapshot needs the strategy's local header and the generated version header.
+        compiler = shlex.join([os.environ["PINEFORGE_ATTEST_CXX"], "-I", str(TESTS),
+                               "-I", os.environ["PINEFORGE_ATTEST_INCLUDE"]])
         gxx = self.bin / "g++"
         gxx.write_text(
             '#!/usr/bin/env bash\n'
-            f': > "{self.called}"\n'
-            'out=""; prev=""\n'
-            'for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done\n'
-            ': > "$out"\n', encoding="utf-8")
-        runner = self.prefix / "bin" / "run_json.py"
-        runner.write_text(f"#!/usr/bin/env python3\nprint('{REPORT}')\n", encoding="utf-8")
-        for f in (gxx, runner):
-            f.chmod(f.stat().st_mode | stat.S_IXUSR)
-        (self.indir / "ohlcv.csv").write_text("timestamp,open,high,low,close,volume\n", encoding="utf-8")
+            f': > {shlex.quote(str(self.called))}\n'
+            f'printf "%s\\0" "$@" >> {shlex.quote(str(self.called))}\n'
+            f'exec {compiler} "$@"\n', encoding="utf-8")
+        gxx.chmod(gxx.stat().st_mode | stat.S_IXUSR)
+        (self.indir / "ohlcv.csv").write_text(
+            "timestamp,open,high,low,close,volume\n1704067200000,100,100,100,100,10\n", encoding="utf-8")
 
     def put_cpp(self):
         (self.indir / "strategy.cpp").write_bytes(CPP_BYTES)
@@ -103,12 +108,18 @@ def test_cpp_with_a_malformed_digest_is_refused(box):
     assert_typed_refusal(box.run({"PINEFORGE_STRATEGY_CPP_SHA256": "not-a-digest"}), box)
 
 
+def assert_run_report(stdout):
+    document = json.loads(stdout)
+    assert document["engine"] == "pineforge"
+    assert "error" not in document
+
+
 def test_cpp_with_the_matching_digest_compiles_and_runs(box):
     box.put_cpp()
     digest = hashlib.sha256(CPP_BYTES).hexdigest()
     result = box.run({"PINEFORGE_STRATEGY_CPP_SHA256": digest})
     assert result.returncode == 0, result.stderr
-    assert '"marker": "ran"' in result.stdout
+    assert_run_report(result.stdout)
     assert box.called.exists()
 
 
@@ -120,15 +131,16 @@ def test_cpp_attestation_is_independent_of_snapshot_path(box, dirname):
     result = box.run({"TMPDIR": str(scratch),
                       "PINEFORGE_STRATEGY_CPP_SHA256": hashlib.sha256(CPP_BYTES).hexdigest()})
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert result.stdout == REPORT + "\n" and box.called.exists()
+    assert_run_report(result.stdout)
+    assert box.called.exists()
+    args = box.called.read_bytes().split(b"\0")
+    snapshots = [Path(os.fsdecode(arg)) for arg in args if arg.endswith(b"/strategy.cpp")]
+    assert len(snapshots) == 1, args
+    assert snapshots[0].parent.parent == scratch
 
 
 def test_unreadable_chart_reports_the_os_error_on_stderr(box):
-    # Use the real CSV reader; an unreadable chart fails before it loads the stub .so.
     box.put_cpp()
-    runner = box.prefix / "bin" / "run_json.py"
-    runner.unlink()
-    runner.symlink_to(ENTRYPOINT.with_name("run_json.py"))
     chart = box.indir / "ohlcv.csv"
     mode = chart.stat().st_mode
     chart.chmod(0)
@@ -143,6 +155,29 @@ def test_unreadable_chart_reports_the_os_error_on_stderr(box):
     assert json.loads(result.stdout) == {"engine": "pineforge", "error": message,
                                          "code": "chart_bars_unreadable", "args": {"reason": "io"}}
     assert message in result.stderr
+
+
+def test_unreadable_auxiliary_feed_reports_the_feed_path(box):
+    box.put_cpp()
+    feed = box.indir / "other.csv"
+    feed.write_bytes((box.indir / "ohlcv.csv").read_bytes())
+    index = box.indir / "symbols.json"
+    symbols = {"OTHER": {"feeds": {"1": feed.name}}}
+    index.write_text(json.dumps({"symbols": symbols}), encoding="utf-8")
+    mode = feed.stat().st_mode
+    feed.chmod(0)
+    try:
+        assert not os.access(feed, os.R_OK), (
+            f"NOT COMPARED: expected unreadable feed, actually readable by uid {os.geteuid()}")
+        result = box.run({"PINEFORGE_STRATEGY_CPP_SHA256": hashlib.sha256(CPP_BYTES).hexdigest(),
+                          "PINEFORGE_SYMBOL_FEEDS": str(index)})
+    finally:
+        feed.chmod(mode)
+    assert result.returncode == 4, result.stdout
+    document = json.loads(result.stdout)
+    assert document["code"] == "symbol_feeds_refused"
+    assert document["args"] == {"reason": "feed_unreadable"}
+    assert isinstance(document["error"], str) and str(feed) in document["error"]
 
 
 def test_a_changed_byte_after_the_host_hashed_it_is_refused(box):

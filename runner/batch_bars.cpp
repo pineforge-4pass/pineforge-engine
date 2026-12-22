@@ -182,7 +182,10 @@ Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
     const string label = security ? "--aux-security-feed: " : aux ? "--symbol-feeds: " : "--ohlcv: ";
     string raw;
     try { raw = read_file(path); }
-    catch (const std::runtime_error& e) { throw FeedInputError(e.what(), "feed_unreadable"); }
+    catch (const std::runtime_error&) {
+        const auto number = errno;
+        throw FeedInputError(path + ": " + std::strerror(number), "feed_unreadable");
+    }
     string_view view(raw);
     if ((aux || security) && view.substr(0, 3) == "\xef\xbb\xbf") view.remove_prefix(3);
     Csv csv(view);

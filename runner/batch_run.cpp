@@ -254,7 +254,13 @@ static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& 
         throw Failure("error: selected-window mode requires a CSV chart","run_request_invalid",
                       object({{"option","ohlcv_bin"}}));
     phases.advance(0);
-    inputs.chart = load_bars(o.chart, o.binary, o.verify, {}, o.selected);
+    try {
+        inputs.chart = load_bars(o.chart, o.binary, o.verify, {}, o.selected);
+    } catch (const FeedInputError& error) {
+        const string reason = error.reason;
+        throw Failure("--ohlcv: " + string(error.what()), "chart_bars_unreadable",
+                      object({{"reason", reason == "feed_unreadable" ? string("io") : reason}}));
+    }
     if (std::getenv("PF_BATCH_DIAGNOSTIC_FD") && env("PF_BATCH_TEST_LOAD") == "1") {
         // The loader comparison also covers binary files for CSV-only windows.
         // No strategy is admitted and no report is published in this test.

@@ -212,10 +212,14 @@ void load_feeds(const Options& o, Inputs& in) {
         check(!entry.has("feeds") || feeds.kind == Value::Kind::Object, "invalid feed table");
         count_feeds(feeds);
         auto rows = object();
-        for (const auto& name : feeds.keys) {
-            auto frame = timeframe(name);
-            check(!rows.has(frame), "duplicate timeframe");
-            load_feed(o, frame, relative_to_index(o, feeds.at(name)), instrument.feeds, rows);
+        try {
+            for (const auto& name : feeds.keys) {
+                auto frame = timeframe(name);
+                check(!rows.has(frame), "duplicate timeframe");
+                load_feed(o, frame, relative_to_index(o, feeds.at(name)), instrument.feeds, rows);
+            }
+        } catch (const FeedInputError& error) {
+            throw feed_error(key + ": " + error.what(), error.reason);
         }
         records[key] = object({{"facts",instrument.facts},{"feeds",rows}});
     }
