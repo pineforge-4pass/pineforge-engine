@@ -660,7 +660,7 @@ EXCLUDED_REGISTERED_MIN = {
     # because five table tests and the cursor row leave source builds.
     'debug': 851, 'sanitizers': 842, 'native': 947,
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
-    # (selected + 29 then; the current slow pin covers 170): Debug 938 - 876 = 62 and
+    # (selected + 29 then; the current slow pin covers 171): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
     # ran full there: 957 and 371. Release: 957 - 62 = 895. Kernel: the offset
     # gives 309, 17 below its registry at that vintage (326), so the original bound
@@ -954,7 +954,7 @@ PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
 ))
 
-# Static slow-label policy: 105 loop + 65 distinct direct LABELS names = 170.
+# Static slow-label policy: 105 loop + 66 distinct direct LABELS names = 171.
 # The direct names span 47 assignment sites. Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
@@ -1078,7 +1078,7 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_p2_a5_map_1m',
     'test_p2_a5_map_prepared_1m',
     # tests/lanes.d/map-capacity.cmake:12-15.
-    'test_cr559_map_capacity_resident',
+    'test_cr559_map_capacity_resident', 'test_cr559_map_capacity_prefix',
     'test_cr559_map_capacity_resident_slice_1',
     # tests/lanes.d/live-object-limit-policy.cmake and the matching
     # o1-live-limit-policy fence in tests/CMakeLists.txt.

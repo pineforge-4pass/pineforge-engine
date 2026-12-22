@@ -9455,7 +9455,7 @@ endif()
 # release header's inline namespace.
 target_compile_definitions(test_memstop2 PRIVATE engine_script_run_v22=engine_script_run_v23)
 # --- lane memstop2 end ---
-
+# --- lane run-json-own-feeds begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
     add_library(own_feeds_strategy MODULE ../docker/own_feeds_strategy.cpp)
     target_link_libraries(own_feeds_strategy PRIVATE pineforge)
@@ -9467,7 +9467,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND
     endif()
     set_target_properties(own_feeds_strategy PROPERTIES PREFIX "" SUFFIX ".so")
 endif()
-
+# --- lane run-json-own-feeds end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))
