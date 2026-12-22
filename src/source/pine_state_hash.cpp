@@ -114,6 +114,14 @@ void hash_source_series(BrokerStateHashSink& f, const Series<double>& series) {
     for (int i = 0; i < series.size(); ++i) f.d(series[i]);
 }
 
+// A request that reads all of its bars adds no bytes.
+void hash_last_bars(BrokerStateHashSink& f, double bar_limit, std::int64_t first_bar_ms) {
+    if (bar_limit == 0 && first_bar_ms == std::numeric_limits<std::int64_t>::min()) return;
+    f.s("request-last-bars/v1");
+    f.d(bar_limit);
+    f.i(first_bar_ms);
+}
+
 void hash_request_delivery(BrokerStateHashSink& f,
                            const source::PineRequestDelivery& delivery,
                            const char* domain) {
@@ -156,6 +164,7 @@ void source::PineRuntimeSecurityCursor::hash_request_state(BrokerStateHashSink& 
         f.s("runtime-request-row/v1");
         f.u(next_row);
     }
+    hash_last_bars(f, 0, first_bar_ms);
     hash_request_delivery(f, last_request_delivery, "runtime-last-request/v1");
     hash_request_delivery(f, selected_request_delivery, "runtime-selected-request/v1");
     // request_owner_ and request_run_ only reject foreign/stale bindings.
@@ -1423,6 +1432,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             }
             if (pine.separate_chart_publication) f.s("security-chart-publication/v1");
             if (pine.series_selected_timeframe) f.s("series-selected-timeframe/v1");
+            hash_last_bars(f, pine.bar_limit, pine.first_bar_ms);
             if (pine.native_gap_chart_open) {
                 f.s("native-gap-chart/v1");
                 f.b(pine.native_gap_chart_open.has_value());
@@ -1551,6 +1561,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.b(site.gaps);
             f.b(site.ignore_invalid);
             if (site.series_selected_timeframe) f.s("series-selected-timeframe/v1");
+            hash_last_bars(f, site.bar_limit, site.first_bar_ms);
             if (site.kind == ForeignSecuritySite::Kind::IntrabarArray) f.s("array-request/v1");
             f.s(site.tf);
             f.b(site.invalid);

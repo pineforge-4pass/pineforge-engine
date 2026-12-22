@@ -3554,7 +3554,7 @@ std::string source::PineStrategyHost::runtime_security_timeframe(
 
 source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_security_cursor(
         const std::string& selected, bool lookahead, bool gaps, bool lower_array,
-        bool heikinashi) const {
+        bool heikinashi, double count) const {
     if (input_tf_.empty())
         throw coded<std::runtime_error>(
             RunFailureCode::run_options_rejected, {{"option", "input_timeframe"}},
@@ -3623,6 +3623,7 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     cursor.aggregator.set_week_count(internal::WeekCount::each_year);
     apply_request_calendar(cursor.aggregator, timeframe);
     install_trading_periods(cursor.aggregator, timeframe);
+    cursor.first_bar_ms = first_of_last_bars({*this, -1, timeframe, cursor.aggregator, 0, 0}, count);
     cursor.request_selection_enabled = lookahead && !gaps && !lower_array
         && !heikinashi && !cursor.no_loaded_bars && !cursor.subdivision;
     // The generated evaluator invokes feed before opening its callback's TLS
@@ -3743,7 +3744,8 @@ void source::PineRuntimeSecurityCursor::feed(
     if (no_loaded_bars) return;
     if (subdivision) {
         for (const auto& sub_bar : runtime_children(event.bar, *subdivision)) {
-            if (owner && owner->outside_request_data(sub_bar.timestamp)) continue;
+            if (sub_bar.timestamp < first_bar_ms
+                || (owner && owner->outside_request_data(sub_bar.timestamp))) continue;
             slot_new = true;
             ++requested_index;
             ta::BarContextScope context(requested_index, 0);
@@ -3757,11 +3759,12 @@ void source::PineRuntimeSecurityCursor::feed(
     const bool completed_only = lower_array || !lookahead_on;
     const auto publish = [&](Bar bar, bool complete) {
         if (!complete && completed_only) return;
+        if (heikinashi)
+            PineStrategyHost::apply_heikin_ashi(bar, complete, ha_seeded, ha_open, ha_close);
+        if (bar.timestamp < first_bar_ms) return;
         slot_new = bar.timestamp != slot_open;
         slot_open = bar.timestamp;
         if (slot_new) ++requested_index;
-        if (heikinashi)
-            PineStrategyHost::apply_heikin_ashi(bar, complete, ha_seeded, ha_open, ha_close);
         ta::BarContextScope context(requested_index, 0);
         deliver_one(bar, complete);
         if (lower_array) ++sub_bar_index;
@@ -4051,6 +4054,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
         // and prepares their feeds itself (begin_timeframe_subscriptions).
         // The chart's day partition is the chart's, not a site's, and stays.
         clear_historical_security_lookahead_projections();
+        begin_requests_at_last_bars();
         return;
     }
     init_security_eval_states_for_run(security_input_tf_);
@@ -4068,6 +4072,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
 #endif
     prepare_historical_security_lookahead_projections(
         bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()), input_tf_);
+    begin_requests_at_last_bars();
 }
 
 bool source::PineStrategyHost::security_sites_kernel_routed() const noexcept {
@@ -4173,8 +4178,9 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
         const PineSecurityEvalState& pine = pine_security_state(state.sec_id);
         // Site rules inside the step: the lookahead_on peeks and merge latch
         // (and the publication gate they arm), ticker.heikinashi, both
-        // lower-timeframe paths, the auxiliary-slice completions.
-        if (pine.lookahead_on || pine.heikinashi || pine.lower_tf_requested
+        // lower-timeframe paths, the auxiliary-slice completions, the start
+        // at the last bars that calc_bars_count asks for.
+        if (pine.lookahead_on || pine.heikinashi || pine.lower_tf_requested || pine.bar_limit > 0
             || request_needs_session_close(state.tf)
             || pine.lower_tf_emulation || pine.lower_tf_use_input
             || pine.lower_tf_array_requested || pine.publish_gate_tf_seconds > 0

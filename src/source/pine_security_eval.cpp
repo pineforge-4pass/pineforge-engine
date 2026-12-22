@@ -117,6 +117,14 @@ void source::PineStrategyHost::mark_security_series_selected(int sec_id) {
         "request.security: unknown evaluator id " + std::to_string(sec_id));
 }
 
+void source::PineStrategyHost::limit_security_bars(int sec_id, double count) {
+    const double limit = count >= 1 ? count : 0;  // 0 for a missing count, too
+    const auto own = pine_security_states_.find(sec_id);
+    if (own != pine_security_states_.end()) own->second.bar_limit = limit;
+    const auto other = foreign_security_sites_.find(sec_id);
+    if (other != foreign_security_sites_.end()) other->second.bar_limit = limit;
+}
+
 void source::PineStrategyHost::register_security_eval(
         int sec_id, const std::string& requested_tf, const std::string& input_tf,
         bool lookahead_on, bool gaps_on, bool heikinashi) {
@@ -313,6 +321,10 @@ void source::PineStrategyHost::dispatch_pine_request(
     auto found = pine_security_states_.find(state.sec_id);
     PineSecurityEvalState& pine = found == pine_security_states_.end()
         ? foreign_sidecar : found->second;
+    if (bar.timestamp < pine.first_bar_ms) {
+        state.eval_complete_count = 0;  // the first bar it reads is bar 0
+        return;
+    }
     const bool replay = security_history_publication_replay_;
     PineRequestDelivery delivery;
     delivery.publication = publication;
@@ -1091,7 +1103,7 @@ std::size_t source::PineStrategyHost::publish_lower_tf_range(
             }
             if (needed) continue;
         }
-        if (outside_request_data(open)) continue;
+        if (outside_request_data(open) || open < pine.first_bar_ms) continue;
         ++state.feed_count;
         state.current_sub_bar_count = static_cast<int>(count);
         const auto slot = state.eval_complete_count++;
@@ -2024,7 +2036,7 @@ void source::PineStrategyHost::run_foreign_site_bar(
     // The merge cursor counts every physical row. History and TA advance
     // only on admitted rows; named columns keep their physical addresses.
     const auto row = site.delivered++;
-    if (outside_request_data(bar.timestamp)) return;
+    if (outside_request_data(bar.timestamp) || bar.timestamp < site.first_bar_ms) return;
     site.column_row = row;
     const auto index = site.eval.feed_count++;
     site.close_ms = close_ms;
@@ -2797,7 +2809,7 @@ auto source::PineStrategyHost::request_rows(const internal::RequestedBar& bar) c
         own.view = calendar_input();
         return rows;
     }
-    const auto& tf = session_timeframe();
+    const auto& tf = bar.timeframe.empty() ? script_tf_ : bar.timeframe;
     const int seconds = request_clock_seconds(tf);
     // A request made while the script runs is cut from the run's input alone.
     if (bar.sec_id >= 0) {
@@ -2827,13 +2839,15 @@ auto source::PineStrategyHost::request_rows(const internal::RequestedBar& bar) c
 }
 
 std::optional<std::int64_t> source::PineStrategyHost::requested_open_before(
-        const internal::RequestedBar& bar, std::int64_t open_ms) const {
+        const internal::RequestedBar& bar, std::int64_t open_ms, bool counting) const {
     const auto trading_days = scoped_trading_days();
-    const RequestCut cut(bar, session_timeframe(), symbol_calendar_, syminfo_);
+    const auto& tf = bar.timeframe.empty() ? script_tf_ : bar.timeframe;
+    const RequestCut cut(bar, tf, symbol_calendar_, syminfo_);
     const auto from = [](const RequestRows& rows, std::int64_t ms) {
         return rows.first([ms](std::int64_t open) { return open >= ms; });
     };
-    bool reached = false;
+    const auto first_bar = counting ? std::numeric_limits<std::int64_t>::min() : own_first_bar(bar);
+    bool reached = counting;
     auto before = na<std::int64_t>();
     for (const auto& rows : request_rows(bar)) {
         auto row = from(rows, open_ms);
@@ -2843,13 +2857,85 @@ std::optional<std::int64_t> source::PineStrategyHost::requested_open_before(
             const auto first = from(rows, cut.bucket(last));
             const auto open = cut.opening(rows.open(std::min(first, row)));
             if (open >= open_ms) continue;
-            if (!outside_request_data(open))
+            if (!outside_request_data(open) && open >= first_bar)
                 before = is_na(before) ? open : std::max(before, open);
             break;
         }
     }
     if (!reached) return std::nullopt;
     return before;
+}
+
+std::int64_t source::PineStrategyHost::own_first_bar(const internal::RequestedBar& bar) const {
+    if (foreign_context_) return foreign_context_->first_bar_ms;
+    if (bar.sec_id >= 0) return pine_security_state(bar.sec_id).first_bar_ms;
+    const auto* cursor = request_delivery_stack_.empty()
+        ? nullptr : request_delivery_stack_.back().runtime_cursor;
+    return cursor ? cursor->first_bar_ms : std::numeric_limits<std::int64_t>::min();
+}
+
+// Finer bars and those of another symbol can go on behind the chart's last bar.
+std::int64_t source::PineStrategyHost::chart_end_ms() const {
+    const auto input = scheduler_.retained_input();
+    if (input.empty()) return std::numeric_limits<std::int64_t>::min();
+    const auto last = input.back().timestamp;
+    return std::max(chart_bar_close_ms(last), last + 1);
+}
+
+std::int64_t source::PineStrategyHost::first_of_last_bars(
+        const internal::RequestedBar& bar, double count) const {
+    constexpr auto all = std::numeric_limits<std::int64_t>::min();
+    if (!(count >= 1)) return all;
+    std::size_t rows = 0;  // every bar has one at least
+    for (const auto& held : request_rows(bar)) rows += held.size();
+    if (count >= static_cast<double>(rows)) return all;
+    auto open = chart_end_ms();
+    for (auto left = static_cast<std::int64_t>(count); left > 0; --left) {
+        open = *requested_open_before(bar, open, true);
+        if (is_na(open)) return all;
+    }
+    return open;
+}
+
+namespace {
+
+// How many bars two requests of one series read, 0 for all of them.
+double shared_bars(double one, double other) {
+    return one >= 1 && other >= 1 ? std::max(one, other) : 0;
+}
+
+}  // namespace
+
+void source::PineStrategyHost::begin_requests_at_last_bars() {
+    const auto period = [this](const SecurityEvalState& state) {
+        return internal::native_feed_period(state.tf.empty() ? script_tf_ : state.tf);
+    };
+    for (const auto& state : security_eval_states_) {
+        auto& pine = pine_security_state(state.sec_id);
+        auto count = pine.bar_limit;
+        for (const auto& other : security_eval_states_) {
+            const auto& site = pine_security_state(other.sec_id);
+            if (count >= 1 && site.heikinashi == pine.heikinashi && period(other) == period(state))
+                count = shared_bars(count, site.bar_limit);
+        }
+        pine.first_bar_ms = first_of_last_bars(
+            {*this, state.sec_id, state.tf, state.aggregator, 0, 0}, count);
+    }
+    for (auto& [sec_id, site] : foreign_security_sites_) {
+        site.first_bar_ms = std::numeric_limits<std::int64_t>::min();
+        auto count = site.bar_limit;
+        for (const auto& [other_id, other] : foreign_security_sites_)
+            if (!other.invalid && other.feed == site.feed) count = shared_bars(count, other.bar_limit);
+        if (site.invalid || !(count >= 1)) continue;
+        const auto views = NativeExecutionConsumer::bound(*this).bar_views();
+        const auto* slot = views.instrument_feed_count ? views.instrument_feeds[site.feed] : nullptr;
+        const auto bars = native_instrument_feed_view(installed_symbol_feed(site.feed), slot).bars;
+        RequestRows rows;
+        rows.view = {bars.data, bars.size};
+        const auto end = rows.first([last = chart_end_ms()](std::int64_t open) { return open >= last; });
+        if (count < static_cast<double>(end))
+            site.first_bar_ms = rows.open(end - static_cast<std::size_t>(count));
+    }
 }
 
 std::optional<std::int64_t> source::PineStrategyHost::requested_row_after(

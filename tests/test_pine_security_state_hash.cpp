@@ -100,6 +100,8 @@ const Mutation kMutations[] = {
          s.native_gap_chart_open = 1000;
      }},
     {"next_row", [](source::PineSecurityEvalState& s) { s.next_row = 1; }},
+    {"bar_limit", [](source::PineSecurityEvalState& s) { s.bar_limit = 4; }},
+    {"first_bar_ms", [](source::PineSecurityEvalState& s) { s.first_bar_ms = 1000; }},
     {"lookahead_on", [](source::PineSecurityEvalState& s) { s.lookahead_on = true; }},
     {"gaps_on", [](source::PineSecurityEvalState& s) { s.gaps_on = true; }},
     {"publish_gate_tf_seconds",

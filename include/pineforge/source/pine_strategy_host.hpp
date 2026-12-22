@@ -113,6 +113,8 @@ struct PineRuntimeSecurityCursor {
     // The first of the run's rows that this request has not read yet
     // (PineStrategyHost::read_request_periods).
     std::size_t next_row = 0;
+    // The opening of the first bar the request reads (PineStrategyHost::limit_security_bars).
+    std::int64_t first_bar_ms = std::numeric_limits<std::int64_t>::min();
     // Runtime caller identity is source-owned and deterministic within a run.
     // It is separate from RuntimeContextEvent::index/frontier and from the
     // requested slot, which are validation and aggregation coordinates.
@@ -256,6 +258,10 @@ struct PineSecurityEvalState {
     bool separate_chart_publication = false;
     // Each timeframe chosen per bar uses the same feed as its fixed counterpart.
     bool series_selected_timeframe = false;
+    // How many of its last bars the request asks for, 0 for all of them, and
+    // where the first one it reads opens. A run works that out at its start.
+    double bar_limit = 0;
+    std::int64_t first_bar_ms = std::numeric_limits<std::int64_t>::min();
     // Native fixed-period publication clears once per observable chart,
     // independently of how many finer evaluator inputs that chart contains.
     std::optional<std::int64_t> native_gap_chart_open;
@@ -580,9 +586,10 @@ public:
         const PineRuntimeSecurityCursor&) const noexcept;
     PineRequestReadBinding current_request_read(
         const PineRuntimeSecurityCursor&) const noexcept;
+    // `count` is the request's own calc_bars_count (limit_security_bars).
     PineRuntimeSecurityCursor make_runtime_security_cursor(
         const std::string& timeframe, bool lookahead, bool gaps, bool lower_array,
-        bool heikinashi = false) const;
+        bool heikinashi = false, double count = 0) const;
     std::uint64_t runtime_security_frontier() const;
     std::string runtime_security_timeframe(const std::string& selected) const;
     int last_bar_dual_entry_path() const;
@@ -1003,6 +1010,13 @@ protected:
                                 bool gaps_on = false, bool heikinashi = false);
     // Generated code marks each timeframe choice immediately after registration.
     void mark_security_series_selected(int sec_id);
+    // calc_bars_count, given right after the registration: the request reads only the last
+    // `count` bars of its series, the one that forms on the last chart bar among them. The
+    // first of them is bar 0 of its expression. Before it a value is na and an array empty.
+    // Requests of one symbol and timeframe read the same bars: as many as the largest count
+    // asks for, and all of them where one request gives no count. A count that is missing or
+    // below 1 asks for all. A request that isn't registered, for want of data, is left alone.
+    void limit_security_bars(int sec_id, double count);
     // A same-symbol site may request the final higher-timeframe value on historical bars.
     void register_security_eval(int sec_id, const std::string& requested_tf,
                                 const std::string& input_tf, bool lookahead_on, bool gaps_on,
@@ -1600,6 +1614,7 @@ private:
         bool gaps = false;            // barmerge.gaps_on
         bool ignore_invalid = false;  // ignore_invalid_symbol
         bool series_selected_timeframe = false;
+        double bar_limit = 0;  // as in PineSecurityEvalState, with first_bar_ms below
         // Per run: the feed key's timeframe (canonical spelling), whether the
         // symbol is invalid (the site reads na or an empty array), the kernel
         // series the site reads (-1 when none), the feed the kernel serves it
@@ -1612,6 +1627,7 @@ private:
         bool invalid = false;
         std::int64_t subscription = -1;
         std::size_t feed = 0;
+        std::int64_t first_bar_ms = std::numeric_limits<std::int64_t>::min();
         std::int64_t delivered = 0;
         std::int64_t column_row = -1;  // Last admitted row in the physical feed.
         std::int64_t close_ms = 0;
@@ -2464,12 +2480,20 @@ private:
                                   const PineRuntimeSecurityCursor::Delivery&) const;
     // The rows a request's bars are cut from. They name the requested bar
     // before an opening (na before the first bar, empty where the rows end
-    // before that opening) and the first row past the bar being read.
+    // before that opening) and the first row past the bar being read. `counting`
+    // walks the whole series, also from behind its last row.
     struct RequestRows;
     std::array<RequestRows, 3> request_rows(const internal::RequestedBar&) const;
     std::optional<std::int64_t> requested_open_before(const internal::RequestedBar&,
-                                                      std::int64_t open_ms) const;
+                                                      std::int64_t open_ms, bool counting = false) const;
     std::optional<std::int64_t> requested_row_after(const internal::RequestedBar&) const;
+    // The opening of a request's first bar (limit_security_bars): the `count`th from the end of
+    // the chart, set for every registered request when a run starts, and the one a running
+    // request has. The smallest instant stands for all of its bars.
+    std::int64_t first_of_last_bars(const internal::RequestedBar&, double count) const;
+    void begin_requests_at_last_bars();
+    std::int64_t own_first_bar(const internal::RequestedBar&) const;
+    std::int64_t chart_end_ms() const;  // where the run's last chart bar closes
     // A request without dates uses its own repeating hours.
     const internal::TradingSessions* trading_dates() const noexcept {
         return foreign_context_ ? foreign_context_->dates.get() : &symbol_calendar_;

@@ -480,8 +480,11 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
                 // on this boundary (the Thanksgiving 21:57 singleton on
                 // Black Friday's first minute): it precedes this bar's
                 // first bucket in the requested series and does not latch.
+                // A bucket before the request's first bar isn't counted, but
+                // it is the slice's first one all the same.
                 if (pine.calling_open_latches_first
-                    && state.eval_complete_count > published_before
+                    && (state.eval_complete_count > published_before
+                        || pine.last_published_label < pine.first_bar_ms)
                     && pine.last_published_label >= pine.slice_open_label) {
                     pine.first_bucket_published = true;
                 }

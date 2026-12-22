@@ -500,6 +500,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: inside a request, `ta.ema`, `ta.macd` and `ta.tsi` stay `na` until they have a full length of values and then start from the average. 1.16.0 started from the first price when the script chose the timeframe on each bar, and when a daily request had finer data.
 - Changed: `request.security_lower_tf()` returns only elements that finer data exists for. An incomplete element is left out, a chart bar without any gives an empty array, and an unfinished last bar gives the elements it has. 1.16.0 split coarse bars, filled in from the next period or kept the array of the bar before.
 - Added: `request.security_lower_tf()` can request another symbol.
+- Added: a request can read only the last bars of its series, as many as its `calc_bars_count` asks for. Before them a value is `na` and an array is empty. Requests of one symbol and timeframe read the same bars, as many as the largest count asks for (pineforge-4pass/pineforge-codegen-oss#806).
 - Changed: a Heikin-Ashi request with `lookahead` on, for a timeframe finer than the chart's and read from supplied finer data, gives the previous requested bar when none has started yet at the chart bar's time; 1.16.0 gave the bar that starts after that time.
 - Fixed: with the bar magnifier, a request with `lookahead` on no longer makes another request of the script get its price one step late.
 - Changed: in a live run, a higher timeframe request with `lookahead` on updates at every trade; 1.16.0 stayed at the first trade of the bar.
