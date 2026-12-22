@@ -533,17 +533,18 @@ void percentage_fee_rounds_the_price_before_division() {
     CHECK(probe.calls > 1);
 }
 
-void round_the_budget_after_subtracting_the_ticket() {
-    row = "round_the_budget_after_subtracting_the_ticket";
+void round_the_budget_before_subtracting_the_ticket() {
+    row = "round_the_budget_before_subtracting_the_ticket";
     Probe probe(QtyType::PERCENT_OF_EQUITY, 100, CommissionType::CASH_PER_ORDER,
                 1'000'000'000.0, 0.0, 1'000'000'000.25);
     probe.set_syminfo_mintick(1.0);
     probe.set_syminfo_metadata("qty_step", 0.1);
     probe.script = [](Probe& p, int index) {
         if (index) return;
-        // expectation corrected: 0 -> +/-0.2, because the fee leaves 0.25, two whole steps.
-        CHECK(same_bits(p.default_entry_qty(1.0), 0.2));
-        CHECK(same_bits(p.default_entry_qty(-1.0), -0.2));
+        // expectation corrected: +/-0.2 -> 0, because the money is rounded before the fee
+        // comes off (recorded on TradingView): r(1,000,000,000.25) - 1,000,000,000.
+        CHECK(p.default_entry_qty(1.0) == 0.0);
+        CHECK(p.default_entry_qty(-1.0) == 0.0);
     };
     completed(run(probe));
     CHECK(probe.calls > 0);
@@ -582,7 +583,7 @@ int main() {
     signed_query_cuts_whole_steps_after_fees();
     per_contract_fee_keeps_an_exact_step();
     percentage_fee_rounds_the_price_before_division();
-    round_the_budget_after_subtracting_the_ticket();
+    round_the_budget_before_subtracting_the_ticket();
     std::printf("Sizing/margin source: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -625,7 +625,7 @@ Rule 19a explains when an entry opens nothing or a turn only closes the old posi
 No additional refusal at the fill is needed.
 
 Only a size based on a percentage of equity keeps back commission, according to the declared fee type (rule 18b).
-Subtract a fee per order from the budget before rounding it. Add a fee per contract to the price.
+The money is `r(equity × percent / 100)`. A fee per order is then taken off it, and nothing is rounded again. Add a fee per contract to the price.
 For a positive percentage fee use `price × (1 + fee)` to ten significant digits.
 For a zero fee keep the unrounded tick product. Omitting commission gives the zero-fee quote.
 

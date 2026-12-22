@@ -451,9 +451,9 @@ inline double money_round(double value) noexcept {
     return rounded_money(value);
 }
 
-// Subtract the per-order fee, then round the money left once before dividing by unit cost.
+// Round the money, then take the per-order fee off it. Nothing is rounded after that.
 inline double budget_after_fee(double budget, double fee_per_order) noexcept {
-    return money_round(budget - fee_per_order);
+    return money_round(budget) - fee_per_order;
 }
 
 // Reject a negative order quote before fees or a step cut can hide it.

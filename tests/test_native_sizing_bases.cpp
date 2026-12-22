@@ -1040,8 +1040,10 @@ void the_sizing_preview_is_the_acceptance_arithmetic() {
         no::Sized order;
         order.basis = no::EquityFraction{1};
         order.reserve_percent_fee = true;
-        // r(1 - 0.90) / 0.10 = 1, but 0.09 cannot buy one whole unit.
-        CHECK(preview.native_sized_units(order, 0.10, 1, 1) == 1);
+        // The money is rounded before the fee comes off, not after. 1 - 0.90 is a
+        // hair below 0.10 in doubles, so it can't buy one whole unit; 0.11 can.
+        CHECK(!preview.native_sized_units(order, 0.10, 1, 1));
+        CHECK(preview.native_sized_units(order, 0.10, 1.01, 1) == 1);
         CHECK(!preview.native_sized_units(order, 0.10, 0.99, 1));
         // A cash amount or a share without a reserve spends the full 1.
         order.reserve_percent_fee = false;

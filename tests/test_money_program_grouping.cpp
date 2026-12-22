@@ -173,10 +173,10 @@ bool fee_and_step_boundaries() {
     ok &= check("zero percent preserves price", size(settings, 1.0000000004, 1), 0);
     settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerUnit, 4e-10);
     ok &= check("unit charge preserves sum", size(settings, 1, 1), 0);
-    // expectation corrected: 1999999999 -> 2000000000, because the fee leaves
-    // 1,999,999,999.50, a half that rounds up before division.
+    // expectation corrected: 2000000000 -> 1999999999, because the money is rounded
+    // before the fee comes off (recorded on TradingView): r(2,000,000,000.25) - 0.75.
     settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 0.75);
-    ok &= check("per-order fee", size(settings, 1, 2'000'000'000.25), 2'000'000'000);
+    ok &= check("per-order fee", size(settings, 1, 2'000'000'000.25), 1'999'999'999);
     return ok;
 }
 
