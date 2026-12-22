@@ -75,6 +75,8 @@ const Row rows[] = {
      {{20301128}, {20301129, "0930-1300"}}},
     {"listed nights", "America/New_York", "1800-1700:23456", midnight(2030, 11, 25), 10, 15,
      {{20301128}, {20301129, "1800-1300"}}},
+    {"listed days beside their evenings", "Asia/Taipei", "1500-0500,0845-1345", midnight(2030, 1, 24), 14, 15,
+     {{20300129, "1500-0500,0845-1200"}, {20300131, "0845-1200"}, {20300205, "1500-0230"}}},
     {"prints through a break and the night", "America/New_York", "0900-1130U1400-1600",
      midnight(2030, 1, 24), 14, 5, {}, 1},
 };
