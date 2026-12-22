@@ -849,7 +849,9 @@ public:
     /// without a print still belongs to the period, so when Friday was
     /// scheduled but had no bar, the next week's first input completes it.
     /// Without a roster, a listed session's last input can establish
-    /// the close when the next input belongs to a later period. A
+    /// the close when the next input belongs to a later period. A run
+    /// that lists single days by their hours has a close for every day:
+    /// there it does so only when no close is ahead (close_ahead). A
     /// continuous quote stream instead keeps the nominal close. Neither
     /// a gap inside the period nor the end of the feed establishes a
     /// short day. Native stamps establish which inputs belong together;
@@ -858,6 +860,13 @@ public:
     /// next_fixed_completion.
     void set_early_close_completes(bool on) { early_close_completes_ = on; }
     bool early_close_completes() const { return early_close_completes_; }
+
+    /// Whether the day, week or month of the input at `ms` still has a
+    /// scheduled close after `end_ms`, the end of the chart bar that holds
+    /// the input. The symbol's lists give the close of the days they name,
+    /// the usual hours that of the others. False for a period within a day,
+    /// and on hours that begin at night: there the last whole slot ends a day.
+    bool close_ahead(int64_t ms, int64_t end_ms) const;
 
     /// Where a period of several weeks is counted from. The default runs on from
     /// 1969-12-29. Set it before set_native_periods and the first input.

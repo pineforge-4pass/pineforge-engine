@@ -2871,4 +2871,15 @@ thread_local signed char tl_day_roll = kDayRollUnset;
 thread_local const RequestedBar* tl_requested_bar = nullptr;
 }  // namespace internal
 
+bool TimeframeAggregator::close_ahead(int64_t ms, int64_t end_ms) const {
+    const auto period = mode_ == Mode::CALENDAR ? cal_period_
+        : mode_ == Mode::RATIO && target_seconds_ == kSecPerDay ? CalendarPeriod::DAY : CalendarPeriod::NONE;
+    if (period == CalendarPeriod::NONE
+        || session_grid_policy::night_leg_first(anchor_session_, anchor_tz_, ms)) return false;
+    // A bar of a whole day reaches the end of that day, whenever the day began.
+    if (input_seconds_ >= kSecPerDay)
+        end_ms = std::max(end_ms, session_period_close_ms(ms, anchor_tz_, anchor_session_, CalendarPeriod::DAY));
+    return end_ms < session_period_last_traded_close_ms(ms, anchor_tz_, anchor_session_, period);
+}
+
 } // namespace pineforge

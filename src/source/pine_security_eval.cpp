@@ -851,18 +851,18 @@ bool source::PineStrategyHost::straddles_chart_bars(const std::string& timeframe
         && calendar_period_for(script_tf_) == CalendarPeriod::NONE;
 }
 
-// Rows that divide the request each lie in one of its periods, and a feed of
-// the requested timeframe holds the periods. Without either the values stay
-// those of whole chart bars. A batch run holds all its rows. A stream has only
-// those received so far and keeps its step for each input, as does a run told
-// not to read ahead.
-bool source::PineStrategyHost::reads_request_periods(
-        const std::string& timeframe, bool lookahead) const {
-    if (scheduler_.retains_stream() || !straddles_chart_bars(timeframe)
-        || (lookahead && !historical_security_lookahead_projection_)) return false;
+// Rows that divide the request each lie in one of its periods, and a feed of the requested
+// timeframe holds the periods. Without either the values stay those of whole chart bars. A
+// multiple of the chart needs this only for a bar that opens in a break. A batch run holds all its
+// rows. A stream, which has only those received so far, and a run told not to read ahead do without.
+bool source::PineStrategyHost::reads_request_periods(const std::string& timeframe, bool lookahead) const {
+    if (scheduler_.retains_stream() || (lookahead && !historical_security_lookahead_projection_)) return false;
+    const int requested = request_clock_seconds(timeframe);
+    if (!straddles_chart_bars(timeframe) && (lookahead || !request_delivery_stack_.empty()
+        || script_tf_seconds_ <= 0 || requested <= script_tf_seconds_ || !session_grid_policy::opens_in_break(
+            syminfo_.session, syminfo_.timezone, requested * std::int64_t{1000}))) return false;
     const int row = request_clock_seconds(security_input_tf_);
-    return (row > 0 && request_clock_seconds(timeframe) % row == 0)
-        || requested_feed_index(native_security_feeds_, timeframe) >= 0;
+    return (row > 0 && requested % row == 0) || requested_feed_index(native_security_feeds_, timeframe) >= 0;
 }
 
 // A request inside another one, or on another symbol, keeps its own bars.

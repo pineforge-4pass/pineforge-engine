@@ -2354,13 +2354,13 @@ from "the supplied
 bars are the venue's own bars of that timeframe", so the kernel gates them on
 the feed's presence rather than on a separate partition field.
 
-One more rule holds with or without authoritative bars and is keyed by the
-instrument class in `spec.type`: an early close (a session-day that ends
-before its template's end) completes a calendar period for the exchange
-classes (`"stock"`, `"futures"`, `"index"`, `"fund"`), and does **not** for
-the continuous-session classes `"forex"`, `"cfd"` and `"crypto"`, whose period
-completes on the next session's first bar instead. The vocabulary is the one
-the C ABI's `strategy_set_syminfo_type` fixes.
+One more rule holds with or without authoritative bars and is keyed by the instrument class in
+`spec.type`: an early close (a session-day that ends before its template's end) completes a calendar
+period for the exchange classes (`"stock"`, `"futures"`, `"index"`, `"fund"`), and does **not** for
+`"forex"`, `"cfd"` and `"crypto"`, whose period completes on the next session's first bar instead.
+The C ABI's `strategy_set_syminfo_type` fixes these words. A compiled strategy whose run lists trading
+days (`session_holidays`, `session_corrections`) goes by the timetable: the list gives the end of the
+days it names, the usual hours that of the others. A day that stops earlier waits for the next session.
 
 Every calendar series also closes each bucket **once**, and not while the next
 input bar the run holds still belongs to its period. A session template that

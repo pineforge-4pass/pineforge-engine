@@ -2397,7 +2397,7 @@ private:
     }
     // Whether the symbol being read, the chart's or a requested one, lists
     // trading days: hours or holidays by date, or a trading calendar.
-    bool lists_trading_days() const noexcept {
+    bool lists_trading_days() const noexcept override {
         return !syminfo_.session_corrections.empty() || !syminfo_.session_holidays.empty()
             || !symbol_calendar().empty();
     }

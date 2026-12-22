@@ -146,6 +146,16 @@ void PineStrategyHost::read_request_periods(
                               .script_calendar_interval(input.back().timestamp);
         if (last) known = last->open_ms;
     }
+    // A period can open in a break and trade only behind it. If its label still ends it
+    // by this chart bar's end, with the period before it, the chart bar reads both.
+    const auto ended = [&](std::int64_t row) {
+        const auto& tz = syminfo_.timezone;
+        const auto& session = syminfo_.session;
+        const auto open = aggregator.bucket_open_ms(row);
+        return session_trades_at(session, tz, row) && !session_trades_at(session, tz, open)
+            && session_intraday_bucket_end_ms(open, request_clock_seconds(timeframe), tz, session)
+                <= chart.next_period_open_ms;
+    };
 
     const auto read = [&](const auto& source) {
         bool taken = false, later = false;
@@ -155,7 +165,7 @@ void PineStrategyHost::read_request_periods(
             if (row.timestamp >= known) break;
             later = !has_rows ? row.timestamp >= stamp
                 : lookahead ? row.timestamp > start && periods.changes(start, row.timestamp)
-                            : row.timestamp >= chart.next_period_open_ms;
+                            : row.timestamp >= chart.next_period_open_ms && !ended(row.timestamp);
             if (later) break;
             ++next_row;
             if (outside_request_data(row.timestamp)
@@ -175,8 +185,8 @@ void PineStrategyHost::read_request_periods(
         if (!aggregator.has_pending_partial()) return;
         // The last row of a period can be missing. The period is over all the
         // same when a row of a later one is known, or the next chart bar opens in one.
-        if (has_rows && (lookahead ? later : !forming && periods.changes(
-                source[next_row - 1].timestamp, chart.next_period_open_ms)))
+        if (has_rows && (lookahead ? later : !forming && (periods.changes(source[next_row - 1].timestamp,
+                chart.next_period_open_ms) || (later && ended(source[next_row - 1].timestamp)))))
             publish(aggregator.complete_pending_partial());
         else if (lookahead && taken)
             publish({aggregator.current(), false, count});

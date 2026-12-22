@@ -2496,7 +2496,7 @@ protected:
     // Both scalar setters mark valid rates supplied; invalid rates clear the
     // mark, restore the 1.0 fallback and return false.
     bool install_account_currency_fx_scalar(double rate) noexcept;
-
+    virtual bool lists_trading_days() const noexcept { return false; }  // a list schedules every day's end
     // Only listed sessions can imply a short day without a dated close.
     bool calendar_knows_short_days() const noexcept;
     bool feed_defines_sessions(const SessionDates& dates) const noexcept;

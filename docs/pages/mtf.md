@@ -45,6 +45,14 @@ of whole bars, and a request with a fixed timeframe adds the run warning
 chart, a chart bar outside it counts whole; with lookahead on, a request with a
 fixed timeframe keeps its last value there.
 
+Windows joined by `U` share one grid, and the break between them counts. So a
+requested bar can open in the break and trade only behind it. With an extended
+close before the break, `time_close` ends such a bar at that close, together with
+the bar before it: on `1000-1200E1000-1205U1245-1500` the `"60"` bars of 11:00 and
+of 12:00 both end at 12:05. With lookahead off, the chart bar that reaches this end
+shows the later one, with all of its trades. A stream shows it after the break,
+when these trades have arrived.
+
 ## Another symbol's bars
 
 A `request.security` of **another** symbol reads that symbol's own bars; no

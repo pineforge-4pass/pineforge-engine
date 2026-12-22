@@ -4139,9 +4139,9 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
             || request_needs_session_close(state.tf)
             || pine.lower_tf_emulation || pine.lower_tf_use_input
             || pine.lower_tf_array_requested || pine.publish_gate_tf_seconds > 0
-            || pine.calling_close_completes_partial || pine.calling_open_latches_first) {
-            return false;
-        }
+            || pine.calling_close_completes_partial || pine.calling_open_latches_first
+            // A bar that opens in a break can need the rows behind the break.
+            || (!straddles_chart_bars(state.tf) && reads_request_periods(state.tf, false))) return false;
         if (multi_day_count(state.tf) != 0) return false;
         // The kernel's own requests count several weeks from 1969-12-29.
         if (calendar_period_for(state.tf) == CalendarPeriod::WEEK && tf_multiplier(state.tf) > 1) return false;

@@ -170,6 +170,21 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
             }
         }
     }
+    // A list of trading days is a timetable: it ends the days it names, and the
+    // usual hours end the others. Bars that stop before that close leave the day
+    // open, and so the week or the month that ends with it.
+    if (next && lists_trading_days() && feed_defines_sessions(dates)) {
+        const auto step = internal::tf_to_clock_seconds(input) * int64_t{1000};
+        bool ahead = false;
+        if (step > 0 && *next - step > bar.timestamp) {
+            // A finer input stands for the chart bar that holds it.
+            auto end = caller_close.value_or(bar.timestamp + step);
+            if (const auto chart = NativeExecutionConsumer::bound(*this).script_calendar_interval(bar.timestamp))
+                end = std::max(end, chart->last_traded_close_ms);
+            ahead = aggregator.close_ahead(bar.timestamp, end);
+        }
+        aggregator.set_early_close_completes(!ahead);
+    }
     if (aggregator.calendar_period() == CalendarPeriod::NONE)
         return aggregator.feed(bar, next, caller_close, NativeCloseConfirmation{confirmed});
     return aggregator.feed(bar, next, caller_close, input, target,
