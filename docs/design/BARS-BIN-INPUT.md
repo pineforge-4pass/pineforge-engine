@@ -93,7 +93,7 @@ bytes. The `+` below means byte concatenation in file/record order:
 
 | `--verify-bin` value | Behavior | Source |
 |---|---|---|
-| `full` (default) | Checks sidecar metadata, bar-file digest and, for feeds, close-file digest. | `ap` docker/run_json.py:6102; `plain` docker/run_json.py:3069; `close_hash` docker/run_json.py:3070; `check_sidecar` docker/run_json.py:3144-3145 |
+| `full` (default) | Checks sidecar metadata, bar-file digest and, for feeds, close-file digest. | `ap` docker/run_json.py:6112; `plain` docker/run_json.py:3069; `close_hash` docker/run_json.py:3070; `check_sidecar` docker/run_json.py:3144-3145 |
 | `sidecar` | Checks metadata and digest-string shapes, but skips both digest comparisons. Still maps and scans every record and computes provenance. | `_scan_bar_maps` docker/run_json.py:3059; `sha256` docker/pf_bars.py:161; `close_sha256` docker/pf_bars.py:163 |
 
 Both modes require finite OHLC prices, volume that is nonnegative or NaN
@@ -111,8 +111,8 @@ apply the feed's safe-integer bound (`check_order` docker/run_json.py:3094-3095)
 ## 2. Multi-feed index (`--symbol-feeds`)
 
 The following example uses the keys read by `_read_symbol_index`
-docker/run_json.py:4237, `_index_chart_path` docker/run_json.py:4264 and
-`_load_index_feeds` docker/run_json.py:4324:
+docker/run_json.py:4243, `_index_chart_path` docker/run_json.py:4270 and
+`_load_index_feeds` docker/run_json.py:4330:
 
 ```json
 {
@@ -135,83 +135,83 @@ docker/run_json.py:4237, `_index_chart_path` docker/run_json.py:4264 and
 
 | Location | Exact shape / interpretation | Source |
 |---|---|---|
-| Root | JSON object with required `symbols` object; `{}` is a valid symbols object. Duplicate JSON keys at any nesting level are refused. Other root keys are not rejected by the parser. | `symbols` docker/run_json.py:4256-4257; `unique` docker/run_json.py:4239-4246; `json.loads` docker/run_json.py:4248 |
-| `chart` | Optional object with **exactly** `symbol`, `tf`, `file`. `symbol` must be a string; `tf` must be accepted by the converter's timeframe validator; `file` must be a nonempty filename ending in lowercase `.bin`. | `chart` docker/run_json.py:4267-4270; `endswith` docker/run_json.py:4271; `canonical_timeframe` docker/run_json.py:4276 |
-| `chart.symbol`, `chart.tf` | The parser checks the types and spelling above and returns only the file path. It does not use these fields to set chart syminfo or `--input-tf`, or compare them with the sidecar. | `_index_chart_path` docker/run_json.py:4264; `index_path` docker/run_json.py:4279; `input_tf` docker/run_json.py:6246 |
-| `symbols.<symbol>` | Object allowing only `syminfo` and `feeds`; both optional. `feeds` defaults to `{}` and must be an object. Symbol keys are exact UTF-8 text: nonempty, at most 256 characters, no characters below U+0020. | `entry` docker/run_json.py:4367; `feeds` docker/run_json.py:4371; `load_group` docker/run_json.py:4331-4334; `_symbol_text` docker/run_json.py:4054-4061; `_SYMBOL_KEY_MAX` docker/run_json.py:4017 |
-| `symbols.<symbol>.feeds` | Object mapping timeframe strings to nonempty filename strings. Two keys canonicalizing to the same timeframe are refused. | `symbol_timeframe` docker/run_json.py:4069; `canonical` docker/run_json.py:4343-4347; `_file_name_ok` docker/run_json.py:4348 |
-| `symbols.<symbol>.syminfo` | Omitted or null means no facts. The object can be flat or wrapped in `{"syminfo": {...}}`. Text keys are `tickerid` (installed as `canonical`), `type`, `country`, `timezone`, `session`, `trading_hours`, `regular_hours`, `extended_hours`, `currency` and `pro_name`. Use `trading_hours` for the local schedule and `session` for the kind. `regular_hours` and `extended_hours` are the hours behind the two words of `time()`; each may have up to 65536 characters, every other text up to 256. `mintick` and `pointvalue` each take a positive finite JSON number, excluding booleans. The parser ignores unknown keys and skips scalar facts that are missing, null or empty strings. If present, `session_corrections` and `session_holidays` must be arrays. | `_symbol_facts` docker/run_json.py:4200; `si` docker/run_json.py:4205; `_SYMBOL_FACT_KEYS` docker/run_json.py:4019-4022; `_SYMBOL_HOURS_MAX` docker/run_json.py:4018; `value` docker/run_json.py:4211-4213; `ok` docker/run_json.py:4216-4217; `_session_rows` docker/run_json.py:4182-4186 |
-| Limits | Default no limit. `--max-symbol-feeds N` bounds both symbols and total extra feeds; unset or `0` is unlimited, positive integers set a limit, and other values are usage errors. `--tv-compat` selects 256 for both counts and 8 MiB inventory; explicit limits win. Inventory bytes are independently set by `--max-inventory-bytes N`. | `COMPAT_LIMITS` docker/run_json.py:6013; `compat_limits` docker/run_json.py:6183-6186; `max_symbol_feeds` docker/run_json.py:4326; `total` docker/run_json.py:4337-4338 |
+| Root | JSON object with required `symbols` object; `{}` is a valid symbols object. Duplicate JSON keys at any nesting level are refused. Other root keys are not rejected by the parser. | `symbols` docker/run_json.py:4262-4263; `unique` docker/run_json.py:4245-4252; `json.loads` docker/run_json.py:4254 |
+| `chart` | Optional object with **exactly** `symbol`, `tf`, `file`. `symbol` must be a string; `tf` must be accepted by the converter's timeframe validator; `file` must be a nonempty filename ending in lowercase `.bin`. | `chart` docker/run_json.py:4273-4276; `endswith` docker/run_json.py:4277; `canonical_timeframe` docker/run_json.py:4282 |
+| `chart.symbol`, `chart.tf` | The parser checks the types and spelling above and returns only the file path. It does not use these fields to set chart syminfo or `--input-tf`, or compare them with the sidecar. | `_index_chart_path` docker/run_json.py:4270; `index_path` docker/run_json.py:4285; `input_tf` docker/run_json.py:6256 |
+| `symbols.<symbol>` | Object allowing only `syminfo` and `feeds`; both optional. `feeds` defaults to `{}` and must be an object. Symbol keys are exact UTF-8 text: nonempty, at most 256 characters, no characters below U+0020. | `entry` docker/run_json.py:4373; `feeds` docker/run_json.py:4377; `load_group` docker/run_json.py:4337-4340; `_symbol_text` docker/run_json.py:4058-4065; `_SYMBOL_KEY_MAX` docker/run_json.py:4019 |
+| `symbols.<symbol>.feeds` | Object mapping timeframe strings to nonempty filename strings. Two keys canonicalizing to the same timeframe are refused. | `symbol_timeframe` docker/run_json.py:4073; `canonical` docker/run_json.py:4349-4353; `_file_name_ok` docker/run_json.py:4354 |
+| `symbols.<symbol>.syminfo` | Omitted or null means no facts. The object can be flat or wrapped in `{"syminfo": {...}}`. Text keys are `tickerid` (installed as `canonical`), `type`, `country`, `timezone`, `session`, `trading_hours`, `regular_hours`, `extended_hours`, `currency` and `pro_name`. Use `trading_hours` for the local schedule and `session` for the kind. `regular_hours` and `extended_hours` are the hours behind the two words of `time()`; each may have up to 65536 characters, every other text up to 256. `mintick` and `pointvalue` each take a positive finite JSON number, excluding booleans. The parser ignores unknown keys and skips scalar facts that are missing, null or empty strings. If present, `session_corrections` and `session_holidays` must be arrays. | `_symbol_facts` docker/run_json.py:4204; `si` docker/run_json.py:4209; `_SYMBOL_FACT_KEYS` docker/run_json.py:4022-4026; `_SYMBOL_HOURS_MAX` docker/run_json.py:4020; `value` docker/run_json.py:4215-4217; `ok` docker/run_json.py:4220-4221; `_session_rows` docker/run_json.py:4186-4190 |
+| Limits | Default no limit. `--max-symbol-feeds N` bounds both symbols and total extra feeds; unset or `0` is unlimited, positive integers set a limit, and other values are usage errors. `--tv-compat` selects 256 for both counts and 8 MiB inventory; explicit limits win. Inventory bytes are independently set by `--max-inventory-bytes N`. | `COMPAT_LIMITS` docker/run_json.py:6023; `compat_limits` docker/run_json.py:6193-6196; `max_symbol_feeds` docker/run_json.py:4332; `total` docker/run_json.py:4343-4344 |
 
 Relative chart and feed filenames resolve against the **index's directory**,
-not the current working directory (`index_path` docker/run_json.py:4279;
-`index_path` docker/run_json.py:4352). Absolute filenames and `..` are not
+not the current working directory (`index_path` docker/run_json.py:4285;
+`index_path` docker/run_json.py:4358). Absolute filenames and `..` are not
 prohibited by those joins. Filename validation rejects NUL and names that
 `os.fsencode` cannot encode; it imposes no basename-only rule or symbol-name
-escaping convention (`_file_name_ok` docker/run_json.py:4041-4051).
+escaping convention (`_file_name_ok` docker/run_json.py:4045-4055).
 
 Timeframe spelling is a string matching
 `[1-9][0-9]{0,4}` (1..99999 whole minutes), or
 `[1-9][0-9]{0,3}[DWMS]` (1..9999 days/weeks/months/seconds).
 Bare `D`, `W`, `M`, `S` canonicalize to `1D`, `1W`, `1M`, `1S`.
 No leading zero, lowercase unit or surrounding whitespace is accepted
-(`_SYMBOL_TF_RE` docker/run_json.py:4016; `symbol_timeframe`
-docker/run_json.py:4069-4079; `canonical_timeframe` docker/pf_bars.py:57).
+(`_SYMBOL_TF_RE` docker/run_json.py:4018; `symbol_timeframe`
+docker/run_json.py:4073-4083; `canonical_timeframe` docker/pf_bars.py:57).
 The sidecar must already use the canonical spelling (`_TF_RE`
 docker/pf_bars.py:152).
 
 If an index chart and `--ohlcv-bin` are both supplied, they must name the
 same file: resolved path equality is tried first, then `os.path.samefile`
-(`same` docker/run_json.py:4289; `samefile` docker/run_json.py:4292).
+(`same` docker/run_json.py:4295; `samefile` docker/run_json.py:4298).
 The loader accepts CSV and binary feed paths, choosing the binary reader by
-`suffix` docker/run_json.py:4356.
-The example above `SYMBOL_FEED_CANONICALIZATION` docker/run_json.py:4008-4012
+`suffix` docker/run_json.py:4362.
+The example above `SYMBOL_FEED_CANONICALIZATION` docker/run_json.py:4010-4014
 shows only CSV feeds, and the invalid-path error says “CSV file”
-(`SymbolFeedsError` docker/run_json.py:4349-4351). The loader checks for
-a lowercase `.bin` suffix (`suffix` docker/run_json.py:4356) and maps
-those feeds with `load_bars_bin` docker/run_json.py:4357.
+(`SymbolFeedsError` docker/run_json.py:4355-4357). The loader checks for
+a lowercase `.bin` suffix (`suffix` docker/run_json.py:4362) and maps
+those feeds with `load_bars_bin` docker/run_json.py:4363.
 
 ## 3. CSV/binary selection and mixed requests
 
 | Input location | Selection rule | Source |
 |---|---|---|
-| Explicit chart `--ohlcv PATH` | **Flag**, not extension detection: calls the CSV loader even if PATH ends in `.bin`. | `ohlcv` docker/run_json.py:6032; `load_bars` docker/run_json.py:6268 |
-| Explicit chart `--ohlcv-bin PATH` | **Flag**, not extension detection: calls the binary loader without requiring a particular suffix on PATH. Companion names still follow section 1. | `ap` docker/run_json.py:6100; `load_bars_bin` docker/run_json.py:6265 |
-| Index `chart.file` | **Extension restriction**: must end with case-sensitive `.bin`; it becomes the binary chart source when no explicit binary chart overrides it with the same file. | `endswith` docker/run_json.py:4271; `binary` docker/run_json.py:4297; `ohlcv_bin` docker/run_json.py:4301 |
-| Each extra-feed path | **Extension only**: exact `Path.suffix == ".bin"` maps a binary feed; anything else, including `.BIN`, uses the CSV feed loader. | `suffix` docker/run_json.py:4356; `_load_symbol_feed` docker/run_json.py:4360 |
+| Explicit chart `--ohlcv PATH` | **Flag**, not extension detection: calls the CSV loader even if PATH ends in `.bin`. | `ohlcv` docker/run_json.py:6042; `load_bars` docker/run_json.py:6278 |
+| Explicit chart `--ohlcv-bin PATH` | **Flag**, not extension detection: calls the binary loader without requiring a particular suffix on PATH. Companion names still follow section 1. | `ap` docker/run_json.py:6110; `load_bars_bin` docker/run_json.py:6275 |
+| Index `chart.file` | **Extension restriction**: must end with case-sensitive `.bin`; it becomes the binary chart source when no explicit binary chart overrides it with the same file. | `endswith` docker/run_json.py:4277; `binary` docker/run_json.py:4303; `ohlcv_bin` docker/run_json.py:4307 |
+| Each extra-feed path | **Extension only**: exact `Path.suffix == ".bin"` maps a binary feed; anything else, including `.BIN`, uses the CSV feed loader. | `suffix` docker/run_json.py:4362; `_load_symbol_feed` docker/run_json.py:4366 |
 
 A binary chart with CSV extra feeds is allowed; so are a CSV chart with
 binary extra feeds and an index containing both feed formats. Both lend another
 symbol's rows to the engine with the borrowed setter; a library without that
-setter copies CSV rows (`setter` docker/run_json.py:4456). The existing
+setter copies CSV rows (`setter` docker/run_json.py:4462). The existing
 empty-feed example explicitly runs a
 binary index chart with a header-only CSV extra feed
 (`test_zero_bar_feed_stays_a_header_only_csv_in_a_binary_index`
 tests/test_run_json_bin.py:330). A binary feed needs the library
 export `strategy_set_symbol_feed_borrowed_v1`; absence is
 `symbol_feeds_refused` with reason `library_without_symbol_feeds`
-(`missing` docker/run_json.py:4425-4429; `SymbolFeedsError`
-docker/run_json.py:4430-4433).
+(`missing` docker/run_json.py:4431-4435; `SymbolFeedsError`
+docker/run_json.py:4436-4439).
 
 | Request | Refusal / behavior | Source |
 |---|---|---|
-| `--ohlcv` and `--ohlcv-bin` together | `run_request_invalid`, `args.option = "ohlcv_bin"`. | `_request_invalid` docker/run_json.py:6218 |
-| `--ohlcv` plus an index containing `chart` | `run_request_invalid`, `args.option = "ohlcv"`. | `_request_invalid` docker/run_json.py:4287 |
-| Explicit binary chart differs from index chart | `run_request_invalid`, `args.option = "ohlcv_bin"`. | `_request_invalid` docker/run_json.py:4296 |
-| Selected-window mode with `--ohlcv-bin` | Refused: “selected-window mode requires a CSV chart”; `run_request_invalid`, `args.option = "ohlcv_bin"`. | `_request_invalid` docker/run_json.py:6236 |
-| Selected-window mode with an index chart | The same CSV-chart refusal after selected-request admission and index chart resolution. | `_resolve_chart_source` docker/run_json.py:5600; `_request_invalid` docker/run_json.py:5602 |
-| Selected-window mode with a CSV chart and binary extra feeds | Execution loads the feeds and installs them with the borrowed setter. Validation alone returns before loading them. | `validation_only` docker/run_json.py:5645-5647; `_run_symbol_feeds` docker/run_json.py:5648; `install_symbol_feeds` docker/run_json.py:5680; `setter` docker/run_json.py:4456-4457 |
+| `--ohlcv` and `--ohlcv-bin` together | `run_request_invalid`, `args.option = "ohlcv_bin"`. | `_request_invalid` docker/run_json.py:6228 |
+| `--ohlcv` plus an index containing `chart` | `run_request_invalid`, `args.option = "ohlcv"`. | `_request_invalid` docker/run_json.py:4293 |
+| Explicit binary chart differs from index chart | `run_request_invalid`, `args.option = "ohlcv_bin"`. | `_request_invalid` docker/run_json.py:4302 |
+| Selected-window mode with `--ohlcv-bin` | Refused: “selected-window mode requires a CSV chart”; `run_request_invalid`, `args.option = "ohlcv_bin"`. | `_request_invalid` docker/run_json.py:6246 |
+| Selected-window mode with an index chart | The same CSV-chart refusal after selected-request admission and index chart resolution. | `_resolve_chart_source` docker/run_json.py:5610; `_request_invalid` docker/run_json.py:5612 |
+| Selected-window mode with a CSV chart and binary extra feeds | Execution loads the feeds and installs them with the borrowed setter. Validation alone returns before loading them. | `validation_only` docker/run_json.py:5655-5657; `_run_symbol_feeds` docker/run_json.py:5658; `install_symbol_feeds` docker/run_json.py:5690; `setter` docker/run_json.py:4462-4463 |
 
 Selected-window selection includes a report policy, any window option or
-`--validate-window-only` (`_selected_requested` docker/run_json.py:5282-5288).
+`--validate-window-only` (`_selected_requested` docker/run_json.py:5292-5298).
 The refusals above use the ordinary request code, not a window-specific
-code (`_request_invalid` docker/run_json.py:5046-5048). The catalog names
+code (`_request_invalid` docker/run_json.py:5056-5058). The catalog names
 `run_request_invalid` docker/run_failure_codes.json:1711 and includes the
 option `ohlcv_bin` docker/run_failure_codes.json:1736.
 These request refusals exit 1 and write one JSON line to the report channel
-(stdout by default: `exit_status` docker/run_json.py:5046;
-`_write_run_failure` docker/run_json.py:5963-5964; `write_failure`
-docker/run_json.py:10432; `stdout` docker/run_json.py:9532-9534).
+(stdout by default: `exit_status` docker/run_json.py:5056;
+`_write_run_failure` docker/run_json.py:5973-5974; `write_failure`
+docker/run_json.py:10443; `stdout` docker/run_json.py:9543-9545).
 
 This selection contract belongs to `run_json.py`. The container entrypoint
 still sets `OHLCV` to `/in/ohlcv.csv` (subject to its input-directory prefix)
@@ -224,7 +224,7 @@ and invokes `--ohlcv`; renaming its mount alone does not switch routes
 
 Read-only searches covered `docker/`, `scripts/`, `runner/` and repository
 filenames/release notes; `campaign/` and `cloudrun/` are absent. The local
-backtest entry is `main` docker/run_json.py:5942; the catalog itself
+backtest entry is `main` docker/run_json.py:5952; the catalog itself
 identifies the optimizer-only refusal separately (`description`
 docker/run_failure_codes.json:2795). Neither establishes the production HPO
 runner's input support.
@@ -239,8 +239,8 @@ needs checking there. No HPO binary-support verdict is established here.
 ## 5. CSV-to-binary converter
 
 The exact CLI forms are below; this subcommand requires no `--so`.
-Dispatch and arguments are implemented by `_csv2bin_main` docker/run_json.py:5954,
-`mode` docker/run_json.py:5918-5920 and `parser` docker/run_json.py:5921-5924.
+Dispatch and arguments are implemented by `_csv2bin_main` docker/run_json.py:5964,
+`mode` docker/run_json.py:5928-5930 and `parser` docker/run_json.py:5931-5934.
 
 ```sh
 python3 docker/run_json.py csv2bin --chart --symbol SYMBOL --tf TF IN.csv OUT.bin
@@ -248,7 +248,7 @@ python3 docker/run_json.py csv2bin --feed --symbol SYMBOL --tf TF IN.csv OUT.bin
 ```
 
 Exactly one of `--chart` / `--feed` is required; abbreviations are disabled
-(`allow_abbrev` docker/run_json.py:5917; `mode` docker/run_json.py:5918).
+(`allow_abbrev` docker/run_json.py:5927; `mode` docker/run_json.py:5928).
 Chart mode writes bars and sidecar; feed mode also writes the close companion
 (`bars` docker/pf_bars.py:329; `closes` docker/pf_bars.py:333;
 `sidecar_bytes` docker/pf_bars.py:371). The explicit output path is used
@@ -304,7 +304,7 @@ docker/pf_bars.py:365; `bar_close_ms` docker/pf_bars.py:218).
 
 **Publication:** the CLI uses the default `fresh_private_directory=False`
 of `convert_csv` docker/pf_bars.py:296 (`convert_csv`
-docker/run_json.py:5927-5928). The parent directory must exist;
+docker/run_json.py:5937-5938). The parent directory must exist;
 the converter opens it rather than creating it (`os.open`
 docker/pf_bars.py:272).
 
@@ -315,7 +315,7 @@ docker/pf_bars.py:272).
 | Stage | Fixed temporary names: `OUT.bin.tmp`, `OUT.close.bin.tmp` for feeds, and `OUT.bin.json.tmp`. One writer must own those names; no locking or unique-generation-name allocation is present. | `bar_tmp` docker/pf_bars.py:328; `close_tmp` docker/pf_bars.py:332; `sidecar_tmp` docker/pf_bars.py:369 |
 | Publish data | Flushes/fsyncs the bar temp, replaces the bar file, then fsyncs the directory; repeats for the feed-close file. | `sync` docker/pf_bars.py:249; `bars.sync` docker/pf_bars.py:357; `os.replace` docker/pf_bars.py:358; `directory.sync` docker/pf_bars.py:359; `closes.sync` docker/pf_bars.py:361; `os.replace` docker/pf_bars.py:362; `directory.sync` docker/pf_bars.py:363 |
 | Publish sidecar last | Writes canonical JSON to its temp, flushes/fsyncs it, replaces the sidecar, then fsyncs the directory. These are individual atomic replacements, not a single atomic replacement of the file set. | `sidecar_bytes` docker/pf_bars.py:371; `fsync` docker/pf_bars.py:373; `os.replace` docker/pf_bars.py:374; `directory.sync` docker/pf_bars.py:375 |
-| Python-only fresh-directory mode | `fresh_private_directory=True` refuses any existing final name and omits directory fsync; file fsync remains. No CLI flag enables it. | `fresh` docker/pf_bars.py:261; `fresh` docker/pf_bars.py:271; `fd` docker/pf_bars.py:276; `fsync` docker/pf_bars.py:252; `convert_csv` docker/run_json.py:5927-5928 |
+| Python-only fresh-directory mode | `fresh_private_directory=True` refuses any existing final name and omits directory fsync; file fsync remains. No CLI flag enables it. | `fresh` docker/pf_bars.py:261; `fresh` docker/pf_bars.py:271; `fd` docker/pf_bars.py:276; `fsync` docker/pf_bars.py:252; `convert_csv` docker/run_json.py:5937-5938 |
 
 Failures can leave partial `.tmp` files or already-replaced data files;
 `convert_csv` has no rollback or temp cleanup (docker/pf_bars.py:296).
@@ -328,11 +328,11 @@ docker/pf_bars.py:378). The comment is therefore stronger than the code.
 
 | Converter result | Exit / output / code | Source |
 |---|---|---|
-| Success | Exit 0; no stdout/stderr success record. | `_csv2bin_main` docker/run_json.py:5906; `return` docker/run_json.py:5939 |
-| Usage error | Exit 2; one JSON failure line on stderr, empty stdout; `run_request_invalid`, `args.option = "arguments"`. | `RunFailure` docker/run_json.py:5912-5913; `sys.stderr.write` docker/run_json.py:5930-5932 |
+| Success | Exit 0; no stdout/stderr success record. | `_csv2bin_main` docker/run_json.py:5916; `return` docker/run_json.py:5949 |
+| Usage error | Exit 2; one JSON failure line on stderr, empty stdout; `run_request_invalid`, `args.option = "arguments"`. | `RunFailure` docker/run_json.py:5922-5923; `sys.stderr.write` docker/run_json.py:5940-5942 |
 | Chart input/output refusal | Exit 2; same stderr framing; `chart_bars_unreadable`, `args.reason`. Converter reasons: `io`, `columns`, `value`, `empty`, `count`, `order`, `timeframe_invalid`. | `code` docker/pf_bars.py:53; `_csv_rows` docker/pf_bars.py:174; `check_order` docker/pf_bars.py:119; `canonical_timeframe` docker/pf_bars.py:57; `BarsError` docker/pf_bars.py:316; `BarsError` docker/pf_bars.py:347 |
-| Feed input/output refusal | Exit 2; same stderr framing; `symbol_feeds_refused`, `args.reason`. Converter reasons: `feed_columns_missing`, `feed_value_not_number`, `feed_value_invalid`, `feed_time_out_of_range`, `feed_not_increasing`, `feed_close_time_invalid`, `feed_unreadable`, `feed_not_utf8_csv`, `empty`, `count`, `io`, `timeframe_invalid`. | `code` docker/pf_bars.py:53; `_csv_rows` docker/pf_bars.py:174; `_feed_pair_error` docker/pf_bars.py:284-292; `BarsError` docker/pf_bars.py:355; `BarsError` docker/pf_bars.py:378; `return` docker/run_json.py:5932 |
-| Unexpected exception | Exit 1; one stderr JSON failure line, `harness_internal_error`. | `sys.stderr.write` docker/run_json.py:5934-5938 |
+| Feed input/output refusal | Exit 2; same stderr framing; `symbol_feeds_refused`, `args.reason`. Converter reasons: `feed_columns_missing`, `feed_value_not_number`, `feed_value_invalid`, `feed_time_out_of_range`, `feed_not_increasing`, `feed_close_time_invalid`, `feed_unreadable`, `feed_not_utf8_csv`, `empty`, `count`, `io`, `timeframe_invalid`. | `code` docker/pf_bars.py:53; `_csv_rows` docker/pf_bars.py:174; `_feed_pair_error` docker/pf_bars.py:284-292; `BarsError` docker/pf_bars.py:355; `BarsError` docker/pf_bars.py:378; `return` docker/run_json.py:5942 |
+| Unexpected exception | Exit 1; one stderr JSON failure line, `harness_internal_error`. | `sys.stderr.write` docker/run_json.py:5944-5948 |
 
 Failure JSON uses `engine`, `error`, `code`, `args` (`doc`
 docker/run_json.py:2326; `code` docker/run_json.py:2329; `args`
@@ -365,16 +365,16 @@ docker/run_json_pfbar_test.py:737; `pytest.skip`
 docker/run_json_pfbar_test.py:740).
 The chart CLI test's “today's harness has no csv2bin” docstring is historical
 (comment's `csv2bin` docker/run_json_pfbar_test.py:79); the actual dispatch
-exists (`_csv2bin_main` docker/run_json.py:5954).
+exists (`_csv2bin_main` docker/run_json.py:5964).
 
 ## 6. Release and support detection
 
 Version `1.7.0` introduced `csv2bin` and binary bar input (CHANGELOG.md,
 "run_json and CLI" under 1.7.0). The converter writes `BAR_RECORD`
 docker/pf_bars.py:28 and the runner maps those records with `load_bars_bin`
-docker/run_json.py:3120. Check `bars_bin_version` docker/run_json.py:5562
+docker/run_json.py:3120. Check `bars_bin_version` docker/run_json.py:5572
 for support in the installed runner and library. Selected windows still
-require a CSV chart (`_request_invalid` docker/run_json.py:5602).
+require a CSV chart (`_request_invalid` docker/run_json.py:5612).
 
 APP can query the actual runner/library pair without supplying bars:
 
@@ -384,9 +384,9 @@ python3 docker/run_json.py --so LIB --capabilities-json
 
 The exact support field already exists: **`capabilities.bars_bin_version`**,
 JSON integer **`1`**, emitted by `_capabilities_main`
-docker/run_json.py:5551 and `bars_bin_version` docker/run_json.py:5562.
+docker/run_json.py:5561 and `bars_bin_version` docker/run_json.py:5572.
 It is added to the base `swr.capabilities_record` document
-(`capabilities_record` docker/run_json.py:5557;
+(`capabilities_record` docker/run_json.py:5567;
 `capabilities_record` docker/selected_window_report.py:762).
 
 For selected-window charts, read `capabilities.selected_window_bars_bin_version`
@@ -394,14 +394,14 @@ separately. The runner sets it to `0` even when it supports binary extra feeds.
 
 | Probe condition / interpretation | Source |
 |---|---|
-| Loads `LIB` through the normal strategy-library/ABI checks. Constructs no strategy and reads no bar tape in this path. | `load_strategy` docker/run_json.py:5556; `_capabilities_main` docker/run_json.py:5551 |
-| Emits `bars_bin_version` only when the host is little-endian, `sizeof(BarC) == 48`, and the library has `strategy_set_symbol_facts`, `strategy_set_symbol_feed` and `strategy_set_symbol_feed_borrowed_v1`. Otherwise the field is absent, not `0` or `false`. | `byteorder` docker/run_json.py:5560; `hasattr` docker/run_json.py:5561; `_SYMBOL_FEED_SETTERS` docker/run_json.py:4023; `bars_bin_version` docker/run_json.py:5562 |
-| The binary capability is independent of the selected-window support result; it does not remove the CSV-chart requirement for selected windows. | `capabilities_record` docker/run_json.py:5557; `bars_bin_version` docker/run_json.py:5562; `_request_invalid` docker/run_json.py:6236 |
-| Always emits `capabilities.selected_window_bars_bin_version = 0`, including when the borrowed runtime export is absent. | `selected_window_bars_bin_version` docker/run_json.py:5564; `selected_window_bars_bin_version` tests/test_run_json_bin.py:506 |
+| Loads `LIB` through the normal strategy-library/ABI checks. Constructs no strategy and reads no bar tape in this path. | `load_strategy` docker/run_json.py:5566; `_capabilities_main` docker/run_json.py:5561 |
+| Emits `bars_bin_version` only when the host is little-endian, `sizeof(BarC) == 48`, and the library has `strategy_set_symbol_facts`, `strategy_set_symbol_feed` and `strategy_set_symbol_feed_borrowed_v1`. Otherwise the field is absent, not `0` or `false`. | `byteorder` docker/run_json.py:5570; `hasattr` docker/run_json.py:5571; `_SYMBOL_FEED_SETTERS` docker/run_json.py:4027; `bars_bin_version` docker/run_json.py:5572 |
+| The binary capability is independent of the selected-window support result; it does not remove the CSV-chart requirement for selected windows. | `capabilities_record` docker/run_json.py:5567; `bars_bin_version` docker/run_json.py:5572; `_request_invalid` docker/run_json.py:6246 |
+| Always emits `capabilities.selected_window_bars_bin_version = 0`, including when the borrowed runtime export is absent. | `selected_window_bars_bin_version` docker/run_json.py:5574; `selected_window_bars_bin_version` tests/test_run_json_bin.py:506 |
 
 Version/info surfaces are separate: the C API exposes `pf_version_get`
-include/pineforge/pineforge.h:2105 and `pf_version_string`
-include/pineforge/pineforge.h:2119. The runner's `engine_version`
+include/pineforge/pineforge.h:2124 and `pf_version_string`
+include/pineforge/pineforge.h:2138. The runner's `engine_version`
 docker/run_json.py:2733 collects `version_string`, `major`, `minor`, `patch`,
 `commit_sha`; none of those fields is the binary-input feature indicator
 (`eng` docker/run_json.py:2736-2737; `eng` docker/run_json.py:2741;

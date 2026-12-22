@@ -26,7 +26,7 @@ the engine's own reader, `pf_sink.SinkReader`.
 
 `valid.pfsink`'s header carries placeholders: `run_id` is empty, `engine` is
 the string `"test"`, and its record descriptors come from the test header
-builder (`header` at `tests/test_run_json_sink.py:52`; the added X and H
+builder (`header` at `tests/test_run_json_sink.py:61`; the added X and H
 descriptors are `descriptor` at `tests/test_run_json_sink_summary.py:78-80`). A real stream fills these header
 fields from the writer and the sink request:
 
@@ -34,7 +34,7 @@ fields from the writer and the sink request:
 | --- | --- |
 | `schema` | Format identifier `"pf-report-sink"` (`src/report_sink_writer.cpp:227`, `docker/pf_sink.py:179`). |
 | `version` | Wire version `1` (`src/report_sink_writer.cpp:227`, `docker/pf_sink.py:181`). |
-| `run_id` | Caller identifier from `--run-id`, default empty, passed to the native sink descriptor (`docker/run_json.py:5974`, `docker/run_json.py:7277`, `src/report_sink_writer.cpp:228`). |
+| `run_id` | Caller identifier from `--run-id`, default empty, passed to the native sink descriptor (`docker/run_json.py:5984`, `docker/run_json.py:7287`, `src/report_sink_writer.cpp:228`). |
 | `engine` | Compiled `PINEFORGE_VERSION_STRING` (`src/report_sink_writer.cpp:262`); the reader validates it as a string (`docker/pf_sink.py:183`). |
 | `records` | Ordered descriptors for record kinds enabled in that run (`src/report_sink_writer.cpp:230`, `docker/pf_sink.py:188`). |
 | `records[].type` | One-character record kind (`src/report_sink_writer.cpp:236`, `docker/pf_sink.py:190`). |
@@ -102,7 +102,7 @@ version string, and the header's `run_id` and `engine` as written. Capture
 passes a fixed `--run-id` and verifies it was preserved, recording
 `run_id_deterministic: true`. Readers must treat `run_id` as opaque and
 must not depend on that particular value. The tests freeze `time.time`
-inside their own harness (`tests/test_run_json_sink_fd.py:1285`); there is
+inside their own harness (`tests/test_run_json_sink_fd.py:1289`); there is
 no fixed-clock CLI option in `run_json.py`, so this direct subprocess leaves
 the clock unchanged. Its elapsed time is stdout metadata, outside the sink.
 
