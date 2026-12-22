@@ -56,7 +56,11 @@ void require(bool condition, const std::string& message) {
 
 std::string read_file(const fs::path& path) {
     std::ifstream input(path);
-    return std::string(std::istreambuf_iterator<char>(input), {});
+    // In blocks. Byte by byte a ledger takes longer under the address checker
+    // than the runner waits for its next input.
+    std::ostringstream text;
+    text << input.rdbuf();
+    return text.str();
 }
 
 void write_file(const fs::path& path, const std::string& text) {

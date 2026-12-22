@@ -73,7 +73,10 @@ std::uint64_t double_bits(double value) {
 std::string read_file(const fs::path& path) {
     std::ifstream input(path);
     require(static_cast<bool>(input), "cannot read file: " + path.string());
-    return std::string(std::istreambuf_iterator<char>(input), {});
+    // In blocks. Byte by byte a ledger takes minutes under the address checker.
+    std::ostringstream text;
+    text << input.rdbuf();
+    return text.str();
 }
 
 void write_file(const fs::path& path, const std::string& text) {

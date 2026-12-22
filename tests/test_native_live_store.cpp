@@ -17,6 +17,7 @@
 #include <limits>
 #include <map>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -240,7 +241,10 @@ LedgerFiles ledger_files(const std::string& path) {
         if (!std::filesystem::exists(file)) { result.push_back(std::nullopt); continue; }
         std::ifstream input(file, std::ios::binary);
         if (!input) throw std::runtime_error("cannot snapshot test ledger");
-        result.emplace_back(std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()));
+        // In blocks. Byte by byte a ledger takes minutes under the address checker.
+        std::ostringstream text;
+        text << input.rdbuf();
+        result.emplace_back(text.str());
     }
     return result;
 }
