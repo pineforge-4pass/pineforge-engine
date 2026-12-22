@@ -16,6 +16,7 @@
 #include "../native_calendar_memo.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../native_feed_period.hpp"
+#include "../session_grid_policy.hpp"
 #include "../timezone.hpp"
 #include "pine_host_reads.hpp"
 #include "pine_quiet_bar.hpp"
@@ -2461,6 +2462,10 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
 
 std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::string& session,
                                          const std::string& timezone, DayCursor* cursor) {
+    // Hours of a single date say themselves where its sessions begin.
+    const auto listed = internal::TradingCalendarScope::corrected_day(timestamp, timezone, session);
+    if (listed && listed->session_open) return *listed->session_open;
+    if (listed) cursor = nullptr;
     const auto generation = cursor ? tz_util::ZoneRestoreScope::calendar_generation() : 0;
     if (!generation) cursor = nullptr;
     if (cursor && cursor->generation == generation && cursor->roll == internal::tl_day_roll
@@ -2468,8 +2473,7 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
     const auto* schedule = native_calendar::kept_calendar(session, timezone);
     if (!schedule) return exchange_day_key(timestamp, timezone);
     std::int64_t schedule_end = 0;
-    const auto* calendar = cursor ? &native_calendar::schedule_at(*schedule, timestamp, schedule_end)
-                                  : &native_calendar::schedule_at(*schedule, timestamp);
+    const auto* calendar = &native_calendar::schedule_at(*schedule, timestamp, schedule_end);
     if (calendar->all_day()) {
         const auto key = exchange_day_key(timestamp, timezone);
         if (cursor && key != std::numeric_limits<std::int64_t>::min()
@@ -2502,24 +2506,30 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
     const auto cycle = cursor ? internal::session_trading_day_index(timestamp, timezone, session, until)
                               : internal::session_trading_day_index(timestamp, timezone, session);
     auto day = cycle;
-    if (const auto* zoned = native_calendar::window_mask_calendar(session, timezone, timestamp);
-        zoned && native_calendar::extends_past_midnight(*calendar)) {
-        auto& memo = native_calendar::window_calendar_memo(*zoned);
-        if (const auto resolved = native_calendar::session_day_at(*zoned, timestamp, memo))
+    if (!schedule->every_schedule([](const auto& hours) { return !native_calendar::splits_overnight(hours); })) {
+        auto& memo = native_calendar::window_calendar_memo(*schedule);
+        if (const auto resolved = native_calendar::session_day_at(*schedule, timestamp, memo))
             day = resolved->ordinal;
+        // Friday's night and Sunday's are two sessions of one trading day.
+        if (native_calendar::opens_both_evenings(*schedule)) day = cycle + 1;
         if (cursor) {
-            const auto span = native_calendar::cycle_certificate(*zoned, timestamp, memo);
+            const auto span = native_calendar::cycle_certificate(*schedule, timestamp, memo);
             until = span ? std::min(until, span->next_origin_ms) : timestamp;
         }
+    } else if (listed && calendar->windows().size() > 1 && !session_grid_policy::has_restart(*calendar)
+               && native_calendar::extends_past_midnight(*calendar)) {
+        // Joined by U over a night, trading on a holiday goes on in the evening
+        // of the next trading date: derived from the recorded last flag.
+        day = listed->date - internal::session_trading_date_shift_days(session);
     }
     // Only a comma starts another day for the daily limits.
     const auto& windows = calendar->windows();
+    const auto opened = schedule->dated() ? native_calendar::opened_day(*schedule, timestamp)
+        : native_calendar::ListedDay{calendar, cycle + 1, cycle * (kSecPerDay / 60) + calendar->origin_minutes()};
     std::int64_t key = day;
     for (std::size_t i = 1; i < windows.size(); ++i) {
         if (windows[i].separator_before() != ',') continue;
-        const int start = windows[i].start_minutes();
-        const auto date = cycle + (start < calendar->origin_minutes());
-        const auto open = wall_minute_ms(date * (kSecPerDay / 60) + start, timezone);
+        const auto open = wall_minute_ms(opened.open_of(windows[i]), timezone);
         if (timestamp < open) until = std::min(until, open);
         key += day - (timestamp < open);
     }

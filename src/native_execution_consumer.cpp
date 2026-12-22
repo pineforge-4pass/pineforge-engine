@@ -4159,8 +4159,9 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     engine.input_tf_ = input_tf_.literal();
     engine.diag_input_bars_processed_ = 0;
     engine.diag_script_bars_processed_ = 0;
-    // The magnifier counters are kernel report facts. The Pine adapter may still mirror them from
-    // its callback context, but a bare host gets the same values from this generic driver.
+    // The magnifier counters are kernel report facts. The Pine adapter may
+    // still mirror them from its callback context, but a bare host gets the
+    // same values from this generic driver.
     engine.diag_magnifier_sub_bars_processed_ = 0;
     engine.diag_magnifier_sample_ticks_processed_ = 0;
     // Report-only: did this spec declare an intrabar path? The consumer walks
@@ -4188,7 +4189,6 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
         engine.report_sink_state_.scratch_dir, scratch_io_policy_run_,
         native_windows.match_cache_bytes, native_windows.subscription_cache_bytes,
         native_windows.diagnostic_cache_bytes, requests_.instance_->peaks);
-    begin_run_warnings();
     requests_.instance_->order_transfer_bytes = native_windows.order_cache_bytes;
     requests_.configure_cohort_storage(engine.report_sink_state_.scratch_dir, scratch_io_policy_run_);
     requests_.set_journal_cache_bytes(native_windows.event_cache_bytes);
@@ -10264,19 +10264,25 @@ void NativeExecutionConsumer::present_session_day(NativeDecisionContext& context
             session_day_memo_ = native_calendar::session_day_at(
                 calendar_, here_ms, calendar_memo_);
         }
-        if (session_day_memo_) {
-            for (auto it = session_day_memo_->spans.rbegin();
-                 it != session_day_memo_->spans.rend(); ++it) {
-                if (it->first >= here_ms) continue;
-                const int64_t end = std::min(here_ms, it->second);
-                if (end <= it->first) continue;
-                const int64_t instant = end - 1;
+        std::optional<native_calendar::NativeSessionDay> earlier;
+        for (const auto* day = session_day_memo_ ? &*session_day_memo_ : nullptr; day;) {
+            const auto span = std::find_if(day->spans.rbegin(), day->spans.rend(),
+                [&](const auto& traded) { return traded.first < here_ms; });
+            if (span != day->spans.rend()) {
                 const auto previous = native_calendar::interval_containing(
-                    calendar_, input_tf_, instant, calendar_memo_);
+                    calendar_, input_tf_, std::min(here_ms, span->second) - 1, calendar_memo_);
                 if (previous && previous->eligible_open_ms < here_ms)
                     before = previous->eligible_open_ms;
                 break;
             }
+            // The night before a weekend is an earlier cycle of the same session
+            // day. Hours that open on both evenings do not tell which one traded.
+            if (!native_calendar::splits_overnight(calendar_)
+                || native_calendar::opens_both_evenings(calendar_)) break;
+            const auto origin = day->origin_ms;
+            earlier = native_calendar::session_day_at(calendar_, origin - 1, calendar_memo_);
+            day = earlier && earlier->origin_ms < origin
+                && earlier->ordinal == session_day_memo_->ordinal ? &*earlier : nullptr;
         }
     }
     context.opens_session_day = !before || !same_day(*before) || edges.opens;
@@ -12414,10 +12420,14 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         }
         for (std::int64_t missing = expected; missing < bar.timestamp;) {
             if (native_calendar::in_session(calendar_, missing, calendar_memo_)) {
-                processing_input_ = false;
-                present_refusal(engine, "native stream has an in-session gap",
-                                RunFailureCode::stream_input_rejected);
-                return false;
+                // Of the nights beside a weekend, one without any bar was closed.
+                const auto night = native_calendar::weekend_night(calendar_, missing, calendar_memo_);
+                if (!night || night->open_ms <= previous || bar.timestamp < night->close_ms) {
+                    processing_input_ = false;
+                    present_refusal(engine, "native stream has an in-session gap",
+                                    RunFailureCode::stream_input_rejected);
+                    return false;
+                }
             }
             if (missing > std::numeric_limits<std::int64_t>::max() - step) {
                 processing_input_ = false;
@@ -12494,6 +12504,8 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                     expected_label += step;
                 }
             }
+            expected_label = native_calendar::next_open_with_bars(
+                calendar_, input_tf_, expected_label, bar.timestamp, calendar_memo_);
             // A calendar successor can be spelled at either of its admitted
             // opens. The raw fallback above still requires its exact label.
             const bool clipped_successor = !uses_raw_label_partition()
@@ -16865,31 +16877,6 @@ std::int64_t NativeExecutionConsumer::fixed_clock_seat(
             if (span.first > observed_ms) return std::min(horizon_ms, span.first);
     }
     return horizon_ms;
-}
-
-// A new run has a new list. Hours with a window over midnight, a comma and no
-// named days leave the choice of days to the engine, so the list says so.
-void NativeExecutionConsumer::begin_run_warnings() noexcept {
-    // Cleared twice: early in begin_ready, so that a start that fails on its way
-    // here does not show the mark of the run before, and here with the new list.
-    run_warnings_unavailable_ = false;
-    if (calendar_.dated() || calendar_.declared_days()) return;
-    bool comma = false, overnight = false;
-    for (const auto& window : calendar_.windows()) {
-        comma = comma || window.separator_before() == ',';
-        // A window that ends at 0000 stays within its day.
-        overnight = overnight || (window.wraps() && window.end_minutes() != 0);
-    }
-    if (!comma || !overnight) return;
-    try {
-        std::string args = "{\"session\":";
-        internal::canonical_json::append_json_string(args, calendar_.literal());
-        args.push_back('}');
-        record_run_warning(0, "session_days_not_named", std::move(args));
-        finish_run_warnings();
-    } catch (...) {
-        run_warnings_unavailable_ = true;
-    }
 }
 
 }  // namespace pineforge::engine_script_run_v23

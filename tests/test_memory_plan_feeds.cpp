@@ -87,6 +87,36 @@ bool row(const Feed& feed, int symbols, bool copied, bool columns) {
               << held + held / 100 << '\n';
     return false;
 }
+
+// The openings that only the bars tell are found during the run. Each row has
+// two times: one row for each listed holiday, and one for each time that the
+// evening beside a weekend changes, where the hours open on both.
+bool openings() {
+    const auto counted = [](const char* hours, int holidays) {
+        Host host;
+        BacktestEngine& handle = host;
+        const auto set = [&](const char* field, const std::string& value) {
+            require(strategy_set_symbol_facts(&handle, "EXCHANGE:SYMBOL", field, value.c_str()) == 0,
+                    "NOT COMPARED fact refused: " + handle.last_error());
+        };
+        set("timezone", "UTC");
+        set("trading_hours", hours);
+        for (int day = 1; day <= holidays; ++day) set("session_holidays", std::to_string(20300100 + day));
+        return feed_bytes(handle);
+    };
+    constexpr std::uint64_t times = 2 * sizeof(std::int64_t);
+    // Hours with a break at noon open on no evening.
+    const auto none = counted("0900-1130,1230-1500", 0);
+    const auto holidays = counted("0900-1130,1230-1500", 28) - none;
+    const auto evenings = counted("1800-0200,0900-1500", 0) - none;
+    std::cout << "28 holidays=" << holidays << " evenings=" << evenings << '\n';
+    // The list of dates alone takes 28 * 4 bytes, or twice that with its spare
+    // room. A change every week for ten years makes 520 rows.
+    if (holidays >= 28 * times && evenings >= 520 * times) return true;
+    std::cerr << "FAIL 28 holidays=" << holidays << " expected at least " << 28 * times
+              << ", evenings=" << evenings << " expected at least " << 520 * times << '\n';
+    return false;
+}
 } // namespace
 
 int main() try {
@@ -101,6 +131,7 @@ int main() try {
         for (const bool columns : {false, true})
             for (const int symbols : {0, 1, 2, 5, 10})
                 ok &= row(feed, symbols, copied, columns);
+    ok &= openings();
     return ok ? 0 : 1;
 } catch (const std::exception& error) {
     heap::recording = false;

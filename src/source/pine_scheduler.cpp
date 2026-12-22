@@ -72,7 +72,8 @@ public:
         if (calendar_ && requested_) {
             // The default week dates periods without a bar. When only this default
             // leaves out the last bar, its period ends by the same hours on any day.
-            const auto& hours = native_calendar::schedule_at(*calendar_, last);
+            const auto own = native_calendar::day_at_hand(*calendar_, last);
+            const auto& hours = own ? *own->hours : native_calendar::schedule_at(*calendar_, last);
             std::optional<native_calendar::SessionCalendar> any_day;
             if (!hours.declared_days() && !native_calendar::in_session(*calendar_, last)
                 && passes_session_filter(session_, tz_, last)) any_day = hours.without_day_mask();

@@ -751,6 +751,10 @@ int64_t source::PineStrategyHost::requested_open_ms(
         return session_covered_instant_ms(grid, tz, session);
     }
     const auto unit = calendar_period_for(timeframe);
+    if (unit == CalendarPeriod::DAY && request->count() == 1) {
+        const auto filed = internal::TradingCalendarScope::corrected_day(input_ms, tz, session);
+        if (const auto early = internal::TradingCalendarScope::early_open(input_ms, tz, session, filed)) return *early;
+    }
     // A counted-day partition already identifies the first trading date
     // of the group, including the part before the first loaded input.
     if (unit == CalendarPeriod::DAY && request->count() > 1 && aggregator
@@ -779,7 +783,7 @@ int64_t source::PineStrategyHost::requested_open_ms(
     if (!calendar) return input_ms;
     const auto period = native_calendar::interval_containing(*calendar, *request, covered);
     if (!period) return input_ms;
-    int64_t open = period->eligible_open_ms;
+    int64_t open = internal::TradingCalendarScope::evening_open(input_ms, period->eligible_open_ms, tz, session);
     if (foreign_context_ || unit == CalendarPeriod::DAY) return open;
     // A holiday can move the first session. The first known print of the
     // period names it: a finer bar, or else the official bar's own label.

@@ -2331,6 +2331,7 @@ private:
     const internal::TradingSessions* trading_dates() const noexcept {
         return foreign_context_ ? foreign_context_->dates.get() : &symbol_calendar_;
     }
+    internal::EarlyOpenings* early_openings() const;
     internal::TradingCalendarScope scoped_trading_days() const;
 };
 

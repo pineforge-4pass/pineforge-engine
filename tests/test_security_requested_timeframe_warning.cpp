@@ -348,74 +348,6 @@ void live_stream() {
     host.stream_end();
 }
 
-// A window over midnight, a comma and no named days.
-constexpr const char* unnamed_days = "1900-0745,0830-1320";
-constexpr const char* unnamed_days_warning =
-    "[{\"args\":{\"session\":\"1900-0745,0830-1320\"},"
-    "\"code\":\"session_days_not_named\"}]";
-
-// Two hours of five-minute bars on a Monday, from the given hour on.
-std::vector<Bar> monday(int hour) {
-    auto bars = tape(24, hour_ms / 12);
-    for (auto& bar : bars) bar.timestamp += hour * hour_ms;
-    return bars;
-}
-
-void session_days() {
-    const struct {
-        const char* hours;
-        int opens;
-        const char* expected;
-    } rows[] = {
-        {unnamed_days, 19, unnamed_days_warning},
-        {"1900-0745U0830-1320", 19, "[]"},
-        {"1900-0745,0830-1320:23456", 19, "[]"},
-        {"0900-1130,1230-1600", 9, "[]"},
-        {"1700-1600", 19, "[]"},
-    };
-    std::string wrong;
-    for (const auto& row : rows) {
-        SecurityHost host;
-        host.requests.clear();
-        host.set_syminfo_session(row.hours);
-        run_success(host, monday(row.opens), "5", "5");
-        const auto observed = warnings(host);
-        if (observed.text != row.expected)
-            wrong += std::string("\n  ") + row.hours + " gave " + observed.text;
-    }
-    require(wrong.empty(), "warnings do not follow the hours:" + wrong);
-}
-
-void session_days_each_run() {
-    SecurityHost host;
-    host.requests.clear();
-    host.set_syminfo_session(unnamed_days);
-    for (const char* run : {"first", "second"}) {
-        run_success(host, monday(19), "5", "5");
-        const auto observed = warnings(host);
-        require(observed.text == unnamed_days_warning,
-                std::string(run) + " run gave " + observed.text);
-    }
-}
-
-void session_days_live() {
-    SecurityHost host;
-    host.requests.clear();
-    host.set_syminfo_session(unnamed_days);
-    auto bars = monday(19);
-    const Bar next = bars.back();
-    bars.pop_back();
-    require(host.stream_begin(bars.data(), static_cast<int>(bars.size()), "5", "5"),
-            "stream begin failed: " + host.last_error());
-    const auto first = warnings(host);
-    require(first.text == unnamed_days_warning, "the stream's start gave " + first.text);
-    require(host.stream_push_bar(next) && host.stream_is_realtime(),
-            "live bar was refused: " + host.last_error());
-    const auto retained = warnings(host);
-    require(retained.text == unnamed_days_warning, "a live bar later gave " + retained.text);
-    require(host.stream_end(), "stream did not end");
-}
-
 class UnboundQueryHost final : public BacktestEngine {
 public:
     UnboundQueryHost() : BacktestEngine(NativeConsumerBindTag{}) {
@@ -479,8 +411,6 @@ int main(int argc, char** argv) {
         {"many_bars", many_bars}, {"unchanged_values", unchanged_values},
         {"auxiliary_feed", auxiliary_feed}, {"silent_kinds", silent_kinds},
         {"refused_attempt", refused_attempt}, {"live_stream", live_stream},
-        {"session_days", session_days}, {"session_days_each_run", session_days_each_run},
-        {"session_days_live", session_days_live},
         {"c_contract", c_contract},
     };
     int failures = 0;

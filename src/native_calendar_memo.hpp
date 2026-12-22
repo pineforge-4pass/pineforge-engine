@@ -112,12 +112,52 @@ struct WindowText {
     std::string invalid_entry;
 };
 bool read_windows(std::string_view text, WindowText& result);
+
+// One trading date that a calendar with several entries lists. Its first open
+// and last close are minutes since 1970 on the exchange clock. The next listed
+// date's opening bounds the close.
+struct ListedDay {
+    const SessionCalendar* hours = nullptr;
+    int64_t date = 0, opens = 0, closes = 0;
+
+    // The first window can open on an earlier date. A window that starts
+    // before it on the clock opens on the trading date itself.
+    int64_t open_of(const SessionWindow& window) const noexcept {
+        const int start = window.start_minutes(), origin = hours->origin_minutes();
+        return (start < origin ? date * 1440 : opens - origin) + start;
+    }
+};
+// The first listed date from `date` on, and the last one before it.
+std::optional<ListedDay> listed_from(const SessionCalendar& calendar, int64_t date);
+std::optional<ListedDay> listed_before(const SessionCalendar& calendar, int64_t date);
+
+// The listed date whose session opened last, for a calendar with several
+// entries: the one place that says which entry gives an instant its hours.
+// The answer holds from its opening up to the next one. Before the first
+// opening the hours are closed and the date is the civil one. Inside a run
+// an answer is kept, so each opening costs one search.
+struct OpenedDay : ListedDay { int64_t from_ms = 0, until_ms = 0; };
+OpenedDay opened_day(const SessionCalendar& calendar, int64_t ms);
+
+// A window that names no days trades on any date. Its default week only
+// leaves dates out of the list. The unlisted date whose window holds `ms`,
+// when no listed session does. None for a calendar with one entry.
+std::optional<ListedDay> day_at_hand(const SessionCalendar& calendar, int64_t ms);
+
+// The hours in force, and up to when: the next opening ends them.
 const SessionCalendar& schedule_at(const SessionCalendar& calendar, int64_t ms);
 const SessionCalendar& schedule_at(const SessionCalendar& calendar, int64_t ms, int64_t& until);
 // The first instant at which this offset may change. No proven
 // interval means the caller must use the ordinary lookup again.
 int64_t offset_until(const SessionCalendar&, int64_t ms) noexcept;
 
+// Whether the weekday mask tests the opening date of each window. Hours with a
+// break do, if they name days or a comma splits them.
+bool masks_window_opens(const SessionCalendar& hours);
+// Hours split by a comma that name no days and open on the evening before the
+// trading date. The default week gives trading dates, not openings: Friday's
+// and Sunday's evenings are both in the session, and both belong to Monday.
+bool opens_both_evenings(const SessionCalendar& hours);
 // Borrow the thread's cached calendar for multiple windows with a restricted weekday mask, else null.
 const SessionCalendar* window_mask_calendar(std::string_view session, std::string_view timezone,
                                             int64_t ms);
@@ -129,6 +169,11 @@ inline bool extends_past_midnight(const SessionCalendar& calendar) noexcept {
             (w.full_day() && w.start_minutes() != 0))
             return true;
     return false;
+}
+
+// Whether a night before a break opens on the listed trading date before its own.
+inline bool splits_overnight(const SessionCalendar& hours) {
+    return masks_window_opens(hours) && extends_past_midnight(hours);
 }
 
 class SessionDayMemo {
@@ -257,8 +302,28 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar,
                                                int64_t ms,
                                                SessionDayMemo& memo);
 
+// Value for value what session_day_ordinal(calendar, ms) answers.
+std::optional<int64_t> session_day_ordinal(const SessionCalendar& calendar, int64_t ms,
+                                           SessionDayMemo& memo);
+
 // Value for value what in_session(calendar, ms) answers.
 bool in_session(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo);
+
+// A night beside a weekend, in hours that leave open which of the two trades
+// (opens_both_evenings). Both belong to the trading date `date`: `sunday` is the
+// one on the evening before it, the other opens on Friday.
+struct WeekendNight {
+    int64_t open_ms, close_ms;
+    int64_t date;
+    bool sunday;
+};
+// The one that holds `ms`. None on any other day or in other hours.
+std::optional<WeekendNight> weekend_night(const SessionCalendar& calendar,
+                                          int64_t ms, SessionDayMemo& memo);
+// `expected` is the slot after the last bar, `at` the bar that came. Without a
+// bar such a night was closed: the slot after it is the expected one.
+int64_t next_open_with_bars(const SessionCalendar& calendar, const Timeframe& input_tf,
+                            int64_t expected, int64_t at, SessionDayMemo& memo);
 
 // Whether `calendar`'s zone is UTC, as the memo decided once for it and the
 // memo-free calendar decides at every resolution. A UTC calendar is integer

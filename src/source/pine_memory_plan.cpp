@@ -307,6 +307,17 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
 
     // Trading days are pairs of times. A list at rest has under two slots a day.
     constexpr std::uint64_t day = 2 * sizeof(SessionDates::value_type);
+    // So are the openings that only the bars tell: one for each listed holiday
+    // or special day, and one for each time that the evening beside a weekend
+    // changes, where the hours open on both. Those changes are not known before
+    // the run. This many are one a week for over nineteen years.
+    constexpr std::uint64_t changes = 1024;
+    const auto openings = [&](const auto& symbol, const std::string& hours) {
+        const auto calendar = hours.find(',') == std::string::npos ? std::nullopt
+            : native_calendar::parse_session(hours, symbol.timezone);
+        return plus(symbol.session_holidays.size(), symbol.session_corrections.size(),
+                    calendar && native_calendar::opens_both_evenings(*calendar) ? changes : 0);
+    };
     using Facts = decltype(host.symbol_facts_);
     for (const auto& [key, facts] : host.symbol_facts_) {
         feed = plus(feed, node_bytes<Facts>, heap_bytes(key), heap_bytes(facts.canonical),
@@ -318,10 +329,11 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
         if (facts.trading_hours) feed = plus(feed, heap_bytes(*facts.trading_hours));
         if (facts.calendar)
             feed = plus(feed, node_bytes<Facts>, times(facts.calendar->size(), day));
+        feed = plus(feed, times(openings(facts, facts.trading_hours.value_or(facts.session)), day));
     }
     const auto days = std::max<std::uint64_t>(host.symbol_calendar_.size(),
         static_cast<std::uint64_t>(std::max<long long>(0, host.symbol_calendar_days_)));
-    feed = plus(feed, times(days, day));
+    feed = plus(feed, times(plus(days, openings(host.syminfo_, host.syminfo_.session)), day));
     for (const auto* field : {host.symbol_calendar_opens_.get(), host.symbol_calendar_closes_.get()})
         if (field) feed = plus(feed, sizeof(*field), field->resident_bytes());
 

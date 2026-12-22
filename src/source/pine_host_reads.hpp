@@ -124,6 +124,8 @@ struct TimeframeChangeState : NativeHostState {
     std::size_t resident_bytes() const noexcept {
         return used + partitions.capacity() * sizeof(TimeframeChangePeriods);
     }
+    // What the chart's bars tell about openings that the hours leave open.
+    std::optional<internal::EarlyOpenings> openings;
     std::optional<PineReplayRiskConfig> initial_limits;
     // Reapplying a clamped order term on a declaration emits a warning.
     bool pending_clamp = false;

@@ -999,12 +999,27 @@ PeriodStamps two_leg_trading_day_stamps(const std::string& tz, const std::string
 // The dates supplied for the symbol being evaluated. A nested evaluation
 // borrows its own calendar and returns the previous one when it finishes.
 using TradingSessions = SessionDates;
+// What the bars tell about openings that the hours leave open. Each row is a
+// trading date and the start of its first window with bars, in order of dates.
+struct EarlyOpenings {
+    // The trading days that began with trading on a listed holiday.
+    SessionDates holidays;
+    // Set for hours that open on both evenings beside a weekend, when the bars
+    // are intraday: only those show which evening trades.
+    bool evenings = false;
+    // Which of the two evenings trades: a row for the first Monday they show and
+    // one for each Monday after which it is the other evening. The last row up to
+    // a date answers for it, so a market that keeps to one evening has one row.
+    SessionDates weekends;
+    // The last Monday whose evening the bars have shown.
+    int64_t last_weekend = std::numeric_limits<int64_t>::min();
+};
 int session_trading_date_shift_days(const std::string& session);
 int64_t partition_day_close_ms(const NativeDayPartition& days, std::size_t index);
 class TradingCalendarScope {
 public:
     TradingCalendarScope(const NativeDayPartition* daily, const TradingSessions* days,
-                         const SymInfo* symbol);
+                         const SymInfo* symbol, const EarlyOpenings* openings = nullptr);
     ~TradingCalendarScope();
     TradingCalendarScope(const TradingCalendarScope&) = delete;
     TradingCalendarScope& operator=(const TradingCalendarScope&) = delete;
@@ -1027,16 +1042,58 @@ public:
     static std::optional<int64_t> input_date(int64_t ms);
     static std::optional<SessionPeriod> input_day(int64_t ms, const std::string& tz,
                                                   const std::string& session);
-    // A closed date borrows the next trading date. `at` is the same
-    // local time on that date, for predicates that also check weekdays.
+    // Whether the symbol in force has holidays or hours of single dates.
+    static bool lists_days(const std::string& tz, const std::string& session);
+    // A date with hours of its own is a trading date with exactly these hours,
+    // also when it is listed as off. Trading on any other date that is off
+    // belongs to the next trading date.
+    // An instant that the recurring hours file under another date is `carried`
+    // to this one. `bounds` are the date's own hours; `hours` are those that
+    // hold the instant itself, which keeps its own time.
     struct CorrectedDay {
         const std::string& hours;
         SessionPeriod bounds;
-        int64_t date, at;
+        int64_t date;
+        bool carried;
+        // An instant of the date under its own and under the recurring hours,
+        // for a table that knows no moved instants.
+        int64_t filed_at;
+        // Hours that name days before the evening before are read for their
+        // date alone: whether one of these windows holds the instant.
+        std::optional<bool> held;
+        // With hours of its own a date can have several sessions, one after
+        // each comma: where the last one that began by the instant opened, or
+        // the first one for an earlier bar of the date.
+        std::optional<int64_t> session_open;
+
+        bool trades_at(int64_t ms, const std::string& tz) const;
     };
     static std::optional<CorrectedDay> corrected_day(int64_t ms, const std::string& tz,
                                                      const std::string& session,
                                                      std::optional<int64_t> trading_date = std::nullopt);
+    // The opening of the trading day that holds `ms` when it began with
+    // trading on a listed holiday; `filed` is corrected_day's answer. Without
+    // bars to ask, the window that holds `ms` is the first one known. Hours of
+    // the date's own lead where they name an earlier opening.
+    static std::optional<int64_t> early_open(int64_t ms, const std::string& tz,
+                                             const std::string& session,
+                                             const std::optional<CorrectedDay>& filed);
+    // A week or month opens with its first trading day: at `open`, or before
+    // it when that day began on a holiday.
+    static int64_t early_period_open(int64_t ms, int64_t first_date, int64_t open,
+                                     const std::string& tz, const std::string& session);
+    // Hours that open on both evenings beside a weekend answer Friday's as the
+    // `open` of a day, a week or a month. Sunday's instead, when the bars show
+    // that this one trades and `ms` does not lie before it.
+    static int64_t evening_open(int64_t ms, int64_t open, const std::string& tz,
+                                const std::string& session);
+    // Whether `ms` lies in the one of those evenings that does not trade.
+    static bool evening_shut(int64_t ms, const std::string& tz, const std::string& session);
+    // Read the openings from the bars, one search for each holiday and for each
+    // evening beside a weekend, and from a bar that has just come.
+    static void find_early_openings(const SymInfo& symbol, const Bar* bars, std::size_t n,
+                                    EarlyOpenings& openings);
+    static void note_early_opening(int64_t ms, const SymInfo& symbol, EarlyOpenings& openings);
     static bool holds_chart_open(int64_t ms, const std::string& tz, const std::string& session);
     // Borrow the schedule without the partition or supplied intervals.
     static TradingCalendarScope scheduled(const std::string& tz, const std::string& session);
@@ -1047,6 +1104,7 @@ private:
     const NativeDayPartition* daily_;
     const TradingSessions* days_;
     const SymInfo* symbol_;
+    const EarlyOpenings* openings_;
     std::optional<SessionPeriod> input_day_;
 };
 

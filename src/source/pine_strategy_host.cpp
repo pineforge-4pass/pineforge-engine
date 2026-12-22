@@ -3912,7 +3912,7 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::cou
         int64_t filed_open(int64_t ms) const {
             const auto& symbol = host_.syminfo_;
             const auto day = internal::TradingCalendarScope::corrected_day(ms, symbol.timezone, symbol.session);
-            return day && day->at != ms ? day->bounds.open : ms;
+            return day && day->carried ? day->filed_at : ms;
         }
         bool listed(int64_t ms, int64_t& open, int64_t& next) const {
             const auto& dates = host_.symbol_calendar();
@@ -4454,7 +4454,8 @@ void hold_bar_at_hand(NativeDecisionContext& facts, const std::string& session, 
                       const native_calendar::SessionCalendar& calendar, int seconds,
                       std::optional<std::int64_t> before, Next next) {
     const auto at = facts.script_bar_open_ms;
-    const auto& hours = native_calendar::schedule_at(calendar, at);
+    const auto own = native_calendar::day_at_hand(calendar, at);
+    const auto& hours = own ? *own->hours : native_calendar::schedule_at(calendar, at);
     if (hours.declared_days() || !passes_session_filter(session, tz, at)) return;
     const auto day = native_calendar::session_day_at(hours.without_day_mask(), at);
     if (!day || !day->in_session_at(at)) return;
@@ -4541,16 +4542,36 @@ void source::PineStrategyHost::SessionFlags::update(
     const auto corrected = fixed
         ? internal::TradingCalendarScope::corrected_day(stamp, symbol.timezone, symbol.session)
         : std::nullopt;
-    // Filing this piece under a later date does not move its own edges.
-    if (corrected && corrected->at != stamp) {
-        first = first_regular = facts.opens_session_day;
+    // Where a list moves this bar or gives its date hours of its own, the key
+    // of the daily limits tells whether another session begins with it.
+    const auto day_key = [&](std::int64_t at) {
+        return compat::pine::IntradayCap::session_day_key(at, symbol.session, symbol.timezone);
+    };
+    const bool begins = corrected && (!before || day_key(*before) != day_key(stamp));
+    // Filing this piece under a later date does not move its own edges. With
+    // several entries, or windows joined by U, that later day can open the
+    // same evening: it then goes on.
+    if (corrected && corrected->carried) {
+        const bool several = calendar && native_calendar::schedule_at(*calendar, stamp).windows().size() > 1;
+        first = first_regular = corrected->session_open || (several && facts.in_session)
+            ? begins || (facts.opens_session_day && calendar && same_session_day(*calendar, *before, stamp))
+            : facts.opens_session_day;
         last = last_regular = host.realtime_tail_ ? facts.closes_session_day_open_ended
                                                  : facts.closes_session_day;
+        const bool joined = calendar && calendar->windows().size() > 1
+            && !session_grid_policy::has_restart(*calendar)
+            && native_calendar::extends_past_midnight(*calendar);
+        if (last && calendar && (calendar->dated() || joined))
+            if (const auto slot = calendar_slot())
+                last = last_regular = calendar->dated()
+                    ? starts_session(*calendar, stamp, slot->next_input_open_ms)
+                    : native_calendar::session_day_ordinal(*calendar, stamp)
+                        != native_calendar::session_day_ordinal(*calendar, slot->next_input_open_ms);
         return;
     }
     if (corrected) {
         calendar = native_calendar::kept_calendar(corrected->hours, symbol.timezone);
-        facts.in_session = passes_session_filter(corrected->hours, symbol.timezone, stamp);
+        facts.in_session = corrected->trades_at(stamp, symbol.timezone);
         facts.opens_session_day = facts.in_session && (!before || *before < corrected->bounds.open);
         if (!facts.in_session)
             facts.closes_session_day = facts.closes_session_day_open_ended = false;
@@ -4613,7 +4634,9 @@ void source::PineStrategyHost::SessionFlags::update(
                 return (edge && same_session_day(*calendar, left, right))
                     || starts_session(*calendar, left, right);
             };
-            facts.opens_session_day = !before || boundary(*before, at, edges.opens);
+            facts.opens_session_day = corrected
+                ? begins || (edges.opens && same_session_day(*calendar, *before, at))
+                : !before || boundary(*before, at, edges.opens);
             first = first_regular = facts.opens_session_day;
             last = last_regular = slot && ((day_end && slot->next_input_open_ms >= *day_end)
                                            || boundary(at, slot->next_input_open_ms, edges.closes));
@@ -4688,8 +4711,9 @@ void source::PineStrategyHost::SessionFlags::update(
     if (before && intraday
         && !(facts.opens_session_day
              && same_session_day(*calendar, *before, facts.script_interval.eligible_open_ms))) {
-        first = first_regular = starts_session(*calendar, *before, facts.script_interval.eligible_open_ms,
-                                               chart && !corrected ? &clock.flag_day : nullptr);
+        first = first_regular = corrected ? begins
+            : starts_session(*calendar, *before, facts.script_interval.eligible_open_ms,
+                             chart ? &clock.flag_day : nullptr);
     }
     if (const auto after = next()) {
         if (const auto split = exchange_break(*calendar, calendar_slot(), facts.script_bar_open_ms, *after))
@@ -4813,6 +4837,8 @@ struct source::PineStrategyHost::RequestedSession {
     native_calendar::Timeframe timeframe;
     int seconds;
     native_calendar::SessionDayMemo memo;
+    // What the symbol's bars tell about openings that the hours leave open.
+    std::optional<internal::EarlyOpenings> openings;
     std::int64_t row = -1;
     SessionFlags flags;
 };
@@ -5684,11 +5710,37 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
     return prev_open != curr_open;
 }
 
+// The bars show which listed holidays were traded, and which evening beside a
+// weekend where the hours open on both. They are searched once for each symbol
+// of a run; a live run adds the days that begin later.
+internal::EarlyOpenings* source::PineStrategyHost::early_openings() const {
+    // Only a comma can leave the evening open. Every bar asks: look for one first.
+    const auto evenings = [&] {
+        if (syminfo_.session.find(',') == std::string::npos) return false;
+        const auto* hours = foreign_context_
+            ? native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone)
+            : session_flag_calendar_ ? &*session_flag_calendar_ : nullptr;
+        return hours && native_calendar::opens_both_evenings(*hours)
+            && tf_is_intraday(foreign_context_ ? foreign_context_->tf : input_tf_);
+    }();
+    if (syminfo_.session_holidays.empty() && !evenings) return nullptr;
+    std::optional<internal::EarlyOpenings>* kept = nullptr;
+    if (foreign_context_) kept = &requested_session(*foreign_context_).openings;
+    else if (auto* run = detail::timeframe_change_state(*this)) kept = &run->openings;
+    if (!kept) return nullptr;
+    if (!*kept) {
+        const auto bars = calendar_input();
+        kept->emplace().evenings = evenings;
+        internal::TradingCalendarScope::find_early_openings(syminfo_, bars.data(), bars.size(), **kept);
+    }
+    return &**kept;
+}
+
 internal::TradingCalendarScope source::PineStrategyHost::scoped_trading_days() const {
     if (foreign_context_)
-        return {nullptr, foreign_context_->dates.get(), &syminfo_};
+        return {nullptr, foreign_context_->dates.get(), &syminfo_, early_openings()};
     return {has_native_daily_feed() ? &chart_day_partition_ : nullptr,
-            &symbol_calendar_, &syminfo_};
+            &symbol_calendar_, &syminfo_, early_openings()};
 }
 
 std::int64_t source::PineStrategyHost::pine_time_tradingday_calendar(std::int64_t bar_ms) const {

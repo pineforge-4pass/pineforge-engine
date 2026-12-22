@@ -667,6 +667,10 @@ void PineScheduler::publish_calculation(const Bar& bar, PineStrategyHost& host) 
     // The link has already settled every fill up to this calculation.
     // Keep the engine's lot count and average when publishing the script.
     ++host.source_callback_count_;
+    if (retained_.is_stream) {
+        if (auto* openings = host.early_openings())
+            internal::TradingCalendarScope::note_early_opening(bar.timestamp, host.syminfo_, *openings);
+    }
     const auto trading_days = host.scoped_trading_days();
     auto* ambient = detail::run_consumer(host).pump_ambient();
     internal::AmbientDayPartitionScope partition(
@@ -715,6 +719,9 @@ OrderLink::Stamp PineScheduler::chart_stamp(std::int64_t time_ms, std::int64_t i
     static const std::string all_day = "24x7", utc = "UTC";
     const auto& session = symbol.session.empty() ? all_day : symbol.session;
     const auto& zone = symbol.timezone.empty() ? utc : symbol.timezone;
+    // The daily limits begin anew with the bar that has session.isfirstbar. The
+    // key is the same, so it needs the symbol's holidays and special hours too.
+    const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
     auto& clock = host.chart_clock_;
     const native_calendar::CalendarUse use(clock.staged, session, zone);
     return {time_ms, context.coordinate.interval_index, compat::pine::IntradayCap::session_day_key(
