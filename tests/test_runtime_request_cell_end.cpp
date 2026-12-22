@@ -107,29 +107,16 @@ bool uneven_hour() {
     constexpr auto session = "0900-1600";
     const std::vector<Bar> bars{at(540, 10), at(585, 20), at(630, 30), at(675, 40),
                                 at(720, 50), at(1440 + 540, 60)};
-    Host host(session);
-    host.set_syminfo_type("stock");
-    host.run(bars.data(), static_cast<int>(bars.size()), "45", "45");
-    if (!host.last_error().empty() || host.reads.size() != bars.size()) {
-        std::cerr << "NOT COMPARED 45 to 60: expected 6 reads without error, got "
-                  << host.reads.size() << ", '" << host.last_error() << "'\n";
+    // 09:45 < 10:00: one input cannot prove an hour.
+    TimeframeAggregator count("60", "45", "UTC", session);
+    if (count.feed(bars.front()).is_complete) {
+        std::cerr << "FAIL 45 to 60: expected the first input to leave its hour open\n";
         return false;
     }
-    // 09:45 < 10:00, so even without confirmation one input cannot
-    // prove an hour. The next three ends (10:30, 11:15, 12:00) each
-    // cross one hour. Tomorrow's open makes 12:00-12:45 the final cell.
-    TimeframeAggregator count("60", "45", "UTC", session);
-    const auto first = count.feed(bars.front());
-    const auto& reads = host.reads;
-    if (!first.is_complete && is_na(reads[0].runtime) && reads[1].runtime == 20
-        && reads[2].runtime == 30 && reads[3].runtime == 40 && reads[4].runtime == 50
-        && reads[5].runtime == 50 && host.runtime.history == std::vector<double>{20, 30, 40, 50})
-        return true;
-    std::cerr << "FAIL 45 to 60: expected first complete=0 and NA 20 30 40 50 50, got "
-              << first.is_complete << " and";
-    for (const auto& read : reads) std::cerr << ' ' << read.runtime;
-    std::cerr << " (" << host.runtime.history.size() << " completions, expected 4)\n";
-    return false;
+    // The run has no finer bars, and an hour is shorter than two inputs: both
+    // requests read each chart bar as it is (test_request_no_multiple.cpp).
+    const std::vector<double> each{10, 20, 30, 40, 50, 60};
+    return batch("45 to 60", session, "45", bars, each, each, {}, "60", "stock");
 }
 
 bool live() {
