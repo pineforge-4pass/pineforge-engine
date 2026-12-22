@@ -848,7 +848,7 @@ inline om::Group oca_group(const std::string& name, int type) {
     if (name.empty()) return {};
     if (type == 1) return {om::Group::Cancel, name};
     if (type == 2) return {om::Group::Reduce, name};
-    return {};
+    return {om::Group::None, name}; // joins no group, but tells two calls under one id apart
 }
 
 struct OrderCall {

@@ -661,7 +661,7 @@ void repeat_market_group_kind(int) {
     s.link.end();
 }
 
-void change_group_after_market(int) {
+void change_group_after_market(int kind) {
     Strategy s;
     s.step(0.01);
     s.declaration().pyramiding = 3;
@@ -669,7 +669,7 @@ void change_group_after_market(int) {
     s.link.most_units(0.02);
     s.play(flat(0, 100), [&](const Piece&, bool) {
         const auto bid = [&](const char* group) {
-            s.link.entry("A", true, 99, none, 0.01, {}, group, 1);
+            s.link.entry("A", true, 99, none, 0.01, {}, group, kind);
         };
         bid("first");
         const auto& orders = source::OrderLinkTest::orders(s.link);
@@ -3079,6 +3079,7 @@ int main() {
     run("raise a bid's size at a full position", [](int) { repeat_limit_at_full_position(2, 99); }, 1);
     run("repeat market group kind", repeat_market_group_kind, 1);
     run("change group after market", change_group_after_market, 1);
+    run("change group name without a kind", change_group_after_market, 0);
     run("the increase fits beside the projected market order", change_size_with_room, 1);
     run("raise a waiting bid by all the room", [](int) { raise_waiting_bid(3, 3); }, 1);
     run("raise a waiting bid by less than the room", [](int) { raise_waiting_bid(2, 2); }, 1);
