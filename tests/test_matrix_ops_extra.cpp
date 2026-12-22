@@ -121,16 +121,12 @@ static void test_det_non_square_is_nan() {
     std::printf("  PASS test_det_non_square_is_nan\n");
 }
 
-static void test_det_non_finite_is_nan() {
+static void test_det_missing_cell_is_nan() {
     auto m = PineMatrix::new_(2, 2, 1.0);
     m.set(0, 1, std::numeric_limits<double>::quiet_NaN());
     double d = m.det();
     assert(std::isnan(d) && "det of matrix containing NaN must be NaN");
-
-    auto mi = PineMatrix::new_(2, 2, 1.0);
-    mi.set(1, 0, std::numeric_limits<double>::infinity());
-    assert(std::isnan(mi.det()) && "det of matrix containing inf must be NaN");
-    std::printf("  PASS test_det_non_finite_is_nan\n");
+    std::printf("  PASS test_det_missing_cell_is_nan\n");
 }
 
 static void test_inv_non_square_empty() {
@@ -229,6 +225,16 @@ static void test_inv_with_infinite_element() {
         }
     }
     finish_matrix_table(__func__, differences);
+}
+
+// Expectation corrected: NaN -> an infinity of either sign, because TradingView
+// calculates with an infinite cell. Both rows are recorded there.
+static void test_det_with_infinite_element() {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    constexpr double right[] = {1, inf, 3, 4}, corner[] = {inf, 2, 3, 4};
+    assert(square_matrix(2, right).det() == -inf);
+    assert(square_matrix(2, corner).det() == inf);
+    std::printf("  PASS test_det_with_infinite_element\n");
 }
 
 static void test_pow_with_missing_element() {
@@ -801,9 +807,10 @@ int main() {
     test_add_col_size_mismatch_throws();
     test_reshape_count_mismatch_throws();
     test_det_non_square_is_nan();
-    test_det_non_finite_is_nan();
+    test_det_missing_cell_is_nan();
     test_inv_non_square_empty();
     test_inv_with_infinite_element();
+    test_det_with_infinite_element();
     test_inv_with_missing_element();
     test_pow_with_missing_element();
     test_inv_singular_stops();

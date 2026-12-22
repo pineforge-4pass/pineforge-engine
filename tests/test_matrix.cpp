@@ -319,6 +319,57 @@ static void test_mode_diff() {
     std::printf("  PASS test_mode_diff\n");
 }
 
+// The statistics leave missing cells out, wherever they stand. An infinite cell
+// counts for the mode; the others read it only if it fills the matrix.
+static void test_statistics_missing_cells() {
+    constexpr double gap = std::numeric_limits<double>::quiet_NaN();
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    struct Row {
+        double cells[4];  // The first row, then the second.
+        double mode, min, max, avg;
+    };
+    // Recorded on TradingView. An average of 23 / 3 reads 7.6666666667 there.
+    const Row rows[] = {
+        {{gap, 7, 7, 9}, 7, 7, 9, 23.0 / 3},
+        {{9, 7, 7, gap}, 7, 7, 9, 23.0 / 3},
+        {{9, gap, gap, 7}, 7, 7, 9, 8},
+        {{gap, gap, gap, 5}, 5, 5, 5, 5},
+        {{gap, gap, gap, gap}, gap, gap, gap, gap},
+        {{inf, 7, 7, 9}, 7, 7, 9, 23.0 / 3},
+        {{9, 7, 7, -inf}, 7, 7, 9, 23.0 / 3},
+        {{inf, inf, 7, 9}, inf, 7, 9, 8},
+        {{inf, inf, inf, inf}, inf, inf, inf, inf},
+        {{inf, inf, inf, -inf}, inf, gap, gap, gap},
+        {{inf, -inf, inf, -inf}, -inf, gap, gap, gap},
+        {{inf, gap, gap, gap}, inf, gap, gap, gap},
+        {{inf, 5, -inf, gap}, -inf, 5, 5, 5},
+        {{gap, 5, inf, gap}, 5, 5, 5, 5},
+    };
+    const auto check = [](const PineMatrix& m, const Row& want) {
+        const auto same = [](double got, double value) {
+            return std::isnan(value) ? std::isnan(got) : got == value;
+        };
+        assert(same(m.mode(), want.mode));
+        assert(same(m.min(), want.min));
+        assert(same(m.max(), want.max));
+        assert(same(m.avg(), want.avg));
+    };
+    const auto grid = [](const double* cells) {
+        auto m = PineMatrix::new_(2, 2, 0.0);
+        for (int i = 0; i < 4; ++i) m.set(i / 2, i % 2, cells[i]);
+        return m;
+    };
+    for (const Row& row : rows) check(grid(row.cells), row);
+    const Row none{{}, gap, gap, gap, gap};
+    check(PineMatrix::new_(0, 0, 0.0), none);
+    check(PineMatrix::new_(0, 3, 0.0), none);
+    // The average adds the cells row by row.
+    const double across[] = {1e16, 1, -1e16, 1}, down[] = {1e16, -1e16, 1, 1};
+    assert(grid(across).avg() == 0.25);
+    assert(grid(down).avg() == 0.5);
+    std::printf("  PASS test_statistics_missing_cells\n");
+}
+
 static void test_pinv_rank_trace() {
     // Singular 2x2 has rank 1 and well-defined pseudo-inverse.
     auto s = PineMatrix::new_(2, 2, 0.0);
@@ -437,6 +488,7 @@ int main() {
     test_swap_rows_columns_copy();
     test_sort_concat();
     test_mode_diff();
+    test_statistics_missing_cells();
     test_pinv_rank_trace();
     test_eigenvectors_basic();
     test_kron();

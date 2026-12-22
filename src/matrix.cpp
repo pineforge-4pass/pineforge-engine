@@ -13,6 +13,7 @@
 namespace pineforge {
 
 static constexpr double EPS = 1e-10;
+static constexpr double MISSING = std::numeric_limits<double>::quiet_NaN();
 
 namespace {
 
@@ -129,6 +130,32 @@ struct NumericMatrix::Storage {
             remaining -= count;
         }
         return true;
+    }
+    struct Summary {
+        std::size_t count = 0;
+        double total = 0, least = MISSING, most = MISSING;
+    };
+    // The finite cells, read row by row. A matrix without one has no summary,
+    // unless the same infinity fills all of it.
+    Summary summary() const {
+        Summary found;
+        const int nr = rows(), nc = cols();
+        for (int r = 0; r < nr; ++r) {
+            for (int c = 0; c < nc; ++c) {
+                const double value = get(r, c);
+                if (!std::isfinite(value)) continue;
+                if (!found.count++) found.least = found.most = value;
+                found.least = std::min(found.least, value);
+                found.most = std::max(found.most, value);
+                found.total += value;
+            }
+        }
+        if (!found.count && nr && nc) {
+            const double first = get(0, 0);
+            if (all_cells([&](int, int, double value) { return value == first; }))
+                found = {1, first, first, first};
+        }
+        return found;
     }
     bool mirrored(double sign) const {
         const int n = rows();
@@ -496,16 +523,14 @@ NumericMatrix NumericMatrix::concat(const NumericMatrix& other, bool horizontal)
 // ── Aggregation ─────────────────────────────────────────────────────────────
 
 double NumericMatrix::avg() const {
-    DenseInput input;
-    return require_storage().read_dense(input).mean();
+    const auto found = require_storage().summary();
+    return found.count ? found.total / static_cast<double>(found.count) : MISSING;
 }
 double NumericMatrix::min() const {
-    DenseInput input;
-    return require_storage().read_dense(input).minCoeff();
+    return require_storage().summary().least;
 }
 double NumericMatrix::max() const {
-    DenseInput input;
-    return require_storage().read_dense(input).maxCoeff();
+    return require_storage().summary().most;
 }
 double NumericMatrix::sum() const {
     DenseInput input;
@@ -515,26 +540,23 @@ double NumericMatrix::sum() const {
 double NumericMatrix::mode() const {
     const auto& s = require_storage();
     const auto count = detail::matrix_extent(s.rows(), s.cols());
-    if (!count) return 0;
+    if (!count) return MISSING;
     // Retain the first representation of equivalent keys (including +/-0).
-    // In the ordered table a NaN lookup selected the first existing key.
-    double first = s.get(0, 0);
-    if (std::isnan(first)) return first;
     struct Entry { double key; std::size_t ordinal; };
     detail::MatrixBuffer<Entry> entries(count, s.budget->policy.matrix_cells, s.budget);
     for (int i = 0; i < s.rows(); ++i) {
         for (int j = 0; j < s.cols(); ++j) {
             const double key = s.get(i, j);
-            if (key < first) first = key;
-            entries.append({std::isnan(key) ? first : key, entries.size()});
+            // An infinite cell counts like any other. A missing one does not.
+            if (!std::isnan(key)) entries.append({key, entries.size()});
         }
     }
     detail::matrix_sort(entries, [](Entry a, Entry b) {
         return a.key == b.key ? a.ordinal < b.ordinal : a.key < b.key;
     });
     std::size_t best = 0, run = 0;
-    double result = 0, previous = 0;
-    for (std::size_t i = 0; i < count; ++i) {
+    double result = MISSING, previous = 0;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
         const auto key = entries.get(i).key;
         if (!i || key != previous) {
             run = 0;
@@ -1195,7 +1217,8 @@ double NumericMatrix::det() const {
     const auto work = s.workspace(s.cells() + s.rows());
     DenseInput input;
     Eigen::MatrixXd m = s.read_dense(input);
-    if (!all_coeffs_finite(m)) return std::numeric_limits<double>::quiet_NaN();
+    // An infinite cell is calculated with. A missing one leaves no determinant.
+    if (m.hasNaN()) return MISSING;
     std::vector<Eigen::Index> order(s.rows());
     double value = eliminate(m, order);
     if (value == 0.0) return 0.0;
