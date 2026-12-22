@@ -8,15 +8,17 @@
 using pineforge::live::Json;
 using pineforge::live::parse_json;
 using pineforge::live::require_close_only_capabilities;
+using pineforge::live::require_requested_periods;
 
 int main() {
     auto legacy = parse_json(R"({"version":1,"declarations":{"calc_on_every_tick":false,"calc_on_order_fills":false,"process_orders_on_close":false,"use_bar_magnifier":false,"fill_orders_on_standard_ohlc":false,"backtest_fill_limits_assumption":0,"currency":"currency.NONE","timeframe":"","timeframe_gaps":true,"dynamic_requests":true,"calc_on_every_history_tick":false},"requests":[],"requirements":{"auxiliary_security_feeds":false,"native_security_feeds":false,"fx_curve":false,"recorded_series":false,"historical_probe_overrides":false,"intrabar_persistence":false},"unresolved":[]})");
     auto confirmed = parse_json(R"({"version":1,"requests":[],"orders":["entry:market"],"intrabar_persistence":false})");
     using Overrides = std::vector<std::pair<std::string, std::string>>;
     const auto admitted = [](const Json& base, const Json& proof, const std::string& period = "1",
-                             bool proven_calendar = true, const Overrides& overrides = {}) {
+                             bool proven_calendar = true, const Overrides& overrides = {},
+                             bool tells_periods = false) {
         require_close_only_capabilities(base.dump(), proof.dump(), "bars", period, period,
-                                        proven_calendar, overrides);
+                                        proven_calendar, overrides, tells_periods);
     };
     require_close_only_capabilities(legacy.dump());
     admitted(legacy, confirmed);
@@ -27,10 +29,11 @@ int main() {
     const auto refused = [&](const Json& base, const Json& proof, const std::string& name,
                              const std::string& mode = "bars", const std::string& input_tf = "1",
                              const std::string& script_tf = "1", bool proven_calendar = true,
-                             const Overrides& overrides = {}) {
+                             const Overrides& overrides = {}, bool tells_periods = false) {
         try {
             require_close_only_capabilities(base.dump(), proof.kind == Json::Kind::Null ? "" : proof.dump(),
-                                            mode, input_tf, script_tf, proven_calendar, overrides);
+                                            mode, input_tf, script_tf, proven_calendar, overrides,
+                                            tells_periods);
             assert(false);
         } catch (const std::runtime_error& error) {
             assert(std::string(error.what()).find(name) != std::string::npos);
@@ -56,6 +59,19 @@ int main() {
         receipts.second.members["requests"].items[0].members[field] = value;
         return receipts;
     };
+    // The same rule for the periods that a begun run has registered, one for each request.
+    const auto registered = [&](const Json& proof, const std::vector<Json>& periods, const char* refusal,
+                                const std::string& chart = "1") {
+        auto receipt = parse_json(R"({"version":1,"periods":[]})");
+        receipt.members["periods"].items = periods;
+        try {
+            require_requested_periods(receipt.dump(), proof.dump(), chart);
+            assert(!refusal);
+        } catch (const std::runtime_error& error) {
+            assert(refusal && std::string(error.what()).find(refusal) != std::string::npos);
+            ++refusals;
+        }
+    };
     struct Period { const char* chart; Json requested; const char* refusal; };
     for (const auto& [chart, requested, refusal] : {
              Period{"1", Json::string("1"), nullptr}, Period{"1", Json::string("7"), nullptr},
@@ -76,7 +92,24 @@ int main() {
             refused(base, proof, refusal, "bars", chart, chart);
         else
             admitted(base, proof, chart);
+        registered(proof, {requested}, refusal, chart);
     }
+    // A period that comes from an input passes before the run if the library can tell it once the
+    // run has begun. Nothing else that the receipt leaves open passes with it.
+    auto [open_base, open_proof] = asking("timeframe", Json::string("higher"));
+    auto& unresolved = open_base.members["unresolved"].items;
+    unresolved = {Json::string("request.security[0].timeframe")};
+    const char* unknown = "request.security.timeframe (a live run has to know the period before it starts: higher)";
+    refused(open_base, open_proof, unknown);
+    admitted(open_base, open_proof, "1", true, {}, true);
+    for (const auto& entry : {"request.security[0].lookahead", "request.security[unpinned:0]", "timenow"}) {
+        unresolved.push_back(Json::string(entry));
+        refused(open_base, open_proof, entry, "bars", "1", "1", true, {}, true);
+        unresolved.pop_back();
+    }
+    // No run registers a period that the script works out on each bar.
+    registered(open_proof, {Json{}}, unknown);
+    registered(open_proof, {}, "request.security (receipt count disagreement)");
     for (const auto& [field, value] : {std::make_pair("gaps", Json::string("barmerge.gaps_on")),
                                        std::make_pair("heikinashi", Json::boolean(true))}) {
         const auto [base, proof] = asking(field, value);

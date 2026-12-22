@@ -169,13 +169,31 @@ class Library(Strategy):
         return handle
 
     def receipt(self, name):
-        handle, size = self.create(), ctypes.c_size_t()
-        read = getattr(self.library, name)
+        handle = self.create()
         try:
-            read(handle, None, 0, ctypes.byref(size), None, 0)
-            text = ctypes.create_string_buffer(size.value)
-            self.check(read(handle, text, size.value, ctypes.byref(size), None, 0))
-            return json.loads(text.value)
+            return self.read_receipt(handle, getattr(self.library, name))
+        finally:
+            self.library.strategy_free(handle)
+
+    def read_receipt(self, handle, read):
+        size = ctypes.c_size_t()
+        read(handle, None, 0, ctypes.byref(size), None, 0)
+        text = ctypes.create_string_buffer(size.value)
+        self.check(read(handle, text, size.value, ctypes.byref(size), None, 0))
+        return json.loads(text.value)
+
+    def registered_periods(self, bars, period):
+        """The period of each request of the confirmed-bar receipt in a live run that has begun, None where
+        the script works it out on each bar. Only a library whose script leaves one to the run tells them."""
+        read = getattr(self.library, "strategy_requested_periods_receipt", None)
+        if read is None:
+            return []
+        read.argtypes, read.restype = RECEIPT
+        handle = self.create()
+        try:
+            self.require(handle, self.library.strategy_stream_begin(
+                handle, bars, len(bars) // 3, period, period), Refused)
+            return self.read_receipt(handle, read)["periods"]
         finally:
             self.library.strategy_free(handle)
 
@@ -321,8 +339,9 @@ def unlisted_days(times, market):
 
 
 def period_of(request, chart):
-    """The period a request names, or None if the script works it out while it runs."""
-    text = str(request["timeframe"])
+    """The period that a live run registered or that the request names, None if the script works it out."""
+    registered = request.get("registered")
+    text = str(request["timeframe"]) if registered is None else registered
     if text in ("", "timeframe.period"):
         return chart
     return text if PERIOD.fullmatch(text) else None
@@ -408,8 +427,13 @@ def examine(library, bars, chart, shift):
     """What a strategy asks for, what its run over all bars did, and where each live run parts from it."""
     times = [bar.timestamp for bar in bars]
     receipt = library.receipt("strategy_capabilities_receipt")
-    requests = library.receipt("strategy_confirmed_bar_receipt")["requests"] + [
-        request for request in receipt["requests"] if request["feed"] in ("recorded", "unpinned")]
+    requests = library.receipt("strategy_confirmed_bar_receipt")["requests"]
+    try:
+        for request, period in zip(requests, library.registered_periods(bars, chart.encode())):
+            request["registered"] = period
+    except Refused:
+        pass  # The runs below are refused, too, and give the words.
+    requests += [request for request in receipt["requests"] if request["feed"] in ("recorded", "unpinned")]
     for request in requests:
         yield "request", {"period": period_of(request, chart) or "worked out by the script",
                           "gaps": request["gaps"],

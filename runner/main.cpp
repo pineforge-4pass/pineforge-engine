@@ -634,6 +634,7 @@ class Strategy {
     decltype(&strategy_get_effective_settings) settings_receipt_ = nullptr;
     decltype(&strategy_capabilities_receipt) capabilities_receipt_ = nullptr;
     decltype(&strategy_capabilities_receipt) confirmed_bar_receipt_ = nullptr;
+    decltype(&strategy_capabilities_receipt) requested_periods_receipt_ = nullptr;
     decltype(&strategy_get_last_error_code) error_code_ = nullptr;
     template <class T> T symbol(const char *name) {
         auto p = pineforge::runner::lookup<T>(library_, name);
@@ -791,6 +792,12 @@ class Strategy {
                 } else if (optional_symbol<decltype(confirmed_bar_receipt_)>("strategy_confirmed_bar_receipt")) {
                     throw std::runtime_error("confirmed-bar capabilities extension lacks version");
                 }
+                // Only a library that leaves a request's period to the run has this one.
+                auto periods_version = optional_symbol<decltype(&strategy_capabilities_api_version)>(
+                    "strategy_requested_periods_api_version");
+                if (confirmed_bar_receipt_ && periods_version && periods_version() == 1u)
+                    requested_periods_receipt_ = symbol<decltype(requested_periods_receipt_)>(
+                        "strategy_requested_periods_receipt");
             } else {
                 std::cerr << "pineforge-live: warning: compiled strategy lacks execution capabilities; "
                              "close-only eligibility cannot be proved (legacy behavior retained)\n";
@@ -855,7 +862,11 @@ class Strategy {
         return document;
     }
     std::string capabilities(bool confirmed = false) const {
-        auto receipt_function = confirmed ? confirmed_bar_receipt_ : capabilities_receipt_;
+        return receipt_text(confirmed ? confirmed_bar_receipt_ : capabilities_receipt_);
+    }
+    bool tells_requested_periods() const { return requested_periods_receipt_ != nullptr; }
+    std::string requested_periods() const { return receipt_text(requested_periods_receipt_); }
+    std::string receipt_text(decltype(&strategy_capabilities_receipt) receipt_function) const {
         if (!receipt_function)
             return {};
         char message[512]{};
@@ -1550,7 +1561,8 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
         require_close_only_capabilities(capabilities_receipt, confirmed_bar_receipt,
                                        c.mode, c.input_tf, c.script_tf,
                                        !c.native.present && c.session == "24x7" &&
-                                       c.timezone == "UTC" && c.chart_timezone == "UTC", c.overrides);
+                                       c.timezone == "UTC" && c.chart_timezone == "UTC", c.overrides,
+                                       strategy.tells_requested_periods());
         const auto declared_limit_penetration =
             capabilities_limit_fill_penetration(capabilities_receipt);
         if (!c.native.present && !override_limit_penetration)
@@ -1607,6 +1619,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
         }
         throw;
     }
+    // The run has registered the periods that come from inputs. No ledger exists yet.
+    if (strategy.tells_requested_periods())
+        require_requested_periods(strategy.requested_periods(), confirmed_bar_receipt, c.script_tf);
     if (c.native.present)
         require_native_warmup(c.native, warmup);
     // A Pine strategy keeps its own copy of the bars and a native module keeps

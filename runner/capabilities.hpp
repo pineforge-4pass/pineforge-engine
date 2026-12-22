@@ -84,18 +84,58 @@ inline std::optional<std::int64_t> period_seconds(std::string_view period) {
     return count * unit;
 }
 
+[[noreturn]] inline void refuse_declaration(const std::string& name) {
+    throw std::runtime_error("close-only stream cannot honour compiled declaration: " + name);
+}
+
+inline constexpr const char* only_own_bars = "a live run has the chart's own bars and nothing else)";
+
+// A requested period has to be the chart's own, which an empty text means too, or a longer one.
+// A period without a text goes by the name it has in the script.
+inline void require_requested_period(const Json& period, const std::string& name,
+                                     const std::string& script_tf) {
+    const bool told = period.kind == Json::Kind::String;
+    if (told && (period.value.empty() || period.value == "timeframe.period"))
+        return;
+    const auto& text = told ? period.value : name;
+    const auto requested = told ? period_seconds(text) : std::nullopt;
+    if (!requested)
+        refuse_declaration("request.security.timeframe (a live run has to know the period before it starts" +
+                           (text.empty() ? ")" : ": " + text + ")"));
+    const auto chart = period_seconds(script_tf);
+    if (!chart || *requested < *chart)
+        refuse_declaration("request.security.timeframe (" + text + " is below the chart's " + script_tf + ": " +
+                           only_own_bars);
+}
+
+// The periods that a begun run has registered, one for each request of the confirmed-bar receipt
+// and in its order. There is none for a period that the script works out on each bar.
+inline void require_requested_periods(const std::string& receipt, const std::string& confirmed_receipt,
+                                      const std::string& script_tf) {
+    const auto document = parse_json(receipt);
+    only_fields(document, {"version", "periods"});
+    const auto confirmed = parse_json(confirmed_receipt);
+    const auto& periods = document.at("periods").items;
+    const auto& requests = confirmed.at("requests").items;
+    if (periods.size() != requests.size())
+        refuse_declaration("request.security (receipt count disagreement)");
+    for (std::size_t index = 0; index < periods.size(); ++index)
+        require_requested_period(periods[index], requests[index].at("timeframe").value, script_tf);
+}
+
+// A library that `tells_periods` hands them over once the run has begun: the caller then asks
+// require_requested_periods, and here a request's period stays open.
 inline void require_close_only_capabilities(const std::string& receipt,
                                             const std::string& confirmed_receipt,
                                             const std::string& mode,
                                             const std::string& input_tf,
                                             const std::string& script_tf,
                                             bool proven_calendar,
-                                            const std::vector<std::pair<std::string, std::string>>& overrides = {}) {
+                                            const std::vector<std::pair<std::string, std::string>>& overrides = {},
+                                            bool tells_periods = false) {
     const auto document = parse_json(receipt);
     only_fields(document, {"version", "declarations", "requests", "requirements", "unresolved"});
-    const auto refuse = [](const std::string& name) {
-        throw std::runtime_error("close-only stream cannot honour compiled declaration: " + name);
-    };
+    const auto refuse = refuse_declaration;
     Json confirmed;
     bool has_confirmed = !confirmed_receipt.empty();
     if (has_confirmed) {
@@ -130,7 +170,6 @@ inline void require_close_only_capabilities(const std::string& receipt,
         refuse("request.security metadata");
     // A live run takes every request.security of the chart's own symbol whose
     // period isn't below the chart's, on closed bars.
-    const std::string only_own_bars = "a live run has the chart's own bars and nothing else)";
     std::size_t request_index = 0;
     for (const auto& request : requests.items) {
         const auto& function = request.at("function");
@@ -157,27 +196,23 @@ inline void require_close_only_capabilities(const std::string& receipt,
         }
         if (request.at("lookahead").kind != Json::Kind::String || request.at("lookahead").value != "barmerge.lookahead_off")
             refuse(name + ".lookahead (a live run can't know a period's last price before the period ends)");
-        const auto& timeframe = request.at("timeframe");
-        const bool named = timeframe.kind == Json::Kind::String;
-        if (named && (timeframe.value.empty() || timeframe.value == "timeframe.period"))
-            continue;
-        const auto requested = named ? period_seconds(timeframe.value) : std::nullopt;
-        if (!requested)
-            refuse(name + ".timeframe (a live run has to know the period before it starts" +
-                   (timeframe.value.empty() ? ")" : ": " + timeframe.value + ")"));
-        const auto chart = period_seconds(script_tf);
-        if (!chart || *requested < *chart)
-            refuse(name + ".timeframe (" + timeframe.value + " is below the chart's " + script_tf + ": " + only_own_bars);
+        if (!tells_periods)
+            require_requested_period(request.at("timeframe"), {}, script_tf);
     }
     if (has_confirmed && request_index != confirmed.at("requests").items.size())
         refuse("request.security (receipt count disagreement)");
     const auto& unresolved = document.at("unresolved");
     if (unresolved.kind != Json::Kind::Array)
         refuse("unresolved execution requirements");
+    const std::string site = "request.security[", period = "].timeframe";
     for (const auto& value : unresolved.items) {
         if (value.kind != Json::Kind::String)
             refuse("unresolved execution requirements");
-        refuse(value.value + " (unresolved at compilation)");
+        const auto& entry = value.value;
+        const bool open_period = entry.size() > site.size() + period.size() && entry.rfind(site, 0) == 0 &&
+                                 entry.compare(entry.size() - period.size(), period.size(), period) == 0;
+        if (!tells_periods || !open_period)
+            refuse(entry + " (unresolved at compilation)");
     }
     for (const auto& policy : close_only_boolean_policy) {
         const auto& value = declarations.at(policy.name);

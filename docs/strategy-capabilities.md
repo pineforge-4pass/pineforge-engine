@@ -107,6 +107,16 @@ confirmed-bar version is ignored: ordinary strategies retain their original
 eligibility, while requests, varip and `process_orders_on_close=true` (POOC)
 still require a recognized proof.
 
+Where the script leaves a request's period to the run, for example to an input,
+the library also exports `strategy_requested_periods_api_version` (returning 1)
+and `strategy_requested_periods_receipt`, with the same signature and protocol.
+Its canonical JSON, such as `{"periods":["60","240"],"version":1}`, has one period
+for each of the confirmed-bar receipt's `requests`, in their order: the one that a
+live run registered when it began, so it follows the inputs. An empty text is the
+chart's own period, and `null` stands for a period that the script works out on
+each bar. `unresolved` names these requests as before. The runner reads the periods
+as soon as the run has begun and judges them by the rule below.
+
 A live run takes every `request.security` of the chart's own symbol whose period
 isn't below the chart's, with any expression, any `gaps` and any number of them,
 on closed bars. Heikin-Ashi bars of the chart's own symbol count as its own. What
@@ -116,7 +126,7 @@ a live run can't work out is refused before a ledger exists, with the reason:
 | --- | --- |
 | Another symbol, recorded or unpinned data, `request.security_lower_tf` and every other `request.*` function, a period below the chart's | A live run has the chart's own bars and nothing else |
 | `barmerge.lookahead_on` | A live run can't know a period's last price before the period ends |
-| A period from an input, or one the script works out while it runs | The receipt names no period, and a live run has to know it before it starts |
+| A period that the script works out on each bar, or one from an input in a library without the requested-periods receipt | A live run has to know the period before it starts |
 | A request on observed ticks, or with an input period other than the script's | A requested bar is put together from the closed bars of the chart |
 | A request without session `24x7`, timezone `UTC` and chart timezone `UTC`, or with an external native configuration | In a market with trading hours a requested period can end without a bar, and a live run does not pass that end on |
 
