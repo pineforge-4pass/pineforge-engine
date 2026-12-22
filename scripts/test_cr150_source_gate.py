@@ -2255,7 +2255,10 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1877 -> 1910, because of the table of what each order hangs on,
         # the names that the index newly reads as containers and a few short texts of the
         # calendar: U2969 to U3006 come, and five entries go.
-        expected_open = 1910
+        # expectation corrected: 1910 -> 1901, because of the texts of numbers and times, the
+        # calendar, the days of a stream, the linefills and ta.correlation: U3007 to U3013 come,
+        # and sixteen entries go.
+        expected_open = 1901
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
