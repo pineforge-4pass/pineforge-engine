@@ -73,8 +73,8 @@ struct Client : PineStrategyHost {
 // high, low and close, the prior close being the previous input bar's, and
 // one admitted coverage row that opens at the bar's own stamp and ends
 // after it, no later than the next bar. Returns the coverage rows.
-std::vector<HistoryTickCoverage> runs_as_served(const char* session, const char* zone,
-                                                const char* tf, const std::vector<Bar>& bars) {
+HistoryTickRows runs_as_served(const char* session, const char* zone,
+                               const char* tf, const std::vector<Bar>& bars) {
     Client client(history_config());
     client.set_syminfo_session(session);
     client.set_syminfo_timezone(zone);

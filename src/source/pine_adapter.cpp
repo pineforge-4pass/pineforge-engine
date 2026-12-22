@@ -489,8 +489,8 @@ IExecutionConsumer* PineExecutionAdapter::bound_consumer() const noexcept {
     }
 }
 
-
 void PineExecutionAdapter::release_run_results() noexcept {
+    history_coverage_.release();
     position_tail_spill_.reset();
     if (position_tail_summary_) position_tail_summary_->release_scratch();
 }
@@ -1000,38 +1000,38 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         const bool retained = pine && &pine->adapter_ == this;
         if (!retained) standalone.emplace().capture_begin(args);
         auto input = (retained ? pine->scheduler_ : *standalone).retained_input();
-        history_coverage_ = history_tick_window(input.data(), static_cast<int>(input.size()),
-            spec.input_tf, spec.script_tf, session, timezone,
-            spec.intrabar.lower() && spec.input_tf != spec.script_tf,
-            chart_lookup, chart_only);
-        // The driver's daily labels date its history even when no
-        // separate chart supplies prices. Resolve the preview on the
-        // same input before any calculations, leaving the check at
-        // each calculation independent of this preview.
+        // The driver's daily labels date its history even without a separate chart's prices.
+        // This preview uses the same input; each calculation still checks its own bar.
+        NativeExecutionConsumer::DayLabels labels;
         if (pine) {
             const auto chart = native_calendar::parse_timeframe(spec.script_tf);
             const auto source = native_calendar::parse_timeframe(spec.input_tf);
             const auto cal = native_calendar::parse_session(session, timezone);
             if (cal && chart && source && source->is_fixed()
-                && internal::native_feed_period(*chart) == internal::daily_feed_period) {
-                const auto labels = NativeExecutionConsumer::resolve_day_labels(
+                && internal::native_feed_period(*chart) == internal::daily_feed_period)
+                labels = NativeExecutionConsumer::resolve_day_labels(
                     *pine, *cal, *chart, input.data(), static_cast<int>(input.size()));
-                for (auto& row : history_coverage_)
-                    if (row.chart_open_ms && !pine->recorded_chart_bar(*row.chart_open_ms))
-                        row.chart_open_ms = NativeExecutionConsumer::chart_label(labels, *row.chart_open_ms);
-            }
         }
-        for (const auto& row : history_coverage_) {
-            if (row.reason.empty()) continue;
-            RunFailureArgs facts{{"option", "calc_on_every_history_tick"},
-                                 {"chart_interval", spec.script_tf},
-                                 {"lower_clock", row.lower_clock}, {"phase", row.phase}};
-            if (row.chart_open_ms) facts.emplace_back("chart_open_ms", *row.chart_open_ms);
-            for (auto& other : history_coverage_)
-                if (other.reason.empty()) other.reason = "run refused before execution";
-            facts.emplace_back("history_tick_coverage", history_tick_coverage_json(history_coverage_));
+        const auto* run = host_ ? &detail::run_consumer(*host_) : nullptr;
+        history_coverage_ = {(run ? run->host_windows() : CacheDefaults::NativeWindows{}).diagnostic_cache_bytes,
+            run ? run->report_scratch_directory(*host_) : std::string{},
+            run ? run->scratch_io_policy_for_run() : ScratchIoPolicy{}};
+        std::optional<HistoryTickCoverage> refused;
+        visit_history_tick_window(input.data(), static_cast<int>(input.size()), spec.input_tf,
+            spec.script_tf, session, timezone, spec.intrabar.lower() && spec.input_tf != spec.script_tf,
+            chart_lookup, chart_only, [&](HistoryTickCoverage& row) {
+                if (!labels.empty() && row.chart_open_ms && !pine->recorded_chart_bar(*row.chart_open_ms))
+                    row.chart_open_ms = NativeExecutionConsumer::chart_label(labels, *row.chart_open_ms);
+                if (!refused && !row.reason.empty()) refused = row;
+                history_coverage_.push_back(row);
+            });
+        if (refused) {
+            RunFailureArgs facts{{"option", "calc_on_every_history_tick"}, {"chart_interval", spec.script_tf},
+                {"lower_clock", refused->lower_clock}, {"phase", refused->phase},
+                {"history_tick_coverage", history_tick_refusal_json(*refused, history_coverage_.size())}};
+            if (refused->chart_open_ms) facts.emplace_back("chart_open_ms", *refused->chart_open_ms);
             throw coded<std::runtime_error>(RunFailureCode::run_options_rejected,
-                                             std::move(facts), row.reason);
+                                             std::move(facts), refused->reason);
         }
         spec.calculation = NativeCalculationTrigger::EveryModeledPoint;
         spec.max_recalculations_per_point = 0;

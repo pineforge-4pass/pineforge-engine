@@ -628,7 +628,7 @@ void PineScheduler::begin_history_calculation(const Bar& working, bool first, bo
         || static_cast<std::size_t>(source_bar_count_) >= host.adapter_.history_coverage_.size())
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                        "history body has no chart coverage");
-    auto& coverage = host.adapter_.history_coverage_[static_cast<std::size_t>(source_bar_count_)];
+    auto& coverage = host.adapter_.history_coverage_.open(static_cast<std::size_t>(source_bar_count_));
     if (coverage.chart_open_ms != working.timestamp)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                        "history body and input coverage identify different chart bars");
@@ -645,7 +645,7 @@ void PineScheduler::begin_history_calculation(const Bar& working, bool first, bo
 
 void PineScheduler::finish_history_calculation(const Bar& working, bool closing,
                                                PineStrategyHost& host) {
-    auto& coverage = host.adapter_.history_coverage_[static_cast<std::size_t>(source_bar_count_)];
+    auto& coverage = host.adapter_.history_coverage_.open(static_cast<std::size_t>(source_bar_count_));
     coverage.observations.push_back({history_point_ordinal_, working.close});
     coverage.bodies = ++history_bodies_;
     BrokerStateHashSink fold;

@@ -1048,9 +1048,9 @@ void source::PineStrategyHost::on_native_recalculate(
     // when this input ends, independently of that display index.
     if (context.is_terminal_sub_bar && config_.calc_on_every_history_tick
         && scheduler_.terminal_source_bar()) {
-        detail::run_consumer(*this).record_live_run_warning(
-            0, "history_tick_coverage", "{\"rows\":" +
-            history_tick_coverage_json(adapter_.history_tick_coverage()) + "}");
+        detail::run_consumer(*this).record_live_run_warning(0, "history_tick_coverage", [&](const auto& write) {
+            write("{\"rows\":"); visit_history_tick_coverage_json(adapter_.history_tick_coverage(), write); write("}");
+        });
     }
     const bool recording = broker_state_hash_recording_ && !broker_state_hashes_.empty();
     const bool stream_script = context.is_terminal_sub_bar

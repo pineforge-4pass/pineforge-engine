@@ -3,6 +3,7 @@
 // the Pine adapter hands the kernel's intrabar path for a magnified run.
 #include <pineforge/source/magnifier_intrabars.hpp>
 
+#include <pineforge/detail/native_rows.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/run_failure.hpp>
 
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -147,13 +149,17 @@ std::vector<HistoryTickCoverage> history_tick_window(
         const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
         const std::string& session, const std::string& timezone, bool magnified,
         const ChartLookup& lookup) {
-    return history_tick_window(input, n, input_tf, script_tf, session, timezone, magnified, lookup, {});
+    std::vector<HistoryTickCoverage> rows;
+    visit_history_tick_window(input, n, input_tf, script_tf, session, timezone, magnified, lookup, {},
+                              [&](HistoryTickCoverage& row) { rows.push_back(std::move(row)); });
+    return rows;
 }
 
-std::vector<HistoryTickCoverage> history_tick_window(
+void visit_history_tick_window(
         const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
         const std::string& session, const std::string& timezone, bool magnified,
-        const ChartLookup& lookup, const std::vector<Bar>& chart_only) {
+        const ChartLookup& lookup, const std::vector<Bar>& chart_only,
+        const std::function<void(HistoryTickCoverage&)>& write) {
     // Equal boundary quotes share their history observation.
     constexpr int points_per_bar = 4;
     HistoryTickCoverage prototype;
@@ -181,17 +187,17 @@ std::vector<HistoryTickCoverage> history_tick_window(
     if (!usual || !chart || !source || (source_ms <= 0 && !supplied)
         || (magnified && !lower)) {
         prototype.reason = "history tick input or calendar interval unavailable";
-        return {prototype};
+        return write(prototype);
     }
     if (!input || n <= 0) {
         prototype.reason = "empty history tick input";
         prototype.actual_input_clock = "unavailable";
-        return {prototype};
+        return write(prototype);
     }
     for (int i = 1; i < n; ++i) {
         if (input[i].timestamp <= input[i - 1].timestamp) {
             prototype.reason = "history tick input is not strictly ordered";
-            return {prototype};
+            return write(prototype);
         }
     }
     auto at = [&](std::int64_t t) {
@@ -202,7 +208,12 @@ std::vector<HistoryTickCoverage> history_tick_window(
         if (!row.missing_from_ms) { row.missing_from_ms = begin; row.missing_to_ms = end; }
         else if (row.missing_to_ms == begin) row.missing_to_ms = end;
     };
-    std::vector<HistoryTickCoverage> result;
+    // The row being built. The next one writes it out.
+    std::optional<HistoryTickCoverage> current;
+    const auto add = [&](const HistoryTickCoverage& next) -> HistoryTickCoverage& {
+        if (current) write(*current);
+        return current.emplace(next);
+    };
     cal::SessionDayMemo usual_memo, any_day_memo;
     const auto outside = [&](const cal::SessionCalendar& hours, std::int64_t t, cal::SessionDayMemo& days) {
         const auto b = cal::chart_for_input(hours, *chart, *source, t, days);
@@ -228,7 +239,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
         if (uncovered) {
             const auto open = next_chart++->timestamp;
             const auto span = cal::interval_containing(*calendar, *chart, open, memo);
-            auto& row = result.emplace_back(prototype);
+            auto& row = add(prototype);
             row.chart_open_ms = row.available_from_ms = open;
             row.chart_end_ms = row.available_to_ms = span ? span->last_traded_close_ms : open;
             row.required_input_clock = row.actual_input_clock = clock_name(*chart);
@@ -240,7 +251,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
         auto b = cal::chart_for_input(*calendar, *chart, *source, first->timestamp, memo);
         if (!b || b->last_traded_close_ms <= first->timestamp
             || b->next_period_open_ms <= first->timestamp) {
-            auto& row = result.emplace_back(prototype);
+            auto& row = add(prototype);
             const auto open = first->timestamp;
             row.available_from_ms = open;
             if (calendar_chart && open < std::numeric_limits<std::int64_t>::max()) {
@@ -276,17 +287,17 @@ std::vector<HistoryTickCoverage> history_tick_window(
                 : std::gcd(b->next_period_open_ms - b->open_ms, leg_clock);
             prototype.required_input_clock = clock_name(required_ms);
         }
-        if (cal::schedule_at(*calendar, begin).all_day() && !result.empty()
-            && result.back().chart_end_ms < begin) {
+        if (cal::schedule_at(*calendar, begin).all_day() && current
+            && current->chart_end_ms < begin) {
             auto gap = prototype;
-            gap.chart_open_ms = result.back().chart_end_ms;
+            gap.chart_open_ms = current->chart_end_ms;
             gap.chart_end_ms = begin;
             gap.missing_from_ms = gap.chart_open_ms;
             gap.missing_to_ms = begin;
             gap.reason = "missing chart interval in history tick input";
-            result.push_back(std::move(gap));
+            add(gap);
         }
-        auto& row = result.emplace_back(prototype);
+        auto& row = add(prototype);
         const Bar* chart_first = first;
         const Bar* next = at(cal::lower_cut(*calendar, *chart, *source, b->next_period_open_ms, memo));
         auto row_end = end;
@@ -400,7 +411,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
             row.reason = "incomplete lower-timeframe feed";
         row.path_kind = row.actual_slots == row.required_slots ? "retained lower" : "partial lower";
     }
-    return result;
+    if (current) write(*current);
 }
 
 std::string history_tick_coverage_json(const std::vector<HistoryTickCoverage>& rows) {
@@ -442,6 +453,131 @@ std::string history_tick_coverage_json(const std::vector<HistoryTickCoverage>& r
     }
     out += ']';
     return out;
+}
+
+void visit_history_tick_coverage_json(const HistoryTickRows& rows,
+                                      const std::function<void(std::string_view)>& write) {
+    write("[");
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        // The array of this row alone, without its brackets.
+        const auto single = history_tick_coverage_json({rows.at(i)});
+        if (i != 0) write(",");
+        write(std::string_view(single).substr(1, single.size() - 2));
+    }
+    write("]");
+}
+
+std::string history_tick_refusal_json(const HistoryTickCoverage& row, std::size_t rows) {
+    auto text = history_tick_coverage_json({row});
+    // Before the brace of the only row and the bracket of the array.
+    text.insert(text.size() - 2, ",\"coverage_rows\":" + std::to_string(rows));
+    return text;
+}
+
+namespace {
+
+constexpr std::optional<std::int64_t> HistoryTickCoverage::*kRowTimes[] = {
+    &HistoryTickCoverage::chart_open_ms, &HistoryTickCoverage::chart_end_ms,
+    &HistoryTickCoverage::available_from_ms, &HistoryTickCoverage::available_to_ms,
+    &HistoryTickCoverage::missing_from_ms, &HistoryTickCoverage::missing_to_ms};
+constexpr int HistoryTickCoverage::*kRowCounts[] = {
+    &HistoryTickCoverage::required_slots, &HistoryTickCoverage::actual_slots,
+    &HistoryTickCoverage::required_points, &HistoryTickCoverage::actual_points};
+constexpr std::string HistoryTickCoverage::*kRowWords[] = {
+    &HistoryTickCoverage::session, &HistoryTickCoverage::timezone,
+    &HistoryTickCoverage::required_input_clock, &HistoryTickCoverage::actual_input_clock,
+    &HistoryTickCoverage::lower_clock, &HistoryTickCoverage::path_kind,
+    &HistoryTickCoverage::phase, &HistoryTickCoverage::reason};
+
+}  // namespace
+
+struct HistoryTickRows::State {
+    // A row on scratch. `present` has a bit for each time and one for `bodies`.
+    struct Row {
+        std::int64_t times[std::size(kRowTimes)];
+        std::uint64_t first_observation;
+        std::uint64_t present;
+        std::int32_t counts[std::size(kRowCounts)];
+        std::int32_t bodies;
+        std::uint32_t observations;
+        std::uint32_t words[std::size(kRowWords)];
+    };
+    static constexpr std::size_t bodies_bit = std::size(kRowTimes);
+    static constexpr auto share = ::pineforge::detail::Store::diagnostics;
+
+    ::pineforge::detail::NativeRows<Row> rows;
+    ::pineforge::detail::NativeRows<HistoryTickCoverage::Observation> observations;
+    // Each text once: rows repeat the hours, the clocks and a few fixed words.
+    std::vector<std::string> words;
+    std::optional<std::size_t> opened;
+    HistoryTickCoverage open_row;
+
+    State(std::size_t bytes, const std::string& directory, const ScratchIoPolicy& io)
+        : rows(bytes / 2, directory, io, nullptr, share),
+          observations(bytes / 2, directory, io, nullptr, share) {}
+
+    std::uint32_t number(const std::string& text) {
+        const auto found = std::find(words.begin(), words.end(), text);
+        const auto index = found - words.begin();
+        if (found == words.end()) words.push_back(text);
+        return static_cast<std::uint32_t>(index);
+    }
+
+    Row pack(const HistoryTickCoverage& from) {
+        Row row{};
+        for (std::size_t i = 0; i < std::size(kRowTimes); ++i) {
+            const auto& time = from.*kRowTimes[i];
+            row.times[i] = time.value_or(0);
+            row.present |= std::uint64_t{time.has_value()} << i;
+        }
+        for (std::size_t i = 0; i < std::size(kRowCounts); ++i) row.counts[i] = from.*kRowCounts[i];
+        for (std::size_t i = 0; i < std::size(kRowWords); ++i) row.words[i] = number(from.*kRowWords[i]);
+        row.bodies = from.bodies.value_or(0);
+        row.present |= std::uint64_t{from.bodies.has_value()} << bodies_bit;
+        row.first_observation = observations.size();
+        row.observations = static_cast<std::uint32_t>(from.observations.size());
+        for (const auto& observation : from.observations) observations.push_back(observation);
+        return row;
+    }
+
+    HistoryTickCoverage unpack(const Row& row) const {
+        HistoryTickCoverage out;
+        for (std::size_t i = 0; i < std::size(kRowTimes); ++i)
+            if ((row.present >> i) & 1) out.*kRowTimes[i] = row.times[i];
+        for (std::size_t i = 0; i < std::size(kRowCounts); ++i) out.*kRowCounts[i] = row.counts[i];
+        for (std::size_t i = 0; i < std::size(kRowWords); ++i) out.*kRowWords[i] = words[row.words[i]];
+        if ((row.present >> bodies_bit) & 1) out.bodies = row.bodies;
+        out.observations.reserve(row.observations);
+        for (std::uint32_t i = 0; i < row.observations; ++i)
+            out.observations.push_back(observations[row.first_observation + i]);
+        return out;
+    }
+};
+
+HistoryTickRows::HistoryTickRows(std::size_t bytes, const std::string& directory,
+                                 const ScratchIoPolicy& io)
+    : state_(std::make_shared<State>(bytes, directory, io)) {}
+
+HistoryTickCoverage HistoryTickRows::at(std::size_t index) const {
+    if (!state_)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                      "history tick coverage holds no rows");
+    return state_->opened == index ? state_->open_row : state_->unpack(state_->rows[index]);
+}
+
+void HistoryTickRows::push_back(const HistoryTickCoverage& row) {
+    state_->rows.push_back(state_->pack(row));
+    ++count_;
+}
+
+HistoryTickCoverage& HistoryTickRows::open(std::size_t index) {
+    if (!state_ || state_->opened != index) {
+        auto next = at(index);
+        if (state_->opened) state_->rows.set(*state_->opened, state_->pack(state_->open_row));
+        state_->open_row = std::move(next);
+        state_->opened = index;
+    }
+    return state_->open_row;
 }
 
 std::vector<Bar> tradingview_magnifier_bars(const Bar* bars, int n,

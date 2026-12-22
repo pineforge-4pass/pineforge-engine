@@ -742,7 +742,7 @@ public:
     // A fixture that reads the whole native event journal asks for full
     // retention before the run.
     void fixture_retain_all_events();
-    const std::vector<HistoryTickCoverage>& history_tick_coverage() const noexcept {
+    const HistoryTickRows& history_tick_coverage() const noexcept {
         return adapter_.history_tick_coverage();
     }
 

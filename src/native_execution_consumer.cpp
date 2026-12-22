@@ -336,7 +336,7 @@ public:
             ::munmap(view.start, view.length);
         }
     }
-    bool add(int site, const std::string& code, const std::string& arguments) {
+    template<class Arguments> bool add(int site, const std::string& code, const Arguments& arguments) {
         std::size_t lo = 0, hi = records_.size();
         while (lo < hi) {
             const auto mid = lo + (hi - lo) / 2;
@@ -350,7 +350,7 @@ public:
         append(code);
         row.object = end_;
         append("{\"args\":");
-        append(arguments);
+        arguments([this](std::string_view piece) { append(piece); });
         append(",\"code\":\"");
         // Never split a multibyte sequence between calls to the escaper.
         std::string escaped;
@@ -2239,7 +2239,7 @@ void NativeExecutionConsumer::mark_run_warnings_unavailable(BacktestEngine& engi
 
 void NativeExecutionConsumer::record_run_warning(
         int sec_id, std::string code, std::string args_json) {
-    requests_.instance_->windows->warnings.add(sec_id, code, args_json);
+    requests_.instance_->windows->warnings.add(sec_id, code, [&](const auto& write) { write(args_json); });
 }
 
 void NativeExecutionConsumer::finish_run_warnings() {
@@ -16838,9 +16838,14 @@ bool NativeExecutionConsumer::read_indexed_cohort_target(
 // Mark a new generation for the next reader. Published strings stay borrowed.
 void NativeExecutionConsumer::record_live_run_warning(
         int site_id, std::string code, std::string args_json) {
+    record_live_run_warning(site_id, code, [&](const auto& write) { write(args_json); });
+}
+
+void NativeExecutionConsumer::record_live_run_warning(
+        int site_id, const std::string& code, const RunWarningArguments& arguments) {
     const detail::ScratchRun::Scope scratch(scratch_run());
     auto& warnings = requests_.instance_->windows->warnings;
-    if (!warnings.add(site_id, code, args_json)) return;
+    if (!warnings.add(site_id, code, arguments)) return;
     warnings.finish();
 }
 

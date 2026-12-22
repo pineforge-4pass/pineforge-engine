@@ -1566,7 +1566,7 @@ public:
     }
     PineCancellationReceipt* fixture_mutable_cancellation(int index) noexcept;
     void begin_source_evaluation() noexcept;
-    const std::vector<HistoryTickCoverage>& history_tick_coverage() const noexcept {
+    const HistoryTickRows& history_tick_coverage() const noexcept {
         return history_coverage_;
     }
     // A discrete print has a recorded phase of None. An absent row has no phase.
@@ -2055,7 +2055,7 @@ private:
     const PineScheduler* input_scheduler_ = nullptr;
     // Run-result evidence, not executable state. Only the scheduler advances
     // an observation row; the matching book never reads its prices or counts.
-    mutable std::vector<HistoryTickCoverage> history_coverage_;
+    mutable HistoryTickRows history_coverage_;
     PineStrategyConfig config_{};
     bool history_declared_pooc_ = false, history_declared_coof_ = false;
     std::uint64_t history_evaluation_ = 0;

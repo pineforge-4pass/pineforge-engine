@@ -86,13 +86,74 @@ std::vector<HistoryTickCoverage> history_tick_window(
     const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
     const std::string& session, const std::string& timezone, bool magnified,
     const ChartLookup& lookup);
-std::vector<HistoryTickCoverage> history_tick_window(
+// The same rows, handed over one after the other. Only the row being built is
+// held; the writer may change it or move it away.
+void visit_history_tick_window(
     const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
     const std::string& session, const std::string& timezone, bool magnified,
-    const ChartLookup& lookup, const std::vector<Bar>& chart_only);
+    const ChartLookup& lookup, const std::vector<Bar>& chart_only,
+    const std::function<void(HistoryTickCoverage&)>& write);
 std::unique_ptr<NativeLowerPathSource> make_magnifier_path_source(
     const Bar* bars, int n, const std::string& input_tf,
     const std::string& script_tf, const std::string& session,
     const std::string& timezone, const ChartLookup& lookup);
+
+/// The coverage of one run, a row for each chart bar, in the run's scratch
+/// store. Memory holds a fixed window of the rows and the one row that is
+/// open, however long the run is. Reading returns a row by value. A copy
+/// shares the stored rows.
+class HistoryTickRows {
+public:
+    /// No rows, and no store to add any to.
+    HistoryTickRows() = default;
+    /// `bytes` is the size of the window.
+    HistoryTickRows(std::size_t bytes, const std::string& directory, const ScratchIoPolicy& io);
+
+    std::size_t size() const noexcept { return count_; }
+    bool empty() const noexcept { return count_ == 0; }
+    HistoryTickCoverage at(std::size_t index) const;
+    HistoryTickCoverage operator[](std::size_t index) const { return at(index); }
+    HistoryTickCoverage front() const { return at(0); }
+    HistoryTickCoverage back() const { return at(count_ - 1); }
+
+    struct const_iterator {
+        using iterator_category = std::input_iterator_tag;
+        using difference_type = std::ptrdiff_t;
+        using value_type = HistoryTickCoverage;
+        using reference = HistoryTickCoverage;
+        using pointer = void;
+        const HistoryTickRows* rows = nullptr;
+        std::size_t index = 0;
+        HistoryTickCoverage operator*() const { return rows->at(index); }
+        const_iterator& operator++() { ++index; return *this; }
+        const_iterator operator++(int) { auto old = *this; ++index; return old; }
+        bool operator==(const const_iterator& other) const { return index == other.index; }
+        bool operator!=(const const_iterator& other) const { return index != other.index; }
+    };
+    const_iterator begin() const noexcept { return {this, 0}; }
+    const_iterator end() const noexcept { return {this, count_}; }
+
+    void push_back(const HistoryTickCoverage& row);
+    /// One row to change in place. Opening another one stores it.
+    HistoryTickCoverage& open(std::size_t index);
+    /// Gives up the stored rows and keeps their number.
+    void release() noexcept { state_.reset(); }
+    void clear() noexcept { release(); count_ = 0; }
+
+private:
+    struct State;
+    std::shared_ptr<State> state_;
+    std::size_t count_ = 0;
+};
+static_assert(sizeof(HistoryTickRows) == sizeof(std::vector<HistoryTickCoverage>));
+
+/// The bytes of history_tick_coverage_json in order, in pieces of at most one
+/// row. A piece is valid only during its call, so a writer that keeps none of
+/// them holds the text of one row, however long the run is.
+void visit_history_tick_coverage_json(const HistoryTickRows& rows,
+                                      const std::function<void(std::string_view)>& write);
+/// The text of a run refused before its first calculation: the first row with
+/// a reason, and in `coverage_rows` how many rows the run has.
+std::string history_tick_refusal_json(const HistoryTickCoverage& row, std::size_t rows);
 
 }  // namespace pineforge::source

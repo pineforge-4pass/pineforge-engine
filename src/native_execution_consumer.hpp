@@ -3195,6 +3195,13 @@ public:
     // same site-and-code key as record_run_warning, so a repeat adds nothing,
     // and the array is rendered again when the key is new.
     void record_live_run_warning(int site_id, std::string code, std::string args_json);
+    // The same for arguments that grow with the run. `arguments` writes them
+    // in pieces of any size, straight to the warning's scratch file, and is
+    // not called for a repeat.
+    using RunWarningArguments =
+        std::function<void(const std::function<void(std::string_view)>& write)>;
+    void record_live_run_warning(int site_id, const std::string& code,
+                                 const RunWarningArguments& arguments);
     // The instant a fixed clock observes an input at: its label `stamp_ms`, moved onto traded
     // time of this run's calendar and never past `horizon_ms`, the end of what the input is
     // accepted for. `eligible_open_ms` is the first traded instant of the input's slot. For a
