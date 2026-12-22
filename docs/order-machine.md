@@ -811,12 +811,12 @@ The four account limits close the position in these ways:
 - **Daily filled orders.** Count each filled order once. Send the close at the threshold fill. It trades where a margin call found at that fill would trade, for everything held then. Other market orders at the open trade before its second round.
   If an earlier order in the same round reaches the daily filled-order limit, a margin call already in that round still trades its full size and counts as a filled order. The limit's close takes whatever is held after the call.
 - **Daily loss.** Set the day's base to equity after the session's opening fills, including any carried close; do not test those fills.
-  Use the account's look (rule 21a) after every lot closed, cut or opened, even the last lot out.
-  Earlier lots of the same fill count; this lot's result and commission count from the next look.
-  At a halt it looks only while something is held, after that halt's fills, and not at the tick its one memory holds: the tick of the last fill, of the last halt look it took, or of the session's opening, whichever came last.
+  The daily loss is looked at when the price changes, and after a fill. The booked price of a fill, slippage included, is such a price, so a halt at that same price brings no new one. The look after a fill doesn't see the result and fee of its last lot yet. The margin call looks at every halt and after every lot.
+  At a halt the daily loss is looked at after that halt's fills, and only while something is held.
+  A fill brings a look after every lot it closes, cuts or opens, even the last lot out.
   When the loss from the base reaches or exceeds the limit, close everything after the halt's fills in place of a margin call (rules 21c and 21d).
   A close sent on the way trades at the next halt; one sent after the closing calculation trades at the next open before limits, even in a new session.
-  If nothing is held at its turn, the close expires without a trade; new calls stay blocked for the day, but waiting orders can fill and this limit will not close what they open.
+  New calls stay blocked for the day, but waiting orders can fill and this limit will not close what they open.
   Live, a close sent at one print trades with the next (rule 21f).
 
 A loss to negative infinity counts as a losing day.

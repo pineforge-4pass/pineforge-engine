@@ -209,7 +209,7 @@ public:
         const auto e = equity_extremes();
         numbers(row, {min_equity_, max_equity_, e.runup, e.drawdown, e.runup_pct, e.drawdown_pct,
                       run.machine.state().here, account.last, account.gain, account.loss, run.rate,
-                      run.risk.fill_price().value_or(absent), run.risk.day_equity().value_or(absent)});
+                      run.risk.day_equity().value_or(absent)});
         for (const auto& lot : account.lots) {
             row.push_back(lot.number);
             row.push_back(static_cast<std::uint64_t>(lot.steps));

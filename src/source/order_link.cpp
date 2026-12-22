@@ -411,8 +411,9 @@ bool OrderLink::Run::quiet_piece(const Bar& piece, bool high_first) {
     order_machine::Machine::Prints marks;
     order_machine::Account::Values values;
     const bool position = !account.state().lots.empty();
+    const double last = account.state().last;
     if (!walk.quiet_prices(prices, marks) || !account.values(marks, values)
-        || !risk.quiet(values, position)) return false;
+        || !risk.quiet(values, position, last)) return false;
 
     // Keep the operands in path order. A peak must precede the low it
     // measures, and equal prices still give four distinct visits.
@@ -422,7 +423,6 @@ bool OrderLink::Run::quiet_piece(const Bar& piece, bool high_first) {
         if (position) {
             const auto& b = value.balance;
             host.observe_equity(b.settled, b.outstanding, b.open);
-            risk.keep_price(value.price);
         }
         so_far.high = std::max(so_far.high, prices[i]);
         so_far.low = std::min(so_far.low, prices[i]);
@@ -603,10 +603,11 @@ void OrderLink::Run::traded(const order_machine::Fill& fill) {
                 arm.cover, arm.index, arm.leg, arm.level, arm.place));
         }
     }
-    risk.count_fill(fill.taken.size(), account.state().last);
+    risk.count_fill(fill.taken.size());
 }
 
 order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiting) {
+    const bool new_price = price != account.state().last; // Ask before the account takes it.
     auto [due, balance, equity] = order_machine::AccountTurn::balance(account, price, waiting);
     if (due.sent)
         margin_decision = {equity, terms.required(order_machine::AccountTurn::position(account),
@@ -614,15 +615,14 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     const bool has_position = !account.state().lots.empty();
     if (has_position)
         host.observe_equity(balance.settled, balance.outstanding, balance.open);
-    // Special case. The daily loss limit is not checked on a closing reply, nor
-    // again at the price where an order has just traded; it is next checked at a
-    // different price. It is here only to match the reference behaviour. The
-    // general rule that replaces it checks the limit at every price the account
-    // is valued at, the same for every order and every reply. To be removed
-    // after 2.0.0.
-    if (!closing && has_position && risk.fill_price() != price)
-        risk.look_loss(equity, price);
-    risk.mark_day(equity, price);
+    // The daily loss is looked at when the price changes, and after a fill. The
+    // booked price of a fill, slippage included, is such a price, so a halt at
+    // that same price brings no new one. The look after a fill doesn't see the
+    // result and fee of its last lot yet. The margin call looks at every halt
+    // and after every lot.
+    if (new_price && has_position)
+        risk.look_loss(equity);
+    risk.mark_day(equity);
     here = machine.state().here;
     // The host receives the round later. Its trade count would miss cuts
     // just booked here. The account takes the balance at its turn.
@@ -922,7 +922,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     if (run.risk.limits.loss_per_day.active()) {
         f.s("daily-loss");
         optional_price(run.risk.day_equity());
-        optional_price(run.risk.fill_price());
+        optional_price(run.account.state().last);
         f.b(run.risk.watching_loss());
         f.i(static_cast<int>(run.risk.pending_balance()));
     }

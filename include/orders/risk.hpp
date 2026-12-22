@@ -69,10 +69,9 @@ public:
 
     // The first account look after the opening round lifts yesterday's
     // loss block, even when the new equity is nonfinite.
-    void mark_day(double equity, double price) {
+    void mark_day(double equity) {
         if (day_equity_) return;
         day_equity_ = equity;
-        fill_price_ = price;
         loss_reached_ = false;
         loss_limit(); // Check for overflow when converting a percent to cash.
     }
@@ -82,10 +81,9 @@ public:
     }
 
     // One filled order, even if it closes several lots or reverses.
-    void count_fill(std::size_t cuts, double price) {
+    void count_fill(std::size_t cuts) {
         cuts_since_look_ += cuts;
         ++fills_;
-        fill_price_ = price;
     }
 
     // Mark the whole book, including all fees,
@@ -110,23 +108,15 @@ public:
         if (loss_at(equity)) reach(Reason::LossPerDay, loss_reached_, pending_);
     }
 
-    void look_loss(double equity, double price) {
-        look_loss(equity);
-        fill_price_ = price;
-    }
-
-    std::optional<double> fill_price() const { return fill_price_; }
-
-    // Check the same sequence of distinct ticks as at the halts. Leave
-    // threshold errors to the look that would report them.
-    bool quiet(const om::Account::Values& values, bool held) const {
+    // Check the same changes of price as at the halts, from the account's
+    // last one. Leave threshold errors to the look that would report them.
+    bool quiet(const om::Account::Values& values, bool held, double last) const {
         if (!day_equity_ || cuts_since_look_ || pending_ != Reason::None
             || (at_cap() && !fills_reached_)) return false;
         const bool loss = watching_loss();
         if (loss && limits.loss_per_day.overflows(*day_equity_)) return false;
         const bool draw = !drawdown_reached_ && limits.drawdown.active();
         if (!draw && !(held && loss)) return true;
-        auto last = fill_price_;
         for (const auto& value : values) {
             if (draw && limits.drawdown.overflows(std::max(peak_, value.equity))) return false;
             if (held && last != value.price) {
@@ -135,10 +125,6 @@ public:
             }
         }
         return true;
-    }
-
-    void keep_price(double price) {
-        if (fill_price_ != price) fill_price_ = price;
     }
 
     static Call close(Reason reason, std::size_t ref) {
@@ -212,7 +198,6 @@ private:
     om::LossStreak streak_;
     std::size_t cuts_since_look_ = 0;
     std::optional<double> day_equity_;
-    std::optional<double> fill_price_;
     std::size_t fills_ = 0;
     bool fills_reached_ = false;
     bool loss_reached_ = false;
