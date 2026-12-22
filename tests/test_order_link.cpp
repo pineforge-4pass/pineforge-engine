@@ -697,6 +697,26 @@ void change_group_after_market(int kind) {
     s.link.end();
 }
 
+// A name without a kind makes no group ("joins no group", orders/call.hpp). When one
+// of two such bids fills, the other neither goes nor loses units.
+void share_group_name_without_a_kind(int) {
+    Strategy s;
+    s.step(1);
+    s.begin();
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        s.link.order("near", true, 90, none, 1, {}, "pair", 0);
+        s.link.order("far", true, 80, none, 3, {}, "pair", 0);
+        check("NOT COMPARED: two bids", 2u, source::OrderLinkTest::orders(s.link).size());
+    });
+    s.play(bar(1, 100, 100, 85, 85), [&](const Piece&, bool) {
+        check("the near bid has filled", 1, s.signed_position_size());
+        const auto& orders = source::OrderLinkTest::orders(s.link);
+        if (check("the far bid still waits", 1u, orders.size()))
+            check("all its units", 3, orders.front().steps);
+    });
+    s.link.end();
+}
+
 void change_size_with_room(int) {
     Strategy s;
     s.step(1);
@@ -3349,6 +3369,7 @@ int main() {
     run("repeat market group kind", repeat_market_group_kind, 1);
     run("change group after market", change_group_after_market, 1);
     run("change group name without a kind", change_group_after_market, 0);
+    run("share a group name without a kind", share_group_name_without_a_kind, 1);
     run("the increase fits beside the projected market order", change_size_with_room, 1);
     run("raise a waiting bid by all the room", [](int) { raise_waiting_bid(3, 3); }, 1);
     run("raise a waiting bid by less than the room", [](int) { raise_waiting_bid(2, 2); }, 1);
