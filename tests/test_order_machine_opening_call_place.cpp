@@ -9,7 +9,9 @@ namespace {
 using namespace pineforge::order_machine;
 using pineforge::QuantityIntent;
 
-// Derived from rules 21 c and 21 d: the call takes its queue place at the open.
+// An account call larger than an earlier close of the same lot trades alone:
+// making the call puts that close to sleep. Source: recorded trades with
+// close_entries_rule ANY.
 struct Book final : Host {
     Market market{0.25, 1};
     Account account{market, {515, 1, 1, 1, Terms::PerOrder, 55, false}};
@@ -74,19 +76,16 @@ int main() {
     }
     fills.clear();
     run.open(40);
-    // Recovery: equity 425 covers 300. Buy CS 0.75 at 40, then call 0
-    // buys its original 2 at 40. The remaining short is 4.75 (19 steps).
+    // Recovery: equity 425 covers 300. Call 0 still buys its original 2 at 40
+    // and CS sleeps on. The remaining short is 5.5 (22 steps).
     const auto bought = [lot](const Fill& f, Steps steps) {
         return !f.refused && f.side == Side::Buy && f.price == 40 && f.steps == steps
             && f.owner == lot && !f.opened;
     };
-    if (fills.size() != 2 || fills[0].margin || fills[0].terms.key != "CS" || !bought(fills[0], 3)
-        || !fills[1].margin || fills[1].terms.lot_id != "0" || !bought(fills[1], 8)
-        || fills[0].place != cs || fills[1].place != call || m.held() != -19) {
-        std::cerr << "FAIL: expected CS 3 then call 0 8 at 40, -19 held; got " << fills.size()
+    if (fills.size() != 1 || !fills[0].margin || fills[0].terms.lot_id != "0" || !bought(fills[0], 8)
+        || fills[0].place <= cs || m.held() != -22) {
+        std::cerr << "FAIL: expected call 0 8 alone at 40, -22 held; got " << fills.size()
                   << " fills, " << m.held() << " held\n";
-        if (fills.size() != 2) std::cerr << "NOT COMPARED: fill details require 2 fills, got "
-                                        << fills.size() << '\n';
         for (const auto& f : fills)
             std::cerr << "  " << f.terms.lot_id << " steps " << f.steps << " at " << f.price
                       << " place " << f.place << '\n';

@@ -125,7 +125,7 @@ int main() {
     ok &= play("less than the call left", {"N", "M"}, 1069.9875, QuantityIntent::units(9.6),
                capped, 91992, 1);
     ok &= play("small close, N alone", {"N"}, 529.9875, QuantityIntent::units(0.4004),
-               {{101, "N", "U", 4004}, {101, "N", "1", 8008}}, 87988, 2); // renewed: rule 21 c, a look after a lot alone does none of this
+               {{101, "N", "1", 8008}, {103, "N", "U", 4004}}, 87988, 2);
     ok &= play("small close, two lots", {"N", "M"}, 1069.9875, QuantityIntent::units(0.4004),
                {{100, "M", "0", 8008}, {101, "N", "U", 4004}, {102, "N", "0", 8008}},
                179980, 1);

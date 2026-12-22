@@ -88,28 +88,15 @@ bool play() {
         fills.clear();
         return true;
     };
-    run.open(98); // renewed: rule 21 c, a look after a lot alone does none of this
-    if (fills.size() != 2 || fills[0].terms.lot_id != "U" || fills[0].margin || fills[0].steps != 2004
-        || fills[1].terms.lot_id != "1" || !fills[1].margin || fills[1].steps != 4008
-        || fills[0].side != Side::Buy || fills[1].side != Side::Buy || fills[0].owner != lot
-        || fills[1].owner != lot || fills[0].price != 98 || fills[1].price != 98
-        || book.machine.held() != -93988) {
-        std::cerr << "FAIL at 98: expected U 2004 then call 1 4008 on lot " << lot
-                  << ", -93988 held; got " << fills.size() << " fills, " << book.machine.held() << " held\n";
-        for (const auto& f : fills)
-            std::cerr << "  '" << f.terms.lot_id << "' margin " << f.margin << ' ' << f.steps << " at "
-                      << f.price << '\n';
-        return false;
-    }
-    fills.clear();
+    if (!buy(98, "1", true, 4008, -95992)) return false;
     run.close(98);
-    // U filled its 2004 at 98, then the call its 4008, so 93988 steps remain for all.
-    if (!buy(97, "all", false, 93988, 0)) return false; // renewed: rule 21 c, a look after a lot alone does none of this
+    // U sleeps but still claims 2004 of the remaining 95992 steps.
+    if (!buy(97, "all", false, 93988, -2004)) return false;
     for (int repeat = 1; repeat <= 3; ++repeat) {
         run.close(97);
         run.open(97);
-        if (!fills.empty() || book.machine.held() != 0 || book.closes != 3 + repeat) { // renewed: rule 21 c, a look after a lot alone does none of this
-            std::cerr << "FAIL after close " << 3 + repeat << ": expected no fills, 0 held; got "
+        if (!fills.empty() || book.machine.held() != -2004 || book.closes != 3 + repeat) {
+            std::cerr << "FAIL after close " << 3 + repeat << ": expected no fills, -2004 held; got "
                       << book.closes << " closes, " << fills.size() << " fills, "
                       << book.machine.held() << " held\n";
             return false;
