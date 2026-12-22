@@ -660,7 +660,7 @@ EXCLUDED_REGISTERED_MIN = {
     # because five table tests and the cursor row leave source builds.
     'debug': 851, 'sanitizers': 842, 'native': 947,
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
-    # (selected + 29 then; the current slow pin covers 179): Debug 938 - 876 = 62 and
+    # (selected + 29 then; the current slow pin covers 180): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
     # ran full there: 957 and 371. Release: 957 - 62 = 895. Kernel: the offset
     # gives 309, 17 below its registry at that vintage (326), so the original bound
@@ -954,8 +954,8 @@ PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
 ))
 
-# Static slow-label policy: 105 loop + 74 distinct direct LABELS names = 179.
-# The direct names span 49 assignment sites. Never derive pins from the run's registry.
+# Static slow-label policy: 105 loop + 75 distinct direct LABELS names = 180.
+# The direct names span 50 assignment sites. Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
 # The 105 include both CI suites and eight command-after slices.
@@ -1059,8 +1059,9 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_ledger_history_scale_400k',
     # tests/lanes.d/position-tail-summary.cmake:6 and long-run-memory.cmake:4.
     'test_position_tail_summary_scale', 'test_long_run_memory_native', 'test_long_run_memory_script',
-    # runner/CMakeLists.txt: the outputs' two memory cases.
+    # runner/CMakeLists.txt: the outputs' two memory cases, and a batch of a thousand orders.
     'test_batch_outputs_memory', 'test_batch_outputs_number',
+    'test_batch_process_memory_orders_1000',
     # tests/lanes.d/tick-list-number.cmake:23.
     'test_tick_list_number_limit_runner', 'test_tick_list_number_limit_harness',
     'test_tick_list_number_closed_runner', 'test_tick_list_number_closed_harness',

@@ -6005,9 +6005,10 @@ class PreflightFailures(unittest.TestCase):
         # expectation corrected: 168/63 -> 169/64, because the resident map prefix gains a direct label.
         # expectation corrected: 169/64 -> 168/63, the retained sequence sweep is gone; 168/63 -> 171/66, two long-run memory rows and the map prefix.
         # expectation corrected: 171/66 -> 179/74, two memory cases of the batch outputs and six rows of the tick list.
-        self.assertEqual(inventory, [('179', '105', '74')])
-        self.assertIn('The timing list contains 105 names, and 74 additional names', text)
-        self.assertIn('making 179 distinct pinned slow names.', text)
+        # expectation corrected: 179/74 -> 180/75, the batch of a thousand orders.
+        self.assertEqual(inventory, [('180', '105', '75')])
+        self.assertIn('The timing list contains 105 names, and 75 additional names', text)
+        self.assertIn('making 180 distinct pinned slow names.', text)
         self.assertIn('`PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli`', text)
 
     def test_documented_slow_rows_refuse_same_size_wrong_slice(self):
