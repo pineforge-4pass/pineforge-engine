@@ -5148,7 +5148,7 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     const auto traded_slot = [&](std::int64_t boundary, std::int64_t stride,
                                  auto within) -> std::int64_t {
         std::int64_t t = stride > 0 ? boundary : boundary + stride;
-        for (; within(t); t += stride) {
+        for (; within(t) && std::llabs(t - boundary) <= 800LL * 1440 * kTimeOffsetMinuteMs; t += stride) {
             if (!session_trades_at(sym_session, sym_tz, t)) continue;
             const auto slot = chart_slot_of(t);
             if (is_na(slot) || (stride > 0 ? slot < boundary : slot >= boundary)) return t;
@@ -5332,7 +5332,7 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     // Recorded on TradingView (clock reading).
     const auto adjacent_open = [&](std::int64_t at, const auto& advance, const auto& beyond) {
         std::int64_t previous = open;
-        while (!is_na(at) && beyond(at, previous)) {
+        while (!is_na(at) && beyond(at, previous) && std::llabs(at - open) <= 800LL * 1440 * kTimeOffsetMinuteMs) {
             const auto candidate = tf_open_of(at);
             if (!is_na(candidate) && beyond(candidate, open)) return candidate;
             previous = at;

@@ -8,10 +8,14 @@
 //
 // The evening before a Tuesday stands in Monday's entry, which names Monday
 // only. A Tuesday bar still belongs to the chart: a day change must see it.
+//
+// The rows named time_ step from one bar to the bar before or after it, past the
+// first or last bar of the data. That search must stop as well.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -125,6 +129,72 @@ bool two_day_chart_returns() {
     if (!ordinary) std::cerr << "FAIL: one entry for all weekdays did not run\n";
     return ordinary;
 }
+
+// The time a script reads one step before or after each bar.
+struct Steps final : source::PineStrategyHost {
+    const char* period = "";
+    const char* window = "";
+    int bars_back = 0;
+    int periods_back = 0;
+    std::vector<Stamp> found;
+
+    void on_source_bar(const Bar& bar) override {
+        found.push_back(pine_time_offset(bar.timestamp, bars_back, period, window, "", periods_back, false));
+    }
+};
+
+// Wednesday to Friday in New York: one bar at 08:00, before the symbol's hours,
+// then the seven hourly bars of the day.
+bool run_steps(Steps& chart, const char* symbol_hours) {
+    std::vector<Bar> bars;
+    for (const int at : {-2, -1, 0}) {
+        bars.push_back({50, 51, 49, 50, 1, friday + at * day + 780 * minute});
+        for (int hour = 0; hour < 7; ++hour)
+            bars.push_back({50, 51, 49, 50, 1, friday + at * day + (870 + 60 * hour) * minute});
+    }
+    chart.set_syminfo_timezone("America/New_York");
+    chart.set_syminfo_session(symbol_hours);
+    chart.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+    std::cerr << "returned, status " << chart.last_run_status() << ", error '" << chart.last_error()
+              << "', bars " << chart.found.size() << '/' << bars.size() << '\n';
+    return chart.last_run_status() == 0 && chart.last_error().empty() && chart.found.size() == bars.size();
+}
+
+// Only the 08:00 bars lie in the window asked for. From each of them the step
+// must reach the 08:00 bar of the day before or after, and na past the data.
+bool early_bars_step(int back) {
+    Steps chart;
+    chart.period = "60";
+    chart.window = "0400-0930";
+    chart.periods_back = back;
+    if (!run_steps(chart, "0930-1600:23456")) {
+        std::cerr << "NOT COMPARED: the run did not finish\n";
+        return false;
+    }
+    bool same = true;
+    for (int at = 0; at < 3; ++at) {
+        const int other = at - back;
+        const Stamp want = other < 0 || other > 2 ? na<Stamp>() : friday + (other - 2) * day + 780 * minute;
+        const Stamp got = chart.found[static_cast<std::size_t>(8 * at)];
+        if (got == want) continue;
+        std::cerr << "FAIL day " << at << ", step " << back << ": expected " << want << ", got " << got << '\n';
+        same = false;
+    }
+    return same;
+}
+
+// The symbol is closed from the day after the last bar on, so no bar can
+// follow. Only the return of the run is wanted.
+bool closed_end_returns() {
+    Steps chart;
+    chart.bars_back = -1;
+    if (!run_steps(chart, "0930-1600:23456#20240113/")) {
+        std::cerr << "NOT COMPARED: the run did not finish\n";
+        return false;
+    }
+    std::cerr << "after the last bar: " << chart.found.back() << '\n';
+    return true;
+}
 }  // namespace
 
 // Runs one row, so that each shows its own endless search.
@@ -138,6 +208,9 @@ int main(int argc, char** argv) {
     if (row == "change") return change_to_a_special_monday() ? 0 : 1;
     if (row == "evening") return change_in_the_evening() ? 0 : 1;
     if (row == "two_days") return two_day_chart_returns() ? 0 : 1;
-    std::cerr << "NOT COMPARED: expected friday, month, change, evening or two_days\n";
+    if (row == "time_before") return early_bars_step(1) ? 0 : 1;
+    if (row == "time_after") return early_bars_step(-1) ? 0 : 1;
+    if (row == "time_closed") return closed_end_returns() ? 0 : 1;
+    std::cerr << "NOT COMPARED: expected friday, month, change, evening, two_days or a time_ row\n";
     return 1;
 }
