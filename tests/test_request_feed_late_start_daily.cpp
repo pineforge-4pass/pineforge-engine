@@ -1,6 +1,7 @@
 // A finished week, month, group of eight days or day is visible on its last chart bar,
 // also where the run holds no finer bars: before they begin, in a hole between them and
-// when all of them lie after the chart's end.
+// when all of them lie after the chart's end. Nor does it matter that the bars which date
+// the days go on after the last daily bar.
 //
 //   w = request.security(syminfo.tickerid, "W", close)
 //   m = request.security(syminfo.tickerid, "M", close)
@@ -75,7 +76,7 @@ std::vector<Bar> finer_bars(const std::vector<Bar>& chart, int count, int step, 
 
 bool matches(const char* row, const std::vector<Bar>& chart, const char* chart_timeframe,
              const std::vector<Bar>& finer, const char* finer_timeframe,
-             const std::vector<Request>& requests) {
+             const std::vector<Request>& requests, const std::vector<Bar>& official_days = {}) {
     std::vector<std::string> timeframes;
     for (const auto& request : requests) timeframes.push_back(request.timeframe);
     Requests host(std::move(timeframes));
@@ -87,6 +88,12 @@ bool matches(const char* row, const std::vector<Bar>& chart, const char* chart_t
     if (!finer.empty()
         && !host.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), finer_timeframe)) {
         std::fprintf(stderr, "NOT COMPARED %s: the finer bars were refused: '%s'\n",
+                     row, host.last_error().c_str());
+        return false;
+    }
+    if (!official_days.empty()
+        && !host.set_native_security_feed("1D", official_days.data(), static_cast<int>(official_days.size()))) {
+        std::fprintf(stderr, "NOT COMPARED %s: the daily bars were refused: '%s'\n",
                      row, host.last_error().c_str());
         return false;
     }
@@ -152,12 +159,22 @@ bool daily_rows() {
     ok &= row("finer bars with three holes", chart, with([](std::size_t i) {
         return i >= 22 && i != 31 && i != 32 && i != 40 && i != 41 && i != 61;
     }));
+
+    // The chart ends with the last day of a week and a month, the finer bars go on with
+    // the day after it. Friday's bar still belongs to its own week and month.
+    auto longer = chart;
+    longer.push_back({200, 200, 200, 200, 13, date(4, 1) * day + opening});
+    const auto from = [&](std::size_t first) {
+        return finer_bars(longer, 13, 30, [first](std::size_t i) { return i >= first; });
+    };
+    ok &= row("finer bars of the next Monday only", chart, from(62));
+    ok &= row("finer bars from February to the next Monday", chart, from(22));
     return ok;
 }
 
 // The same on a chart of 30 minutes: 13 bars a day, Monday 8 to Tuesday 16 January.
-// Finer bars begin with the last day.
-bool intraday_row() {
+// Finer bars begin with the last day; the exchange's daily bars end with the first week.
+bool intraday_rows() {
     std::vector<Bar> chart;
     for (auto d = date(1, 8); d <= date(1, 16); ++d) {
         const auto weekday = (d % 7 + 11) % 7;
@@ -168,14 +185,22 @@ bool intraday_row() {
         }
     }
     const auto finer = finer_bars(chart, 6, 5, [](std::size_t i) { return i >= 78; });
-    return matches("chart of 30 minutes", chart, "30", finer, "5",
-                   {{"D", {12, 25, 38, 51, 64, 77, 90}, 91}, {"W", {64}, 91}});
+    bool ok = matches("chart of 30 minutes", chart, "30", finer, "5",
+                      {{"D", {12, 25, 38, 51, 64, 77, 90}, 91}, {"W", {64}, 91}});
+
+    std::vector<Bar> days;
+    for (std::size_t i = 0; i < 65; i += 13) {
+        const double open = chart[i].open, close = chart[i + 12].close;
+        days.push_back({open, close, open, close, 78, chart[i].timestamp});
+    }
+    ok &= matches("daily bars to Friday", chart, "30", {}, "", {{"W", {64}, 91}}, days);
+    return ok;
 }
 
 }  // namespace
 
 int main() {
     bool ok = daily_rows();
-    ok &= intraday_row();
+    ok &= intraday_rows();
     return ok ? 0 : 1;
 }
