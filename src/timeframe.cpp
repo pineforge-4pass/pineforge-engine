@@ -2398,9 +2398,11 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     // Listed short days end on the session's last bar. On a quote
     // stream the intraday chart waits for the next open, but the daily
     // chart reaches the scheduled close even when prints stop early.
-    // In either case the next input must leave this period.
-    const bool last_print_closes = has_later_input && trading_session()
-        && s.agg->early_close_completes();
+    // In either case the next input must leave this period. The hours are
+    // asked for last, only where their answer counts: the thread keeps the
+    // calendar of every text that it is asked for.
+    const bool last_print_closes = !native_periods && has_later_input
+        && s.agg->early_close_completes() && trading_session();
     const bool caller_can_close = has_later_input && calling_close_ms;
     if (!complete && !native_periods && (last_print_closes || caller_can_close)) {
         // Use the same period boundary as the merge above. Native stamps
@@ -2428,9 +2430,9 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     // not the period's last; its own period key decides, the same key the
     // boundary branch above splits on.
     if (complete && has_later_input) {
-        if (native_periods && !(s.agg->early_close_completes()
-                                && (trading_session() || !s.confirmation.waits_round_the_clock))
-            && s.agg->requires_native_period_close(s.confirmation)) {
+        if (native_periods && s.agg->requires_native_period_close(s.confirmation)
+            && !(s.agg->early_close_completes()
+                 && (!s.confirmation.waits_round_the_clock || trading_session()))) {
             // The stamps establish membership. On a quote stream they
             // do not shorten the scheduled session.
             // Drop served stamps, but keep the symbol's dated schedule.
