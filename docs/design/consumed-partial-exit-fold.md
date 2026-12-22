@@ -58,23 +58,23 @@ hash request would put the work on the per-bar path. The scheduler calls
 (`src/source/pine_scheduler_native.cpp:1070`) or before the early return for
 an already published stream bar (`scheduler_record_broker_hash` at
 `src/source/pine_scheduler_native.cpp:1010-1013`). With recording enabled,
-the host appends `broker_state_hash` (`src/source/pine_strategy_host.cpp:4838`).
+the host appends `broker_state_hash` (`src/source/pine_strategy_host.cpp:4883`).
 
-`on_native_bar` (`src/source/pine_strategy_host.cpp:1005-1008`) delegates the
-close to `on_native_recalculate` (`src/source/pine_strategy_host.cpp:1010`).
-After the scheduler runs, `recording` (`src/source/pine_strategy_host.cpp:1055-1058`),
+`on_native_bar` (`src/source/pine_strategy_host.cpp:1013-1016`) delegates the
+close to `on_native_recalculate` (`src/source/pine_strategy_host.cpp:1018`).
+After the scheduler runs, `recording` (`src/source/pine_strategy_host.cpp:1063-1066`),
 the last batch bar or a terminal realtime sub-bar triggers
-`capture_script_continuation_hash` (`src/source/pine_strategy_host.cpp:1060`).
+`capture_script_continuation_hash` (`src/source/pine_strategy_host.cpp:1068`).
 That call replaces the last recorded row with a fresh `broker_state_hash`
-only when recording is enabled and a row exists (`src/source/pine_strategy_host.cpp:889-890`).
+only when recording is enabled and a row exists (`src/source/pine_strategy_host.cpp:897-898`).
 Terminal input updates also call `capture_script_continuation_hash`
-(`src/source/pine_strategy_host.cpp:912`). Without recording, that refresh
+(`src/source/pine_strategy_host.cpp:920`). Without recording, that refresh
 does not call the broker hash; explicit broker/stream hash queries still do.
 The broker hash reaches `hash_host_extension` (`src/engine_state_hash.cpp:180`).
-The host calls `adapter_.hash_state` (`src/source/pine_state_hash.cpp:1571`).
-The adapter's `hash_state` (`src/source/pine_state_hash.cpp:521-523`) hashes
+The host calls `adapter_.hash_state` (`src/source/pine_state_hash.cpp:1582`).
+The adapter's `hash_state` (`src/source/pine_state_hash.cpp:530-532`) hashes
 exit scratch and records each per-entry exit child's `consumed` flag
-(`src/source/pine_state_hash.cpp:701-703`). The two broker hash calls on
+(`src/source/pine_state_hash.cpp:710-712`). The two broker hash calls on
 a recorded close do not imply two calls to the table's `fold_sorted`.
 
 `IdPairSlabFold` (`include/pineforge/detail/id_pair_slab_fold.hpp:21`)
