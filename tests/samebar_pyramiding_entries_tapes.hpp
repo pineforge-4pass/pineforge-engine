@@ -22,7 +22,6 @@ struct SamebarPyramidingCaseTape {
     bool default_quantity;
     std::int64_t start_time;
     std::vector<SamebarPyramidingExpectedTrade> trades;
-    bool known_open = false;
 };
 
 const std::vector<SamebarPyramidingCaseTape> samebar_pyramiding_tapes = {
@@ -202,7 +201,7 @@ const std::vector<SamebarPyramidingCaseTape> samebar_pyramiding_tapes = {
         {"C02_0_L", "C02_1_S", true, 1.0, 1743482700000LL, 1743482700000LL},
         {"C02_2_L", "C02_1_S", true, 1.0, 1743482700000LL, 1743482700000LL},
         {"C02_2_L", "C02_end", true, 1.0, 1743482700000LL, 1743485400000LL},
-    }, true},
+    }},
     {"p1-explicit-entry-C03", "C03", 1, 0, "SLS", false, 1743487200000LL, {
         {"C03_1_L", "C03_0_S", true, 1.0, 1743489900000LL, 1743489900000LL},
         {"C03_1_L", "C03_2_S", true, 1.0, 1743489900000LL, 1743489900000LL},
@@ -230,7 +229,7 @@ const std::vector<SamebarPyramidingCaseTape> samebar_pyramiding_tapes = {
         {"C08_0_L", "C08_1_S", true, 1.0, 1743525900000LL, 1743525900000LL},
         {"C08_2_L", "C08_1_S", true, 1.0, 1743525900000LL, 1743525900000LL},
         {"C08_2_L", "C08_end", true, 1.0, 1743525900000LL, 1743528600000LL},
-    }, true},
+    }},
     {"p1-explicit-entry-C09", "C09", 1, -1, "SLS", false, 1743530400000LL, {
         {"C09_seed", "C09_1_L", false, 1.0, 1743531300000LL, 1743533100000LL},
         {"C09_1_L", "C09_2_S", true, 1.0, 1743533100000LL, 1743533100000LL},
@@ -240,7 +239,7 @@ const std::vector<SamebarPyramidingCaseTape> samebar_pyramiding_tapes = {
         {"C10_seed", "C10_0_L", false, 1.0, 1743538500000LL, 1743540300000LL},
         {"C10_0_L", "C10_2_S", true, 1.0, 1743540300000LL, 1743540300000LL},
         {"C10_2_S", "C10_end", false, 1.0, 1743540300000LL, 1743543000000LL},
-    }, true},
+    }},
     {"p1-explicit-entry-C11", "C11", 1, -1, "SSL", false, 1743544800000LL, {
         {"C11_seed", "C11_2_L", false, 1.0, 1743545700000LL, 1743547500000LL},
         {"C11_2_L", "C11_end", true, 1.0, 1743547500000LL, 1743550200000LL},
@@ -264,7 +263,7 @@ const std::vector<SamebarPyramidingCaseTape> samebar_pyramiding_tapes = {
         {"C15_1_L", "C15_0_S", true, 1.0, 1743576300000LL, 1743576300000LL},
         {"C15_1_L", "C15_2_S", true, 1.0, 1743576300000LL, 1743576300000LL},
         {"C15_2_S", "C15_end", false, 1.0, 1743576300000LL, 1743579000000LL},
-    }, true},
+    }},
     {"p1-explicit-entry-C16", "C16", 1, 1, "LLS", false, 1743580800000LL, {
         {"C16_seed", "C16_2_S", true, 1.0, 1743581700000LL, 1743583500000LL},
         {"C16_2_S", "C16_end", false, 1.0, 1743583500000LL, 1743586200000LL},
@@ -273,7 +272,7 @@ const std::vector<SamebarPyramidingCaseTape> samebar_pyramiding_tapes = {
         {"C17_seed", "C17_0_S", true, 1.0, 1743588900000LL, 1743590700000LL},
         {"C17_2_L", "C17_0_S", true, 1.0, 1743590700000LL, 1743590700000LL},
         {"C17_2_L", "C17_end", true, 1.0, 1743590700000LL, 1743593400000LL},
-    }, true},
+    }},
     {"p1-explicit-entry-C18", "C18", 1, -2, "LS", false, 1743595200000LL, {
         {"C18_seed", "C18_0_L", false, 2.0, 1743596100000LL, 1743597900000LL},
         {"C18_0_L", "C18_1_S", true, 1.0, 1743597900000LL, 1743597900000LL},
@@ -288,7 +287,7 @@ const std::vector<SamebarPyramidingCaseTape> samebar_pyramiding_tapes = {
         {"C20_0_L", "C20_1_S", true, 1.0, 1743612300000LL, 1743612300000LL},
         {"C20_2_L", "C20_1_S", true, 1.0, 1743612300000LL, 1743612300000LL},
         {"C20_2_L", "C20_end", true, 1.0, 1743612300000LL, 1743615000000LL},
-    }, true},
+    }},
     {"p1-explicit-entry-C21", "C21", 1, -2, "SLS", false, 1743616800000LL, {
         {"C21_seed", "C21_1_L", false, 2.0, 1743617700000LL, 1743619500000LL},
         {"C21_1_L", "C21_2_S", true, 1.0, 1743619500000LL, 1743619500000LL},
@@ -298,7 +297,7 @@ const std::vector<SamebarPyramidingCaseTape> samebar_pyramiding_tapes = {
         {"C22_seed", "C22_0_L", false, 2.0, 1743624900000LL, 1743626700000LL},
         {"C22_0_L", "C22_2_S", true, 1.0, 1743626700000LL, 1743626700000LL},
         {"C22_2_S", "C22_end", false, 1.0, 1743626700000LL, 1743629400000LL},
-    }, true},
+    }},
     {"p1-explicit-entry-C23", "C23", 1, -2, "SSL", false, 1743631200000LL, {
         {"C23_seed", "C23_2_L", false, 2.0, 1743632100000LL, 1743633900000LL},
         {"C23_2_L", "C23_end", true, 1.0, 1743633900000LL, 1743636600000LL},
@@ -322,7 +321,7 @@ const std::vector<SamebarPyramidingCaseTape> samebar_pyramiding_tapes = {
         {"C27_1_L", "C27_0_S", true, 1.0, 1743662700000LL, 1743662700000LL},
         {"C27_1_L", "C27_2_S", true, 1.0, 1743662700000LL, 1743662700000LL},
         {"C27_2_S", "C27_end", false, 1.0, 1743662700000LL, 1743665400000LL},
-    }, true},
+    }},
     {"p1-explicit-entry-C28", "C28", 1, 2, "LLS", false, 1743667200000LL, {
         {"C28_seed", "C28_2_S", true, 2.0, 1743668100000LL, 1743669900000LL},
         {"C28_2_S", "C28_end", false, 1.0, 1743669900000LL, 1743672600000LL},
@@ -331,7 +330,7 @@ const std::vector<SamebarPyramidingCaseTape> samebar_pyramiding_tapes = {
         {"C29_seed", "C29_0_S", true, 2.0, 1743675300000LL, 1743677100000LL},
         {"C29_2_L", "C29_0_S", true, 1.0, 1743677100000LL, 1743677100000LL},
         {"C29_2_L", "C29_end", true, 1.0, 1743677100000LL, 1743679800000LL},
-    }, true},
+    }},
     {"p7-default-entry-C00", "C00", 7, 0, "LS", true, 1743465600000LL, {
         {"C00_0_L", "C00_1_S", true, 1.0, 1743468300000LL, 1743468300000LL},
         {"C00_1_S", "C00_end", false, 1.0, 1743468300000LL, 1743471000000LL},
@@ -508,22 +507,22 @@ const std::vector<SamebarPyramidingCaseTape> samebar_pyramiding_tapes = {
         {"X02_seed", "Close entry(s) order X02_seed", false, 1.0, 1743480900000LL, 1743482700000LL},
         {"X02_1_L", "X02_2_S", true, 1.0, 1743482700000LL, 1743482700000LL},
         {"X02_2_S", "X02_end", false, 1.0, 1743482700000LL, 1743485400000LL},
-    }, true},
+    }},
     {"entry-close-X03", "X03", 7, -1, "SCL", false, 1743487200000LL, {
         {"X03_seed", "Close entry(s) order X03_seed", false, 1.0, 1743488100000LL, 1743489900000LL},
         {"X03_2_L", "X03_0_S", true, 1.0, 1743489900000LL, 1743489900000LL},
         {"X03_2_L", "X03_end", true, 1.0, 1743489900000LL, 1743492600000LL},
-    }, true},
+    }},
     {"entry-close-X04", "X04", 7, -1, "LSC", false, 1743494400000LL, {
         {"X04_seed", "X04_0_L", false, 1.0, 1743495300000LL, 1743497100000LL},
         {"X04_0_L", "X04_1_S", true, 1.0, 1743497100000LL, 1743497100000LL},
         {"Close entry(s) order X04_seed", "X04_1_S", true, 1.0, 1743497100000LL, 1743497100000LL},
-    }, true},
+    }},
     {"entry-close-X05", "X05", 7, -1, "CSL", false, 1743501600000LL, {
         {"X05_seed", "Close entry(s) order X05_seed", false, 1.0, 1743502500000LL, 1743504300000LL},
         {"X05_2_L", "X05_1_S", true, 1.0, 1743504300000LL, 1743504300000LL},
         {"X05_2_L", "X05_end", true, 1.0, 1743504300000LL, 1743507000000LL},
-    }, true},
+    }},
     {"entry-close-X00d", "X00d", 7, -1, "CL", true, 1743508800000LL, {
         {"X00d_seed", "Close entry(s) order X00d_seed", false, 1.0, 1743509700000LL, 1743511500000LL},
         {"X00d_1_L", "X00d_end", true, 1.0, 1743511500000LL, 1743514200000LL},
