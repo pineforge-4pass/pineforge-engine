@@ -369,9 +369,7 @@ void test_confirmed_mtf_and_rejected_input() {
     CHECK(strategy.bars[0].close == 14 && strategy.bars[0].volume == 5);
     const auto hash = strategy.stream_state_hash();
     CHECK(!strategy.stream_push_tick(tick(180'000, 1, 14)));
-    // Expectation corrected: 240'000 -> 179'999, because a run by bars takes a later
-    // time (docs/pages/streaming.md). One that goes back is still refused.
-    CHECK(!strategy.stream_advance_time(179'999));
+    CHECK(!strategy.stream_advance_time(240'000));
     CHECK(!strategy.stream_push_bar(flat_bar(14, 240'000))); // missing minute
     CHECK(!strategy.stream_push_bar(flat_bar(14, 180'001))); // wrong grid
     CHECK(!strategy.stream_push_bar(Bar{14, 13, 12, 14, 1, 180'000}));
