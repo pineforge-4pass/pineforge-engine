@@ -1698,9 +1698,9 @@ Outcomes Machine::replace(Ticket ticket, Quote next) {
 Outcomes Machine::amend(Address target, Quote next) {
     const auto old = previous(target.place);
     check(old != state_.orders.end(), "ticket", "a working order", target.place);
-    // With no allowance and no granted units, new terms cannot replace
-    // the order. Ownership and the admission result decide what stays.
-    if (!member(target, *old, next.order) && (next.order.steps || call_steps()))
+    // Only the same order can stay when this call gets no units. A call of
+    // another kind of price or another group takes the older one away.
+    if (!member(target, *old, next.order))
         return submit(std::move(next), {target.place, 0}, 0);
     const Ticket continuing = next.order.steps ? target.place : 0;
     return submit(std::move(next), target, continuing);

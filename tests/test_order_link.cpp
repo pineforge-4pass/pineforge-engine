@@ -1893,6 +1893,33 @@ void refused_plain_recall(int) {
     s.link.end();
 }
 
+// Recorded on TradingView (2026-12-22): a refused plain order takes the older one away
+// when it has another kind of price or another group.
+void refused_plain_of_another_kind(int d) {
+    for (const bool stop : {true, false}) {
+        Strategy s;
+        s.begin();
+        s.play(flat(0, 50), [&](const Piece&, bool) {
+            s.link.most_fills_per_day(1);
+            s.link.order("plain", d > 0, 50 - d * 10, none, 1, {}, "old", 1);
+            s.enter("trigger", d, 1);
+        });
+        s.play(flat(1, 50), [&](const Piece&, bool) {
+            const auto& pending = source::OrderLinkTest::orders(s.link);
+            if (!check("NOT COMPARED: the earlier order", 1u, pending.size())) return;
+            if (stop) s.link.order("plain", d > 0, none, 50 + d * 10, 1, {}, "old", 1);
+            else s.link.order("plain", d > 0, 50 - d * 10, none, 1, {}, "new", 1);
+            check(stop ? "a stop takes the limit away" : "another group takes it away", 0u,
+                  pending.size());
+        });
+        // The next bar goes through both prices.
+        s.play(bar(2, 50, 65, 35, 50));
+        check("flat", 0, s.signed_position_size());
+        check("only the first order traded", 1u, s.closed_trade_count());
+        s.link.end();
+    }
+}
+
 // Removing a refused entry also cancels the other members of its cancel group.
 void refused_group_member(int) {
     Strategy s;
@@ -3264,6 +3291,8 @@ int main() {
     run("declared band edge", declared_band_edge, 1);
     run("exit with tick alone", tick_only_exit, 1);
     run("refused plain recall", refused_plain_recall, 1);
+    run("refused plain of another kind", refused_plain_of_another_kind, 1);
+    run("refused plain of another kind", refused_plain_of_another_kind, -1);
     run("refused group member", refused_group_member, 1);
     run("symbol step ends with run", symbol_step_ends_with_run, 1);
     run("fractional lots at bar end", fractional_lot_position, -1);

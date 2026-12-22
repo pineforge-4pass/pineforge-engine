@@ -798,7 +798,7 @@ Calls made after it don't trade, for the rest of the run or, with the daily limi
 A daily block ends with the next day's first bar. Drawdown and consecutive losing days block trading for the run.
 
 Drop new entries and plain orders during the block.
-A dropped entry also removes an older order of its id. A dropped plain order leaves it working.
+A dropped call also removes an older order of its id, unless both are plain orders of the same kind of price, group and group name (rule 5a).
 Keep close and exit instructions, but make no order, even for a lot opened by a waiting entry.
 A repeated waiting exit sets the terms for a new lot on the next day. A trail still starts and improves, but during the block its start gives no pause (rule 2). It sees only the bar's own prices and starts when one of them, not rounded to the tick, is at its start or beyond.
 When trading resumes, do not recreate missed orders. Wait for a new call, a new covered lot or a trail starting or moving its stop.
