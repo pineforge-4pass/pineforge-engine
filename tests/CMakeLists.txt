@@ -8883,6 +8883,7 @@ endif()
 
 # --- lane closed-trade-io begin ---
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND PINEFORGE_BUILD_SOURCE_LAYER)
+    target_compile_definitions(test_closed_trade_scratch_io PRIVATE PINEFORGE_LIBRARY_DEBUG_CHECKS=$<CONFIG:Debug>)
     target_link_options(test_closed_trade_scratch_io PRIVATE
         "-Wl,--wrap=pread" "-Wl,--wrap=pwrite"
         "-Wl,--wrap=read" "-Wl,--wrap=write"
