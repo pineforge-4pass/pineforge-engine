@@ -259,9 +259,16 @@ void group_lifetime() {
     m.exit(grouped("guard"), {}, six, {{Price::Stop, 75}});
     require(guard.team == fresh && guard.work.at(0).steps == 6,
             "the restored stop missed the new group");
+    // The restored stop stands beside the record of 76, so the look after this
+    // fill makes it anew with all its units. From then on the record is its own.
     m.point(87);
+    require(m.lots().at(0).exits.at(0).work.at(0).steps == 6 && m.held() == 11,
+            "a stop beside its old record kept the group's cut");
+    m.start();
+    m.order(grouped("again"), Side::Sell, 2, {Price::Limit, 88});
+    m.point(88);
     const auto fills = m.point(75);
-    require(fills.size() == 1 && fills.front().steps == 4 && m.held() == 7,
+    require(fills.size() == 1 && fills.front().steps == 4 && m.held() == 5,
             "the new group did not reduce the restored stop");
 }
 
