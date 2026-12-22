@@ -223,11 +223,11 @@
 | `syminfo.isin` | var | ⏭️ Parse-and-skip | Returns `na<std::string>()`; conditional-use warning emitted | Sprint G2; pineforge-data scope |
 | `syminfo.main_tickerid` | var | 🔧 Transpiler | Derived from `syminfo_.tickerid` via `_pf_derive_main_tickerid()` (strips futures `N!` suffix) | Sprint G2 (audit rescue) |
 | `syminfo.mincontract` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("mincontract")` — na until a feed injects; conditional-use warning emitted | Sprint G2 (audit fix) — was previously silently emitting 0; pineforge-data scope |
-| `syminfo.minmove` | var | ⏭️ Parse-and-skip | Returns `na<double>()` | Sprint G2 critical fix — was silently emitting 0 (field NOT in `SymInfo` struct, contrary to prior audit) |
+| `syminfo.minmove` | var | ✅ Runtime | `get_syminfo_metadata("minmove")` — `na` unless the run supplies it in `syminfo_metadata`; `PF-W1520` notes each read | 2.0.0: read `na` in every run before |
 | `syminfo.mintick` | var | ✅ Runtime | `syminfo_.mintick` | |
 | `syminfo.pointvalue` | var | ✅ Runtime | `syminfo_.pointvalue` | |
 | `syminfo.prefix` | var | 🔧 Transpiler | Derived: `_pf_derive_prefix(syminfo_.tickerid)` (text before `:`) | 2026-06-10: was `na<std::string>()`; now derived like `country`/`main_tickerid` |
-| `syminfo.pricescale` | var | ⏭️ Parse-and-skip | Returns `na<double>()` | Sprint G2 critical fix — was silently emitting 0 (field NOT in `SymInfo` struct) |
+| `syminfo.pricescale` | var | ✅ Runtime | `get_syminfo_metadata("pricescale")` — `na` unless the run supplies it in `syminfo_metadata`; `PF-W1520` notes each read | 2.0.0: read `na` in every run before |
 | `syminfo.recommendations_buy` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("recommendations_buy")` — na until a feed injects | Runtime metadata map; conditional-use warning |
 | `syminfo.recommendations_buy_strong` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("recommendations_buy_strong")` | Runtime metadata map |
 | `syminfo.recommendations_date` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("recommendations_date")` | Runtime metadata map; returns `double` (Pine types `series int` — known drift, see master audit F17) |

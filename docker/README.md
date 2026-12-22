@@ -550,6 +550,10 @@ in object order, like ctypes. The example supplies a scalar FX rate, then
 declares an origin, then turns chart EMA warmup off. The same transport works
 for fundamental fields and indexed calendar days. An omitted object adds no
 settings. Null and nonnumeric values are skipped; zero is a setting.
+`pricescale` and `minmove` belong here as well. A script reads them as
+`syminfo.pricescale` and `syminfo.minmove`, and the engine takes its price
+steps from them. Leave them out and a script reads `na`; the converter then
+notes each read with `PF-W1520`.
 The runner puts explicitly requested type and string overrides inside
 `_pineforge_runner_syminfo` (`type` and `strings`, respectively).
 They use `strategy_set_syminfo_type` and `strategy_set_syminfo_string`.
