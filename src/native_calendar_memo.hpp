@@ -189,6 +189,12 @@ inline bool splits_overnight(const SessionCalendar& hours) {
     return masks_window_opens(hours) && extends_past_midnight(hours);
 }
 
+// Whether a part of the hours opens on a date before the one it counts for.
+inline bool opens_ahead(const SessionCalendar& hours) noexcept {
+    const auto& windows = hours.windows();
+    return std::any_of(windows.begin(), windows.end(), [](const auto& w) { return w.start_day_offset() < 0; });
+}
+
 class SessionDayMemo {
 public:
     // Defined in native_calendar.cpp, the only translation unit that reads it.
