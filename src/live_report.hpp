@@ -38,6 +38,8 @@ public:
     // Hand every row to the visitor, each array in report order with absolute
     // indices. Rows are borrowed during the callback. Publish only on successful
     // return; offsets and logical lengths stay in the returned patch, no rows.
+    // A host that presents a bounded tail gets the closed trades before the last
+    // one in groups, each without an equity point, and then the rest with it.
     report::LiveReportPatch visit_update(const BacktestEngine& engine,
         std::uint64_t input_index, const report::LiveReportVisitor& visitor,
         bool final_input = false);

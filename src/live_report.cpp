@@ -273,7 +273,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     patch.closed_trades = closed;
     patch.trades.offset = std::min(trade_start, closed + open);
     patch.trades.logical_length = closed + open;
-    const auto row_count = closed + open - trade_start;
+    const auto staged = state.visitor && closed ? closed - 1 : trade_start, row_count = closed + open - staged;
     internal::ReportTradeRows staging(row_count,{engine.cache_policy_for_run().output_cache_bytes},
         engine.report_scratch_directory(),engine.scratch_io_policy_for_run());
     auto sums = state.profit_prefix;
@@ -281,7 +281,9 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         ++state.work.trade_rows_materialized;
         staging.append(internal::report_trade_row(row));
     };
-    for (std::size_t i = trade_start; i < closed; ++i) {
+    // For a visitor the closed rows before the last one are not staged: they go
+    // over in small groups below.
+    for (std::size_t i = staged; i < closed; ++i) {
         const Trade row = engine.trades_.numeric_at(i);
         append(row);
         sums.add(row.pnl);
@@ -340,22 +342,28 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     if (!patch.equity.rows.empty()) tail = patch.equity.rows.back();
     presented.equity_curve = patch.equity.rows.empty() ? nullptr : &tail;
     presented.equity_curve_len = patch.equity.rows.empty() ? 0 : 1;
-    const auto* trade_pointer = presented.trades;
-    const auto trade_count = presented.trades_len;
-    const auto* equity_pointer = presented.equity_curve;
     const auto equity_count = presented.equity_curve_len;
-    engine.present_report(&presented);
-    if (presented.trades != trade_pointer || presented.trades_len != trade_count
-        || presented.equity_curve != equity_pointer || presented.equity_curve_len != equity_count)
-        throw coded<std::logic_error>(RunFailureCode::report_shape_unsupported,
-            {{"shape", "live_report_tail"}},
-            "live report presentation must preserve its suffix and held-point views");
-    if (!patch.equity.rows.empty()) {
-        patch.equity.rows.back() = tail;
-        state.stage_last(tail);
-        ++state.work.ratio_points_supplied;
-    }
-
+    const auto present = [&](ReportC& part) {
+        const auto* trade_pointer = part.trades;
+        const auto trade_count = part.trades_len;
+        const auto* point_pointer = part.equity_curve;
+        const auto point_count = part.equity_curve_len;
+        engine.present_report(&part);
+        if (part.trades != trade_pointer || part.trades_len != trade_count
+            || part.equity_curve != point_pointer || part.equity_curve_len != point_count)
+            throw coded<std::logic_error>(RunFailureCode::report_shape_unsupported,
+                {{"shape", "live_report_tail"}},
+                "live report presentation must preserve its suffix and held-point views");
+    };
+    const report::PatchWriter writer{patch,state.visitor};
+    const auto hand_over = [&](std::size_t index, const TradeC& row) {
+        pf_trade_t value{};
+        static_assert(sizeof value == sizeof row, "trade wire layout");
+        std::memcpy(&value, &row, sizeof value);
+        report::publish_trade(value);
+        writer.trade(index,value);
+        ++state.work.trade_rows_materialized;
+    };
     // Retain the prefix BEFORE the last closed row. Its report replacement
     // never needs a subtraction or a reassociated partial sum.
     const auto fold_trade = [&](auto& all, auto& longs, auto& shorts, const TradeC& row) {
@@ -363,16 +371,43 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         longs.fold(row); ++state.work.trade_rows_folded;
         shorts.fold(row); ++state.work.trade_rows_folded;
     };
-    for (std::size_t i = trade_start; i + 1 < closed; ++i) {
-        const auto& row = rows[i - trade_start];
+    const auto seal_trade = [&](const TradeC& row) {
         state.profit_prefix.add(row.pnl);
         ++state.work.trade_rows_folded;
         fold_trade(*state.all, *state.longs, *state.shorts, row);
+    };
+    // The rows a visitor takes before the staged ones, in report order. Each
+    // group is presented by itself, with the scalars of the whole report and no
+    // equity point, so the number of trades does not decide how many are held.
+    for (auto at = trade_start; at < staged;) {
+        TradeC group[64];
+        ReportC part = presented;
+        part.trades = group;
+        part.trades_len = 0;
+        part.equity_curve = nullptr;
+        part.equity_curve_len = 0;
+        const auto from = at;
+        for (; at < staged && at - from < std::size(group); ++at) {
+            group[part.trades_len++] = internal::report_trade_row(engine.trades_.numeric_at(at));
+            ++state.work.trade_rows_materialized;
+        }
+        present(part);
+        for (auto i = from; i < at; ++i) {
+            seal_trade(group[i - from]);
+            hand_over(i, group[i - from]);
+        }
     }
+    present(presented);
+    if (!patch.equity.rows.empty()) {
+        patch.equity.rows.back() = tail;
+        state.stage_last(tail);
+        ++state.work.ratio_points_supplied;
+    }
+    for (std::size_t i = staged; i + 1 < closed; ++i) seal_trade(rows[i - staged]);
     auto all = *state.all, longs = *state.longs, shorts = *state.shorts;
     const auto unsealed = closed ? closed - 1 : 0;
     for (std::size_t i = unsealed; i < closed + open; ++i)
-        fold_trade(all, longs, shorts, rows[i - trade_start]);
+        fold_trade(all, longs, shorts, rows[i - staged]);
     presented.metrics.all = all.finish();
     presented.metrics.longs = longs.finish();
     presented.metrics.shorts = shorts.finish();
@@ -445,18 +480,10 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
 
     report::publish_scalars(presented);
     for (auto& point : patch.equity.rows) report::publish_point(point);
-    const report::PatchWriter writer{patch,state.visitor};
     if (!patch.equity.rows.empty() && writer.take(engine_points - 1, patch.equity.rows.back()))
         patch.equity.rows.clear();
-    auto trade_index = patch.trades.offset;
-    internal::ReportTradeRows::visit(rows.get(),row_count,[&](const TradeC& row) {
-        pf_trade_t value{};
-        static_assert(sizeof value == sizeof row, "trade wire layout");
-        std::memcpy(&value, &row, sizeof value);
-        report::publish_trade(value);
-        writer.trade(trade_index++,value);
-        ++state.work.trade_rows_materialized;
-    });
+    auto trade_index = staged;
+    internal::ReportTradeRows::visit(rows.get(),row_count,[&](const TradeC& row) { hand_over(trade_index++,row); });
     patch.security.logical_length = engine.security_eval_states_.size();
     std::size_t security_index = 0;
     for (const auto& s : engine.security_eval_states_) {

@@ -12,6 +12,7 @@
 #include "../runner/report.hpp"
 #include "../runner/store.hpp"
 #include "native_report_truth_fixture.hpp"
+#include <pineforge/cache_policy.hpp>
 
 #include <sqlite3.h>
 
@@ -41,9 +42,17 @@ constexpr std::size_t allowance = 1 << 20;
 // Closes round_trips * lots trades on its first bars, then holds open_lots lots
 // at the end of the warm-up and sells them on the next bar. The number of bars is
 // even; it alone decides how many equity points and state hashes there are.
+// `row_bytes`, when it is given, is the room for report rows on the heap. Rows
+// that need more go to a mapped file, which held() does not see.
 struct Warmed final : Host {
     const int bar_count;
-    explicit Warmed(int lots, int bars_in_warmup = warmup_bars) : bar_count(bars_in_warmup) {
+    explicit Warmed(int lots, int bars_in_warmup = warmup_bars, std::size_t row_bytes = 0)
+        : bar_count(bars_in_warmup) {
+        if (row_bytes) {
+            CacheDefaults policy;
+            policy.output_cache_bytes = row_bytes;
+            set_cache_policy(policy);
+        }
         auto config = l2_fixture::report_spec("live-first-read");
         config.report_policy = NativeReportPolicy::KernelRecorded;
         config.initial_capital = 1e9;
@@ -82,6 +91,14 @@ struct Warmed final : Host {
     // takes its rows from there instead of the engine's own stores.
     bool whole_report = false;
     bool report_presenter_supports_non_full() const noexcept override { return !whole_report; }
+    // Changes every row by itself, as a converted strategy shifts its bar numbers,
+    // so a row that is presented twice or not at all shows in the bytes.
+    void present_report(ReportC* out) const override {
+        for (int i = 0; i < out->trades_len; ++i) {
+            --out->trades[i].entry_bar_index;
+            --out->trades[i].exit_bar_index;
+        }
+    }
 };
 
 struct Directory {
@@ -239,6 +256,33 @@ void rows_held() {
     CHECK(in_pieces[1] <= in_pieces[0] + allowance);
 }
 
+// What a closed trade costs in the engine while the first report is read. The
+// visitor keeps nothing, and all report rows have room on the heap, where held()
+// sees them.
+void trades_read() {
+    constexpr int lots[] = {20, 200}; // 1,000 and 10,000 closed trades on the same bars
+    constexpr std::size_t row_bytes = 4 * allowance;
+    std::size_t bytes[2] = {}, trades[2] = {};
+    for (int run = 0; run < 2; ++run) {
+        Warmed host(lots[run], warmup_bars, row_bytes);
+        REQUIRE(host.cache_policy_for_run().output_cache_bytes == row_bytes);
+        report::LiveReportVisitor visitor;
+        visitor.trade = [&](std::size_t, const pf_trade_t&) { ++trades[run]; };
+        visitor.security = [](std::size_t, const pf_security_diag_t&) {};
+        visitor.name = [](std::size_t, std::string_view) {};
+        visitor.point = [](std::size_t, const pf_equity_point_t&) {};
+        visitor.hash = [](std::size_t, std::uint64_t) {};
+        LiveReportAccumulator accumulator;
+        bytes[run] = held([&] { accumulator.visit_update(host, 0, visitor); });
+        CHECK(accumulator.work().fallback_report_reads == 0);
+        CHECK(trades[run] == host.rows().size() + open_lots);
+    }
+    std::printf("bytes held while 1,000 and 10,000 closed trades are read: %zu and %zu "
+                "(%.1f for each trade more)\n", bytes[0], bytes[1],
+                (double(bytes[1]) - double(bytes[0])) / double(trades[1] - trades[0]));
+    CHECK(bytes[1] <= bytes[0] + 64 * 1024);
+}
+
 // What a bar of the history costs while the first report is made and stored.
 void bars_held() {
     constexpr int bars[] = {1000, 10000};
@@ -343,6 +387,7 @@ int main() {
             for (const bool whole_report : {false, true})
                 test("the same bytes", [&] { same_bytes(lots, v2, whole_report); });
     test("the rows held at once", rows_held);
+    test("the closed trades the engine holds at once", trades_read);
     test("the bars held at once", bars_held);
     test("the text SQLite holds", text_held_by_sqlite);
     test("a checkpoint above a large first report", checkpoint_attempt_held);
