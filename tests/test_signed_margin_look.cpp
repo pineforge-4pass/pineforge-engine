@@ -93,6 +93,9 @@ int main() {
         {"positive low", 11, 4, 0},
         // Equity 12 + (-4 - 10) = -2 exactly covers -4 / 2 = -2.
         {"negative tie", 12, -4, 0},
+        // Equity 9 + (0 - 10) = -1 is short of money, but at 0 a unit needs no margin. Recorded
+        // for a script: no call. A program had none there in 1.16.0 either.
+        {"low at zero", 9, 0, 0},
     };
     NativeRunSpec spec;
     spec.identity = {"signed-margin-look", 1};

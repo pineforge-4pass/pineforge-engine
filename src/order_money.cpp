@@ -111,7 +111,7 @@ Due assess(const BookMark& book, const Market& market, const SizeStep& grid, con
     if (!held || !rate) return {waiting, ceiling(0)};
     // Terms::required uses the same absolute quantity as the average above.
     const double missing = book.shortage(price, terms, fx, fraction, equity);
-    if (missing > 0.0) {
+    if (missing > 0.0 && price != 0) { // at 0 a unit needs no margin, so no sale restores money
         const auto [number, unit] = terms.declared(book.position);
         const double restore = money_round(missing * unit / number) / (price * terms.point_value * fx);
         // Count the shortfall on the requested grid. Cancel equal decimal
@@ -265,8 +265,8 @@ double Account::available_at_call(Side side, Steps held, double price, double fu
 double Account::price_ceiling(double funds, double fx, Side side, Steps net) const {
     const Steps direction = side == Side::Buy ? 1 : -1;
     const Steps open = net < 0 ? -direction : direction;
-    const double limit = highest(funds, margin(terms_, fx, open), std::abs(net), market_);
-    return net ? std::min(limit, terms_.free_side_limit(open)) : limit;
+    const double rate = margin(terms_, fx, open);
+    return highest(funds, rate, std::abs(net), market_);
 }
 
 Allowed Account::asked(const Asked& call, Steps available) {
@@ -280,13 +280,13 @@ Allowed Account::asked(const Asked& call, Steps available) {
     const Steps opposite = std::max<Steps>(0, -along);
 
     const double here = mark(call.here, market_);
-    double funds = equity(here);
+    const double funds = equity(here);
+    // The side that would be left open can be shut, whatever the price.
+    const Steps left = call.units - opposite;
+    const Steps open = left < 0 ? -direction : direction;
+    if (call.units && left && terms_.shut(open, funds)) return {0, true};
     // With nonpositive funds a free side keeps the whole request, including a reversal.
-    // What it opens needs no money, but a price within its side's limit (derived).
-    if (funds <= 0 && !rate) {
-        if (call.units <= opposite) return {call.units};
-        funds = std::numeric_limits<double>::infinity();
-    }
+    if (funds <= 0 && !rate) return {call.units};
 
     const Steps same = std::max<Steps>(0, along);
     const auto cost = [&](Steps steps, double factor) {

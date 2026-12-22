@@ -249,7 +249,7 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
                               host.qty_step_ == 0 ? order_action::SizeStep{} : market.step)),
       terms(order_machine::Terms{config.initial_capital, settings.point_value, 1, 1,
                                  fee_kind(config.commission_type), config.commission_value,
-                                 !settings.close_by_id}.limit_free_side(free_limit(market))
+                                 !settings.close_by_id}.open_free_side(free_side_opens(host.syminfo_, market))
                 .declare_margins(settings.margin_long, settings.margin_short, 100)),
       account(market, terms),
       // A stopped call keeps its claim without an order.

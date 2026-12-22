@@ -157,7 +157,7 @@ enum class NativeGridRounding : std::uint32_t {
 /// If absent, the machine never liquidates that side. Otherwise the machine
 /// compares equity with the maintenance requirement and sizes a reduction
 /// from the shortfall using `shortfall_multiple`.
-/// A margin call sells the multiple of the whole steps of the shortage, and at least the fewest whole steps that cover it.
+/// A margin call sells the multiple of the whole steps of the shortage, and at least the fewest whole steps that cover it. At a price of 0 there is no call.
 struct NativeMarginModel {
     double initial_long = 0.0;
     double initial_short = 0.0;

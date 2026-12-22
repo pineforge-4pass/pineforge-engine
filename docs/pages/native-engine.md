@@ -1273,7 +1273,7 @@ A margin call sells the multiple of the whole steps of the shortage, and at leas
 The machine converts the shortfall to units,
 counts whole quantity steps and applies `shortfall_multiple`. If the count
 is zero, it uses the step count nearest one unit, at least one step. It
-caps the order at the position held. The first call is `Margin call 0`.
+caps the order at the position held. At a price of 0 a unit requires no margin, so a look there makes no call. The first call is `Margin call 0`.
 
 **One notice per liquidation fill.** The host receives `on_margin_call`
 when the liquidation settles. In C++ the argument is a

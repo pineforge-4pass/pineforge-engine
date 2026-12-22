@@ -459,14 +459,14 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     void publish(native_order::ExecutionAppliedEvent event, const order_machine::Fill& fill);
     bool stops_margin_call() const override { return risk.stops_margin_call(); }
 
-    // Recorded on TradingView: with a margin on one side only, the price limit on
-    // the other side is the greatest 64-bit count. Its product with the minimum
-    // move wraps, so an even move puts the limit below zero and an odd one above
-    // every price. The grid cuts the largest double to that count. Derived: a
-    // symbol whose step grows with its price counts by its lowest step.
-    static double free_limit(const order_machine::Market& symbol) {
-        return internal::PriceGrid{symbol.tick, symbol.unit}.directional(
-            std::numeric_limits<double>::max(), false);
+    // Recorded on TradingView: with a margin on one side only, the other side stays shut where
+    // the minimum move is an even number. A symbol that gives only its tick has a move of one.
+    // One whose step grows with its price goes by the lowest step of its table, counted in that
+    // step's own last decimal place: 0.0001 is 1, 0.25 is 25 and 10 is 10.
+    static bool free_side_opens(const SymInfo& info, const order_machine::Market& symbol) {
+        const double move = !info.tick_table.empty() ? internal::PriceGrid{info.finest_tick()}.minmove()
+                          : symbol.unit == 0 ? 1 : std::round(symbol.tick / symbol.unit);
+        return std::fmod(move, 2) != 0;
     }
 
     // Ends the run: the machine can't decide this yet.
