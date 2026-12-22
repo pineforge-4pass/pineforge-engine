@@ -33958,7 +33958,7 @@
    "symbol": "book",
    "scope": [
     "namespace pineforge :: order_machine #1",
-    "void Machine :: open ( const Fill & fill , Round & round ) #1"
+    "Due Machine :: open ( const Fill & fill , Round & round , Steps whole ) #1"
    ],
    "cls": "grow",
    "spelling": "book . push_back ( . . . )",
@@ -33969,7 +33969,7 @@
    "symbol": "lots",
    "scope": [
     "namespace pineforge :: order_machine #1",
-    "void Machine :: open ( const Fill & fill , Round & round ) #1"
+    "Due Machine :: open ( const Fill & fill , Round & round , Steps whole ) #1"
    ],
    "cls": "grow",
    "spelling": "lots . push_back ( . . . )",
@@ -46390,7 +46390,7 @@
    "symbol": "next",
    "scope": [
     "namespace pineforge #1",
-    "void source :: PineStrategyHost :: scheduler_update_session_state ( ) #1"
+    "const source :: PineStrategyHost :: SessionFlags & source :: PineStrategyHost :: chart_session_flags ( ) const #1"
    ],
    "cls": "assign",
    "spelling": "next = . . .",
