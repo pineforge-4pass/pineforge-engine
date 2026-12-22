@@ -654,18 +654,25 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
         static_cast<int>(bars.size()), pineforge::NativeInputPolicy::StreamWarmup);
     if (result.ok())
         return;
+    constexpr auto alignment =
+        "native warmup bar is not aligned to the configured calendar; warmup must contain chart bars "
+        "at the input timeframe, labelled at session-aware opening times";
     switch (result.error) {
-    case pineforge::NativeInputPreflightError::InSessionGap:
-        throw std::runtime_error("native warmup has an in-session gap");
+    case pineforge::NativeInputPreflightError::OffGridLabel:
+        throw std::runtime_error(alignment);
     case pineforge::NativeInputPreflightError::Unaligned:
-    case pineforge::NativeInputPreflightError::OffGridLabel: {
-        std::string text = "native warmup bar is not aligned to the configured calendar; warmup must contain chart bars at the input timeframe, labelled at session-aware opening times";
-        // No interval of the calendar holds an unaligned bar.
-        if (result.error == pineforge::NativeInputPreflightError::Unaligned)
-            text += ". The market is closed at timestamp " +
-                    std::to_string(bars[static_cast<std::size_t>(result.index)].timestamp) +
-                    ". A ledger begun with such a bar cannot go on: begin a new one";
-        throw std::runtime_error(text);
+    case pineforge::NativeInputPreflightError::InSessionGap: {
+        const auto timestamp = bars[static_cast<std::size_t>(result.index)].timestamp;
+        // No interval of the calendar holds an unaligned bar. A gap can point
+        // to an interval with no trading, even if earlier bars are missing.
+        if (result.error == pineforge::NativeInputPreflightError::InSessionGap) {
+            const auto calendar = pineforge::native_calendar::parse_session(spec.session, spec.timezone);
+            if (!calendar || pineforge::native_calendar::in_session(*calendar, timestamp))
+                throw std::runtime_error("native warmup has an in-session gap");
+        }
+        throw std::runtime_error(std::string(alignment) + ". The market is closed at timestamp " +
+                                 std::to_string(timestamp) +
+                                 ". A ledger begun with such a bar cannot go on: begin a new one");
     }
     case pineforge::NativeInputPreflightError::OverlappingSlot:
         throw std::runtime_error("native warmup input intervals overlap");

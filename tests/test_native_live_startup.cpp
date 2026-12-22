@@ -296,6 +296,48 @@ std::int64_t utc(int year, int month, int day) {
     return pineforge::native_calendar::native_civil_days(year, month, day) * kDayMs;
 }
 
+void warmup_refusal_reasons() {
+    auto n = complete_native();
+    n.input_tf = "15";
+    n.script_tf = "15";
+    n.timezone = "America/New_York";
+    n.session = "0930-1600:23456";
+    validate_native_config(n);
+
+    // Friday 7 March 2025 and the following Saturday are both at UTC-5.
+    const auto friday = utc(2025, 3, 7) + 5 * 3600000;
+    const auto at = [friday](int hour, int minute) {
+        return friday + (hour * 60 + minute) * 60000;
+    };
+    const auto reason = [&](std::int64_t first, std::int64_t next) -> std::string {
+        try {
+            require_native_warmup(n, {bar(first), bar(next)});
+            return {};
+        } catch (const std::runtime_error& e) {
+            return e.what();
+        }
+    };
+    const auto closed = [](std::int64_t timestamp) {
+        return "native warmup bar is not aligned to the configured calendar; warmup must contain chart bars "
+               "at the input timeframe, labelled at session-aware opening times. The market is closed at timestamp " +
+               std::to_string(timestamp) + ". A ledger begun with such a bar cannot go on: begin a new one";
+    };
+
+    CHECK(reason(at(15, 45), at(16, 0)) == closed(at(16, 0)));
+    CHECK(reason(at(15, 0), at(18, 0)) == closed(at(18, 0)));
+    CHECK(reason(at(15, 0), at(15, 30)) == "native warmup has an in-session gap");
+    const auto saturday = at(9, 30) + kDayMs;
+    CHECK(reason(at(15, 45), saturday) == closed(saturday));
+
+    // A correction excuses missing bars but does not reject a consecutive bar.
+    n.session_corrections.emplace_back(20250307, "0930-1300");
+    CHECK(reason(at(12, 45), at(13, 0)).empty());
+    // With the short day in the session itself, 13:00 is outside trading hours.
+    n.session_corrections.clear();
+    n.session = "0930-1600:23456#20250307/0930-1300:23456#20250308/0930-1600:23456";
+    CHECK(reason(at(12, 45), at(13, 0)) == closed(at(13, 0)));
+}
+
 // A chart period as the calendar reports it: its nominal open, its first
 // trading instant, the next period's nominal open and the next opening the
 // calendar expects after it.
@@ -550,6 +592,7 @@ int main() {
     parse_refusals();
     explicit_cli();
     native_history_gaps();
+    warmup_refusal_reasons();
     daily_dst_continuity();
     timezone_identity();
     native_identity_changes();
