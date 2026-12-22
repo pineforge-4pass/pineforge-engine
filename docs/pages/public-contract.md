@@ -240,8 +240,8 @@ or more days then count every other scheduled day, with or without a bar.
 Only bars opening at or after that midnight contribute to either lookahead mode
 or to history offsets. The same start applies to another symbol's feed. Earlier
 eligible bars warm the expression without adding elements to the first chart
-array. Fixed requests need a full lookback for EMA and SMA. When the timeframe
-is chosen per bar, the EMA seeds from its first value.
+array. A requested EMA or SMA needs a full lookback, also when the timeframe is
+chosen per bar.
 
 ## Selected windows and walk-forward use {#selected_windows_walk_forward}
 
