@@ -348,7 +348,7 @@ The id keeps no memory of earlier orders.
 When the script submits a wrapped entry while flat, no close in that calculation joins the entry's fill.
 
 **8. Cancels.** `strategy.cancel(id)` removes the working order and every instruction of that id, also one still waiting for its entry, so no lot opened later gets its exit.
-On each lot remove only the first matching exit in the lot's list (rule 10), even one left by an ended instruction.
+From each lot it takes one exit of that id, the first in the lot's list (rule 10), even one left by an ended instruction. A second cancel takes the next.
 An entry's id does not reach the order that closes it.
 Removing an order in a cancel group takes the other members with it.
 
@@ -367,7 +367,7 @@ Without either, the call is nothing: check no argument and refuse nothing. The s
 Named and unnamed instructions of the same exit id can stand together.
 
 Closing a whole lot ends instructions naming its entry. Exits on other lots stay.
-If a named leg closes its own lot and leaves no lot of that name, end the unnamed instruction of the same exit id too.
+A price of an exit belongs to the call that first made it (rule 11). A later call of the same exit id with the same kind of price (a limit, or a stop and trail) only moves it. When a price that a call with `from_entry` has made closes the last lot of that name whole, the call of the same id without `from_entry` ends too: it covers no later lot; its exits on other lots stay.
 Another order closing the lot while the position stays open does not do this.
 
 An exit id that takes units is spent on that lot. It gets no new claim, even after a cancel.
@@ -425,7 +425,7 @@ When the first exit is reissued, the second takes only the unclaimed part.
 
 **11. An exit's two orders, and its record.** An exit has up to two orders, a limit and a stop.
 The stop stands at the nearer of the fixed stop and the trail's stop. When one order fills, the other goes.
-Each has its own units, queue place and record. Its first price with units gives it the entry name then in use, or none.
+Each has its own units, queue place and record. Its first price with units gives it the entry name then in use, or none. That name tells which call made the price (rule 9).
 
 - a. After sleep or a change of group, make a fresh order at the back with the current name or none. Otherwise, when c calls for replacement, compare the new price and units with those still standing. A change sends the order to the back but keeps the original name. With neither change, keep its place and take the new comment. Making it without a price or units removes the name. A group cut alone does not.
 - b. Each exit place remembers the last call's prices, comment and grant. On a direct call for the same exit, entry and group, check whether the last call's order still stands there. If all three terms match, keep that order in place with the units its group left it. Take the new request and review the lot as usual. A look without a direct call skips this first test.

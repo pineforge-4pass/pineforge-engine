@@ -107,7 +107,7 @@ void zero_units(Side side, bool fifo, const Group& next) {
 // A price made without a level or grant, or put to sleep, loses its name.
 void fresh_price(Side side, bool fifo) {
     const double d = side == Side::Buy ? 1 : -1;
-    const auto check = [&](auto interrupt) {
+    const auto check = [&](unsigned later, auto interrupt) {
         Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo});
         auto m = holding_b(side, &account);
         m.order({"Y", "Y"}, side, 3);
@@ -117,23 +117,81 @@ void fresh_price(Side side, bool fifo) {
         interrupt(m);
         m.exit({"X", "X"}, {}, QuantityIntent::all(), {{Price::Limit, 10, true}});
         close_b_and_add(m, "P", 100 + 10*d);
-        expect("fresh limit inherited the old name", m.lots()[1].exits.size(), 1u);
+        expect("children on P after the limit of B", m.lots()[1].exits.size(), later);
     };
-    check([](Machine& m) { m.exit({"X", "X"}, {"B"}, QuantityIntent::all(), {}); });
-    check([](Machine& m) {
+    // Nothing between the calls: the limit only moves and stays B's, so both
+    // calls end (docs/order-machine.md, "What an exit covers").
+    check(0, [](Machine&) {});
+    check(1, [](Machine& m) { m.exit({"X", "X"}, {"B"}, QuantityIntent::all(), {}); });
+    check(1, [](Machine& m) {
         m.exit({"X", "X"}, {"B"}, QuantityIntent::units(0), {{Price::Limit, 20, true}});
     });
-    check([](Machine& m) { m.close({"sleep", "sleep"}, {"B"}, QuantityIntent::units(0)); });
+    check(1, [](Machine& m) { m.close({"sleep", "sleep"}, {"B"}, QuantityIntent::units(0)); });
 }
 
-void unnamed_closes(Side side, bool fifo, Price::Kind leg) {
+// docs/order-machine.md, "What an exit covers": a later call with the same kind
+// of price (a limit, or a stop and trail) only moves it. The trail of the second
+// call moves the stop of the first, so the first decides whether both end.
+void trail_moves_stop(Side side, bool fifo, bool named) {
     const double d = side == Side::Buy ? 1 : -1;
     Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo});
     auto m = holding_b(side, &account);
     m.order({"Y", "Y"}, side, 3);
     expect("NOT COMPARED: opening fills for Y", m.jump(100 + 5*d).size(), 1u);
     m.start();
-    m.exit({"X", "X"}, {"B"}, QuantityIntent::all(), {{Price::Limit, 100 + 20*d}});
+    const Scope first{named ? "B" : ""}, second{named ? "" : "B"};
+    m.exit({"X", "X"}, first, QuantityIntent::all(), {{Price::Stop, 100 - 10*d}});
+    // The trail starts at the present price, 100 + 5d. Its stop is five ticks behind, at 100.
+    m.exit({"X", "X"}, second, QuantityIntent::all(), {{Price::Trail, 100 + 5*d, false, 5}});
+    m.exit({"X", "X"}, {"Y"}, QuantityIntent::all(), {{Price::Limit, 100 + 30*d}});
+    close_b_and_add(m, "P", 100);
+    expect("children on P after the trail", m.lots()[1].exits.size(), named ? 0u : 1u);
+}
+
+// docs/order-machine.md, "Cancels": from each lot a cancel by id takes one exit
+// of that id, the first in the lot's list. A second cancel takes the next.
+void cancels_take_turns(Side side, bool fifo, bool again) {
+    const double d = side == Side::Buy ? 1 : -1;
+    Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo});
+    auto m = holding_b(side, &account);
+    m.order({"Y", "Y"}, side, 3);
+    const auto both = [&] {
+        m.exit({"X", "X"}, {}, QuantityIntent::all(), {{Price::Limit, 100 + 20*d}});
+        m.exit({"X", "X"}, {"Y"}, QuantityIntent::all(), {{Price::Limit, 100 + 10*d}});
+    };
+    // Y opens with an exit from each call, the named one first.
+    both();
+    expect("NOT COMPARED: opening fills for Y", m.jump(100 + 5*d).size(), 1u);
+    m.start();
+    // On an open lot both calls move the first exit. The second stays.
+    both();
+    expect("NOT COMPARED: exits on B", m.lots()[0].exits.size(), 1u);
+    expect("NOT COMPARED: exits on Y", m.lots()[1].exits.size(), 2u);
+    const auto next = m.lots()[1].exits[1].number;
+    m.cancel("X");
+    expect("calls after the cancel", m.cover().size(), 0u);
+    expect("exits on B after the cancel", m.lots()[0].exits.size(), 0u);
+    expect("exits on Y after the cancel", m.lots()[1].exits.size(), 1u);
+    expect("Y's second exit", m.lots()[1].exits[0].number, next);
+    if (again) m.cancel("X");
+    expect("exits on Y at the end", m.lots()[1].exits.size(), again ? 0u : 1u);
+    expect("fills at the first exit's price", m.point(100 + 10*d).size(), 0u);
+    const auto fills = m.point(100 + 20*d);
+    expect("fills at the second exit's price", fills.size(), again ? 0u : 1u);
+    if (!again) expect("units of the second exit", fills[0].steps, 3);
+}
+
+// docs/order-machine.md, "What an exit covers": a price belongs to the call that
+// first made it. B's call makes one of the two prices, the unnamed call the other.
+void unnamed_closes(Side side, bool fifo, Price::Kind made, Price::Kind leg) {
+    const double d = side == Side::Buy ? 1 : -1;
+    Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo});
+    auto m = holding_b(side, &account);
+    m.order({"Y", "Y"}, side, 3);
+    expect("NOT COMPARED: opening fills for Y", m.jump(100 + 5*d).size(), 1u);
+    m.start();
+    m.exit({"X", "X"}, {"B"}, QuantityIntent::all(),
+           {{made, made == Price::Limit ? 100 + 20*d : 100 - 20*d}});
     m.exit({"X", "X"}, {}, QuantityIntent::all(),
            {{Price::Limit, 100 + 10*d}, {Price::Stop, 100 - 10*d}});
     m.exit({"X", "X"}, {"Y"}, QuantityIntent::all(), {{Price::Limit, 100 + 30*d}});
@@ -142,8 +200,9 @@ void unnamed_closes(Side side, bool fifo, Price::Kind leg) {
     // expectation corrected: 2 -> 1, because the moved limit still names B:
     // three calls less B and its unnamed twin leaves Y. The stop first got
     // units unnamed, so only B ends when the stop trades (rules 9, 11a).
+    // When B's call makes the stop, it is the other way round.
     const auto& children = m.lots()[1].exits;
-    expect("children on P after the bracket", children.size(), leg == Price::Limit ? 1u : 2u);
+    expect("children on P after the bracket", children.size(), leg == made ? 1u : 2u);
     expect("P's named call", children[0].cover, named);
     expect("P's units under the named call", children[0].made, 4);
 }
@@ -158,8 +217,10 @@ int main() {
             zero_units(side, fifo, {});
             zero_units(side, fifo, {Group::Reduce, "pair"});
             fresh_price(side, fifo);
-            unnamed_closes(side, fifo, Price::Limit);
-            unnamed_closes(side, fifo, Price::Stop);
+            for (auto made : {Price::Limit, Price::Stop})
+                for (auto leg : {Price::Limit, Price::Stop}) unnamed_closes(side, fifo, made, leg);
+            for (bool named : {true, false}) trail_moves_stop(side, fifo, named);
+            for (bool again : {false, true}) cancels_take_turns(side, fifo, again);
         }
     } catch (const std::exception& e) {
         std::cerr << "failed: " << e.what() << '\n';

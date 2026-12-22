@@ -281,16 +281,20 @@ void no_units() {
 
 // Rules 9 and 10. Both scopes attach at birth; the first fill spends
 // the id but does not itself cause a look. Prices are synthetic.
+// docs/order-machine.md: "At each look remove spent ids before dividing the
+// lot." So the other call's half leaves, whichever of the two calls filled.
 void spent_before_division() {
-    for (auto side : {Side::Buy, Side::Sell}) for (bool fifo : {true, false}) {
+    for (auto side : {Side::Buy, Side::Sell}) for (bool fifo : {true, false})
+    for (bool named : {true, false}) {
         const double d = side == Side::Buy ? 1 : -1;
         const auto half = QuantityIntent::fraction(1, 2);
         Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo});
         Machine m({1, 1}, in_order, &account);
         m.start_calculation(100);
         m.order({"lot", "lot"}, side, 10);
-        m.exit({"X", "X"}, {"lot"}, half, {{Price::Limit, 100 + 4*d}});
-        m.exit(grouped("X"), {}, half, {{Price::Limit, 100 + 8*d}});
+        const Scope fills{named ? "lot" : ""}, stays{named ? "" : "lot"};
+        m.exit({"X", "X"}, fills, half, {{Price::Limit, 100 + 4*d}});
+        m.exit(grouped("X"), stays, half, {{Price::Limit, 100 + 8*d}});
         require(m.jump(100).size() == 1 && m.lots().at(0).exits.size() == 2,
                 "NOT COMPARED: expected one opening and two X claims");
         const auto first = m.point(100 + 4*d);

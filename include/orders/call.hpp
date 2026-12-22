@@ -461,7 +461,7 @@ private:
         return matches;
     }
     Ticket cover_to_end(const om::Order& order, const om::Fill& fill) const override {
-        // Only a named leg that closes its own last lot ends the unnamed call.
+        // Only a price first made by a named call ends the unnamed one, by closing its own last lot.
         if (!fill.owner || !order.close || order.close->id.empty()) return 0;
         const auto closed_owner = [&](const om::Taken& cut) {
             return cut.lot == fill.owner && !cut.remaining;
