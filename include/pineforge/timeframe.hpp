@@ -72,6 +72,10 @@ struct CalendarBinding {
         return *this;
     }
 };
+// Where periods of several weeks are counted from: once from Monday, 1969-12-29,
+// or in each year from its first Monday. The days before that Monday then belong
+// to the last period of the year before.
+enum class WeekCount : unsigned char { from_1969, each_year };
 }
 
 /// Convert a TradingView timeframe string to seconds. A bare count is minutes.
@@ -855,6 +859,11 @@ public:
     void set_early_close_completes(bool on) { early_close_completes_ = on; }
     bool early_close_completes() const { return early_close_completes_; }
 
+    /// Where a period of several weeks is counted from. The default runs on from
+    /// 1969-12-29. Set it before set_native_periods and the first input.
+    void set_week_count(internal::WeekCount count) { week_count_ = count; }
+    internal::WeekCount week_count() const { return week_count_; }
+
     NativeCloseConfirmation native_period_confirmation(
             const std::string& target, const std::string& input, bool confirmed) const {
         const auto daily = [](const std::string& text) {
@@ -943,6 +952,7 @@ private:
     internal::PeriodStamps native_late_opens_;
     // set_early_close_completes: the next-input-bar completion applies.
     bool early_close_completes_ = true;
+    internal::WeekCount week_count_ = internal::WeekCount::from_1969;
 
     Bar current_bar_{};
     // RAW first input stamp, captured before current_bar_ is grid-labeled.
@@ -1129,7 +1139,8 @@ struct TradingPeriod {
                                            CalendarPeriod unit, int count = 1);
     static std::optional<TradingPeriod> at(int64_t ms, const std::string& tz,
                                            const std::string& session, CalendarPeriod unit,
-                                           int count, const TradingSessions* dates);
+                                           int count, const TradingSessions* dates,
+                                           WeekCount weeks = WeekCount::each_year);
     // Only when dated hours or a holiday change the last traded endpoint.
     static std::optional<int64_t> dated_close(int64_t ms, const std::string& tz,
                                                const std::string& session, CalendarPeriod unit);

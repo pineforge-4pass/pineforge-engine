@@ -542,16 +542,16 @@ void counted_calendar(const char* tf, const char* name, std::initializer_list<in
     Values real;
     for (int day : days) {
         const double price = static_cast<double>(daily.size() + 1);
+        if (!is_na(finals.at(daily.size()))) real.push_back(price);
         daily.push_back({price, price, price, price, 1, day * 1440 * minute});
-        real.push_back(price);
     }
     Host host({{Mode::chart}, {Mode::six}}, tf);
     host.run(daily.data(), static_cast<int>(daily.size()), "D", "D");
     const auto& s = host.samples[0];
-    // Derived, not measured. expectation corrected: all steps -> last
-    // step only, one commit -> none, because the opening group is absent.
-    row(name, host.last_error(), same(s.chart_close, finals) && same(closes(s), {real.back()})
-        && s.commits.empty() && s.publications.size() == 1
+    // Derived, not measured. The opening group is absent: its days have no
+    // step. The group after it stays open to the end, so nothing commits.
+    row(name, host.last_error(), same(s.chart_close, finals) && same(closes(s), real)
+        && s.commits.empty() && s.publications.size() == real.size()
         && same(host.samples[1].chart_close, finals));
 }
 
@@ -568,7 +568,11 @@ int main() {
         sparse_periods();
         // expectation corrected: 3,3,3 and 4,4,4,4 -> na, because the
         // first fortnight and quarter began before the data start.
-        counted_calendar("2W", "two-week-chart", {3, 4, 10, 11}, {missing, missing, missing, 4});
+        // expectation corrected: na,na,na,4 -> na,4,4,4, because a request counts its
+        // weeks in each year from the first Monday (recorded on TradingView for "2W").
+        // 1969's is day -360, so -360 + 25 * 14 = -10 opens the group of day 3; 1970's
+        // is day 4 and opens the group of days 4 to 17.
+        counted_calendar("2W", "two-week-chart", {3, 4, 10, 11}, {missing, 4, 4, 4});
         counted_calendar("3M", "quarter-chart", {30, 31, 58, 89, 90},
                          {missing, missing, missing, missing, 5});
     } catch (const std::exception& e) {

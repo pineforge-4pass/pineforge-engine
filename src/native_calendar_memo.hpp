@@ -254,6 +254,14 @@ SessionDayMemo& window_calendar_memo(const SessionCalendar& calendar);
 // the consumer in every certified cycle it keeps.
 std::size_t session_day_span_bound(const SessionCalendar& calendar) noexcept;
 
+// interval_containing(calendar, script_tf, input_tf, ms) with the caller's count
+// of weeks. The public function counts them from 1969-12-29.
+std::optional<NativeInterval> interval_containing(const SessionCalendar& calendar,
+                                                  const Timeframe& script_tf,
+                                                  const Timeframe& input_tf,
+                                                  int64_t ms,
+                                                  internal::WeekCount weeks);
+
 // Value for value what interval_containing(calendar, script_tf, input_tf, ms)
 // answers.
 std::optional<NativeInterval> interval_containing(const SessionCalendar& calendar,

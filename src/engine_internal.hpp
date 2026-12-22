@@ -330,6 +330,14 @@ inline WeekPeriod week_period(int64_t date, int weeks) noexcept {
     const int64_t first = monday - (monday - first_monday(year)) % width;
     return {first, std::min(first + width, first_monday(year + 1)) - 1};
 }
+// The same weeks as their caller counts them. Day -3 is Monday, 1969-12-29. One
+// week is the same in both counts.
+inline WeekPeriod week_period(int64_t date, int weeks, WeekCount count) noexcept {
+    if (count == WeekCount::each_year && weeks > 1) return week_period(date, weeks);
+    const int64_t width = int64_t{7} * weeks;
+    const int64_t first = date - ((date + 3) % width + width) % width;
+    return {first, first + width - 1};
+}
 
 }  // namespace internal
 }  // namespace pineforge

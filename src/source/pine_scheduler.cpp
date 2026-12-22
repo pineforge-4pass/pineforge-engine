@@ -1,6 +1,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/timeframe.hpp>
+#include "../engine_internal.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../native_feed_period.hpp"
 #include "../native_calendar_memo.hpp"
@@ -48,9 +49,14 @@ public:
         }
         if (buckets_.has_native_periods()) return buckets_.period_changes(from, to);
         if (calendar_ && requested_ && requested_->count() > 1) {
-            const auto key = [&](std::int64_t ms) {
-                return native_calendar::period_key(*calendar_, *requested_,
-                    session_covered_instant_ms(ms, tz_, session_));
+            const auto key = [&](std::int64_t ms) -> std::optional<std::int64_t> {
+                const auto covered = session_covered_instant_ms(ms, tz_, session_);
+                if (period_ != CalendarPeriod::WEEK)
+                    return native_calendar::period_key(*calendar_, *requested_, covered);
+                const auto week = native_calendar::session_week_ordinal(*calendar_, covered);
+                if (!week) return std::nullopt;
+                // Week 0 began on Monday, day -3.
+                return internal::week_period(*week * 7 - 3, requested_->count()).first;
             };
             const auto first = key(from), next = key(to);
             if (first && next) return *first != *next;
@@ -73,7 +79,8 @@ public:
             if (!hours.declared_days() && !native_calendar::in_session(*calendar_, last)
                 && passes_session_filter(session_, tz_, last)) any_day = hours.without_day_mask();
             const auto interval = native_calendar::interval_containing(any_day ? *any_day : *calendar_,
-                *requested_, session_covered_instant_ms(last, tz_, session_));
+                *requested_, *requested_, session_covered_instant_ms(last, tz_, session_),
+                internal::WeekCount::each_year);
             if (interval) return last + input_ms >= interval->last_traded_close_ms;
         }
         return changes(last, last + input_ms);
@@ -316,6 +323,7 @@ void PineStrategyHost::init_security_eval_states_for_run(
         if (ratio > 1 || ratio == -1 || reads_request_periods(state.tf, pine.lookahead_on))
             state.aggregator = TimeframeAggregator(
                 state.tf, state.evaluator_input_tf, syminfo_.timezone, syminfo_.session);
+        state.aggregator.set_week_count(internal::WeekCount::each_year);
         apply_request_calendar(state.aggregator, state.tf);
     }
 }

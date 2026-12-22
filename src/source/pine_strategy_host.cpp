@@ -3593,6 +3593,7 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     // Direct input and subdivided rows already have the requested resolution.
     if (!cursor.subdivision && (input_seconds <= 0 || requested_seconds != input_seconds))
         cursor.aggregator = {timeframe, runtime_request_rows(timeframe, lookahead), cursor.timezone, cursor.session};
+    cursor.aggregator.set_week_count(internal::WeekCount::each_year);
     apply_request_calendar(cursor.aggregator, timeframe);
     install_trading_periods(cursor.aggregator, timeframe);
     cursor.request_selection_enabled = lookahead && !gaps && !lower_array
@@ -4142,6 +4143,8 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
             return false;
         }
         if (multi_day_count(state.tf) != 0) return false;
+        // The kernel's own requests count several weeks from 1969-12-29.
+        if (calendar_period_for(state.tf) == CalendarPeriod::WEEK && tf_multiplier(state.tf) > 1) return false;
         if (!inputs.empty()) {
             // The aggregator still belongs to the previous run. The kernel
             // substitutes prices but cannot deliver earlier requested periods.

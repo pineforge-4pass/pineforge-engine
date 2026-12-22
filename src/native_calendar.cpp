@@ -2,6 +2,7 @@
 #include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/run_failure.hpp>
 
+#include "engine_internal.hpp"
 #include "memory_plan.hpp"
 #include "native_calendar_memo.hpp"
 #include "runtime_ambient.hpp"
@@ -1107,7 +1108,8 @@ std::pair<int64_t, int64_t> calendar_day_bounds(const CivilDate& trading_date,
 
 template <class ReadDay>
 std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeUnit unit,
-                                          int count, CivilDate trading_date, ReadDay read_day) {
+                                          int count, CivilDate trading_date, ReadDay read_day,
+                                          internal::WeekCount weeks = internal::WeekCount::from_1969) {
     const int64_t trading_days = days_from_civil(trading_date.year,
                                                  static_cast<unsigned>(trading_date.month),
                                                  static_cast<unsigned>(trading_date.day));
@@ -1122,13 +1124,9 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
         first_trading = civil_from_days(key);
         next_trading = civil_from_days(next_key);
     } else if (unit == TimeframeUnit::Week) {
-        const int dow_mon0 = (weekday_sun0(trading_date) + 6) % 7;
-        const int64_t monday_days = trading_days - dow_mon0;
-        const int64_t week_i = floor_div(monday_days - kWeekZeroMondayDays, 7);
-        key = floor_div(week_i, count) * count;
-        next_key = key + count;
-        first_trading = civil_from_days(kWeekZeroMondayDays + key * 7);
-        next_trading = civil_from_days(kWeekZeroMondayDays + next_key * 7);
+        const auto dates = internal::week_period(trading_days, count, weeks);
+        first_trading = civil_from_days(dates.first);
+        next_trading = civil_from_days(dates.last + 1);
     } else if (unit == TimeframeUnit::Month) {
         const int64_t month_i =
             static_cast<int64_t>(trading_date.year) * 12 + (trading_date.month - 1);
@@ -1195,13 +1193,13 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     return core;
 }
 
-std::optional<PeriodCore> calendar_core(const SessionCalendar& cal,
-                                        TimeframeUnit unit, int count, int64_t ms) {
+std::optional<PeriodCore> calendar_core(const SessionCalendar& cal, TimeframeUnit unit, int count,
+                                        int64_t ms, internal::WeekCount weeks) {
     auto day = session_day_containing(cal, ms);
     if (!day) return std::nullopt;
     return calendar_period(cal, unit, count, day->trading_date, [&](int64_t date) {
         return read_session_day_from_open(cal, civil_from_days(date));
-    });
+    }, weeks);
 }
 
 // Resolve declared minutes on the exchange clock, independently of the
@@ -1268,12 +1266,11 @@ std::optional<PeriodCore> fixed_core(const SessionCalendar& cal,
     return fixed_day_core(cal, *day, ms, bucket);
 }
 
-std::optional<PeriodCore> core_containing(const SessionCalendar& cal,
-                                          const Timeframe& tf,
-                                          int64_t ms) {
+std::optional<PeriodCore> core_containing(const SessionCalendar& cal, const Timeframe& tf, int64_t ms,
+                                          internal::WeekCount weeks = internal::WeekCount::from_1969) {
     if (!cal.valid() || !tf.valid()) return std::nullopt;
     if (tf.is_fixed()) return fixed_core(cal, tf, ms);
-    return calendar_core(cal, tf.unit(), tf.count(), ms);
+    return calendar_core(cal, tf.unit(), tf.count(), ms, weeks);
 }
 
 std::optional<int64_t> next_span_start_at_or_after(const SessionCalendar& cal, int64_t after) {
@@ -1293,17 +1290,17 @@ std::optional<int64_t> next_span_start_at_or_after(const SessionCalendar& cal, i
     return std::nullopt;
 }
 
-std::optional<int64_t> first_tradable_open(const SessionCalendar& cal,
-                                           const Timeframe& tf,
-                                           int64_t at_or_after) {
+std::optional<int64_t> first_tradable_open(const SessionCalendar& cal, const Timeframe& tf,
+                                           int64_t at_or_after,
+                                           internal::WeekCount weeks = internal::WeekCount::from_1969) {
     if (tf.is_fixed()) {
         return next_span_start_at_or_after(cal, at_or_after);
     }
-    auto core = core_containing(cal, tf, at_or_after);
+    auto core = core_containing(cal, tf, at_or_after, weeks);
     if (!core) return std::nullopt;
     int64_t t = at_or_after;
     for (int i = 0; i < 800; ++i) {
-        auto n = core_containing(cal, tf, t);
+        auto n = core_containing(cal, tf, t, weeks);
         if (!n) return std::nullopt;
         if (n->opens_at_or_after(at_or_after)) return n->eligible_open_ms;
         if (n->next_period_open_ms <= t) return std::nullopt;
@@ -2433,13 +2430,21 @@ std::optional<NativeInterval> interval_containing(const SessionCalendar& calenda
                                                   const Timeframe& script_tf,
                                                   const Timeframe& input_tf,
                                                   int64_t ms) {
+    return interval_containing(calendar, script_tf, input_tf, ms, internal::WeekCount::from_1969);
+}
+
+std::optional<NativeInterval> interval_containing(const SessionCalendar& calendar,
+                                                  const Timeframe& script_tf,
+                                                  const Timeframe& input_tf,
+                                                  int64_t ms,
+                                                  internal::WeekCount weeks) {
     if (!calendar.valid() || !script_tf.valid() || !input_tf.valid()) return std::nullopt;
     // Every session day the lookup below reads comes through the days kept
     // for this calendar, and is resolved only when they do not hold it.
     const IntervalDaysScope kept_days(calendar, ms);
-    auto core = core_containing(calendar, script_tf, ms);
+    auto core = core_containing(calendar, script_tf, ms, weeks);
     if (!core) return std::nullopt;
-    auto next_in = first_tradable_open(calendar, input_tf, core->last_traded_close_ms);
+    auto next_in = first_tradable_open(calendar, input_tf, core->last_traded_close_ms, weeks);
     if (!next_in) return std::nullopt;
     NativeInterval iv;
     iv.open_ms = core->open_ms;

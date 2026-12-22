@@ -781,7 +781,8 @@ int64_t source::PineStrategyHost::requested_open_ms(
     const auto foreign = foreign_context_ ? native_calendar::parse_session(session, tz) : std::nullopt;
     const auto& calendar = foreign_context_ ? foreign : session_flag_calendar_;
     if (!calendar) return input_ms;
-    const auto period = native_calendar::interval_containing(*calendar, *request, covered);
+    const auto period = native_calendar::interval_containing(*calendar, *request, *request, covered,
+                                                             internal::WeekCount::each_year);
     if (!period) return input_ms;
     int64_t open = internal::TradingCalendarScope::evening_open(input_ms, period->eligible_open_ms, tz, session);
     if (foreign_context_ || unit == CalendarPeriod::DAY) return open;

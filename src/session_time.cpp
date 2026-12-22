@@ -2100,23 +2100,6 @@ static int64_t chart_period_close_ms(int64_t bar_ms, const std::string& tz,
     return close;
 }
 
-// The trading days on file next to the week of Monday `monday`: the group that
-// holds `bar_ms` begins with that week or ends right before it. Empty when
-// only the hours can answer. TradingPeriod::at joins `count` weeks, numbered
-// from 1970; that week's own number as the count puts a border there.
-static std::optional<internal::TradingPeriod> listed_weeks_beside(
-        int64_t monday, int64_t bar_ms, const std::string& tz, const std::string& session) {
-    const int64_t number = arg_period_key(monday, CalendarPeriod::WEEK);
-    const int64_t count = number < 0 ? -number : number;
-    if (count == 0 || count > std::numeric_limits<int>::max()) return std::nullopt;
-    auto group = internal::TradingPeriod::at(bar_ms, tz, session, CalendarPeriod::WEEK,
-                                             static_cast<int>(count));
-    // Close to 1970 the groups can be too short to reach that week.
-    if (group && group->first_date != monday && group->first_date + 7 * count != monday)
-        group.reset();
-    return group;
-}
-
 // The opening of the first trading day from `monday` on, by hours and holidays.
 static int64_t opening_from(int64_t monday, const std::string& tz, const std::string& session) {
     // Wednesday noon UTC lies in that week in every zone.
@@ -2130,10 +2113,11 @@ static int64_t opening_from(int64_t monday, const std::string& tz, const std::st
 // Several weeks open with their first trading day.
 static int64_t weeks_open_ms(int64_t bar_ms, const std::string& tz, const std::string& session,
                              int weeks) {
-    const int64_t monday = internal::week_period(
-        internal::session_period_key(bar_ms, tz, session, CalendarPeriod::WEEK), weeks).first;
-    const auto listed = listed_weeks_beside(monday, bar_ms, tz, session);
-    return listed ? listed->open : opening_from(monday, tz, session);
+    if (const auto listed = internal::TradingPeriod::at(bar_ms, tz, session, CalendarPeriod::WEEK, weeks))
+        return listed->open;
+    // Only the hours can answer.
+    return opening_from(internal::week_period(internal::session_period_key(
+        bar_ms, tz, session, CalendarPeriod::WEEK), weeks).first, tz, session);
 }
 
 // As one week does, several close where the next ones open on an intraday
@@ -2146,7 +2130,7 @@ static int64_t weeks_close_ms(int64_t bar_ms, const std::string& tz, const std::
     const int64_t at = daily_chart ? own_close - 1 : bar_ms;
     const int64_t own = internal::session_period_key(at, tz, session, week);
     const int64_t next = internal::week_period(own, weeks).last + 1;
-    const auto listed = listed_weeks_beside(next, at, tz, session);
+    const auto listed = internal::TradingPeriod::at(at, tz, session, week, weeks);
     const bool ended = listed && listed->next_open;
     if (!daily_chart) return ended ? *listed->next_open : opening_from(next, tz, session);
     if (ended) {
@@ -2943,9 +2927,17 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
 
 std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
         int64_t ms, const std::string& tz, const std::string& session,
-        CalendarPeriod unit, int count, const TradingSessions* dates) {
+        CalendarPeriod unit, int count, const TradingSessions* dates, WeekCount weeks) {
     if (unit < CalendarPeriod::WEEK) return std::nullopt;
-    const auto key = [&](int64_t date) { return floor_div(arg_period_key(date, unit), count); };
+    // The trading dates [first, next) of the period that holds `date`.
+    const auto dates_of = [&](int64_t date) -> std::pair<int64_t, int64_t> {
+        if (unit == CalendarPeriod::WEEK) {
+            const auto period = week_period(date, count, weeks);
+            return {period.first, period.last + 1};
+        }
+        const int64_t key = floor_div(arg_period_key(date, unit), count) * count;
+        return {arg_period_first_day(key, unit), arg_period_first_day(key + count, unit)};
+    };
     const auto lower = [](std::size_t lo, std::size_t hi, const auto& before) {
         while (lo < hi) {
             const auto mid = lo + (hi - lo) / 2;
@@ -2962,7 +2954,7 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
     const auto rows = TradingDays::at(ms, tz, session, same_clock ? clock->daily_ : nullptr,
                                       same_clock ? clock->days_ : dates);
     if (rows) {
-        const auto group = [&](std::size_t n) { return key(rows->date_at(n, tz, session)); };
+        const auto group = [&](std::size_t n) { return dates_of(rows->date_at(n, tz, session)).first; };
         const int64_t current = group(rows->index);
         // Dates are ordered within each source. Join adjacent parts only
         // while their trading dates are in the same period.
@@ -2974,8 +2966,7 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
         while (next < rows->size() && group(next) == current)
             next = lower(next + 1, rows->section_end(next),
                          [&](std::size_t n) { return group(n) == current; });
-        TradingPeriod result{arg_period_first_day(current * count, unit), rows->stamp_at(begin),
-                             std::nullopt, std::nullopt};
+        TradingPeriod result{current, rows->stamp_at(begin), std::nullopt, std::nullopt};
         if (begin == 0 && rows->in_feed(begin)) {
             const auto& p = *rows->partition;
             result.open = unit == CalendarPeriod::WEEK ? p.week_open[0] : p.month_open[0];
@@ -2994,9 +2985,8 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
     const auto* calendar = native_calendar::kept_calendar(session, tz);
     if (calendar && calendar->dated()) {
         if (!native_calendar::splits_overnight(native_calendar::schedule_at(*calendar, ms))) return std::nullopt;
-        const auto current = key(floor_div(session_trading_day_open_ms(ms, session, tz), kMsPerDay)) * count;
-        const auto start_date = arg_period_first_day(current, unit);
-        const auto next_date = arg_period_first_day(current + count, unit);
+        const auto [start_date, next_date] = dates_of(
+            floor_div(session_trading_day_open_ms(ms, session, tz), kMsPerDay));
         const auto first = native_calendar::listed_from(*calendar, start_date);
         const auto last = native_calendar::listed_before(*calendar, next_date);
         const auto next = native_calendar::listed_from(*calendar, next_date);
@@ -3027,9 +3017,7 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
         }
         return wall_minute_ms(opened, tz);
     };
-    const int64_t current = key(date) * count;
-    const auto start_date = arg_period_first_day(current, unit);
-    const auto next_date = arg_period_first_day(current + count, unit);
+    const auto [start_date, next_date] = dates_of(date);
     auto last = next_date - 1;
     while (!listed(last)) --last;
     const auto start = TradingCalendarScope::evening_open(ms, open_on(start_date), tz, session);

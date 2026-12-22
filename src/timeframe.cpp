@@ -1662,20 +1662,18 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
 
 namespace {
 
-// Session-day bounds of an nW bucket. Week zero starts on the trading
-// date Monday 1969-12-29, including for sessions that open the prior day.
+// Session-day bounds of an nW bucket. Its weeks are counted by trading date,
+// including for sessions that open the prior day.
 struct WeekGroup {
     int64_t first_day;
     int64_t next_day;
 };
 
 WeekGroup week_group(int64_t ms, const std::string& tz, const std::string& session,
-                     int weeks) {
-    const int64_t day = partition_day_index(ms, tz, session, false);
-    const int64_t width = static_cast<int64_t>(weeks) * 7;
-    const int64_t offset = day + trading_date_shift(session) + 3;
-    const int64_t first = day - (offset % width + width) % width;
-    return {first, first + width};
+                     int weeks, internal::WeekCount count) {
+    const int64_t shift = trading_date_shift(session);
+    const auto dates = internal::week_period(partition_day_index(ms, tz, session, false) + shift, weeks, count);
+    return {dates.first - shift, dates.last + 1 - shift};
 }
 
 struct FeedState {
@@ -2131,7 +2129,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         int64_t instant = input_bar.timestamp;
         if (calendar) return period.last_close(instant, cal_period);
         if (weeks > 1) {
-            const auto group = week_group(instant, atz, asess, weeks);
+            const auto group = week_group(instant, atz, asess, weeks, s.agg->week_count());
             const auto* several = native_calendar::kept_calendar(asess, atz);
             if (several && several->dated()) {
                 // The final week can be without a listed day.
@@ -2378,7 +2376,7 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, std::optional<int6
     std::optional<internal::TradingPeriod> group;
     if (cal_period_ >= CalendarPeriod::WEEK && (!period.clock || period.grouped))
         group = internal::TradingPeriod::at(input_bar.timestamp, anchor_tz_, anchor_session_,
-                                           cal_period_, count);
+                                           cal_period_, count, nullptr, week_count_);
     if (input_seconds_ > 0 && group && group->last_close && group->next_open) {
         if (count == 1) {
             if (const auto close = internal::TradingPeriod::dated_close(
@@ -2423,7 +2421,7 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, std::optional<int6
     const auto input_interval = memo ? native_calendar::interval_containing(*calendar, *input, instant, *memo)
                                      : native_calendar::interval_containing(*calendar, *input, instant);
     const auto target_interval = memo ? native_calendar::interval_containing(*calendar, *target, *input, instant, *memo)
-                                      : native_calendar::interval_containing(*calendar, *target, *input, instant);
+        : native_calendar::interval_containing(*calendar, *target, *input, instant, week_count_);
     if (!input_interval || !target_interval) return nominal();
     if (single_period) s.period_open = internal::TradingCalendarScope::evening_open(
         input_bar.timestamp, target_interval->open_ms, anchor_tz_, anchor_session_);
@@ -2522,7 +2520,7 @@ void TimeframeAggregator::set_native_periods(const internal::PeriodStamps& stamp
             && (!multiweek || feed_period == CalendarPeriod::DAY)) {
             const int64_t instant = trade_instants[k];
             const int64_t period = multiweek
-                ? week_group(instant, anchor_tz_, anchor_session_, ratio_).first_day
+                ? week_group(instant, anchor_tz_, anchor_session_, ratio_, week_count_).first_day
                 : session_period_open_ms(instant, anchor_tz_, anchor_session_, cal_period_);
             if (k > 0 && period == prev_period) open = native_group_open_.back();
             prev_period = period;
@@ -2534,7 +2532,7 @@ void TimeframeAggregator::set_native_periods(const internal::PeriodStamps& stamp
     const auto unit = feed_period == CalendarPeriod::NONE ? cal_period_ : feed_period;
     native_last_bound_ = multiweek && unit == CalendarPeriod::WEEK
         ? session_day_stamp_real_ms(week_group(stamps.back(), anchor_tz_, anchor_session_,
-                                               ratio_).next_day, anchor_tz_, anchor_session_)
+                                               ratio_, week_count_).next_day, anchor_tz_, anchor_session_)
         : session_period_close_ms(stamps.back(), anchor_tz_, anchor_session_, unit);
     native_stamps_ = stamps;
     native_group_open_.discard_pages();
@@ -2665,7 +2663,7 @@ int64_t TimeframeAggregator::bucket_open_ms(int64_t ms) const {
             if (k >= 0) return native_group_open_[static_cast<std::size_t>(k)];
             if (cal_period_ == CalendarPeriod::WEEK && ratio_ > 1)
                 return session_day_stamp_real_ms(
-                    week_group(ms, anchor_tz_, anchor_session_, ratio_).first_day,
+                    week_group(ms, anchor_tz_, anchor_session_, ratio_, week_count_).first_day,
                     anchor_tz_, anchor_session_);
             return session_period_open_ms(ms, anchor_tz_, anchor_session_,
                                           cal_period_);
