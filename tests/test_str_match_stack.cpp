@@ -27,7 +27,7 @@ namespace heap = global_allocation;
 
 constexpr std::size_t kLongest = 40960;            // characters of one text
 constexpr std::size_t kStack = 8 * 1024 * 1024;    // what the system gives a run
-constexpr std::size_t kSearch = 5 * 1024 * 1024;   // the end of a search, and its last steps
+constexpr std::size_t kSearch = kStack - 512 * 1024; // the end of a search, and its last steps
 constexpr unsigned char kPaint = 0xA5;
 
 struct Search {

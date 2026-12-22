@@ -17,8 +17,8 @@ namespace pineforge {
 namespace {
 
 // The library's search calls itself for every character that it tries, so a
-// long text needs much stack. A run has 8 MiB of it.
-constexpr std::uintptr_t kSearchStackBytes = 4 * 1024 * 1024;
+// long text needs much stack. A run has 8 MiB of it, and its number counts them.
+constexpr std::uintptr_t kSearchStackBytes = 7 * 1024 * 1024;
 
 [[noreturn]] void throw_regex_resource_limit();
 
