@@ -340,11 +340,9 @@ using detail::TextExtent;
 class RecordedText {
     detail::ScratchFile file_;
     std::size_t end_ = 0;
+    mutable std::size_t block_ = 0; // the 64 KiB that the last read text starts in
     mutable void* mapped_ = nullptr;
-    void unmap() noexcept {
-        if (mapped_) ::munmap(mapped_,end_);
-        mapped_ = nullptr;
-    }
+    void unmap() noexcept { if (mapped_) ::munmap(std::exchange(mapped_,nullptr),end_); }
 public:
     RecordedText(const std::string& directory, ScratchIoPolicy io) {
         file_.set_directory(directory);
@@ -366,6 +364,8 @@ public:
     void rewind(std::size_t end) noexcept { unmap(); end_ = end; }
     std::string_view view(TextExtent range) const {
         if (!mapped_) mapped_ = file_.map_report_rows(end_);
+        // A read maps the pages around its own too. Give all of them back before the next block.
+        if (const auto block = range.offset >> 16; std::exchange(block_,block) != block) ::madvise(mapped_,end_,MADV_DONTNEED);
         return {static_cast<const char*>(mapped_)+range.offset,range.length};
     }
 };
@@ -2090,7 +2090,7 @@ void BacktestEngine::write_report_sink_trades(const TradeC* open_rows, int count
             row = open_rows[index];
             if (window && ((index + 1) % window == 0 || i + 1 == total)) {
                 const auto start = index - index % window;
-                internal::ReportTradeRows::drop(open_rows + start, index + 1 - start);
+                internal::ReportTradeRows::drop(open_rows + start, index + 1 - start, true, open_rows);
             }
         }
         pf_trade_t wire{};

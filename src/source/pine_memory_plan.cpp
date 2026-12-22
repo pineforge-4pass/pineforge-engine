@@ -198,6 +198,22 @@ MemorySites memory_sites(const BacktestEngine& host) {
     return sites;
 }
 
+// Every request place has rows in the table of request callers, whatever it
+// reads. One that the script lowers at run time can become several.
+std::uint64_t request_places(const BacktestEngine& host) {
+    constexpr std::uint64_t most = 64; // of a module that does not name them all
+    const auto document = stated(host, "strategy_capabilities",
+        detail::strategy_capabilities_api_version, detail::strategy_capabilities_receipt);
+    const auto* sites = child(document ? &*document : nullptr, "requests");
+    if (!sites || sites->kind != Json::Kind::Array) return most;
+    std::uint64_t places = sites->items.size();
+    for (const auto& site : sites->items) {
+        const auto feed = word(site, "feed");
+        if (feed.empty() || feed == "unpinned") places = std::max(places, most);
+    }
+    return places;
+}
+
 } // namespace
 
 void PineMemoryPlan::count(const void* owner, const MemoryRun& run, MemoryParts& parts) {
@@ -216,6 +232,7 @@ void PineMemoryPlan::count(const void* owner, const MemoryRun& run, MemoryParts&
     positions_and_orders(host, run, sites.longest_label, parts);
     feeds(host, parts);
     requests(host, run, parts);
+    parts.fixed = plus(parts.fixed, PineStrategyHost::RequestCallerIds::bytes_beside_window(request_places(host)));
 }
 
 void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const MemoryRun& run,

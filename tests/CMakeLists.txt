@@ -9492,6 +9492,18 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
     target_compile_options(batch_memory_peak_strategy PRIVATE -ffp-contract=off)
 endif()
 # --- lane batch-memory-peak end ---
+# --- lane batch-request-memory begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
+   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    # It holds the whole engine, as a released module does.
+    add_library(ten_requests_strategy MODULE ten_requests_strategy.cpp)
+    target_link_libraries(ten_requests_strategy PRIVATE pineforge)
+    target_link_options(ten_requests_strategy PRIVATE
+        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+    target_compile_options(ten_requests_strategy PRIVATE -ffp-contract=off)
+endif()
+# --- lane batch-request-memory end ---
 # --- lane run-json-process-memory begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
     add_library(run_json_process_memory_strategy MODULE run_json_process_memory_strategy.cpp)

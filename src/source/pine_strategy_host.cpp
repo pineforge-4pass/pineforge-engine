@@ -2332,33 +2332,32 @@ source::PineStrategyHost::RequestCallerIds::bracket(
 }
 
 // The cold rows are sorted in power-of-two blocks by the full logical
-// coordinate. Text is length delimited in a second extent, so lookup
-// needs no owning decode.
+// coordinate, and no key of a block lies inside another row of it. Text is
+// length delimited in a second extent, so lookup needs no owning decode.
 struct source::PineStrategyHost::RequestCallerIds::Frozen {
-    struct Row {
+    struct Row { // a closed run
         std::int64_t first, second, third;
         std::uint64_t occurrence, caller;
+        std::int64_t last;    // a key with a text has one number,
+        std::uint64_t stride; // so these two then hold the place and the length of the text
         std::uint8_t kind;
-        std::size_t offset, length;
+        bool text;
     };
     ::pineforge::detail::ScratchFile file{::pineforge::detail::ScratchFile::IoRaiser::auxiliary};
     ::pineforge::detail::ScratchFile suffixes{::pineforge::detail::ScratchFile::IoRaiser::auxiliary};
-    std::size_t text_bytes = 0, count = 0;
+    std::size_t text_bytes = 0, count = 0, numbers = 0;
     char* text = nullptr;
     detail::LastSlots slots;
-    unsigned char* data = nullptr;
-    const std::size_t page_bytes = static_cast<std::size_t>(::getpagesize());
+    // Every reader goes through this buffer. The rows are never mapped.
+    std::unique_ptr<detail::RowBuffer<Row>> buffer;
     // The next doubling replaces the whole table. Until then a merge
-    // replaces only complete trailing blocks, within this mapping.
+    // replaces only complete trailing blocks, within this extent.
     static std::size_t extent(std::size_t rows) noexcept {
         std::size_t capacity = 1;
         while (capacity <= rows) capacity *= 2;
         return capacity * sizeof(Row);
     }
-    ~Frozen() {
-        if (data) ::munmap(data, extent(count));
-        if (text) ::munmap(text, text_bytes);
-    }
+    ~Frozen() { if (text) ::munmap(text, text_bytes); }
     void append_text(std::string_view value) {
         if (value.empty()) return;
         if (value.size() > std::numeric_limits<std::size_t>::max() - text_bytes)
@@ -2371,15 +2370,15 @@ struct source::PineStrategyHost::RequestCallerIds::Frozen {
         suffixes.write(text_bytes, value.data(), value.size());
         text_bytes += value.size();
     }
-    Row read(std::size_t index) const noexcept {
-        Row row;
-        std::memcpy(&row, data + index * sizeof(Row), sizeof(row));
-        return row;
+    Row read(std::size_t index) const {
+        return buffer->at(index, [&](std::size_t first, std::size_t rows, Row* out) {
+            file.read(first * sizeof(Row), out, std::min(rows, count - first) * sizeof(Row));
+        });
     }
     // Can a forward search from this position stay entirely in the live
     // window? In each sorted block, rule out the interval from this key
     // through the end of its kind. Equal prefixes need the full search.
-    bool precedes(const RequestCallerKey& key) const noexcept {
+    bool precedes(const RequestCallerKey& key) const {
         for (auto end = count; end;) {
             auto hi = end;
             end &= end - 1;
@@ -2389,7 +2388,7 @@ struct source::PineStrategyHost::RequestCallerIds::Frozen {
                 const auto row = read(mid);
                 if (row.kind > key.kind) hi = mid;
                 else if (row.kind < key.kind || row.first < key.first
-                         || (row.first == key.first && row.second < key.second))
+                         || (row.first == key.first && (row.text ? row.second : row.last) < key.second))
                     lo = mid + 1;
                 else return false;
             }
@@ -2398,53 +2397,48 @@ struct source::PineStrategyHost::RequestCallerIds::Frozen {
     }
 };
 
-std::size_t source::PineStrategyHost::RequestCallerIds::frozen_size() const noexcept {
-    return frozen_ ? frozen_->count : 0;
+std::size_t source::PineStrategyHost::RequestCallerIds::frozen_size() const noexcept { return frozen_ ? frozen_->count : 0; }
+
+// Reading a text maps the pages around it too, so give back all of them.
+void source::PineStrategyHost::RequestCallerIds::release_frozen_text() const noexcept {
+    ::madvise(frozen_->text, frozen_->text_bytes, MADV_DONTNEED);
 }
 
-void source::PineStrategyHost::RequestCallerIds::release_frozen_page(std::size_t past) const noexcept {
-    // Each merge cursor walks forward. Drop its consumed pages here, not
-    // at every change of address in a binary search or heap comparison.
-    const auto bytes = past * sizeof(Frozen::Row);
-    const auto page = frozen_->page_bytes;
-    if (bytes % page == 0) ::madvise(frozen_->data + bytes - page, page, MADV_DONTNEED);
-}
-
-auto source::PineStrategyHost::RequestCallerIds::frozen_row(std::size_t i) const noexcept
-    -> std::pair<RequestCallerKey, std::uint64_t> {
+auto source::PineStrategyHost::RequestCallerIds::frozen_row(std::size_t i) const -> std::pair<RequestCallerKey, Run> {
     const auto row = frozen_->read(i);
-    const auto suffix = row.length ? std::string_view(frozen_->text + row.offset, row.length)
-                                   : std::string_view{};
-    return {{row.kind, row.first, row.second, row.third, row.occurrence, suffix}, row.caller};
+    RequestCallerKey key{row.kind, row.first, row.second, row.third, row.occurrence, {}};
+    if (!row.text) return {key, {row.caller, row.last, row.stride}};
+    key.text = {frozen_->text + row.last, row.stride};
+    return {key, {row.caller, row.second, 0}};
 }
 
 std::optional<std::uint64_t> source::PineStrategyHost::RequestCallerIds::frozen_lookup(
         const RequestCallerKey& key) const noexcept {
-    for (auto end = frozen_size(); end;) {
+    std::optional<std::uint64_t> found;
+    for (auto end = frozen_size(); end && !found;) {
         auto hi = end;
         end &= end - 1;
         auto lo = end;
-        if (key < frozen_row(lo).first || frozen_row(hi - 1).first < key) continue;
-        while (lo < hi) {
+        if (key < frozen_row(lo).first) continue;
+        // Of each block only the last row that starts at or before the key can hold it.
+        while (hi - lo > 1) {
             const auto mid = lo + (hi - lo) / 2;
-            const auto row = frozen_row(mid);
-            if (row.first < key) lo = mid + 1;
-            else if (key < row.first) hi = mid;
-            else return row.second;
+            (key < frozen_row(mid).first ? hi : lo) = mid;
         }
+        const auto [first, run] = frozen_row(lo);
+        if (same_series(first, key) && key.second <= run.last) found = caller_at(first, run, key.second);
     }
-    return std::nullopt;
+    if (!key.text.empty()) release_frozen_text();
+    return found;
 }
 
-void source::PineStrategyHost::RequestCallerIds::freeze(
-        const RequestCallerKey* insert, std::uint64_t caller) {
-    const auto total = other_size() + (insert != nullptr);
+bool source::PineStrategyHost::RequestCallerIds::merge(
+        std::size_t& total, const RequestCallerKey* insert, std::uint64_t caller) {
     if (!total || total >= std::numeric_limits<std::size_t>::max() / sizeof(Frozen::Row) / 2)
         throw coded<std::length_error>(RunFailureCode::scratch_capacity_exceeded,
                                        {{"resource", "layout"}}, "request caller extent");
-    // Keep the blocks common to both counts. The remaining blocks and
-    // the new rows form a sorted suffix. A text insertion also rebuilds
-    // the string extent, whose offsets are then relative to its new base.
+    // Keep the blocks common to both counts. The remaining blocks and the new rows form a sorted
+    // suffix. A text insertion also rebuilds the string extent, whose offsets are then relative to its new base.
     auto kept = insert ? 0 : frozen_size();
     while (kept && (kept ^ total) >= (kept & -kept)) kept &= kept - 1;
     std::array<Frozen::Row, 64> block{};
@@ -2460,59 +2454,58 @@ void source::PineStrategyHost::RequestCallerIds::freeze(
         auto lo = kept;
         while (lo < hi) {
             const auto mid = lo + (hi - lo) / 2;
-            if (frozen_row(mid).first < least) lo = mid + 1;
+            auto row = frozen_row(mid);
+            row.first.second = row.second.last;
+            if (row.first < least) lo = mid + 1;
             else hi = mid;
         }
-        // Release exactly the pages that advancing this cursor would
-        // have released, including any touched by the boundary searches.
-        const auto page = frozen_->page_bytes;
-        const auto first = kept * sizeof(Frozen::Row) / page;
         kept += (lo - kept) / block.size() * block.size();
-        const auto past = kept * sizeof(Frozen::Row) / page;
-        if (past > first)
-            ::madvise(frozen_->data + first * page, (past - first) * page, MADV_DONTNEED);
     }
     const auto overlap = frozen_size() - kept;
     auto next = std::make_shared<Frozen>();
     next->file.bound_cache();
     next->file.open("pineforge-request-callers");
-    std::size_t used = 0;
+    std::size_t used = 0, rows = kept;
     const auto flush = [&] {
         if (!used) return;
         if (next->count > std::numeric_limits<std::size_t>::max() / sizeof(Frozen::Row) - used)
             throw coded<std::length_error>(RunFailureCode::scratch_capacity_exceeded,
                                            {{"resource", "layout"}}, "request caller extent");
-        // The retained mapping already covers total. Blocks wholly beyond
-        // the old count cannot overwrite a merge input and remain invisible
-        // until count is published. Stage a straddling block as a unit.
+        // The retained extent already covers total. Blocks wholly beyond the old count cannot overwrite a
+        // merge input and remain invisible until count is published. Stage a straddling block as a unit.
         if (kept && next->count >= overlap)
-            frozen_->file.write((kept + next->count) * sizeof(Frozen::Row), block.data(),
-                                used * sizeof(Frozen::Row));
+            frozen_->file.write((kept + next->count) * sizeof(Frozen::Row), block.data(), used * sizeof(Frozen::Row));
         else
             next->file.write(next->count * sizeof(Frozen::Row), block.data(), used * sizeof(Frozen::Row));
         next->count += used;
         used = 0;
     };
-    const auto emit = [&](const RequestCallerKey& key, std::uint64_t id) {
-        const auto offset = kept && !key.text.empty()
-            ? static_cast<std::size_t>(key.text.data() - frozen_->text) : next->text_bytes;
-        (kept ? *frozen_ : *next).slots.note(key);
-        block[used++] = {key.first, key.second, key.third, key.occurrence, id, key.kind, offset, key.text.size()};
+    const auto emit = [&](const RequestCallerKey& key, const Run& run) {
+        if (++rows > total && kept) return; // only count the rest, for the next pass
+        const bool text = !key.text.empty();
+        const auto place = kept && text ? static_cast<std::size_t>(key.text.data() - frozen_->text) : next->text_bytes;
+        (kept ? *frozen_ : *next).slots.note(RequestCallerKey{key.kind, key.first, run.last});
+        block[used++] = {key.first, key.second, key.third, key.occurrence, run.caller,
+                         text ? static_cast<std::int64_t>(place) : run.last, text ? key.text.size() : run.stride, key.kind, text};
         if (!kept) next->append_text(key.text);
         if (used == block.size()) flush();
     };
-    walk_other([&](RequestCallerKey key, std::int64_t second, std::uint64_t id) {
-        key.second = second;
-        if (insert && *insert < key) {
-            emit(*insert, caller);
-            insert = nullptr;
+    const auto add = [&] { emit(*insert, Run{caller, insert->second, 0}); insert = nullptr; };
+    walk_rows([&](RequestCallerKey key, Run run) {
+        if (insert && *insert < key) add();
+        if (const auto last = last_before(key, run.last, insert); last != run.last) {
+            emit(key, Run{run.caller, last, run.stride}); // the new key lies inside this row
+            add();
+            cut(key, run, last);
         }
-        emit(key, id);
+        emit(key, run);
     }, kept);
-    if (insert) emit(*insert, caller);
+    if (insert) add();
     flush();
+    if (kept && std::exchange(total, rows) != rows) return false;
     if (kept) {
         // Only blocks starting inside the old extent were staged.
+        frozen_->buffer->clear();
         for (std::size_t i = 0; i < overlap; i += block.size()) {
             const auto length = std::min(next->count - i, block.size()) * sizeof(Frozen::Row);
             next->file.read(i * sizeof(Frozen::Row), block.data(), length);
@@ -2522,14 +2515,16 @@ void source::PineStrategyHost::RequestCallerIds::freeze(
     } else {
         const auto bytes = Frozen::extent(next->count);
         next->file.ensure_size(bytes);
-        next->data = static_cast<unsigned char*>(next->file.map_report_rows(bytes));
+        // Mapping the extent once takes it out of the run's page pool. So a
+        // lookup only reads, and never writes another owner's page for room.
+        if (next->file.shared_disk()) ::munmap(next->file.map_report_rows(bytes), bytes);
         if (next->text_bytes)
             next->text = static_cast<char*>(next->suffixes.map_report_rows(next->text_bytes));
-        ::madvise(next->data, bytes, MADV_RANDOM);
+        next->buffer = frozen_ ? std::move(frozen_->buffer) : std::make_unique<detail::RowBuffer<Frozen::Row>>();
+        next->buffer->clear();
         frozen_ = std::move(next);
     }
-    retire();
-    runs_.clear();
+    return true;
 }
 
 std::optional<std::uint64_t> source::PineStrategyHost::RequestCallerIds::find(
@@ -2607,11 +2602,12 @@ bool source::PineStrategyHost::RequestCallerIds::append_static_next(
 source::PineStrategyHost::RequestCallerIds::StaticTail
 source::PineStrategyHost::RequestCallerIds::static_run_tail(
         int site, std::int64_t slot, std::int64_t phase, std::uint64_t caller) noexcept {
-    // A bracket starts beyond every frozen key of this site.
-    if (runs_.empty() || (frozen_ && !bracket({5, site, slot, phase, 0, {}}))) return StaticTail{};
+    // Every frozen key of this site must lie before this slot.
+    const RequestCallerKey key{5, site, slot, phase, 0, {}};
+    if (runs_.empty() || (frozen_ && !bracket(key) && !frozen_->slots.before(key))) return StaticTail{};
     auto row = std::prev(runs_.end());
     if (row->first.kind != 5 || row->first.first != site) {
-        const auto* placed = bracket({5, site, slot, phase, 0, {}});
+        const auto* placed = bracket(key);
         if (!placed) return StaticTail{};
         const auto index = Hint::entry(5, site);
         const auto next = placed->next[index];
@@ -2629,7 +2625,7 @@ source::PineStrategyHost::RequestCallerIds::static_run_tail(
 }
 
 void source::PineStrategyHost::RequestCallerIds::emplace(
-        const RequestCallerKey& key, std::uint64_t caller) {
+        const RequestCallerKey& key, std::uint64_t caller, std::size_t beside) {
     if (key.kind == 1 || key.kind == 2) {
         auto& last = key.kind == 1 ? last_input_ : last_open_;
         last = std::max(last, key.first);
@@ -2638,26 +2634,28 @@ void source::PineStrategyHost::RequestCallerIds::emplace(
             bars_->unpaired = std::make_unique<RequestCallerIds>();
             bars_->unpaired->set_limit(limit_);
         }
-        return bars_->unpaired->emplace_other(key, caller);
+        return bars_->unpaired->emplace_other(key, caller, merge_rows);
     }
-    emplace_other(key, caller);
+    emplace_other(key, caller, beside);
 }
 
 void source::PineStrategyHost::RequestCallerIds::emplace_other(
-        const RequestCallerKey& key, std::uint64_t caller) {
+        const RequestCallerKey& key, std::uint64_t caller, std::size_t beside) {
     // Only fixed coordinates belong in the run-count window. Insert a
     // variable-length key directly into the ordered scratch merge.
-    if (!key.text.empty()) return freeze(&key, caller);
-    // A split may insert both a tail and the requested row.
+    if (!key.text.empty()) return freeze(beside, &key, caller);
+    // A split may insert both a tail and the requested row. The window
+    // counts only the rows above the ones that stay beside it.
+    const auto counted = runs_.size() - std::min(runs_.size(), beside);
     auto limit = limit_;
     if (auto& memory = ::pineforge::detail::StoreMemory::current) {
         constexpr auto width = ::pineforge::detail::StoreMemory::caller_bytes;
         static_assert(sizeof(decltype(runs_)::value_type) + 4 * sizeof(void*) <= width);
         const auto room = memory->hold(::pineforge::detail::Store::callers,
-                                       std::min(limit, runs_.size() + 2) * width);
+                                       std::min(limit, counted + 2) * width);
         limit = std::max<std::size_t>(2, room / width);
     }
-    if (runs_.size() > limit - 2) freeze();
+    if (counted > limit - 2) freeze(beside);
 #ifndef NDEBUG
     ++detail::request_caller_insertions_for_test;
 #endif
@@ -2957,7 +2955,9 @@ std::uint64_t source::PineStrategyHost::request_caller_id(
     const auto& bars = request_caller_ids_.bars();
     if ((key.kind == 1 || key.kind == 2) && bars && bars->retired
         && bars->retired->insert(*this, key, caller)) return caller;
-    request_caller_ids_.emplace(key, caller);
+    // The request places and runtime instances whose last rows can still grow.
+    const auto sites = pine_security_states_.size() + foreign_security_sites_.size() + request_next_runtime_instance_ - 1;
+    request_caller_ids_.emplace(key, caller, RequestCallerIds::beside_window(sites));
     return caller;
 }
 
@@ -3049,7 +3049,7 @@ void source::PineStrategyHost::RequestCallerIds::retire_before(
                 remaining = std::make_unique<RequestCallerIds>();
                 remaining->set_limit(limit_);
             }
-            remaining->emplace_other(key, caller);
+            remaining->emplace_other(key, caller, merge_rows);
         }
     });
     bars_->unpaired = std::move(remaining);
@@ -5693,6 +5693,39 @@ internal::TradingCalendarScope source::PineStrategyHost::scoped_trading_days() c
 
 std::int64_t source::PineStrategyHost::pine_time_tradingday_calendar(std::int64_t bar_ms) const {
     return scoped_trading_days().trading_day_ms(bar_ms);
+}
+
+std::size_t source::PineStrategyHost::RequestCallerIds::frozen_numbers() const noexcept {
+    return frozen_ ? frozen_->numbers : 0;
+}
+
+void source::PineStrategyHost::RequestCallerIds::freeze(
+        std::size_t beside, const RequestCallerKey* insert, std::uint64_t caller) {
+    retire();
+    // Only rows that can no longer grow go to disk.
+    const detail::GrowingRows<decltype(runs_)> growing(runs_, beside);
+    const auto numbers = other_size() + (insert != nullptr);
+    auto total = frozen_size() + (insert != nullptr);
+    for (const auto& [first, run] : runs_)
+        total += first.kind != input_kind ? 1
+            : static_cast<std::uint64_t>(run.last) - static_cast<std::uint64_t>(first.first) + 1;
+    while (!merge(total, insert, caller)) {}
+    frozen_->numbers = numbers;
+    runs_.clear();
+}
+
+std::int64_t source::PineStrategyHost::RequestCallerIds::last_before(
+        const RequestCallerKey& key, std::int64_t last, const RequestCallerKey* stop) noexcept {
+    if (!stop || stop->kind != key.kind || stop->first != key.first || stop->second > last) return last;
+    auto same = key;
+    same.second = stop->second;
+    return same < *stop ? stop->second : stop->second - 1;
+}
+
+void source::PineStrategyHost::RequestCallerIds::cut(
+        RequestCallerKey& key, Run& run, std::int64_t last) noexcept {
+    run.caller = caller_at(key, run, last + 1);
+    key.second = last + 1;
 }
 
 }  // namespace pineforge

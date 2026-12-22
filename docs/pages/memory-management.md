@@ -1007,7 +1007,7 @@ owners of a setting share its allowance. Transfer sizes stay independent.
 | `NativeWindows::feed_window_bytes` | 64 KiB | bytes | Borrowed instrument slots, taken at first installation. The consumer still owns a contiguous table of the descriptors and pointers. |
 | `NativeWindows::calendar_window_bytes` | 64 KiB | bytes | Pending calendar metadata, separately for opening and closing indices, taken at first insert. The installed calendar is an owning array. |
 | `NativeWindows::delivery_window_bytes` | 64 KiB | bytes | Nested deliveries, at least the active frame. A scratch mapping holds older frames for nonthrowing pops. |
-| `NativeWindows::caller_window_runs` | 1,024 | ordered runs | Caller identities, at least two for a split. A merge writes 64 records at a time. Lookup reads a mapped scratch index. |
+| `NativeWindows::caller_window_runs` | 1,024 | ordered runs | Caller identities, at least two for a split. Two runs for each request place and runtime instance, which can still grow, and 64 closed runs stay beside this window. A closed run is one record of 64 bytes in the scratch index, however many identities it holds. A merge writes 64 records at a time. Lookup reads the index through one buffer of 64 KiB. |
 | `WindowCacheCapacity::pages` | ⌊`default_history_bytes` / L(8192,1)⌋ | pages | Give standalone numeric windows the same allowance as run-created ones. |
 | `TailWindowConfig::successor_root_rows` | 64 | rows | Size standalone successor batches and their read cache. |
 | `TailWindowConfig::receipt_rows` | 64 | rows | Size standalone receipt batches and their read cache. |
