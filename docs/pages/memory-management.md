@@ -695,7 +695,7 @@ can produce no callbacks; split always marks the end of each field.
 | Setting | Bytes | What the bound covers |
 | --- | ---: | --- |
 | `chunk_bytes` | 4,096 | Default settings and scratch diagnostic slice. Maximum input, trade field and disk key slice. The companion keeps this much escaped run name and uses another such buffer when encoding. |
-| `time_work_bytes` | 4,096 | Each of two buffers for a marked time pattern and its result. Larger patterns render one directive at a time and stream wide padding. |
+| `time_work_bytes` | 4,096 | The buffer for the text of a time pattern. A longer text passes through it in pieces. |
 | `path_bytes` | 4,096 | Temporary scratch and runtime file name including NUL. The line writer retains at most this many path bytes, keeping an overlong path invalid. |
 | `sink_path_bytes` | 65,537 | Primary path for comparison with the replay name, one byte longer than the longest permitted replay path. |
 | `run_name_bytes` | 1,048,576 | Primary sink name. At this length the existing wire limit already rejects the string. The writer encodes into its header line and checks errors at header time. |

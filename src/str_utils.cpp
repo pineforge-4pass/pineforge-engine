@@ -4,6 +4,7 @@
 #include <pineforge/run_failure.hpp>
 #include "str_utils_internal.hpp"
 #include "timezone.hpp"
+#include "timezone_names.hpp"
 #include <charconv>
 #include <cmath>
 #include <ctime>
@@ -17,7 +18,6 @@
 #include <cstring>
 #include <system_error>
 #include <type_traits>
-#include <utility>
 
 namespace pineforge {
 
@@ -597,6 +597,10 @@ ScriptString str_tostring(detail::o1::Store& store, double value,
 }
 
 // ---------- str.format_time ----------
+//
+// The pattern language of java.text.SimpleDateFormat with English names. A run
+// of one letter is one field and its length the number of places. A text in
+// single quotes and every sign that is no letter stand as they are.
 
 namespace {
 
@@ -607,285 +611,146 @@ const coded<std::length_error> time_format_storage_failure{
 static_assert(std::is_nothrow_copy_constructible_v<decltype(time_format_storage_failure)>,
               "time format storage failure must not allocate when copied");
 
-// The only replacement that can feed a later token is the 'm' in
-// MM -> %m. Apply the minute pass to the first pass's byte stream.
-class TimeTokens {
-public:
-    explicit TimeTokens(std::string_view pattern) : input_(pattern) {}
-    char peek() const { auto copy = *this; return copy.take(); }
-    char take() {
-        if (minute_) { minute_ = false; return 'M'; }
-        const auto c = raw();
-        if (c == 'm') {
-            auto next = *this;
-            if (next.raw() == 'm') {
-                *this = next;
-                minute_ = true;
-                return '%';
-            }
-        }
-        return c;
-    }
-private:
-    std::string_view input_;
-    char pending_ = 0;
-    bool minute_ = false;
-    char raw() {
-        if (pending_) return std::exchange(pending_, '\0');
-        if (input_.empty()) return 0;
-        if (input_.size() >= 2) {
-            switch (detail::input_code(input_.substr(0, 2))) {
-            case DiagnosticCode::month_digits: pending_ = 'm'; break;
-            case DiagnosticCode::date_digits: pending_ = 'd'; break;
-            case DiagnosticCode::hour_digits: pending_ = 'H'; break;
-            case DiagnosticCode::second_digits: pending_ = 'S'; break;
-            default: break;
-            }
-            if (pending_) {
-                input_.remove_prefix(2);
-                return '%';
-            }
-            if (input_.size() >= 4 &&
-                detail::input_code(input_.substr(0, 4)) == DiagnosticCode::year_digits) {
-                input_.remove_prefix(4);
-                pending_ = 'Y';
-                return '%';
-            }
-        }
-        const auto c = input_.front();
-        input_.remove_prefix(1);
-        return c;
-    }
+struct TimeFields {
+    std::tm local;         // the calendar fields of the zone, with its offset
+    int millisecond;
+    std::string_view zone; // as the caller names it
 };
 
-size_t time_format_directive_end(std::string_view fmt, size_t first) {
-    size_t pos = first + 1;
-    while (pos < fmt.size() && std::strchr("_-0^#", fmt[pos])) ++pos;
-    while (pos < fmt.size() && fmt[pos] >= '0' && fmt[pos] <= '9') ++pos;
-    if (pos < fmt.size() && (fmt[pos] == 'E' || fmt[pos] == 'O')) ++pos;
-    if (pos < fmt.size()) ++pos;
-    return pos;
-}
+// Gathers the text in one window of fixed size: a short text leaves in one
+// piece, and a long one needs no further memory.
+class TimeText {
+public:
+    explicit TimeText(const TextOutput& output) : output_(output) {}
+    void operator+=(char c) {
+        if (size_ == sizeof bytes_) flush();
+        bytes_[size_++] = c;
+    }
+    void operator+=(std::string_view text) {
+        for (const char c : text) *this += c;
+    }
+    // At least `places` digits, but by the documentation of
+    // java.text.DecimalFormat a wide field ends at 309.
+    void number(int value, std::size_t places) {
+        char digits[std::numeric_limits<int>::digits10 + 1];
+        const auto end = std::to_chars(digits, digits + sizeof digits, value).ptr;
+        const std::string_view text(digits, static_cast<std::size_t>(end - digits));
+        for (auto i = std::min<std::size_t>(places, 309); i > text.size(); --i) *this += '0';
+        *this += text;
+    }
+    void flush() {
+        output_ += std::string_view(bytes_, size_);
+        size_ = 0;
+    }
+private:
+    const TextOutput& output_;
+    std::size_t size_ = 0;
+    char bytes_[CacheDefaults::TextWindows::time_work_bytes];
+};
 
-// Render one libc directive. Keep the marker separate from the caller's
-// bytes. For a wide field let libc choose the pad byte and sign placement
-// on a short field, then extend its leading padding directly at the sink.
-char time_directive(TimeTokens& tokens, const std::tm& fields, time_t seconds,
-                    const TextOutput& output) {
-    if (tokens.peek() == 's') {
-        output += std::to_string(static_cast<long long>(seconds));
-        return tokens.take();
-    }
-    const auto original = tokens;
-    std::size_t length = 1;
-    char flags[64] = " %";
-    std::size_t pos = 2;
-    char pad = 0;
-    bool upper = false, invert = false;
-    while (tokens.peek() && std::strchr("_-0^#", tokens.peek())) {
-        const char c = tokens.take();
-        if (c == '^') upper = true;
-        else if (c == '#') invert = true;
-        else pad = c;
-        ++length;
-    }
-    if (pad) flags[pos++] = pad;
-    if (upper) flags[pos++] = '^';
-    if (invert) flags[pos++] = '#';
-    std::size_t width = 0;
-    constexpr auto maximum = static_cast<std::size_t>(std::numeric_limits<int>::max());
-    while (tokens.peek() >= '0' && tokens.peek() <= '9') {
-        const auto digit = static_cast<std::size_t>(tokens.take() - '0');
-        width = width > (maximum - digit) / 10 ? maximum : width * 10 + digit;
-        ++length;
-    }
-    constexpr auto work = CacheDefaults::TextWindows::time_work_bytes;
-    constexpr auto probe = work / 2;
-    if (width)
-        pos = std::to_chars(flags + pos, flags + sizeof flags - 3, std::min(width, probe)).ptr - flags;
-    if (tokens.peek() == 'E' || tokens.peek() == 'O') {
-        flags[pos++] = tokens.take();
-        ++length;
-    }
-    const char spec = tokens.take();
-    if (spec) { flags[pos++] = spec; ++length; }
-    char buffer[work];
-    const auto written = std::strftime(buffer, sizeof buffer, flags, &fields);
-    if (!written) throw coded<std::length_error>(time_format_storage_failure);
-    std::string_view rendered(buffer + 1, written - 1);
-    auto repeat = [&](std::size_t count, char byte) {
-        // The unused end of the render window is also the padding buffer.
-        const auto capacity = sizeof buffer - written;
-        const auto n = std::min(capacity, count);
-        std::memset(buffer + written, byte, n);
-        while (count) {
-            const auto piece = std::min(count, n);
-            output += std::string_view(buffer + written, piece);
-            count -= piece;
-        }
+// Writes the field of `places` equal letters. False: the letter has no meaning.
+bool write_time_field(TimeText& text, const TimeFields& time, char letter, std::size_t places) {
+    static constexpr std::string_view months[] = {
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"};
+    static constexpr std::string_view weekdays[] = {
+        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+    const std::tm& at = time.local;
+    const int year = at.tm_year + 1900, weekday = at.tm_wday, half_day = at.tm_hour % 12;
+    const long minutes = at.tm_gmtoff / 60;
+    // Weeks begin on Sunday, and the one that holds 1 January is the first of
+    // its year, also for the days of December in it.
+    const bool next_year = at.tm_mon == 11 && at.tm_mday + 6 - weekday > 31;
+    // The week of a day that is counted from 1 in its month or year.
+    const auto week = [&](int day) { return (day - weekday + 5) / 7 + 1; };
+    const auto number = [&](int value) { text.number(value, places); };
+    const auto name = [&](std::string_view brief, std::string_view full) {
+        text += places < 4 ? brief : full;
     };
-    // libc echoes unknown directives. Preserve the original spelling even
-    // when the flag sequence was reduced or the width was rendered in parts.
-    const std::string_view spelling(flags + 1, pos - 1);
-    if (rendered.size() >= spelling.size() && rendered.substr(rendered.size() - spelling.size()) == spelling) {
-        if (width > length && rendered.size() > spelling.size()) repeat(width - length, rendered.front());
-        output += '%';
-        auto copy = original;
-        for (std::size_t i = 1; i < length; ++i) output += copy.take();
-    } else {
-        if (width > probe && rendered.size() == probe) {
-            if (rendered.front() == '-' || rendered.front() == '+') {
-                output += rendered.front();
-                rendered.remove_prefix(1);
-            }
-            repeat(width - probe, rendered.front());
-        }
-        output += rendered;
-    }
-    return spec;
-}
-
-// Render the common case in one call. Token replacement never increases
-// length, so the token buffer can be reused for the rendered bytes.
-bool time_format_batch(std::string_view pattern, const std::tm& fields,
-                       time_t seconds, const TextOutput& output, bool offsets) {
-    constexpr auto work = CacheDefaults::TextWindows::time_work_bytes;
-    if (pattern.size() >= work) return false;
-    char buffer[work], marked[work];
-    TimeTokens tokens(pattern);
-    std::size_t size = 0;
-    while (const char c = tokens.take()) buffer[size++] = c;
-    const std::string_view fmt(buffer, size);
-    marked[0] = ' ';
-    std::size_t used = 1, directives = 0, width = 0;
-    for (std::size_t pos = 0; pos < fmt.size();) {
-        if (fmt[pos] == '%') {
-            const auto start = pos;
-            pos = time_format_directive_end(fmt, start);
-            if (pos == start + 2 && fmt[start + 1] == 's') {
-                const auto end = std::to_chars(marked + used, marked + work - 1,
-                                               static_cast<long long>(seconds));
-                if (end.ec != std::errc{}) return false;
-                used = end.ptr - marked;
-            } else {
-                if (pos - start >= work - used) return false;
-                std::memcpy(marked + used, fmt.data() + start, pos - start);
-                used += pos - start;
-                ++directives;
-                std::size_t i = start + 1, digits = 0;
-                while (i < pos && std::strchr("_-0^#", fmt[i])) ++i;
-                while (i < pos && fmt[i] >= '0' && fmt[i] <= '9' && digits < work)
-                    digits = 10 * digits + static_cast<unsigned>(fmt[i++] - '0');
-                width = std::max(width, digits);
-            }
-        } else if (offsets && fmt[pos] == 'Z' && (!pos || fmt[pos - 1] != 'Z')
-                   && (pos + 1 == fmt.size() || fmt[pos + 1] != 'Z')) {
-            if (work - used <= 5) return false;
-            const auto minutes = std::abs(fields.tm_gmtoff / 60);
-            if (minutes / 60 >= 100) return false;
-            marked[used++] = fields.tm_gmtoff < 0 ? '-' : '+';
-            marked[used++] = static_cast<char>('0' + minutes / 600);
-            marked[used++] = static_cast<char>('0' + minutes / 60 % 10);
-            marked[used++] = static_cast<char>('0' + minutes % 60 / 10);
-            marked[used++] = static_cast<char>('0' + minutes % 10);
-            ++pos;
+    const auto years = [&](int value) {
+        if (value < 1) value = 1 - value; // the year before 1 is 1 BC
+        number(places == 2 ? value % 100 : value);
+    };
+    const auto offset = [&](bool with_minutes, std::string_view between) {
+        const int size = static_cast<int>(minutes < 0 ? -minutes : minutes);
+        text += minutes < 0 ? '-' : '+';
+        text.number(size / 60, 2);
+        if (!with_minutes) return;
+        text += between;
+        text.number(size % 60, 2);
+    };
+    switch (letter) {
+    case 'G': text += year < 1 ? "BC" : "AD"; break;
+    case 'y': years(year); break;
+    case 'Y': years(year + next_year); break;
+    case 'M':
+    case 'L':
+        if (places < 3) number(at.tm_mon + 1);
+        else name(months[at.tm_mon].substr(0, 3), months[at.tm_mon]);
+        break;
+    case 'w': number(next_year ? 1 : week(at.tm_yday + 1)); break;
+    case 'W': number(week(at.tm_mday)); break;
+    case 'D': number(at.tm_yday + 1); break;
+    case 'd': number(at.tm_mday); break;
+    case 'F': number((at.tm_mday - 1) / 7 + 1); break;
+    case 'E': name(weekdays[weekday].substr(0, 3), weekdays[weekday]); break;
+    case 'u': number(weekday ? weekday : 7); break;
+    case 'a': text += at.tm_hour < 12 ? "AM" : "PM"; break;
+    case 'H': number(at.tm_hour); break;
+    case 'k': number(at.tm_hour ? at.tm_hour : 24); break;
+    case 'K': number(half_day); break;
+    case 'h': number(half_day ? half_day : 12); break;
+    case 'm': number(at.tm_min); break;
+    case 's': number(at.tm_sec); break;
+    case 'S': number(time.millisecond); break;
+    case 'z':
+        if (const auto* names = tz_util::zone_names(time.zone)) {
+            const auto& chosen = at.tm_isdst > 0 ? names->daylight : names->standard;
+            name(chosen.brief, chosen.full);
+        } else if (minutes == 0) {
+            name("GMT", "Greenwich Mean Time");
         } else {
-            if (used == work - 1) return false;
-            marked[used++] = fmt[pos++];
+            text += "GMT";
+            offset(true, ":");
         }
+        break;
+    case 'Z': offset(true, ""); break;
+    case 'X':
+        if (places > 3) return false;
+        if (minutes == 0) text += 'Z';
+        else offset(places > 1, places > 2 ? ":" : "");
+        break;
+    default: return false;
     }
-    marked[used] = '\0';
-    const auto ceiling = used + 1 + directives * (width + 64);
-    const auto written = std::strftime(buffer, std::min(work, ceiling), marked, &fields);
-    if (!written) {
-        if (ceiling <= work) throw coded<std::length_error>(time_format_storage_failure);
-        return false;
-    }
-    output += std::string_view(buffer + 1, written - 1);
     return true;
 }
 
-void time_format_unquoted(std::string_view pattern, const std::tm& fields,
-                          time_t unix_seconds, const TextOutput& output, bool offsets = true) {
-    if (time_format_batch(pattern, fields, unix_seconds, output, offsets)) return;
-    TimeTokens tokens(pattern);
-    char previous = 0;
-    while (char c = tokens.take()) {
-        if (c == '%') {
-            previous = time_directive(tokens, fields, unix_seconds, output);
-            continue;
-        }
-        if (offsets && c == 'Z' && previous != 'Z' && tokens.peek() != 'Z') {
-            const long minutes = fields.tm_gmtoff / 60;
-            const long magnitude = minutes < 0 ? -minutes : minutes;
-            output += fields.tm_gmtoff < 0 ? '-' : '+';
-            const std::string hours = std::to_string(magnitude / 60);
-            if (hours.size() < 2) output += '0';
-            output += hours;
-            output += static_cast<char>('0' + magnitude % 60 / 10);
-            output += static_cast<char>('0' + magnitude % 10);
-        } else {
-            output += c;
-        }
-        previous = c;
-    }
-}
-
-bool time_format_has_unmatched_quote(std::string_view pattern) {
-    // Check whether consuming raw directives leaves a partial quoted span.
-    bool quoted = false;
-    for (size_t pos = 0; pos < pattern.size(); ++pos) {
-        if (pattern[pos] == '\'') {
-            if (quoted && pos + 1 < pattern.size() && pattern[pos + 1] == '\'') {
-                ++pos;
-            } else {
-                quoted = !quoted;
-            }
-        } else if (!quoted && pattern[pos] == '%') {
-            pos = time_format_directive_end(pattern, pos) - 1;
-        }
-    }
-    return quoted;
-}
-
-void time_format_pattern(std::string_view format, const std::tm& fields,
-                         time_t unix_seconds, const TextOutput& result) try {
+void time_format_pattern(std::string_view format, const TimeFields& time,
+                         const TextOutput& result) try {
     const auto pattern = format.substr(0, format.find('\0'));
-    // Validate the supplied quotes before the raw directive scanner runs.
-    // Both a quoted span and a doubled apostrophe consume a pair.
-    if (std::count(pattern.begin(), pattern.end(), '\'') % 2 != 0)
+    TimeText text(result);
+    bool quoted = false, valid = true;
+    for (std::size_t at = 0; valid && at < pattern.size();) {
+        const char c = pattern[at];
+        if (c == '\'') {
+            // Two quotes in a row are one quote, inside a quoted text as well.
+            const bool pair = pattern.substr(at, 2) == "''";
+            if (pair) text += c;
+            else quoted = !quoted;
+            at += pair ? 2 : 1;
+        } else if (!quoted && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
+            const auto end = std::min(pattern.find_first_not_of(c, at), pattern.size());
+            valid = write_time_field(text, time, c, end - at);
+            at = end;
+        } else {
+            text += c;
+            ++at;
+        }
+    }
+    if (quoted || !valid)
         invalid_format("str.format_time", "unparseable",
                        "Invalid `format` value for the str.format_time() function: `" + std::string(pattern) + "`.");
-    if (time_format_has_unmatched_quote(pattern)) {
-        return time_format_unquoted(pattern, fields, unix_seconds, result, false);
-    }
-
-    size_t pos = 0;
-    while (pos < pattern.size()) {
-        size_t first_quote = pos;
-        while (first_quote < pattern.size() && pattern[first_quote] != '\'') {
-            if (pattern[first_quote] == '%') {
-                first_quote = time_format_directive_end(pattern, first_quote);
-            } else {
-                ++first_quote;
-            }
-        }
-        if (first_quote == pattern.size()) {
-            time_format_unquoted(pattern.substr(pos), fields, unix_seconds, result);
-            break;
-        }
-        time_format_unquoted(pattern.substr(pos, first_quote - pos), fields, unix_seconds, result);
-        pos = first_quote + 1;
-        // Append quoted bytes directly so even a percent stays literal.
-        while (pos < pattern.size()) {
-            const char ch = pattern[pos++];
-            if (ch == '\'') {
-                if (pos == pattern.size() || pattern[pos] != '\'') break;
-                ++pos;
-            }
-            result += ch;
-        }
-    }
+    text.flush();
 } catch (const std::bad_alloc&) {
     throw coded<std::length_error>(time_format_storage_failure);
 } catch (const std::length_error&) {
@@ -895,20 +760,17 @@ void time_format_pattern(std::string_view format, const std::tm& fields,
 void format_time_to(long long timestamp_ms, std::string_view format,
                     const std::string& timezone_in, const TextOutput& output) {
     const std::string& timezone = tz_util::resolve_script_timezone(timezone_in, "format_time");
-    const time_t secs = static_cast<time_t>(timestamp_ms / 1000 - (timestamp_ms % 1000 < 0));
-    struct tm tm_buf;
+    const bool before = timestamp_ms % 1000 < 0; // the second began before it
+    const time_t secs = static_cast<time_t>(timestamp_ms / 1000 - before);
+    TimeFields time{{}, static_cast<int>(timestamp_ms % 1000 + before * 1000), timezone};
     if (!timezone.empty() && timezone != "UTC" && timezone != "Etc/UTC") {
         tz_util::ScopedTimezone guard(timezone);
-        localtime_r(&secs, &tm_buf);
-        return time_format_pattern(format, tm_buf, secs, output);
+        localtime_r(&secs, &time.local);
+    } else {
+        gmtime_r(&secs, &time.local);
+        time.local.tm_gmtoff = 0;
     }
-    gmtime_r(&secs, &tm_buf);
-    tm_buf.tm_gmtoff = 0;
-    // strftime may read TZ (libc is allowed to call tzset), so the UTC fields
-    // are formatted under the environment lock too: no TZ switch, and no read
-    // while another thread switches or restores.
-    const tz_util::EnvironmentLock environment;
-    time_format_pattern(format, tm_buf, secs, output);
+    time_format_pattern(format, time, output);
 }
 
 } // namespace

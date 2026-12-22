@@ -574,6 +574,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: `str.format`: with `7` as the value, the invalid argument number in `"{x}"` or `"{9223372036854775808}"` now stops the run with `pine_invalid_argument`, `unparseable`; 1.16.0 returned the format string as written.
 - Changed: `str.format`: formatting the text `"7"` with `"{0,number}"` now stops the run with `pine_invalid_argument`, `unsupported_combination`; 1.16.0 returned `"7"`.
 - Changed: `str.format`: formatting `0` or `"x"` with `"{0,date}"` now stops the run with `pine_invalid_argument`, `unsupported_combination`; 1.16.0 returned `"{0,date}"` for `0` and `"x"` for `"x"`.
+- 2.0.0, breaking for Pine scripts: `str.format_time()` now reads every pattern letter, such as `EEE` for `Sun`, `MMM` for `Feb`, `H` and `h` for the hour, `a` for `AM` or `PM` and `z` for the time zone. A letter without a meaning stops the run, so words in a pattern need quotes, as in `yyyy-MM-dd'T'HH:mm`. A `%` stands as it is. 1.16.0 knew only `yyyy`, `MM`, `dd`, `HH`, `mm`, `ss` and `Z`, printed other letters as they stood, and read `%b` as a format code of the C library.
 - Changed: `str.format_time`: the unmatched quote in `str.format_time(0,"yyyy'","UTC")` now stops the run with `pine_invalid_argument`, `unparseable`; 1.16.0 returned `"1970'"`.
 - Changed: `str.split` with an empty separator gives one part for each character; it gave the whole text as one part (#1723).
 - Changed: `str.tostring(1.5, format.mintick)` prints `1.50` when the tick is 0.25; 1.16.0 printed `1.5`.

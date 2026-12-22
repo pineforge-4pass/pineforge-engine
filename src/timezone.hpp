@@ -45,7 +45,7 @@ const std::string& resolve_script_timezone(const std::string& timezone, const ch
 // The environment lock is the one lock every environment access in the
 // engine's own sources takes: this guard's switch and restore, the libc
 // conversions under it, and every other environment read (environment_value
-// and EnvironmentLock below). It is one lock per engine image: a host's own
+// below). It is one lock per engine image: a host's own
 // code, and a second independently linked engine image with its own lock,
 // are not serialized by it; cross-image parallel atomicity remains open.
 //
@@ -135,19 +135,6 @@ private:
     const ZoneRestoreScope* previous_;
     mutable std::optional<std::string> root_;
     mutable std::uint64_t generation_ = 0;
-};
-
-// The environment lock with no zone switch, for a libc call that may read TZ
-// where the caller has no zone to install (strftime on UTC fields).
-class EnvironmentLock {
-public:
-    EnvironmentLock();
-
-    EnvironmentLock(const EnvironmentLock&) = delete;
-    EnvironmentLock& operator=(const EnvironmentLock&) = delete;
-
-private:
-    std::unique_lock<std::recursive_mutex> lock_;
 };
 
 // std::getenv(name) with the lookup made under the environment lock. For a

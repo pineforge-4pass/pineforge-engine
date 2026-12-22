@@ -152,7 +152,7 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
         CacheDefaults::default_order_bytes, // settings changed during a stream
         CacheDefaults::calendar_text_bytes, CacheDefaults::calendar_context_bytes,
         CacheDefaults::calendar_argument_bytes, session_argument_bytes(),
-        2 * Text::chunk_bytes + 2 * Text::time_work_bytes + Text::path_bytes,
+        2 * Text::chunk_bytes + Text::time_work_bytes + Text::path_bytes,
         // The metric fold, its curve reader, two curve writers and one window.
         5 * report_sink::kScratchBlockBytes);
     // A host without work files gets its order tables as one block, held for the whole run.

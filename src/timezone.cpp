@@ -392,9 +392,6 @@ ZoneRestoreScope::~ZoneRestoreScope() noexcept {
     restore_zone(debt.caller_had_zone ? debt.caller_zone : nullptr);
 }
 
-EnvironmentLock::EnvironmentLock()
-    : lock_(timezone_mutex()) {}
-
 const char* environment_value(const char* name) noexcept {
     const std::lock_guard<std::recursive_mutex> lock(timezone_mutex());
     return std::getenv(name);

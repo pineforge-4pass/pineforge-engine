@@ -69,7 +69,11 @@ std::string str_format_values(const std::string& fmt,
 std::string str_format(const std::string& fmt,
                        const std::vector<std::string>& args);
 
-// An unmatched quote in the pattern raises pine_invalid_argument.
+// The time in the zone, by a pattern of java.text.SimpleDateFormat with English
+// names and weeks that begin on Sunday. A run of one of the letters
+// GyYMLwWDdFEuaHkKhmsSzZX is one field. A text in single quotes and every sign
+// that is no letter stand as they are. Another letter and an unmatched quote
+// raise pine_invalid_argument.
 std::string str_format_time(long long timestamp_ms,
                             const std::string& format,
                             const std::string& timezone);
