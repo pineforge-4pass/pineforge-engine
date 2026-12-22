@@ -103,7 +103,8 @@ class MemoryBacking {
   FixedMemoryScratchBacking memory_;
 };
 
-// Counts only real ScratchBacking reads, below the resident page cache.
+// Counts only real ScratchBacking reads and writes, below the resident page
+// cache.
 class CountingBacking final : public ScratchBacking {
  public:
   explicit CountingBacking(ScratchBacking& inner) noexcept
@@ -111,6 +112,7 @@ class CountingBacking final : public ScratchBacking {
 
   std::uint64_t page_count() const noexcept override { return inner_.page_count(); }
   std::uint64_t reads() const noexcept { return reads_; }
+  std::uint64_t writes() const noexcept { return writes_; }
 
  protected:
   ScratchStatus do_read_page(ScratchPageId id,
@@ -120,6 +122,7 @@ class CountingBacking final : public ScratchBacking {
   }
   ScratchStatus do_write_page(ScratchPageId id,
                               ScratchBytes source) noexcept override {
+    ++writes_;
     return inner_.write_page(id, source);
   }
   ScratchStatus do_sync(ScratchDurability durability) noexcept override {
@@ -129,6 +132,7 @@ class CountingBacking final : public ScratchBacking {
  private:
   ScratchBacking& inner_;
   mutable std::uint64_t reads_ = 0;
+  std::uint64_t writes_ = 0;
 };
 
 class FaultBacking final : public ScratchBacking {
@@ -532,6 +536,10 @@ void check_read_cache_mutations() {
   REQUIRE(store->resize(id, 1024));
   require_bytes(*store, id, 512, std::array<unsigned char, 3>{{0, 0, 0}});
   require_byte(*store, id, 1023, 0);
+  // expectation corrected: growing recreates the chunk -> the first write
+  // does, because chunks are "published on first write" (o1_store.hpp).
+  const unsigned char zero = 0;
+  REQUIRE(store->write(id, 512, &zero, 1) == 1);
 
   // expectation corrected: a put of another object clears this object's
   // entries -> it keeps them, because it moves no handle of this object. An
@@ -924,6 +932,140 @@ void check_sparse_resize_and_release() {
   std::printf("O1STORE sparse shrink, zero regrowth and release ok\n");
 }
 
+// ---------------------------------------------------------------- writes in place
+
+void check_small_write_changes_one_page() {
+  const Shape shape = default_shape();
+  MemoryBacking memory(1024, shape.page_bytes);
+  CountingBacking backing(memory.get());
+  auto store = Store::open(shape, backing);
+  constexpr std::uint64_t kBytes = 16 * 1024;
+  const Id id = store->create(kBytes, 8);
+  fill_pattern(*store, id, 5);
+  std::vector<unsigned char> expected = read_object(*store, id);
+  const std::uint64_t extent = backing.page_count();
+  for (std::uint64_t offset = 0; offset < kBytes; offset += shape.chunk_bytes) {
+    const std::uint64_t value = UINT64_C(0x1122334455667788) + offset;
+    const auto before = backing.writes();
+    REQUIRE(store->write(id, offset, &value, sizeof value) == sizeof value);
+    // The old bytes of the page, the end of the journal, the page itself and
+    // the superblock: one changed page and nothing else.
+    REQUIRE(backing.writes() - before == 4);
+    std::memcpy(expected.data() + offset, &value, sizeof value);
+  }
+  REQUIRE(backing.page_count() == extent);
+  REQUIRE(read_object(*store, id) == expected);
+  std::printf("O1STORE a small write into a full chunk changes one page ok\n");
+}
+
+struct ModelObject {
+  Id id = 0;
+  std::vector<unsigned char> bytes;
+};
+
+void require_model(Store& store, const std::vector<ModelObject>& model) {
+  std::uint64_t bytes_live = 0;
+  for (const ModelObject& object : model) {
+    REQUIRE(store.alive(object.id));
+    REQUIRE(read_object(store, object.id) == object.bytes);
+    bytes_live += object.bytes.size();
+  }
+  REQUIRE(store.stats().bytes_live == bytes_live);
+  REQUIRE(store.stats().objects_live == model.size());
+}
+
+// Every object beside a plain vector that takes the same edits. Writes meet
+// chunks that are full, short and absent; resizes move the end within a chunk
+// and over many; a third of the transactions is rolled back or abandoned.
+void check_random_run_against_vectors() {
+  struct Run {
+    std::uint32_t page_bytes;
+    std::uint32_t resident_pages;
+    std::uint32_t chunk_bytes;
+    std::uint32_t index_slots;
+    std::uint64_t most_bytes;
+  };
+  const std::array<Run, 6> runs{{
+      {512, 2, 512, 1, 5000},
+      {512, 3, 16, 4, 600},
+      {512, 4, 4096, 4, 14000},
+      {4096, 2, 1024, 1, 6000},
+      {4096, 8, 1024, 4, 6000},
+      {4096, 64, 1024, 4, 6000},
+  }};
+  for (const Run& run : runs) {
+    Shape shape = default_shape();
+    shape.page_bytes = run.page_bytes;
+    shape.resident_pages = run.resident_pages;
+    shape.chunk_bytes = run.chunk_bytes;
+    shape.index_slots = run.index_slots;
+    MemoryBacking memory((std::size_t{1} << 24) / run.page_bytes, run.page_bytes);
+    auto store = Store::open(shape, memory.get());
+    XorShift random(run.page_bytes * 31 + run.resident_pages * 7 + run.chunk_bytes);
+    const auto below = [&random](std::uint64_t bound) { return random.next() % bound; };
+    std::vector<ModelObject> committed;
+    std::vector<ModelObject> live;
+    std::vector<unsigned char> source;
+    Id last_id = 0;
+    std::size_t undone = 0;
+    for (int round = 0; round < 400; ++round) {
+      // One round in four has no transaction: each edit commits by itself.
+      std::unique_ptr<Tx> outer;
+      if (below(4) != 0) outer = store->begin();
+      const std::uint64_t edits = 1 + below(12);
+      for (std::uint64_t edit = 0; edit < edits; ++edit) {
+        const std::uint64_t what = below(100);
+        if (live.empty() || (what < 10 && live.size() < 24)) {
+          const std::uint64_t size = below(run.most_bytes);
+          last_id = store->create(size, 8);
+          live.push_back({last_id, std::vector<unsigned char>(static_cast<std::size_t>(size), 0)});
+          continue;
+        }
+        const std::size_t at = static_cast<std::size_t>(below(live.size()));
+        ModelObject& object = live[at];
+        if (what < 75) {
+          const std::size_t offset = static_cast<std::size_t>(below(object.bytes.size() + 1));
+          source.resize(1 + static_cast<std::size_t>(below(what < 60 ? 64 : 3000)));
+          for (unsigned char& byte : source) byte = static_cast<unsigned char>(random.next() >> 24);
+          const std::size_t fits = std::min(source.size(), object.bytes.size() - offset);
+          REQUIRE(store->write(object.id, offset, source.data(), source.size()) == fits);
+          std::copy(source.begin(), source.begin() + static_cast<std::ptrdiff_t>(fits),
+                    object.bytes.begin() + static_cast<std::ptrdiff_t>(offset));
+        } else if (what < 94) {
+          const std::uint64_t size = below(run.most_bytes);
+          REQUIRE(store->resize(object.id, size));
+          object.bytes.resize(static_cast<std::size_t>(size), 0);
+        } else {
+          store->release(object.id);
+          live.erase(live.begin() + static_cast<std::ptrdiff_t>(at));
+        }
+      }
+      if (!live.empty()) {
+        const ModelObject& object = live[static_cast<std::size_t>(below(live.size()))];
+        REQUIRE(read_object(*store, object.id) == object.bytes);
+      }
+      if (outer != nullptr && below(3) == 0) {
+        if (below(2) == 0) outer->rollback();
+        outer.reset();  // An open handle that goes away undoes its edits too.
+        live = committed;
+        ++undone;
+        require_model(*store, live);
+        continue;
+      }
+      if (outer != nullptr) outer->commit();
+      outer.reset();
+      committed = live;
+      if (round % 8 == 0) require_model(*store, live);
+    }
+    REQUIRE(undone > 50);
+    require_model(*store, live);
+    store.reset();
+    store = Store::reopen(shape, memory.get(), last_id + 1);
+    require_model(*store, live);
+  }
+  std::printf("O1STORE random writes, resizes, releases and rollbacks equal plain vectors ok\n");
+}
+
 // ---------------------------------------------------------------- lifecycle
 
 void check_lifecycle() {
@@ -974,6 +1116,12 @@ void check_lifecycle() {
   std::vector<unsigned char> prefix(original.size());
   REQUIRE(store->read(growing, 0, prefix.data(), prefix.size()) == prefix.size());
   REQUIRE(prefix == original);
+  // expectation corrected: the backing outgrows the window when the object
+  // grows -> when the new part is written, because chunks are "published on
+  // first write" (o1_store.hpp).
+  const std::vector<unsigned char> filler(70000 - original.size(), 0x5a);
+  REQUIRE(store->write(growing, original.size(), filler.data(), filler.size()) ==
+          filler.size());
   const std::uint64_t marker = UINT64_C(0xfeedfacecafebeef);
   REQUIRE(store->write(growing, 70000 - 8, &marker, 8) == 8);
   std::uint64_t marker_back = 0;
@@ -1273,6 +1421,13 @@ void check_never_refuses() {
   const std::uint64_t huge = UINT64_C(8) * 1024 * 1024;
   REQUIRE(store->resize(id, huge));
   REQUIRE(store->size(id) == huge);
+  // expectation corrected: the backing holds the 8 MiB when the object has
+  // grown -> when they are written, because chunks are "published on first
+  // write" (o1_store.hpp).
+  const std::vector<unsigned char> filler(
+      static_cast<std::size_t>(huge) - prefix.size(), 0x5a);
+  REQUIRE(store->write(id, prefix.size(), filler.data(), filler.size()) ==
+          filler.size());
   const Stats after = store->stats();
   require_cache_bytes(*store, scratch_bytes); // One object, now 8,192 chunks.
   REQUIRE(after.bytes_resident <= ceiling);
@@ -1657,9 +1812,18 @@ void check_flattened_transactions() {
   const Id victim = small->create(64, 8);
   fill_pattern(*small, victim, 99);
   const std::uint64_t victim_baseline = object_checksum(*small, victim);
+  constexpr std::size_t failed_allocation_bytes =
+      static_cast<std::size_t>(UINT64_C(4) * 1024 * 1024);
+  const std::vector<unsigned char> allocation_payload(
+      failed_allocation_bytes, 0x5a);
   auto poisoned = small->begin();
-  REQUIRE(throws_runtime_error(
-      [&] { (void)small->resize(victim, UINT64_C(4) * 1024 * 1024); }));
+  // expectation corrected: growing past the end of the backing fails -> writing
+  // there does, because chunks are "published on first write" (o1_store.hpp).
+  REQUIRE(small->resize(victim, failed_allocation_bytes));
+  REQUIRE(throws_runtime_error([&] {
+    (void)small->write(victim, 0, allocation_payload.data(),
+                       allocation_payload.size());
+  }));
   std::uint8_t byte = 0;
   REQUIRE(throws_logic_error([&] { (void)small->write(victim, 0, &byte, 1); }));
   REQUIRE(throws_logic_error([&] { poisoned->commit(); }));
@@ -1668,12 +1832,8 @@ void check_flattened_transactions() {
   const Id usable = small->create(16, 1);
   REQUIRE(small->alive(usable));
   auto failed_allocation_tx = small->begin();
-  constexpr std::size_t failed_allocation_bytes =
-      static_cast<std::size_t>(UINT64_C(4) * 1024 * 1024);
   const Id failed_allocation =
       small->create(failed_allocation_bytes, 1);
-  const std::vector<unsigned char> allocation_payload(
-      failed_allocation_bytes, 0x5a);
   REQUIRE(throws_runtime_error([&] {
     (void)small->write(failed_allocation, 0, allocation_payload.data(),
                        allocation_payload.size());
@@ -2401,6 +2561,8 @@ int main() {
     check_lazy_chunk_creation();
     check_sparse_chunk_straddling_read();
     check_sparse_resize_and_release();
+    check_small_write_changes_one_page();
+    check_random_run_against_vectors();
     check_lifecycle();
     check_shape_caps();
     check_chunk_boundaries_and_rollback();

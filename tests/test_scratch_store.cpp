@@ -74,6 +74,7 @@ static_assert(noexcept(std::declval<CommandScratchStore&>().begin())
               && noexcept(std::declval<CommandScratchStore&>().put(std::declval<const ScratchByteSource&>(),
                                                             std::declval<const ScratchByteSource&>(),
                                                             std::declval<ScratchHandle&>()))
+              && noexcept(std::declval<CommandScratchStore&>().overwrite(ScratchHandle{}, 0, ScratchBytes{}))
               && noexcept(std::declval<CommandScratchStore&>().erase(ScratchHandle{}))
               && noexcept(std::declval<CommandScratchStore&>().commit(ScratchDurability::buffered))
               && noexcept(std::declval<CommandScratchStore&>().rollback()), "no mutation throws");
@@ -221,7 +222,7 @@ struct OrderProbe {
     std::uint64_t max_end = 0;         // largest offset + length any comparison read
     CommandScratchStore* victim = nullptr;    // when set, the first comparison attacks it
     bool attempted = false;
-    std::array<ScratchStatus, 5> attempts{};
+    std::array<ScratchStatus, 6> attempts{};
 };
 
 void try_mutations(OrderProbe& probe) noexcept {
@@ -233,6 +234,7 @@ void try_mutations(OrderProbe& probe) noexcept {
     probe.attempts[2] = probe.victim->erase(1);
     probe.attempts[3] = probe.victim->commit(ScratchDurability::buffered);
     probe.attempts[4] = probe.victim->rollback();
+    probe.attempts[5] = probe.victim->overwrite(1, 0, ScratchBytes{raw.data(), 1});
 }
 
 ScratchStatus enter_compare(void* context) noexcept {
@@ -408,6 +410,10 @@ public:
             if (row.handle == handle) return &row;
         return nullptr;
     }
+    void overwrite(ScratchHandle handle, std::size_t offset, const Text& bytes) {
+        for (Row& row : rows)
+            if (row.handle == handle) row.value.replace(offset, bytes.size(), bytes);
+    }
 
     std::vector<Row> rows;
     ScratchHandle next_handle = 1;
@@ -467,8 +473,9 @@ struct Counters {
 };
 
 // Wraps a fixed-memory backing and can fail one write (optionally tearing it:
-// the first half of the new bytes lands, then io_error), every read, or every
-// sync. Everything the store sends is charged through the observer given here.
+// the first half of the new bytes lands, then io_error), one read, every read,
+// or every sync. Everything the store sends is charged through the observer
+// given here.
 class FaultBacking final : public ScratchBacking {
 public:
     FaultBacking(FixedMemoryScratchBacking& inner, ScratchIoObserver observer)
@@ -482,6 +489,8 @@ public:
         writes_since_arm_ = 0;
     }
     void disarm_write() { fail_write_at_ = 0; }
+    void arm_read(std::uint64_t nth) { reads_until_fault_ = nth; }
+    void disarm_read() { reads_until_fault_ = 0; }
     void fail_reads(bool on) { fail_reads_ = on; }
     void fail_syncs(bool on) { fail_syncs_ = on; }
     std::uint64_t write_faults() const { return write_faults_; }
@@ -490,7 +499,7 @@ public:
 
 protected:
     ScratchStatus do_read_page(ScratchPageId id, ScratchBuffer destination) const noexcept override {
-        if (fail_reads_) {
+        if (fail_reads_ || (reads_until_fault_ != 0 && --reads_until_fault_ == 0)) {
             ++read_faults_;
             return ScratchStatus::io_error;
         }
@@ -534,6 +543,7 @@ private:
     std::uint64_t fail_write_at_ = 0;
     std::uint64_t writes_since_arm_ = 0;
     std::uint64_t write_faults_ = 0;
+    mutable std::uint64_t reads_until_fault_ = 0;
     mutable std::uint64_t read_faults_ = 0;
     std::uint64_t sync_faults_ = 0;
 };
@@ -618,6 +628,17 @@ ScratchHandle put_ok(CommandScratchStore& store, Model& model, const Text& key, 
 void erase_ok(CommandScratchStore& store, Model& model, ScratchHandle handle) {
     require_status(store.erase(handle), ScratchStatus::ok, "erase of a live handle");
     require(model.erase(handle), "the model held the handle");
+}
+
+void overwrite_ok(CommandScratchStore& store, Model& model, ScratchHandle handle, std::size_t offset,
+                  const Text& bytes) {
+    const std::size_t taken = global_allocation::allocations + global_allocation::refused;
+    global_allocation::refusing = true;
+    const ScratchStatus status = store.overwrite(handle, offset, bytes_of(bytes));
+    global_allocation::refusing = false;
+    require_status(status, ScratchStatus::ok, "overwrite");
+    require(global_allocation::allocations + global_allocation::refused == taken, "an overwrite asks for no heap");
+    model.overwrite(handle, offset, bytes);
 }
 
 void begin_ok(CommandScratchStore& store) { require_status(store.begin(), ScratchStatus::ok, "begin"); }
@@ -916,6 +937,8 @@ void refuse_mutations(CommandScratchStore& store, const char* where) {
     require_status(store.put(key_source, value_source, handle), ScratchStatus::programming_error,
                    w + ": put from a callback");
     require(handle == 0xBAD, w + ": a refused put leaves its output");
+    require_status(store.overwrite(1, 0, bytes_of(value)), ScratchStatus::programming_error,
+                   w + ": overwrite from a callback");
     require_status(store.erase(1), ScratchStatus::programming_error, w + ": erase from a callback");
     require_status(store.commit(ScratchDurability::buffered), ScratchStatus::programming_error,
                    w + ": commit from a callback");
@@ -936,6 +959,8 @@ void check_rollback_only(CommandScratchStore& store, std::size_t page_size) {
     require_status(store.put(key_source, value_source, handle), ScratchStatus::programming_error,
                    "put in a rollback-only transaction");
     require(handle == 0xDEAD, "a refused put leaves its output");
+    require_status(store.overwrite(1, 0, bytes_of(value)), ScratchStatus::programming_error,
+                   "overwrite in a rollback-only transaction");
     require_status(store.erase(1), ScratchStatus::programming_error, "erase in a rollback-only transaction");
     require_status(store.commit(ScratchDurability::buffered), ScratchStatus::programming_error,
                    "commit of a rollback-only transaction");
@@ -2199,6 +2224,7 @@ void expect_unusable(CommandScratchStore& store, ScratchStatus open_status, cons
     require_status(store.status(), open_status, w + ": open status");
     require(!store.transaction_active() && store.record_count() == 0, w + ": an unusable store holds nothing");
     require_status(store.begin(), ScratchStatus::programming_error, w + ": begin");
+    require_status(store.overwrite(1, 0, ScratchBytes{}), ScratchStatus::programming_error, w + ": overwrite");
     ScratchHandle first = 0xBAD;
     require_status(store.first(first), ScratchStatus::programming_error, w + ": first");
     require(first == 0xBAD, w + ": output untouched");
@@ -3113,6 +3139,267 @@ void source_failure_during_put() {
     s.check_io("after a source failure during put");
 }
 
+// A second reader of the same memory. It opens the last commit, so a test sees
+// where a record lies and which pages and cells are free.
+struct Reader {
+    using Core = scratch_impl::Core;
+    explicit Reader(Rig& rig) {
+        const ScratchStoreConfig config =
+            config_for(rig.page_size, 2, 1, 1, order_numeric(), ScratchOpenMode::reopen);
+        const std::size_t bytes = Core::required_bytes(config, &rig.memory);
+        workspace = std::make_unique<scratch_impl::Byte[]>(bytes);
+        core = new (workspace.get()) Core(config, &rig.memory, bytes);
+        require_status(core->open_status_, ScratchStatus::ok, "a second reader opens the last commit");
+    }
+    ~Reader() { core->~Core(); }
+    Reader(const Reader&) = delete;
+    Reader& operator=(const Reader&) = delete;
+
+    Core::Entry entry(ScratchHandle handle) {
+        Core::Entry found;
+        bool present = false;
+        require_status(core->hget(handle, found, present), ScratchStatus::ok, "look up a record");
+        require(present, "the record is in the last commit");
+        return found;
+    }
+    std::uint64_t link(std::uint64_t page, std::size_t offset) {
+        scratch_impl::Byte raw[8];
+        require_status(core->rd(page, offset, sizeof raw, raw), ScratchStatus::ok, "read a free link");
+        return scratch_impl::ld64(raw);
+    }
+
+    std::unique_ptr<scratch_impl::Byte[]> workspace;
+    Core* core = nullptr;
+};
+
+// Everything that an overwrite leaves alone: the counts, the roots, the place
+// of every record, and the free pages and cells one by one.
+struct Space {
+    std::vector<std::uint64_t> words;
+    std::vector<std::uint64_t> free_pages;
+    std::vector<std::uint64_t> free_cells;
+    bool operator==(const Space& other) const {
+        return words == other.words && free_pages == other.free_pages && free_cells == other.free_cells;
+    }
+};
+
+Space space_of(Rig& rig, const Model& model) {
+    Reader reader(rig);
+    const auto& core = *reader.core;
+    const auto& super = core.cur_;
+    const auto chain = [](std::uint64_t at, auto next) {
+        std::vector<std::uint64_t> list;
+        for (; at != 0; at = next(at)) {
+            require(list.size() < 100000, "a free list has an end");
+            list.push_back(at);
+        }
+        return list;
+    };
+    Space space;
+    space.words = {rig.memory.page_count(), super.next_handle, super.record_count, super.hw,
+                   super.hroot, super.hheight, super.iroot, super.iheight, super.cell_bump, super.cell_next};
+    for (const Row& row : model.rows) {
+        const auto entry = reader.entry(row.handle);
+        space.words.insert(space.words.end(), {entry.key_loc, entry.val_loc, entry.key_len, entry.val_word});
+    }
+    space.free_pages = chain(super.free_head, [&](std::uint64_t page) { return reader.link(page, 16); });
+    space.free_cells = chain(super.cell_free, [&](std::uint64_t cell) {
+        return reader.link(core.cell_page(cell), core.cell_off(cell));
+    });
+    return space;
+}
+
+void overwrite_changes_the_bytes_where_they_lie() {
+    constexpr std::size_t kPage = 4096;
+    struct Place {
+        std::size_t length;
+        std::size_t offset;
+        std::size_t count;
+    };
+    // 1,040 bytes lie in cells of 56 bytes, 9,000 in three pages of 4,056: the
+    // start, the middle, over an edge, the end, and the whole value.
+    const std::array<Place, 10> places{{
+        {1040, 0, 64}, {1040, 500, 64}, {1040, 248, 64}, {1040, 976, 64}, {1040, 0, 1040},
+        {9000, 0, 64}, {9000, 6056, 64}, {9000, 4024, 64}, {9000, 8936, 64}, {9000, 0, 9000},
+    }};
+    struct Geometry {
+        std::size_t page_count;
+        std::size_t index_slots;
+        std::size_t others;
+    };
+    const std::vector<Text> probes = numeric_probes();
+    for (const Geometry& g : {Geometry{2, 1, 0}, Geometry{64, 4, 600}}) {
+        const std::string label = "overwrite with " + std::to_string(g.page_count) + " slots";
+        Rig rig(kPage, 256);
+        Session s(rig, config_for(kPage, g.page_count, 1, g.index_slots, order_numeric(),
+                                  ScratchOpenMode::create_empty));
+        require_status(s->status(), ScratchStatus::ok, label + ": open");
+        Model model(cmp_numeric_text);
+        build_base(*s, model, g.others, 61);
+        // Written three times over, the two values leave free cells, free
+        // pages and enough pages for the images behind them.
+        ScratchHandle small = 0, large = 0;
+        for (std::uint64_t round = 0; round < 3; ++round) {
+            begin_ok(*s);
+            small = put_ok(*s, model, key_u64(1), make_value(1, round, 1040));
+            large = put_ok(*s, model, key_u64(2), make_value(2, round, 9000));
+            commit_ok(*s);
+        }
+        const Space space = space_of(rig, model);
+        require(!space.free_pages.empty() && !space.free_cells.empty(), label + ": both free lists hold something");
+        {
+            Reader reader(rig);
+            require((reader.entry(small).val_loc & 1) == 0, label + ": 1,040 bytes lie in cells");
+            require((reader.entry(large).val_loc & 1) == 1, label + ": 9,000 bytes lie in pages");
+            require(g.others == 0 || reader.core->cur_.iheight > 1, label + ": short reads keep their spans");
+        }
+
+        for (std::size_t i = 0; i < places.size(); ++i) {
+            const Place& at = places[i];
+            const std::string where = label + ", " + std::to_string(at.count) + " bytes at "
+                                    + std::to_string(at.offset) + " of " + std::to_string(at.length);
+            const ScratchHandle handle = at.length == 1040 ? small : large;
+            const Text bytes = make_value(100 + i, 7, at.count);
+            const Model before = model;
+
+            begin_ok(*s);
+            overwrite_ok(*s, model, handle, at.offset, bytes);
+            verify(*s, model, kPage, probes, 1, false, where + ": inside the transaction");
+            rollback_ok(*s);
+            model = before;
+            verify(*s, model, kPage, probes, 1, true, where + ": after the rollback");
+
+            begin_ok(*s);
+            overwrite_ok(*s, model, handle, at.offset, bytes);
+            commit_ok(*s);
+            verify(*s, model, kPage, probes, 1, true, where + ": after the commit");
+            require(space_of(rig, model) == space, where + ": no record moved and no space was taken or freed");
+        }
+        s.check_io("after the overwrites");
+        s.close();
+        s.open(config_for(kPage, 5, 2, 2, order_numeric(), ScratchOpenMode::reopen));
+        require_status(s->status(), ScratchStatus::ok, label + ": reopen");
+        verify(*s, model, kPage, probes, 1, true, label + ": after the reopen");
+    }
+}
+
+void overwrite_refusals_change_nothing() {
+    Rig rig(512, 256);
+    Session s(rig, config_for(512, 2, 1, 1, order_numeric(), ScratchOpenMode::create_empty));
+    require_status(s->status(), ScratchStatus::ok, "open");
+    Model model(cmp_numeric_text);
+    begin_ok(*s);
+    const ScratchHandle kept = put_ok(*s, model, key_u64(1), make_value(1, 0, 300));
+    const ScratchHandle empty = put_ok(*s, model, key_u64(2), "");
+    const ScratchHandle erased = put_ok(*s, model, key_u64(3), "gone");
+    commit_ok(*s);
+    begin_ok(*s);
+    erase_ok(*s, model, erased);
+    commit_ok(*s);
+
+    const Text bytes = make_value(5, 5, 10);
+    constexpr std::uint64_t kFar = std::numeric_limits<std::uint64_t>::max();
+    require_status(s->overwrite(kept, 0, bytes_of(bytes)), ScratchStatus::programming_error,
+                   "overwrite outside a transaction");
+    require_status(s->overwrite(erased, 0, bytes_of(bytes)), ScratchStatus::programming_error,
+                   "overwrite of an absent handle outside a transaction");
+
+    begin_ok(*s);
+    const std::uint64_t writes = rig.counters.writes;
+    for (const ScratchHandle absent : {scratch_no_handle, erased, model.next_handle, kFar})
+        require_status(s->overwrite(absent, 0, bytes_of(bytes)), ScratchStatus::not_found,
+                       "overwrite of an absent handle");
+    struct Range {
+        ScratchHandle handle;
+        std::uint64_t offset;
+        std::size_t count;
+    };
+    const std::array<Range, 7> outside{{
+        {kept, 291, 10}, {kept, 300, 1}, {kept, 301, 0}, {kept, kFar, 1}, {kept, kFar - 5, 10},
+        {kept, 1, std::numeric_limits<std::size_t>::max()}, {empty, 0, 1},
+    }};
+    for (const Range& range : outside)
+        require_status(s->overwrite(range.handle, range.offset, ScratchBytes{bytes_of(bytes).data, range.count}),
+                       ScratchStatus::programming_error, "overwrite past the end of the value");
+    require_status(s->overwrite(kept, 0, ScratchBytes{nullptr, 1}), ScratchStatus::programming_error,
+                   "overwrite with a length but no bytes");
+    // No bytes at the end of the value are still within it.
+    overwrite_ok(*s, model, kept, 300, "");
+    overwrite_ok(*s, model, empty, 0, "");
+    require(rig.counters.writes == writes, "none of these calls changed a page");
+    verify(*s, model, 512, numeric_probes(), 1, false, "after the refusals");
+    overwrite_ok(*s, model, kept, 290, bytes);
+    commit_ok(*s);
+    verify(*s, model, 512, numeric_probes(), 1, true, "no refusal ended the transaction");
+}
+
+// The backing fails at the n-th read or write of two overwrites and their
+// commit, for every n. The old bytes come back and the store works on.
+void overwrite_survives_a_failure_at_every_call() {
+    constexpr std::size_t kPage = 4096;
+    enum class Fault { read, write, torn };
+    struct Run {
+        std::size_t length;
+        std::array<std::size_t, 2> offsets;
+    };
+    const std::array<Run, 2> runs{{{1040, {{248, 976}}}, {9000, {{4024, 8936}}}}};
+    const std::vector<Text> probes = numeric_probes();
+    for (const Run& run : runs) {
+        for (const Fault fault : {Fault::read, Fault::write, Fault::torn}) {
+            std::uint64_t faults = 0;
+            bool every_call_failed_once = false;
+            for (std::uint64_t nth = 1; !every_call_failed_once; ++nth) {
+                const std::string label = std::string(fault == Fault::read ? "read " : "write ")
+                                        + std::to_string(nth) + " fails, value of " + std::to_string(run.length);
+                Rig rig(kPage, 64);
+                Session s(rig, config_for(kPage, 2, 1, 1, order_numeric(), ScratchOpenMode::create_empty));
+                require_status(s->status(), ScratchStatus::ok, label + ": open");
+                Model model(cmp_numeric_text);
+                ScratchHandle handle = 0;
+                for (std::uint64_t round = 0; round < 3; ++round) {
+                    begin_ok(*s);
+                    handle = put_ok(*s, model, key_u64(1), make_value(1, round, run.length));
+                    commit_ok(*s);
+                }
+                const Model before = model;
+
+                begin_ok(*s);
+                if (fault == Fault::read) rig.backing.arm_read(nth);
+                else rig.backing.arm_write(nth, fault == Fault::torn);
+                ScratchStatus status = ScratchStatus::ok;
+                for (const std::size_t offset : run.offsets) {
+                    const Text bytes = make_value(9, offset, 64);
+                    status = s->overwrite(handle, offset, bytes_of(bytes));
+                    if (status != ScratchStatus::ok) break;
+                    model.overwrite(handle, offset, bytes);
+                }
+                if (status == ScratchStatus::ok) status = s->commit(ScratchDurability::buffered);
+                rig.backing.disarm_read();
+                rig.backing.disarm_write();
+                if (rig.backing.read_faults() + rig.backing.write_faults() == 0) {
+                    require_status(status, ScratchStatus::ok, label + ": there are not that many calls");
+                    every_call_failed_once = true;
+                } else {
+                    ++faults;
+                    require_status(status, ScratchStatus::io_error, label + ": the failing call is reported");
+                    check_rollback_only(*s, kPage);
+                    rollback_ok(*s);
+                    model = before;
+                }
+                verify(*s, model, kPage, probes, 1, true, label + ": all of it or nothing");
+                begin_ok(*s);
+                overwrite_ok(*s, model, handle, 0, make_value(3, 3, 64));
+                commit_ok(*s);
+                verify(*s, model, kPage, probes, 1, true, label + ": the store works on");
+                s.check_io("after a failing call of an overwrite");
+            }
+            // One changed page needs two reads (a page for its image, the last
+            // page of the journal) and four writes (both, the page, the superblock).
+            require(faults >= (fault == Fault::read ? 2u : 4u), "the failures reached the calls of a changed page");
+        }
+    }
+}
+
 void geometry_and_open_validation() {
     struct Bad {
         std::size_t page_count;
@@ -3253,6 +3540,9 @@ int main() {
         misuse_and_error_surface();
         comparator_failure_during_erase();
         source_failure_during_put();
+        overwrite_changes_the_bytes_where_they_lie();
+        overwrite_refusals_change_nothing();
+        overwrite_survives_a_failure_at_every_call();
         geometry_and_open_validation();
         differential_random_walk();
         range_start_after_append();

@@ -110,7 +110,8 @@ public:
 
     struct Slot {
         std::uint64_t id;
-        std::uint64_t tick;
+        std::int32_t newer; // Neighbours by last use, see used_now().
+        std::int32_t older;
         std::int32_t next;
         bool valid;
         bool dirty;
@@ -220,15 +221,13 @@ public:
         // (at most the two contiguous split buffers) to short reads.
         const auto spare = c.index_slots > 2 ? 2 : c.index_slots - 1;
         stage_bytes_ = static_cast<std::uint32_t>(spare * page_);
-        clear_stage();
         w3_ = base + off;
         off += page_;
         jbuf_ = base + off;
         off += page_;
         sbuf_ = base + off;
         std::memset(slot_, 0, slots_ * sizeof(Slot));
-        for (std::size_t i = 0; i < slots_; ++i) slot_[i].next = -1;
-        for (std::size_t i = 0; i < nbuckets_; ++i) bucket_[i] = -1;
+        invalidate_all();
         if (c.mode == ScratchOpenMode::create_empty) {
             if (b->page_count() != 0) open_status_ = Status::programming_error;
         } else if (c.mode == ScratchOpenMode::reopen) {
@@ -309,18 +308,28 @@ public:
         slot_[s].next = *head;
         *head = s;
     }
+    // The slots stand in a ring by their last use. From the newest, `older`
+    // leads back in time; after the oldest comes the newest again. Empty slots
+    // are the oldest ones, the lowest number last.
+    void used_now(std::int32_t s) noexcept {
+        ++tick_;
+        if (s == newest_) return;
+        Slot& slot = slot_[s];
+        Slot& before = slot_[newest_];
+        if (before.newer != s) { // The oldest keeps its neighbours: the ring turns.
+            slot_[slot.newer].older = slot.older;
+            slot_[slot.older].newer = slot.newer;
+            slot.newer = before.newer;
+            slot.older = newest_;
+            slot_[before.newer].older = s;
+            before.newer = s;
+        }
+        newest_ = s;
+    }
     // Free a slot for reuse: an invalid one first, else the least recently
     // used, whose dirty bytes go to the backing before it is dropped.
     Status victim(std::int32_t& out) noexcept {
-        std::int32_t best = -1;
-        for (std::size_t i = 0; i < slots_; ++i) {
-            const std::int32_t s = static_cast<std::int32_t>(i);
-            if (!slot_[s].valid) {
-                best = s;
-                break;
-            }
-            if (best < 0 || slot_[s].tick < slot_[best].tick) best = s;
-        }
+        const std::int32_t best = slot_[newest_].newer;
         if (slot_[best].valid) {
             if (slot_[best].dirty) {
                 const Status st = bwrite(slot_[best].id, page_at(best));
@@ -343,7 +352,7 @@ public:
                 }
                 slot_[s].deferred = false;
             }
-            slot_[s].tick = ++tick_;
+            used_now(s);
             out = s;
             return Status::ok;
         }
@@ -358,7 +367,7 @@ public:
             if (st != Status::ok) return structural(st);
         }
         slot_[s].valid = true;
-        slot_[s].tick = ++tick_;
+        used_now(s);
         link_in(s);
         out = s;
         return Status::ok;
@@ -400,7 +409,10 @@ public:
             slot_[i].valid = false;
             slot_[i].dirty = false;
             slot_[i].next = -1;
+            slot_[i].newer = static_cast<std::int32_t>(i + 1 < slots_ ? i + 1 : 0);
+            slot_[i].older = static_cast<std::int32_t>(i > 0 ? i - 1 : slots_ - 1);
         }
+        newest_ = static_cast<std::int32_t>(slots_ - 1);
         for (std::size_t i = 0; i < nbuckets_; ++i) bucket_[i] = -1;
         for (std::uint64_t& groups : dirty_groups_) groups = 0;
     }
@@ -733,6 +745,39 @@ public:
             }
         }
         return Status::ok;
+    }
+
+    // The way of blob_read with the bytes going in. The links stay.
+    Status blob_write(std::uint64_t loc, std::uint64_t offset, std::size_t length, const Byte* source) noexcept {
+        if (length == 0) return Status::ok;
+        if (loc == 0) return Status::corrupt;
+        const bool paged = (loc & 1) != 0;
+        const std::size_t span = paged ? blob_payload_ : kCellPayload;
+        std::uint64_t elem = loc >> 1;
+        for (;;) {
+            const std::uint64_t page = paged ? elem : cell_page(elem);
+            const std::size_t link = paged ? 16 : cell_off(elem); // the payload follows it
+            Byte raw[8];
+            Status st;
+            if (offset < span) {
+                const std::size_t inner = static_cast<std::size_t>(offset);
+                const std::size_t n = length < span - inner ? length : span - inner;
+                st = wr(page, link + 8 + inner, n, source);
+                if (st != Status::ok) return st;
+                source += n;
+                length -= n;
+                if (length == 0) return Status::ok;
+                offset = span;
+                // The write brought the page in. Its link displaces no probe.
+                st = read_page_span(page, link, 8, raw);
+            } else {
+                st = rd(page, link, 8, raw);
+            }
+            if (st != Status::ok) return st;
+            elem = ld64(raw);
+            if (elem == 0) return Status::corrupt;
+            offset -= span;
+        }
     }
 
     Status blob_free(std::uint64_t loc) noexcept {
@@ -1853,6 +1898,26 @@ public:
         return Status::ok;
     }
 
+    Status overwrite(ScratchHandle handle, std::uint64_t offset, ScratchBytes bytes) noexcept {
+        if (open_status_ != Status::ok || !active_ || poisoned_ || busy_ != 0) return Status::programming_error;
+        backing_io_failed_ = false;
+        Entry entry;
+        bool present = false;
+        Status st = hget(handle, entry, present);
+        if (st == Status::ok) {
+            if (!present || (entry.val_word & 3) != kLive) return Status::not_found;
+            const std::uint64_t length = entry.val_word >> 2;
+            if (offset > length || bytes.size > length - offset || (bytes.size != 0 && bytes.data == nullptr))
+                return Status::programming_error;
+            st = blob_write(entry.val_loc, offset, bytes.size, reinterpret_cast<const Byte*>(bytes.data));
+        }
+        if (st != Status::ok) {
+            poisoned_ = true;
+            return backing_io_failed_ ? Status::io_error : Status::programming_error;
+        }
+        return Status::ok;
+    }
+
     Status erase_impl(std::uint64_t handle, const Entry& entry) noexcept {
         BlobSource key(this, entry.key_loc, entry.key_len);
         Path path;
@@ -2265,6 +2330,7 @@ public:
     // Fixed too: the changed groups of slots, see mark_dirty().
     std::uint32_t dirty_shift_ = 0;
     std::uint64_t dirty_groups_[kDirtyWords]{};
+    std::int32_t newest_ = 0; // The slot used last, see used_now().
 
 private:
     bool backing_io_failed_ = false;
@@ -2329,6 +2395,10 @@ inline ScratchStatus CommandScratchStore::begin() noexcept {
 inline ScratchStatus CommandScratchStore::put(const ScratchByteSource& key, const ScratchByteSource& value,
                                        ScratchHandle& result) noexcept {
     return state_ == nullptr ? ScratchStatus::programming_error : state_->put(key, value, result);
+}
+inline ScratchStatus CommandScratchStore::overwrite(ScratchHandle handle, std::uint64_t offset,
+                                             ScratchBytes bytes) noexcept {
+    return state_ == nullptr ? ScratchStatus::programming_error : state_->overwrite(handle, offset, bytes);
 }
 inline ScratchStatus CommandScratchStore::erase(ScratchHandle handle) noexcept {
     return state_ == nullptr ? ScratchStatus::programming_error : state_->erase(handle);

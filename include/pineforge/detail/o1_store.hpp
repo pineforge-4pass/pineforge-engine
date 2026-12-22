@@ -228,8 +228,8 @@ class Store {
   virtual bool alive(Id) const = 0;
   virtual std::uint64_t size(Id) const = 0;     // logical bytes
 
-  // Resize preserves contents up to min(old, new) and never refuses. Growth is
-  // backed by the backing, not by the resident window.
+  // Resize preserves contents up to min(old, new) and never refuses. Growth
+  // writes the new size only: what was never written reads as zero bytes.
   virtual bool resize(Id, std::uint64_t bytes) = 0;
 
   // Exact page-granular access. Return the byte count moved; a short count means
