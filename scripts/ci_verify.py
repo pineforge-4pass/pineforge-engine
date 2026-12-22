@@ -621,7 +621,8 @@ SANITIZER_FLAG = '-fsanitize=address,undefined'
 ADR_RULED_IDENTIFIERS_MIN = 193
 # 60: ADR-0001 lists three more ruled texts.
 # 64: ADR-0001 lists `matrix.inv`, `matrix.eigenvalues`, `matrix.rank`, `matrix.sort` for their stops.
-ADR_RULED_TEXTS_MIN = 64
+# Expectation corrected: 64 -> 65, because ADR-0001 also lists `matrix.eigenvectors`.
+ADR_RULED_TEXTS_MIN = 65
 # PR-only registration floors: the complete CTest populations of the three
 # excluded profiles at public C surface update, counted with ctest -N on the integrated tree --
 # 653/653/662 at 91d65ad6 (close-quantity and adapter update) plus six public C surface rows (frozen C header +1,

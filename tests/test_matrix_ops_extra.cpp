@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <algorithm>
 #include <iterator>
 #include <limits>
@@ -112,6 +113,48 @@ static void test_reshape_count_mismatch_throws() {
     std::printf("  PASS test_reshape_count_mismatch_throws\n");
 }
 
+static void test_sort_missing_and_ties() {
+    constexpr double na = std::numeric_limits<double>::quiet_NaN();
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    // Use the same order as for whole numbers, with infinities at the numeric ends.
+    constexpr double keys[] = {3, -inf, 5, inf, na};
+    constexpr int order[] = {1, 0, 2, 3, 4};
+    for (bool ascending : {true, false}) {
+        auto m = PineMatrix::new_(5, 2);
+        for (int i = 0; i < 5; ++i) {
+            m.set(i, 0, keys[i]);
+            m.set(i, 1, i);
+        }
+        m.sort(0, ascending);
+        for (int i = 0; i < 5; ++i) {
+            const int source = order[ascending ? i : 4 - i];
+            const double key = m.get(i, 0);
+            assert(std::isnan(keys[source]) ? std::isnan(key) : key == keys[source]);
+            assert(m.get(i, 1) == source);
+        }
+
+        // Recorded on TradingView: 0, 1, 2 and a missing cell in turn. Rows with equal
+        // cells keep their order, and descending order is that list read backwards.
+        auto tied = PineMatrix::new_(40, 2);
+        for (int i = 0; i < 40; ++i) {
+            tied.set(i, 0, i % 4 == 3 ? na : i % 4);
+            tied.set(i, 1, i);
+        }
+        tied.sort(0, ascending);
+        for (int i = 0; i < 40; ++i) {
+            const int place = ascending ? i : 39 - i;
+            assert(tied.get(i, 1) == place / 10 + place % 10 * 4);
+        }
+    }
+
+    auto leading = PineMatrix::new_(3, 1);
+    leading.set(0, 0, na);
+    leading.set(1, 0, 3);
+    leading.set(2, 0, 5);
+    leading.sort(0);
+    assert(leading.get(0, 0) == 3 && leading.get(1, 0) == 5 && std::isnan(leading.get(2, 0)));
+}
+
 // ── Determinants, inverses and powers ────────────────────────────────────────
 
 static void test_det_non_square_is_nan() {
@@ -125,7 +168,7 @@ static void test_det_missing_cell_is_nan() {
     auto m = PineMatrix::new_(2, 2, 1.0);
     m.set(0, 1, std::numeric_limits<double>::quiet_NaN());
     double d = m.det();
-    assert(std::isnan(d) && "det of matrix containing NaN must be NaN");
+    assert(std::isnan(d) && "the missing upper entry reaches the last pivot");
     std::printf("  PASS test_det_missing_cell_is_nan\n");
 }
 
@@ -237,6 +280,31 @@ static void test_det_with_infinite_element() {
     std::printf("  PASS test_det_with_infinite_element\n");
 }
 
+static void test_det_non_finite_pivots() {
+    // TradingView can find a zero pivot even when the column contains a missing cell.
+    constexpr double na = std::numeric_limits<double>::quiet_NaN();
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    struct Case {
+        int n;
+        double cells[9];
+        double determinant;
+    };
+    constexpr Case table[] = {
+        {2, {na, 0, 0, 1}, 0},
+        {2, {1, 0, 0, na}, na},
+        {1, {na}, na},
+        {3, {1, 2, 3, 0, 1, inf, 0, 0, 1}, na},
+        {2, {inf, 0, 0, 1}, inf},
+        {2, {0, inf, inf, 0}, -inf},
+        {2, {1, 0, inf, 1}, 0},
+        {2, {1, inf, 0, 1}, na},
+    };
+    for (const auto& row : table) {
+        const double got = square_matrix(row.n, row.cells).det();
+        assert(std::isnan(row.determinant) ? std::isnan(got) : got == row.determinant);
+    }
+}
+
 static void test_pow_with_missing_element() {
     constexpr double na = std::numeric_limits<double>::quiet_NaN();
     constexpr double inf = std::numeric_limits<double>::infinity();
@@ -268,6 +336,74 @@ static void test_pow_with_missing_element() {
     finish_matrix_table(__func__, differences);
 }
 
+static void test_pow_product_order() {
+    // Exact matches on TradingView, powers 2 to 7: multiply on the left,
+    // multiply on the right, or use the products listed below.
+    constexpr int expected[][3] = {
+        {580, 580, 580}, {580, 272, 272}, {214, 286, 205},
+        {248, 170, 201}, {167, 211, 184}, {178, 151, 164}
+    };
+    int matches[6][3]{};
+    int cells = 0;
+    for (int q = 1; q <= 60; ++q) {
+        const int n = q % 3 + 2;
+        auto m = PineMatrix::new_(n, n);
+        for (int r = 0; r < n; ++r)
+            for (int k = 0; k < n; ++k)
+                m.set(r, k, ((q * 37 + r * 101 + k * 59 + r * k * 23) % 211 - 105) / 70.0);
+        cells += n * n;
+        const auto m2 = m.mult(m);
+        const auto m4 = m2.mult(m2);
+        const auto m6 = m4.mult(m2);
+        const PineMatrix products[] = {m2, m2.mult(m), m4, m4.mult(m), m6, m6.mult(m)};
+        auto a = m, b = m;
+        for (int p = 2; p <= 7; ++p) {
+            a = m.mult(a);
+            b = b.mult(m);
+            const auto result = m.pow(p);
+            const PineMatrix chains[] = {a, b, products[p - 2]};
+            for (int i = 0; i < 3; ++i) {
+                if (result.rows() != n || result.columns() != n ||
+                    chains[i].rows() != n || chains[i].columns() != n) {
+                    std::fprintf(stderr, "NOT COMPARED: pow(%d) q=%d: %dx%d vs %dx%d, want %dx%d\n",
+                                 p, q, result.rows(), result.columns(),
+                                 chains[i].rows(), chains[i].columns(), n, n);
+                    std::abort();
+                }
+                for (int r = 0; r < n; ++r) {
+                    for (int k = 0; k < n; ++k) {
+                        const double x = result.get(r, k), y = chains[i].get(r, k);
+                        matches[p - 2][i] += std::memcmp(&x, &y, sizeof x) == 0;
+                    }
+                }
+            }
+        }
+    }
+    if (cells != 580) {
+        std::fprintf(stderr, "NOT COMPARED: pow: got %d cells per power, want 580\n", cells);
+        std::abort();
+    }
+    int differences = 0;
+    for (int i = 0; i < 6; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            if (matches[i][j] == expected[i][j]) continue;
+            std::fprintf(stderr, "FAIL: pow(%d) chain %c: got %d matches, want %d\n",
+                         i + 2, "abs"[j], matches[i][j], expected[i][j]);
+            ++differences;
+        }
+    }
+    finish_matrix_table(__func__, differences);
+}
+
+static void test_pow_overflow() {
+    // TradingView multiplies the input by its square, so 0 times infinity
+    // makes the lower left cell missing.
+    constexpr double diagonal[] = {1e200, 0, 0, 1};
+    const auto cube = square_matrix(2, diagonal).pow(3);
+    assert(cube.get(0, 0) == std::numeric_limits<double>::infinity());
+    assert(cube.get(0, 1) == 0 && std::isnan(cube.get(1, 0)) && cube.get(1, 1) == 1);
+}
+
 static bool singular_matrix_error(const PineMatrix& m) {
     try {
         (void)m.inv();
@@ -280,26 +416,29 @@ static bool singular_matrix_error(const PineMatrix& m) {
 }
 
 template <class Call>
-static bool matrix_stop(Call call, const char* args) {
+static bool matrix_stop(Call call, const char* args, const char* words = nullptr) {
     try {
         call();
     } catch (const std::exception& error) {
         const auto failure = classify_run_failure(error);
         return failure.code == RunFailureCode::pine_matrix_error && failure.args
-            && *failure.args == args;
+            && *failure.args == args && (!words || std::strcmp(error.what(), words) == 0);
     }
     return false;
 }
 
 static void test_eigenvalues_missing_element_stops() {
     auto m = PineMatrix::new_(2, 2, 1.0);
-    m.set(0, 0, std::numeric_limits<double>::quiet_NaN());
     m.set(1, 1, 2.0);
-    assert(matrix_stop([&] { (void)m.eigenvalues(); },
-                       R"({"function":"matrix.eigenvalues","reason":"missing_element"})"));
-    // An infinite element is not recorded: still no values, and no stop.
-    m.set(0, 0, std::numeric_limits<double>::infinity());
-    assert(m.eigenvalues().empty());
+    // Expectation corrected: no values -> stop, because TradingView stops
+    // for an infinite cell just as it does for a missing one.
+    for (double value : {std::numeric_limits<double>::quiet_NaN(),
+                         std::numeric_limits<double>::infinity()}) {
+        m.set(0, 0, value);
+        assert(matrix_stop([&] { (void)m.eigenvalues(); },
+                           R"({"function":"matrix.eigenvalues","reason":"missing_element"})",
+                           "eigenvalues: matrix has a missing element"));
+    }
     std::printf("  PASS test_eigenvalues_missing_element_stops\n");
 }
 
@@ -327,15 +466,49 @@ static void test_inv_singular_stops() {
     std::printf("  PASS test_inv_singular_stops\n");
 }
 
-// ── pinv guarded return on non-finite, and the rank ───────────────────────────
+// ── Pseudoinverse and rank ────────────────────────────────────────────────────
 
-static void test_pinv_non_finite_empty() {
+static void test_pinv_square() {
+    constexpr double na = std::numeric_limits<double>::quiet_NaN();
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    struct Case {
+        double cells[4];
+        double inverse[4];
+    };
+    // TradingView uses the plain inverse when possible. Keep the tiny
+    // reciprocals that round to zero for display.
+    constexpr Case table[] = {
+        {{2, 1, 1, 3},         {0.6, -0.2, -0.2, 0.4}},
+        {{1e200, 0, 0, 1},     {1e-200, 0, 0, 1}},
+        {{1e200, 0, 0, 1e200}, {1e-200, 0, 0, 1e-200}},
+        {{inf, 0, 0, 1},       {0, 0, 0, 1}},
+        {{1, inf, 0, 1},       {na, na, na, na}},
+        {{1, 0, inf, 1},       {na, na, na, na}},
+        {{inf, inf, inf, inf}, {na, na, na, na}},
+        {{na, 0, 0, 1},        {na, na, na, na}},
+        {{1, na, 0, 1},        {na, na, na, na}},
+        {{1, 0, 0, 1},         {1, 0, 0, 1}},
+    };
+    for (const auto& row : table) {
+        const auto result = square_matrix(2, row.cells).pinv();
+        assert(result.rows() == 2 && result.columns() == 2);
+        for (int i = 0; i < 4; ++i) {
+            const double got = result.get(i / 2, i % 2);
+            const double want = row.inverse[i];
+            assert(std::isnan(want) ? std::isnan(got) : got == want);
+        }
+    }
+}
+
+static void test_pinv_non_finite_shape() {
+    // Expectation corrected: empty -> 3 x 2 missing cells, because TradingView
+    // keeps the inverse shape for square inputs. Apply that rule to a rectangle.
     auto m = PineMatrix::new_(2, 3, 1.0);
     m.set(1, 2, std::numeric_limits<double>::infinity());
-    auto r = m.pinv();
-    assert(r.rows() == 0 && r.columns() == 0 &&
-           "pinv of non-finite matrix returns empty matrix");
-    std::printf("  PASS test_pinv_non_finite_empty\n");
+    const auto r = m.pinv();
+    assert(r.rows() == 3 && r.columns() == 2);
+    for (int i = 0; i < r.rows(); ++i)
+        for (int j = 0; j < r.columns(); ++j) assert(std::isnan(r.get(i, j)));
 }
 
 // Every rank is recorded on TradingView. Expectation corrected for a missing
@@ -410,13 +583,17 @@ static void test_eigenvectors_non_square_empty() {
     std::printf("  PASS test_eigenvectors_non_square_empty\n");
 }
 
-static void test_eigenvectors_non_finite_empty() {
+static void test_eigenvectors_missing_element_stops() {
     auto m = PineMatrix::new_(2, 2, 1.0);
-    m.set(0, 0, std::numeric_limits<double>::quiet_NaN());
-    auto v = m.eigenvectors();
-    assert(v.rows() == 0 && v.columns() == 0 &&
-           "eigenvectors of non-finite matrix is empty");
-    std::printf("  PASS test_eigenvectors_non_finite_empty\n");
+    // Expectation corrected: empty matrix -> stop, because TradingView stops
+    // for an infinite cell. Treat a missing cell as eigenvalues does.
+    for (double value : {std::numeric_limits<double>::infinity(),
+                         std::numeric_limits<double>::quiet_NaN()}) {
+        m.set(0, 0, value);
+        assert(matrix_stop([&] { (void)m.eigenvectors(); },
+                           R"({"function":"matrix.eigenvectors","reason":"missing_element"})",
+                           "eigenvectors: matrix has a missing element"));
+    }
 }
 
 // ── eigenvalues: symmetric path, KNOWN eigenvalues, sorted descending ─────────
@@ -854,21 +1031,26 @@ int main() {
     test_add_row_size_mismatch_throws();
     test_add_col_size_mismatch_throws();
     test_reshape_count_mismatch_throws();
+    test_sort_missing_and_ties();
     test_det_non_square_is_nan();
     test_det_missing_cell_is_nan();
     test_inv_non_square_empty();
     test_inv_with_infinite_element();
     test_det_with_infinite_element();
+    test_det_non_finite_pivots();
     test_inv_with_missing_element();
     test_pow_with_missing_element();
+    test_pow_product_order();
+    test_pow_overflow();
     test_inv_singular_stops();
     test_eigenvalues_missing_element_stops();
     test_rank_more_rows_than_columns_stops();
-    test_pinv_non_finite_empty();
+    test_pinv_square();
+    test_pinv_non_finite_shape();
     test_rank_counts();
     test_eigenvalues_non_square_empty();
     test_eigenvectors_non_square_empty();
-    test_eigenvectors_non_finite_empty();
+    test_eigenvectors_missing_element_stops();
     test_eigenvalues_symmetric_diag_sorted_desc();
     test_eigenvalues_symmetric_3x3_sorted_desc();
     test_eigen_order_sign_and_length();

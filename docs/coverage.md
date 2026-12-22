@@ -936,15 +936,24 @@ real and imaginary parts of its vector in two columns. With large entries, a
 million for example, two real eigenvalues can come back as such a pair:
 TradingView's limit for a pair is a fixed 1e-12, and the engine keeps it.
 
-`pow` and `inv` calculate with missing and infinite elements as with any
-number; `det` of a matrix with such an element is na. A matrix counts as
-singular when a pivot of the elimination is below 1e-11, whatever the size
-of its entries: `det` then returns 0, and `inv` stops the run with
-`pine_matrix_error` (`matrix.inv`, `singular_matrix`). `eigenvalues` of a
-matrix with a missing element and `rank` of a matrix with more rows than
-columns stop the run with the same code. So does a row or column index
-outside the matrix in any of these calls; only the place of a new row or
-column and the ends of `submatrix` may also lie right behind the last one.
+`sort` moves whole rows. In ascending order rows with equal cells keep their
+order, and missing floats and whole numbers come last; descending order is
+that list read backwards. Infinities sort by value.
+
+`pow` uses repeated squaring: for example, the seventh power of `m` is
+`(m × m⁴) × m²`. `pow`, `inv` and `det` calculate with missing and infinite
+cells. A pivot of magnitude below 1e-11 makes a matrix singular:
+`det` then returns 0 even if a cell is missing, and `inv`
+stops the run with `pine_matrix_error` (`matrix.inv`, `singular_matrix`).
+For a nonsingular square matrix `pinv` gives the same result as `inv`.
+For any other matrix with a missing or infinite cell, `pinv` swaps the
+dimensions and fills the result with missing cells.
+
+On a square matrix with a missing or infinite cell, `eigenvalues` and
+`eigenvectors` stop the run with `pine_matrix_error` (`missing_element`).
+The same code applies to `rank` on a matrix with more rows than columns
+and to an index outside the matrix. Only the place of a new row or column
+and the ends of `submatrix` may also lie right behind the last one.
 An empty matrix takes a first row or column of any length.
 
 The element type is fixed to `double`. UDT-typed matrices are not

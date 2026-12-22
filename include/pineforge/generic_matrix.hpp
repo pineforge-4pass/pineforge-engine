@@ -699,11 +699,19 @@ public:
         detail::MatrixBuffer<size_t> indices(s.height, s.budget->policy.matrix_rows, s.budget);
         for (size_t i = 0; i < s.height; ++i) indices.append(i);
         detail::matrix_sort(indices, [&](size_t a, size_t b) {
+            // Descending order is the whole ascending order read backwards.
             if (!ascending) std::swap(a, b);
             const auto lhs = s.cells.get(a * s.width + column);
             const auto rhs = s.cells.get(b * s.width + column);
-            if constexpr (Storage::text) return s.strings->less(lhs, rhs);
-            else return lhs < rhs;
+            if constexpr (Storage::text) {
+                if (s.strings->less(lhs, rhs)) return true;
+                if (s.strings->less(rhs, lhs)) return false;
+            } else if (lhs != rhs) {
+                if (pineforge::is_na(lhs)) return false;
+                if (pineforge::is_na(rhs)) return true;
+                return lhs < rhs;
+            }
+            return a < b;
         });
         s.reorder(s.remap(s.height, s.width, [&](size_t r, size_t c) {
             return indices.get(r) * s.width + c;

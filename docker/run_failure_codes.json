@@ -782,7 +782,8 @@
       "matrix.inv",
       "matrix.eigenvalues",
       "matrix.rank",
-      "matrix.sort"
+      "matrix.sort",
+      "matrix.eigenvectors"
      ]
     },
     "reason": {
@@ -810,6 +811,7 @@
     "add_col: values size mismatch",
     "add_row: values size mismatch",
     "eigenvalues: matrix has a missing element",
+    "eigenvectors: matrix has a missing element",
     "inv: matrix is singular",
     "matrix.add_col on empty matrix: use add_row first",
     "matrix.add_col: column index out of range",

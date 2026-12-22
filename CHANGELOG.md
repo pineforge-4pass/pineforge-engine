@@ -557,7 +557,7 @@ version number follows semantic versioning over the surfaces the
 ### Matrices
 
 - Changed: the checks of a matrix (symmetric, identity and so on) allow each number to differ by at most 0.0000000001; 1.16.0 allowed more for large numbers. Inverses and powers of a matrix with missing or infinite values follow new rules too.
-- Changed: eigenvalues and eigenvectors now follow a fixed order, sign and length. The rank of a matrix with more rows than columns, and the eigenvalues of a matrix with missing values, now stop the run.
+- Changed: eigenvalues and eigenvectors now follow a fixed order, sign and length. The rank of a matrix with more rows than columns, and the eigenvalues or eigenvectors of a matrix with a missing or infinite cell, now stop the run.
 - Changed: a matrix other than a float one whose last row is removed keeps its column count (0 x 2), and a later `matrix.add_row()` adds a row of that width; 1.16.0 gave 0 x 0 there. Removing the last column (2 x 0), and both removals on a float matrix, already kept the other size in 1.16.0.
 - Changed: `matrix.new<int>`: `matrix.get` now returns `na` for cell `(0,0)` of `matrix.new<int>(1,1)`; 1.16.0 returned `0`.
 - Changed: `matrix.det`: a float matrix with diagonal `[1e-12, 1e12]` and zeros elsewhere now gives `0`; 1.16.0 gave `1`.
@@ -568,6 +568,8 @@ version number follows semantic versioning over the surfaces the
 - Fixed: a row or column index outside a float matrix stops the run with `pine_matrix_error`, `row_index_out_of_range` or `column_index_out_of_range`, in `matrix.get`, `matrix.set`, `matrix.row`, `matrix.col`, `matrix.add_row`, `matrix.add_col`, `matrix.remove_row`, `matrix.remove_col`, `matrix.swap_rows`, `matrix.swap_columns`, `matrix.submatrix` and `matrix.sort`. 1.16.0 read or wrote memory outside the matrix, and a removal past the end took the last row or column.
 - Fixed: `matrix.mode`, `matrix.min`, `matrix.max` and `matrix.avg` leave missing cells out, wherever they stand, and give `na` when no cell holds a number. In 1.16.0 `matrix.avg` gave `na`, `matrix.mode` gave `na` when the first cell was missing, and the lowest and highest cell depended on the processor. An infinite cell counts for `matrix.mode` only, and `matrix.det` calculates with it (#1762).
 - Fixed: `matrix.rank` reads only as many columns as the matrix has rows, only an exact 0 counts as zero, and a missing cell counts as not zero. `[1, 2, 3; 2, 4, 7]` gives 1; 1.16.0 gave 2, and always 0 with a missing or infinite cell (#1769).
+- Fixed: `matrix.sort` puts missing cells last in ascending order, and rows with equal cells keep their order; descending order is the whole of that read backwards. In 1.16.0 one missing cell could leave the rows unsorted or stand at the wrong end, and from 17 rows on equal rows could come out in any order (#1762).
+- Changed: `matrix.pow` multiplies by squares, which can change the last digits of a power from 3 on. `matrix.pinv` of a square matrix that isn't singular is its plain inverse; for the diagonal `[1e200, 1]` 1.16.0 gave 0 in place of the 1. With a missing or infinite cell the result has its full size, where 1.16.0 gave an empty matrix. `matrix.det` is 0 for a singular matrix also when a cell is missing; 1.16.0 gave `na` (#1762).
 
 ### Text formatting
 

@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "b9513b8500ae643ceff575146a26e1be2db9614bca7931d5da4dfa3161175ba1"
+    "catalogSha256": "db92c16946434e47b7f0ce8a3dd7121341063aededecd6030996c8269acd7ff3"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -124,7 +124,8 @@
             "matrix.inv",
             "matrix.eigenvalues",
             "matrix.rank",
-            "matrix.sort"
+            "matrix.sort",
+            "matrix.eigenvectors"
           ]
         },
         {
@@ -203,6 +204,7 @@
             "add_col: values size mismatch",
             "add_row: values size mismatch",
             "eigenvalues: matrix has a missing element",
+            "eigenvectors: matrix has a missing element",
             "inv: matrix is singular",
             "matrix.add_col on empty matrix: use add_row first",
             "matrix.add_col: column index out of range",

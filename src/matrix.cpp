@@ -486,8 +486,13 @@ void NumericMatrix::sort(int column, bool ascending) {
     detail::MatrixBuffer<int> indices(s.rows(), s.budget->policy.matrix_rows, s.budget);
     for (int i = 0; i < s.rows(); ++i) indices.append(i);
     detail::matrix_sort(indices, [&](int a, int b) {
-        return ascending ? s.get(a, column) < s.get(b, column)
-                         : s.get(a, column) > s.get(b, column);
+        // Descending order is the whole ascending order read backwards.
+        if (!ascending) std::swap(a, b);
+        const double lhs = s.get(a, column), rhs = s.get(b, column);
+        const bool left_missing = std::isnan(lhs), right_missing = std::isnan(rhs);
+        if (left_missing != right_missing) return right_missing;
+        if (left_missing || lhs == rhs) return a < b;
+        return lhs < rhs;
     });
     if (!s.file) {
         // Destination -> source is a permutation. Move the first row along
@@ -611,17 +616,19 @@ void power_product(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b, Eigen::Ma
     }
 }
 
-Eigen::MatrixXd power_chain(const Eigen::MatrixXd& matrix, int power) {
-    if (power <= 0) return Eigen::MatrixXd::Identity(matrix.rows(), matrix.cols());
-    // Multiplying by the identity would spread missing values through its zeros.
-    if (power == 1) return matrix;
-    Eigen::MatrixXd result = matrix;
-    Eigen::MatrixXd product(matrix.rows(), matrix.cols());
-    for (int i = 1; i < power; ++i) {
-        power_product(result, matrix, product);
+// Square on the way down, then multiply on the right from the highest bit
+// to the lowest. The order affects rounding and which cells overflow.
+void power_chain(const Eigen::MatrixXd& factor, int remaining,
+                 Eigen::MatrixXd& result, Eigen::MatrixXd& product) {
+    if (remaining > 1) {
+        Eigen::MatrixXd square(factor.rows(), factor.cols());
+        power_product(factor, factor, square);
+        power_chain(square, remaining / 2, result, product);
+    }
+    if (remaining % 2) {
+        power_product(result, factor, product);
         result.swap(product);
     }
-    return result;
 }
 
 }  // namespace
@@ -630,10 +637,21 @@ NumericMatrix NumericMatrix::pow(int n) const {
     if (!is_square())
         return NumericMatrix::new_(0, 0, 0.0);
     const auto& s = require_storage();
-    // The result and, from power two on, one reusable product.
-    const auto work = s.workspace((n > 1 ? 2 : 1) * s.cells());
+    // Result, then a product for the first bit and a square for each higher bit.
+    const int remaining = n > 1 ? n - 1 : 0;
+    int planes = 1;
+    for (int bits = remaining; bits; bits /= 2) ++planes;
+    const auto work = s.workspace(planes * s.cells());
+    if (n <= 0) return NumericMatrix(Eigen::MatrixXd::Identity(s.rows(), s.cols()), s);
+    // Start with the input: multiplying by the identity would spread missing cells.
     DenseInput input;
-    return NumericMatrix(power_chain(s.read_dense(input), n), s);
+    const auto& matrix = s.read_dense(input);
+    Eigen::MatrixXd result = matrix;
+    if (remaining) {
+        Eigen::MatrixXd product(s.rows(), s.cols());
+        power_chain(matrix, remaining, result, product);
+    }
+    return NumericMatrix(std::move(result), s);
 }
 
 namespace {
@@ -1207,6 +1225,26 @@ double eliminate(Eigen::MatrixXd& m, std::vector<Eigen::Index>& order) {
     return sign;
 }
 
+// Factor a copy so a singular input is still available for the pseudoinverse.
+bool try_inverse(Eigen::MatrixXd m, Eigen::MatrixXd& result) {
+    const auto n = m.rows();
+    std::vector<Eigen::Index> order(n);
+    if (eliminate(m, order) == 0.0) return false;
+
+    result.resize(n, n);
+    for (Eigen::Index c = 0; c < n; ++c) {
+        auto y = result.col(c);
+        for (Eigen::Index i = 0; i < n; ++i) y[i] = order[i] == c ? 1.0 : 0.0;
+        for (Eigen::Index k = 0; k < n; ++k)
+            for (Eigen::Index i = k + 1; i < n; ++i) y[i] -= y[k] * m(i, k);
+        for (Eigen::Index k = n - 1; k >= 0; --k) {
+            y[k] /= m(k, k);
+            for (Eigen::Index i = 0; i < k; ++i) y[i] -= y[k] * m(i, k);
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 double NumericMatrix::det() const {
@@ -1217,8 +1255,6 @@ double NumericMatrix::det() const {
     const auto work = s.workspace(s.cells() + s.rows());
     DenseInput input;
     Eigen::MatrixXd m = s.read_dense(input);
-    // An infinite cell is calculated with. A missing one leaves no determinant.
-    if (m.hasNaN()) return MISSING;
     std::vector<Eigen::Index> order(s.rows());
     double value = eliminate(m, order);
     if (value == 0.0) return 0.0;
@@ -1233,26 +1269,12 @@ NumericMatrix NumericMatrix::inv() const {
     // Mutable matrix, result and row order. Solve in each result column.
     const auto work = s.workspace(2 * s.cells() + s.rows());
     DenseInput input;
-    Eigen::MatrixXd m = s.read_dense(input);
-    const auto n = m.rows();
-    std::vector<Eigen::Index> order(n);
-    if (eliminate(m, order) == 0.0)
+    Eigen::MatrixXd result;
+    if (!try_inverse(s.read_dense(input), result))
         throw coded<std::invalid_argument>(
             RunFailureCode::pine_matrix_error,
             {{"function", "matrix.inv"}, {"reason", "singular_matrix"}},
             "inv: matrix is singular");
-
-    Eigen::MatrixXd result(n, n);
-    for (Eigen::Index c = 0; c < n; ++c) {
-        auto y = result.col(c);
-        for (Eigen::Index i = 0; i < n; ++i) y[i] = order[i] == c ? 1.0 : 0.0;
-        for (Eigen::Index k = 0; k < n; ++k)
-            for (Eigen::Index i = k + 1; i < n; ++i) y[i] -= y[k] * m(i, k);
-        for (Eigen::Index k = n - 1; k >= 0; --k) {
-            y[k] /= m(k, k);
-            for (Eigen::Index i = 0; i < k; ++i) y[i] -= y[k] * m(i, k);
-        }
-    }
     return NumericMatrix(std::move(result), s);
 }
 
@@ -1260,8 +1282,13 @@ NumericMatrix NumericMatrix::pinv() const {
     const auto& s = require_storage();
     DenseInput input;
     const auto& matrix = s.read_dense(input);
+    if (matrix.rows() == matrix.cols()) {
+        const auto work = s.workspace(2 * s.cells() + s.rows());
+        Eigen::MatrixXd result;
+        if (try_inverse(matrix, result)) return NumericMatrix(std::move(result), s);
+    }
     if (!all_coeffs_finite(matrix))
-        return NumericMatrix::new_(0, 0, 0.0);
+        return NumericMatrix(s.generate(s.cols(), s.rows(), [](int, int) { return MISSING; }));
     const long double r = s.rows(), c = s.cols();
     const auto work = s.workspace(3 * s.cells() + r * r + c * c + 3 * (r + c));
     return NumericMatrix(Eigen::MatrixXd(
@@ -1321,12 +1348,11 @@ void NumericMatrix::visit_eigenvalues(const std::function<void(double)>& emit) c
     {
         DenseInput input;
         const auto& matrix = s.read_dense(input);
-        if (matrix.hasNaN())
+        if (!all_coeffs_finite(matrix))
             throw coded<std::invalid_argument>(
                 RunFailureCode::pine_matrix_error,
                 {{"function", "matrix.eigenvalues"}, {"reason", "missing_element"}},
                 "eigenvalues: matrix has a missing element");
-        if (!all_coeffs_finite(matrix)) return;
         // One mutable matrix, real values and a second diagonal or reflector.
         // read_dense and the output buffer account for their own storage.
         const auto work = s.workspace(s.cells() + 2.L * s.rows());
@@ -1344,7 +1370,10 @@ NumericMatrix NumericMatrix::eigenvectors() const {
     DenseInput input;
     const auto& matrix = s.read_dense(input);
     if (!all_coeffs_finite(matrix))
-        return NumericMatrix::new_(0, 0, 0.0);
+        throw coded<std::invalid_argument>(
+            RunFailureCode::pine_matrix_error,
+            {{"function", "matrix.eigenvectors"}, {"reason", "missing_element"}},
+            "eigenvectors: matrix has a missing element");
     // Mutable matrix, output columns, real values and one more row:
     // second diagonal, or reflector followed by imaginary parts.
     const auto work = s.workspace(2 * s.cells() + 2.L * s.rows());
