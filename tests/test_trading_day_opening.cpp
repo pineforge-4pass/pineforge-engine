@@ -65,6 +65,8 @@ struct Row {
     std::vector<Piece> pieces;
     // time("D") of the chart bar after the last one, where a row asks for it.
     Stamp next_day = 0;
+    // The run also gets a daily feed: one bar for each day, at its opening.
+    bool daily_feed = false;
 };
 
 class Chart final : public source::PineStrategyHost {
@@ -138,6 +140,13 @@ bool play(Chart& chart, const Row& row, const std::vector<Bar>& bars) {
         if (special.hours ? chart.add_session_correction(special.date, special.hours)
                           : chart.add_session_holiday(special.date)) continue;
         std::cerr << "NOT COMPARED " << row.name << ": " << special.date << " was refused\n";
+        return false;
+    }
+    std::vector<Bar> days;
+    for (const auto& piece : row.pieces)
+        if (row.daily_feed && piece.begins == Day) days.push_back({100, 100, 100, 100, 1, piece.opens});
+    if (!days.empty() && !chart.set_native_security_feed("D", days.data(), static_cast<int>(days.size()))) {
+        std::cerr << "NOT COMPARED " << row.name << ": the daily feed was refused\n";
         return false;
     }
     if (row.next_day) chart.ask_at = bars.back().timestamp;
@@ -235,14 +244,18 @@ bool one_window() {
     const Piece monday_night{at(Mon15, 1700), at(Tue16, 1500), at(Mon15, 1700), at(Tue16, 1600), Tue16, Day, Last};
     const Piece wednesday_day{at(Tue16, 1700), at(Wed17, 1500), at(Tue16, 1700), at(Wed17, 1600), Wed17, Day, Last};
     const Piece thursday_day{at(Wed17, 1700), at(Thu18, 1500), at(Wed17, 1700), at(Thu18, 1600), Thu18, Day, Last};
-    return check_all({
-        // The holiday's piece opens the day. The session after it is a new
-        // session of the same day.
-        {"a holiday with bars", hours, 60, {{monday15}},
-         {friday_day,
-          {at(Sun14, 1700), at(Mon15, 1100), at(Sun14, 1700), at(Tue16, 1600), Tue16, Day, NotCompared},
-          {at(Mon15, 1700), at(Tue16, 1500), at(Sun14, 1700), at(Tue16, 1600), Tue16, Session, Last},
-          wednesday_day}},
+    // The holiday's piece opens the day. The session after it is a new session
+    // of the same day.
+    const std::vector<Piece> traded_monday{
+        friday_day,
+        {at(Sun14, 1700), at(Mon15, 1100), at(Sun14, 1700), at(Tue16, 1600), Tue16, Day, NotCompared},
+        {at(Mon15, 1700), at(Tue16, 1500), at(Sun14, 1700), at(Tue16, 1600), Tue16, Session, Last},
+        wednesday_day};
+    // A daily feed has one bar for both sessions. The chart reads the same.
+    bool ok = check({"a holiday with bars and a daily feed", hours, 60, {{monday15}}, traded_monday, 0, true},
+                    ChartOnly);
+    ok &= check_all({
+        {"a holiday with bars", hours, 60, {{monday15}}, traded_monday},
         {"a holiday without bars", hours, 60, {{monday15}}, {friday_day, monday_night, wednesday_day}},
         {"two holidays, only the second with bars", hours, 60, {{monday15}, {tuesday16}},
          {friday_day,
@@ -268,6 +281,7 @@ bool one_window() {
          {{at(Fri12, 930), at(Fri12, 1530), at(Fri12, 930), at(Fri12, 1600), Fri12, Day, Last},
           {at(Tue16, 930), at(Tue16, 1530), at(Tue16, 930), at(Tue16, 1600), Tue16, Day, Last}}},
     });
+    return ok;
 }
 
 // Night 18:30-03:15 and day 10:15-14:30 joined by U: one session.

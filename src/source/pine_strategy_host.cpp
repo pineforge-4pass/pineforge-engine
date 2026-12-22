@@ -4583,8 +4583,14 @@ void source::PineStrategyHost::SessionFlags::update(
     // it, an in-session intraday bar opens its day exactly when the two
     // trading dates differ: the dates time_tradingday names
     // (pine_time_tradingday_calendar). A bar no day on file holds keeps the
-    // kernel's session-day answer.
-    if (intraday && before && !corrected) {
+    // kernel's session-day answer. So does the first bar after trading on a
+    // listed holiday: it has the same date, but a new session begins with it.
+    const auto after_holiday = [&] {
+        const auto filed = internal::TradingCalendarScope::corrected_day(
+            *before, symbol.timezone, symbol.session);
+        return filed && filed->carried;
+    };
+    if (intraday && before && !corrected && !after_holiday()) {
         if (const auto previous = trading_days.held_trading_date(*before)) {
             if (const auto current = trading_days.held_trading_date(stamp))
                 facts.opens_session_day = *previous != *current;
