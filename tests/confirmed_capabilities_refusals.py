@@ -4,6 +4,13 @@ from pathlib import Path
 import sys
 import tempfile
 
+# The chart period on which a live run takes the library, by docs/strategy-capabilities.md,
+# "Confirmed-bar extension": every request.security of the chart's own symbol whose period isn't
+# below the chart's, with any expression, any gaps and any number of them, on closed bars, and a
+# varip on every chart period. A period of several days (5D) stays refused.
+TAKEN = {"refused_clock_7": "1", "refused_clock_M": "1", "refused_clock_W": "1", "refused_expression": "1",
+         "refused_gaps": "1", "refused_two_requests": "1", "varip": "5", "htf60_close": "60"}
+
 
 def main():
     runner, *libraries = sys.argv[1:]
@@ -17,8 +24,9 @@ def main():
             name, library = argument.split("=", 1)
             pooc = name.startswith(("pooc_", "refused_pooc_")) or name == "htf15_sma_pooc"
             declaration = "process_orders_on_close" if pooc else "request.security"
-            contexts = [("bars", "1", [])] if name.startswith("refused_") or pooc else [("ticks", "1", [])]
-            if not name.startswith("refused_"):
+            refused = name.startswith("refused_") and name not in TAKEN
+            contexts = [("bars", "1", [])] if refused or pooc else [("ticks", "1", [])]
+            if not refused:
                 if pooc:
                     contexts.append(("ticks", "1", []))
                 contexts.extend(("bars", "1", options) for options in (
@@ -29,10 +37,9 @@ def main():
                     "slippage=1", "process_orders_on_close=false", "process_orders_on_close=true"))
             if name == "pooc_dual_stop":
                 contexts.append(("bars", "5", []))
-            if name == "varip":
-                contexts.append(("bars", "5", []))
-            if name == "htf60_close":
-                contexts.append(("bars", "60", []))
+            taken = ("bars", TAKEN.get(name), [])
+            if name in TAKEN:
+                contexts.append(taken)
             for context_index, (mode, timeframe, options) in enumerate(contexts):
                 if name == "varip":
                     declaration = "intrabar_persistence"
@@ -46,6 +53,10 @@ def main():
                     "--script-tf", timeframe, "--symbol", "BINANCE:ETHUSDT.P",
                     "--control-dir", str(controls), "--status-file", str(health)] + options,
                     capture_output=True, text=True)
+                if (mode, timeframe, options) == taken:
+                    assert result.returncode == 0 and ledger.exists(), (name, result)
+                    print(f"confirmed admission {name} script={timeframe}: ledger PASS", flush=True)
+                    continue
                 assert result.returncode == 1 and declaration in result.stderr, (name, result)
                 assert not ledger.exists() and not list(root.glob(ledger.name + "*"))
                 assert not controls.exists() and not health.exists()

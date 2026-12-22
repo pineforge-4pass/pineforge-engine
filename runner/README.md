@@ -1054,17 +1054,15 @@ Before beginning execution or binding the ledger, the runner refuses compiled
 `fill_orders_on_standard_ohlc=true`, and nonzero `backtest_fill_limits_assumption`.
 It also refuses declaration-owned clocks, account-currency conversion/FX curves,
 auxiliary/native security feeds, recorded request series, historical probe/tail
-overrides and unresolved execution requirements. A new optional confirmed-bar
-receipt (since 1.3.0) admits only the [proven shape table](../docs/strategy-capabilities.md#confirmed-bar-extension)
-for confirmed input equal to the script clock (one-minute input up to 1.3.0), UTC/24x7 source settings: same-chart security
-close at 5/60/D, SMA(4) at 15, EMA(3) with gaps at 60, previous close at
-`timeframe.period`, and Heikin-Ashi close at 5; and standalone close-only
-`varip` only on script/input `1`. Only the
-explicitly tested script-clock controls are admitted. Constant timeframes,
-a single-literal-call helper and a Heikin-Ashi alias use the actual lowering
-metadata. Observed ticks, other clocks/expressions/merge policies, foreign feeds
-(including symbol `""`), lower-timeframe arrays and unpinned requests remain
-refused by name before any ledger exists. `process_orders_on_close=true` is
+overrides and unresolved execution requirements. With the optional confirmed-bar
+receipt (since 1.3.0) a live run takes every `request.security` of the chart's own
+symbol whose period isn't below the chart's, with any expression, any `gaps` and
+any number of them, and `varip` on every chart period. Both need closed bars, an
+input period equal to the script's, session `24x7` and both time zones `UTC`.
+Another symbol, a period below the chart's, of several days or only known while the
+script runs, `barmerge.lookahead_on`, lower-timeframe arrays and unpinned requests
+are refused by name before any ledger exists, each with
+[its reason](../docs/strategy-capabilities.md#confirmed-bar-extension). `process_orders_on_close=true` is
 refused for every order shape, including request-plus-POOC compositions.
 Retained POOC equivalence rows are evidence for future admission, not admitted
 shapes. CLI overrides cannot enable POOC or erase its compiled declaration.
@@ -1075,13 +1073,14 @@ The larger-script-timeframe workaround in the
 [streaming known issue](../docs/pages/streaming.md#streaming_known_issues) applies
 only to direct stream-API hosts and legacy libraries without a receipt running
 the affected v1.0.0/v1.0.1 runtime. The issue is fixed in 1.1.0 (#325); its tested
-same-chart confirmed-bar shapes underpin the proven table, not a parity claim
+same-chart confirmed-bar shapes are no parity claim
 for foreign/auxiliary requests, lower-timeframe arrays or future look-ahead data.
 The error otherwise names the declaration or requirement.
 An override cannot erase an unsupported compiled declaration.
 
-The receipt does not prove arbitrary batch-versus-stream equivalence. Each
-admitted shape has a generated-library batch/stream row and a runner tape E2E
+The receipt does not prove arbitrary batch-versus-stream equivalence. For requests
+`tests/live_request_equivalence.py` compares whole reports of compiled strategies,
+one run over all bars against live runs, and a set of them has a runner tape E2E
 comparing actions and every cumulative report field, including recovery. Uses of
 `barstate.isrealtime` and `timenow` are conservatively refused by name: generated
 code reads `false` and the current bar timestamp, respectively, in both warmup
@@ -1102,7 +1101,7 @@ wrapping, and emitted as
 
 Confirmed-bar stream fixes also close the earlier default-sized both-sided stop
 discrepancy (the historical audit measured batch 276 versus stream 277 trades).
-POOC and all request shapes remain refused by the original-only receipt policy; the runtime's
+POOC and all requests remain refused by the original-only receipt policy; the runtime's
 new equivalence tests do not automatically widen runner admission. See
 [Backtest vs live](../docs/pages/streaming.md#backtest_vs_live) for deliberate
 historical look-ahead differences and the remaining deferred calendar-boundary

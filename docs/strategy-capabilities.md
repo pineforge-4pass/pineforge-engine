@@ -101,42 +101,45 @@ the lowered `expression`), `orders` (sorted distinct classified order shapes),
 and `intrabar_persistence`. Feed/Heikin-Ashi flags and static clocks come from
 the emitter's registration decisions, not symbol-text inference. Inputs or
 mutable clocks remain unresolved. The runner checks agreement between both
-receipts and fails closed on malformed fields or missing proofs. An unknown optional
+receipts and fails closed on malformed fields or missing proofs. It takes a
+receipt with `expression` and `orders`, but reads neither. An unknown optional
 confirmed-bar version is ignored: ordinary strategies retain their original
 eligibility, while requests and varip still require a recognized proof.
 POOC remains refused regardless of the optional receipt.
 
-New admission requires confirmed bars at the script timeframe, matching
-input and script clocks, UTC/24x7 source settings, no external native
-configuration, and the following exact proof population:
+A live run takes every `request.security` of the chart's own symbol whose period
+isn't below the chart's, with any expression, any `gaps` and any number of them,
+on closed bars. Heikin-Ashi bars of the chart's own symbol count as its own. What
+a live run can't work out is refused before a ledger exists, with the reason:
 
-| Same-chart requested series | Request clock | Script clock | Merge policy |
-| --- | --- | --- | --- |
-| `close` | `5` | `1`, `5` | lookahead off, gaps off |
-| `close` | `60` | `1`, `15` | lookahead off, gaps off |
-| `close` | `D` | `1` | lookahead off, gaps off |
-| `ta.sma(close, 4)` | `15` | `1` | lookahead off, gaps off |
-| `ta.ema(close, 3)` | `60` | `1` | lookahead off, gaps on |
-| `close[1]` | `timeframe.period` | `1` | lookahead off, gaps off |
-| Heikin-Ashi `close` | `5` | `1` | lookahead off, gaps off |
+| Refused | Reason |
+| --- | --- |
+| Another symbol, recorded or unpinned data, `request.security_lower_tf` and every other `request.*` function, a period below the chart's | A live run has the chart's own bars and nothing else |
+| A period of several days, such as `5D`, that isn't the chart's own | The count of the days starts again on 1 January, and where the year turns a live run ends such a period on another bar than a backtest |
+| `barmerge.lookahead_on` | A live run can't know a period's last price before the period ends |
+| A period from an input, or one the script works out while it runs | The receipt names no period, and a live run has to know it before it starts |
+| A request on observed ticks, or with an input period other than the script's | A requested bar is put together from the closed bars of the chart |
+| A request without session `24x7`, timezone `UTC` and chart timezone `UTC`, or with an external native configuration | In a market with trading hours a requested period can end without a bar, and a live run does not pass that end on |
 
-The clocks form an allowlist, not a monthly-clock denylist. Constants and a
-single-literal-call helper resolve to these same clocks. A Heikin-Ashi alias
-keeps the registration's transformation flag. Symbol `""` currently lowers
-through a foreign feed and is therefore refused, not mislabeled as chart data.
+`tests/live_request_equivalence.py` shows that the rule holds. It runs compiled
+strategies once over all bars and then live from several starting places, one of
+them inside a bar of each requested period, and compares every number and every
+text of the two reports, to the last bit.
 
 `process_orders_on_close=true` remains refused by name for every order shape,
 including market-only entries, priced entries, short brackets, market closes
 and request-plus-POOC compositions. CLI overrides cannot erase that compiled
 declaration. Nullable price legs, brackets issued with their entry, and empty
 entry identifiers need a systematic proof before any POOC admission.
-The exact order-family-set matcher and POOC batch/stream rows remain in-tree
+POOC batch/stream rows remain in-tree
 as evidence for future admission, not admitted shapes. Their runner E2Es
 assert refusal before any ledger, control directory or status file exists.
 The receipt's modeled call/argument allowlist remains metadata, not a runtime
 certificate for nullable prices or pending/global exits.
-Two requests together and request-plus-varip are also refused.
-Close-only `varip` is admitted on script/input clock `1`, never observed ticks.
+
+On closed bars a bar is worked out once, so a `varip` value lives from bar to
+bar. It is admitted on every chart period, alone or beside requests, with the
+same session, timezones and configuration as a request, never on observed ticks.
 Admitted source fixtures have paired generated C++ batch/stream rows with
 input equal to script at the registered script clocks, plus runner E2Es
 comparing physical actions and every ABI report field bitwise after replay.
@@ -178,7 +181,7 @@ original runner/library for that ledger, or create a new deployment and ledger.
 | --- | --- | --- |
 | Old | Original receipt or new dual receipts | Original policy; extra symbols ignored |
 | New | Original receipt only | Original request/POOC/varip refusals preserved |
-| New | Both version-1 receipts | Only the proven request table and standalone close-only varip admitted; POOC refused |
+| New | Both version-1 receipts | Requests by the rule above and close-only varip admitted; POOC refused |
 | Either | No capability receipt | Existing warning and legacy behavior retained |
 
 The additional receipt is hashed as `SHA256(previous_identity +
@@ -201,10 +204,10 @@ runner admission policy even after the confirmed-bar stream fixes: same-chart
 `request.security` at `timeframe.period` with `close[1]`, higher-timeframe
 close/SMA/EMA (including `gaps_on`), and higher-timeframe Heikin-Ashi chart-symbol
 requests now match batch in the generated stream equivalence tests. This does
-not prove arbitrary requests, foreign/auxiliary feeds, lower-timeframe arrays or
+not prove foreign/auxiliary feeds, lower-timeframe arrays or
 historical look-ahead projections. Every request from a library carrying only
 the original receipt and `process_orders_on_close=true` remain refused. New
-admission requires the additional receipt and the proof table above.
+admission requires the additional receipt and follows the rule above.
 Use of `barstate.isrealtime` and `timenow` is conservatively refused by name:
 codegen currently emits historical-only `false` and the current bar timestamp,
 respectively, in both warmup and realtime, not Pine's live phase/wall clock.
@@ -220,7 +223,7 @@ refused boolean setting on an otherwise eligible version-1 library.
 Close-only scripts without those requirements remain eligible. The generated
 plain market-order class, with no POOC or requests, has batch-versus-stream
 equivalence CTests at three warmup boundaries, including both values of the
-declaration-only clock/dynamic-request flags. No request shape or POOC order
+declaration-only clock/dynamic-request flags. No POOC order
 shape is admitted until a separate equivalence test proves it. Unknown receipt versions, missing
 fields, invalid types or unknown schema fields refuse instead of falling back.
 Only absence of the extension uses legacy behavior: the runner prints a warning
@@ -240,7 +243,7 @@ binds the exact compiled capability document as well as the library/settings.
 The confirmed-bar stream fixes close the earlier POOC priced-entry and
 default-sized both-sided-stop discrepancies (the historical audit measured
 batch 276 versus stream 277 trades), while the request tests establish the
-bounded shapes described above. This receipt still proves declarations only,
+rule for requests above. This receipt still proves declarations only,
 not arbitrary order-shape equivalence. Without the additional proof receipt it
 keeps its conservative POOC/request refusals. See [Backtest vs live](pages/streaming.md#backtest_vs_live) for deliberate
 historical look-ahead differences and the remaining deferred calendar-boundary

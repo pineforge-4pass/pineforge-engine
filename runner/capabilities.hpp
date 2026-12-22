@@ -62,13 +62,22 @@ inline std::uint32_t parse_native_limit_fill_penetration(const Json& execution) 
     }
 }
 
-inline bool matches_pooc_evidence_set(const Json& orders) {
-    if (orders.kind != Json::Kind::Array)
-        return false;
-    const auto serialized = orders.dump();
-    return serialized == R"(["entry:market"])" || serialized == R"(["entry:stop"])" ||
-           serialized == R"(["entry:limit"])" || serialized == R"(["entry:market","exit:short_bracket"])" ||
-           serialized == R"(["close:market","entry:market"])";
+// The length of a period in seconds, a month as the engine's nominal month
+// (timeframe.in_seconds). Nothing for a text that names no period.
+inline std::optional<std::int64_t> period_seconds(std::string_view period) {
+    std::int64_t unit = 60;
+    const char letter = period.empty() ? '\0' : period.back();
+    if (letter == 'S' || letter == 'D' || letter == 'W' || letter == 'M') {
+        unit = letter == 'S' ? 1 : letter == 'D' ? 86400 : letter == 'W' ? 604800 : 2628003;
+        period.remove_suffix(1);
+        if (period.empty())
+            return unit;
+    }
+    std::int32_t count = 0;
+    const auto parsed = std::from_chars(period.data(), period.data() + period.size(), count);
+    if (parsed.ec != std::errc{} || parsed.ptr != period.data() + period.size() || count <= 0)
+        return std::nullopt;
+    return count * unit;
 }
 
 inline void require_close_only_capabilities(const std::string& receipt,
@@ -94,7 +103,6 @@ inline void require_close_only_capabilities(const std::string& receipt,
     if (has_confirmed) {
         only_fields(confirmed, {"version", "requests", "orders", "intrabar_persistence"});
         if (confirmed.at("requests").kind != Json::Kind::Array ||
-            confirmed.at("orders").kind != Json::Kind::Array ||
             confirmed.at("intrabar_persistence").kind != Json::Kind::Bool)
             refuse("confirmed-bar capabilities metadata");
     }
@@ -113,55 +121,52 @@ inline void require_close_only_capabilities(const std::string& receipt,
     const auto& requests = document.at("requests");
     if (requests.kind != Json::Kind::Array)
         refuse("request.security metadata");
+    // A live run takes every request.security of the chart's own symbol whose
+    // period isn't below the chart's, on closed bars. Several days are left out:
+    // their count starts again on 1 January.
+    const std::string only_own_bars = "a live run has the chart's own bars and nothing else)";
     std::size_t request_index = 0;
     for (const auto& request : requests.items) {
         const auto& function = request.at("function");
         const auto name = function.kind == Json::Kind::String ? function.value : "request.*";
         if (!has_confirmed)
             refuse(name + ": the native stream does not yet reproduce the batch for requested series");
-        if (mode != "bars" || input_tf != script_tf || !proven_calendar ||
-            name != "request.security" || request_index >= confirmed.at("requests").items.size())
-            refuse(name + " (no confirmed-bar equivalence proof)");
+        if (name != "request.security")
+            refuse(name + " (" + only_own_bars);
+        if (request.at("feed").kind != Json::Kind::String || request.at("feed").value != "chart")
+            refuse(name + ".feed (" + only_own_bars);
+        if (mode != "bars")
+            refuse(name + " (taken on closed bars only, not on ticks)");
+        if (input_tf != script_tf)
+            refuse(name + " (the input period has to be the script's)");
+        if (!proven_calendar)
+            refuse(name + " (needs a market that is open round the clock, in UTC: elsewhere a requested period can end without a bar)");
+        if (request_index >= confirmed.at("requests").items.size())
+            refuse(name + " (receipt count disagreement)");
         const auto& proof = confirmed.at("requests").items[request_index++];
         only_fields(proof, {"function", "symbol", "timeframe", "lookahead", "gaps", "heikinashi", "feed", "expression"});
         for (const auto& field : {"function", "symbol", "timeframe", "lookahead", "gaps", "heikinashi", "feed"}) {
             if (request.at(field).dump() != proof.at(field).dump())
                 refuse(name + " (receipt disagreement)");
         }
-        if (request.at("feed").kind != Json::Kind::String || request.at("feed").value != "chart")
-            refuse(name + ".feed (other-symbol or unpinned data)");
         if (request.at("lookahead").kind != Json::Kind::String || request.at("lookahead").value != "barmerge.lookahead_off")
-            refuse(name + ".lookahead");
+            refuse(name + ".lookahead (a live run can't know a period's last price before the period ends)");
         const auto& timeframe = request.at("timeframe");
-        const auto& expression = proof.at("expression");
-        const auto& gaps = request.at("gaps");
-        const auto& heikinashi = request.at("heikinashi");
-        if (timeframe.kind != Json::Kind::String || expression.kind != Json::Kind::String ||
-            gaps.kind != Json::Kind::String || heikinashi.kind != Json::Kind::Bool)
-            refuse(name + " metadata");
-        const auto& clock = timeframe.value;
-        if (clock != "5" && clock != "15" && clock != "60" && clock != "D" && clock != "timeframe.period")
-            refuse(name + ".timeframe (unproven clock: " + clock + ")");
-        const bool plain = heikinashi.value == "false";
-        const bool held = gaps.value == "barmerge.gaps_off";
-        const bool proven =
-            (clock == "5" && expression.value == "close" && held &&
-                (script_tf == "1" || (plain && script_tf == "5"))) ||
-            (clock == "15" && expression.value == "ta.sma(close,4)" && held && plain && script_tf == "1") ||
-            (clock == "60" && expression.value == "close" && held && plain &&
-                (script_tf == "1" || script_tf == "15")) ||
-            (clock == "60" && expression.value == "ta.ema(close,3)" &&
-                gaps.value == "barmerge.gaps_on" && plain && script_tf == "1") ||
-            (clock == "D" && expression.value == "close" && held && plain && script_tf == "1") ||
-            (clock == "timeframe.period" && expression.value == "close[1]" && held && plain && script_tf == "1");
-        if (!proven)
-            refuse(name + " (unproven expression, merge policy or chart clock)");
+        const bool named = timeframe.kind == Json::Kind::String;
+        if (named && (timeframe.value.empty() || timeframe.value == "timeframe.period"))
+            continue;
+        const auto requested = named ? period_seconds(timeframe.value) : std::nullopt;
+        if (!requested)
+            refuse(name + ".timeframe (a live run has to know the period before it starts" +
+                   (timeframe.value.empty() ? ")" : ": " + timeframe.value + ")"));
+        const auto chart = period_seconds(script_tf);
+        if (!chart || *requested < *chart)
+            refuse(name + ".timeframe (" + timeframe.value + " is below the chart's " + script_tf + ": " + only_own_bars);
+        if (timeframe.value.back() == 'D' && *requested > *period_seconds("D") && *requested != *chart)
+            refuse(name + ".timeframe (" + timeframe.value + ": where the year turns, a live run ends a period of several days on another bar than a backtest)");
     }
     if (has_confirmed && request_index != confirmed.at("requests").items.size())
         refuse("request.security (receipt count disagreement)");
-    const bool intrabar = document.at("requirements").at("intrabar_persistence").value == "true";
-    if (requests.items.size() > 1 || (!requests.items.empty() && intrabar))
-        refuse("request.security (unproven composition)");
     const auto& unresolved = document.at("unresolved");
     if (unresolved.kind != Json::Kind::Array)
         refuse("unresolved execution requirements");
@@ -196,9 +201,10 @@ inline void require_close_only_capabilities(const std::string& receipt,
     for (const auto& name : {"auxiliary_security_feeds", "native_security_feeds", "fx_curve",
                              "recorded_series", "historical_probe_overrides", "intrabar_persistence"}) {
         const auto& value = requirements.at(name);
+        // On closed bars a bar is worked out once, so this value lives from bar to bar.
         if (std::string(name) == "intrabar_persistence" && value.kind == Json::Kind::Bool &&
             value.value == "true" && has_confirmed && mode == "bars" &&
-            input_tf == "1" && script_tf == "1" && proven_calendar &&
+            input_tf == script_tf && proven_calendar &&
             confirmed.at("intrabar_persistence").value == "true")
             continue;
         if (value.kind != Json::Kind::Bool || value.value != "false")
