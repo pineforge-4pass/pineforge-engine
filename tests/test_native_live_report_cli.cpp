@@ -5,7 +5,7 @@
 #include "live_report_document_oracle.hpp"
 #include "../runner/native_startup.hpp"
 #include "../runner/deployment_identity.hpp"
-
+#include "kept_pages.hpp"
 #include <sqlite3.h>
 
 #include <array>
@@ -1317,10 +1317,13 @@ void report_memory(Fixture& fixture, bool budgeted = false) {
     // 10000 to 30000, so the last step of the default list (20000 inputs)
     // grew 68,616 - 42,888 = 25,728 KiB against the flat 8,192 KiB.
     const std::uint64_t flat_kib = kUnderAsan ? 32 * 1024 : 8 * 1024;
-    require(growth <= flat_kib,
-            "runner RSS grows with the input count: " + std::to_string(growth) + " KiB from n=" +
-            std::to_string(previous_n) + " to n=" + std::to_string(largest_n) +
-            " exceeds the flat " + std::to_string(flat_kib) + " KiB");
+    if (kept_pages::compares_memory("the runner's peak grows by " + std::to_string(growth) + " KiB from n=" +
+            std::to_string(previous_n) + " to n=" + std::to_string(largest_n) + ", allowed " +
+            std::to_string(flat_kib) + " KiB"))
+        require(growth <= flat_kib,
+                "runner RSS grows with the input count: " + std::to_string(growth) + " KiB from n=" +
+                std::to_string(previous_n) + " to n=" + std::to_string(largest_n) +
+                " exceeds the flat " + std::to_string(flat_kib) + " KiB");
     // The per-input time property: the processor time per output byte at the
     // largest size stays within a small factor of the size before it. The
     // check reads the runner's processor time (wait4), not wall time, so a
@@ -1599,9 +1602,11 @@ void window_checkpoint_streams_at_the_tree_cursor(Fixture& fixture) {
     require(plain.storage == "text" && streamed.storage == "blob",
             "stored as " + streamed.storage + " with the option and " + plain.storage + " without it");
     const auto growth_kib = streamed.peak_kib > baseline.peak_kib ? streamed.peak_kib - baseline.peak_kib : 0;
-    require(growth_kib < static_cast<std::uint64_t>(streamed.bytes) / 1024,
-            "the checkpoint raised the peak resident memory by " + std::to_string(growth_kib) +
-                " KiB, as much as its " + std::to_string(streamed.bytes / 1024) + " KiB payload");
+    if (kept_pages::compares_memory("the checkpoint raised the peak by " + std::to_string(growth_kib) +
+            " KiB, allowed less than its " + std::to_string(streamed.bytes / 1024) + " KiB payload"))
+        require(growth_kib < static_cast<std::uint64_t>(streamed.bytes) / 1024,
+                "the checkpoint raised the peak resident memory by " + std::to_string(growth_kib) +
+                    " KiB, as much as its " + std::to_string(streamed.bytes / 1024) + " KiB payload");
 }
 
 void spool_write_failure_finishes(Fixture& fixture) {

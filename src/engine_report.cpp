@@ -365,7 +365,7 @@ public:
     std::string_view view(TextExtent range) const {
         if (!mapped_) mapped_ = file_.map_report_rows(end_);
         // A read maps the pages around its own too. Give all of them back before the next block.
-        if (const auto block = range.offset >> 16; std::exchange(block_,block) != block) ::madvise(mapped_,end_,MADV_DONTNEED);
+        if (const auto block = range.offset >> 16; std::exchange(block_,block) != block) detail::give_back_pages(mapped_,end_);
         return {static_cast<const char*>(mapped_)+range.offset,range.length};
     }
 };

@@ -58,7 +58,7 @@ struct Host final : source::PineStrategyHost {
 };
 
 std::size_t measure(const char* name, bool request, bool magnifier, bool coarse,
-                    std::size_t baseline, bool& ok) {
+                    std::size_t baseline, std::uint64_t expected_state, bool& ok) {
     const int count = coarse ? charts : charts * children;
     std::vector<Bar> feed(count);
     for (int i = 0; i < count; ++i) {
@@ -74,12 +74,17 @@ std::size_t measure(const char* name, bool request, bool magnifier, bool coarse,
     global_allocation::recording = false;
     const auto peak = global_allocation::peak_bytes - before;
     const auto delta = peak > baseline ? peak - baseline : 0;
+    const std::uint64_t state = host.broker_state_hash();
     std::cout << name << " charts=" << host.seen << " delivered=" << host.delivered
               << " peak_bytes=" << peak << " extra_bytes=" << (baseline ? delta : 0)
               << " bytes_per_extra_bar="
               << (baseline ? static_cast<double>(delta) / extra : 0)
               << " digest=" << host.digest << " trades=" << host.trade_count()
-              << " state=" << host.broker_state_hash() << " error=" << host.last_error() << '\n';
+              << " state=" << state << " error=" << host.last_error() << '\n';
+    if (state != expected_state) {
+        std::cout << "FAIL " << name << ": the state must be " << expected_state << '\n';
+        ok = false;
+    }
     ok &= host.valid && host.seen == charts && host.trade_count() == 0
         && host.last_error().empty() && peak > 0;
     // A completed chart must not retain even one full bar per extra input.
@@ -97,10 +102,11 @@ int main() {
         warm.run(&bar, 1, "60", "60");
         if (!warm.last_error().empty()) return 1;
     }
-    const auto base = measure("chart", false, false, true, 0, ok);
-    measure("request", true, false, false, base, ok);
-    measure("magnifier", false, true, false, base, ok);
-    measure("both", true, true, false, base, ok);
-    measure("synthesized", true, false, true, base, ok);
+    // The state that each part must end in: the same numbers on x86 and on ARM.
+    const auto base = measure("chart", false, false, true, 0, 13667491134152511458ULL, ok);
+    measure("request", true, false, false, base, 12156612084367761965ULL, ok);
+    measure("magnifier", false, true, false, base, 17074927298261479880ULL, ok);
+    measure("both", true, true, false, base, 8325741035406172675ULL, ok);
+    measure("synthesized", true, false, true, base, 14391694773647655465ULL, ok);
     return ok ? 0 : 1;
 }

@@ -2106,7 +2106,7 @@ struct source::PineStrategyHost::DeliveryStack::Spill {
     RequestDeliveryFrame read(std::size_t index) const noexcept {
         RequestDeliveryFrame frame;
         std::memcpy(&frame, data + index * sizeof(frame), sizeof(frame));
-        ::madvise(data, bytes, MADV_DONTNEED);
+        ::pineforge::detail::give_back_pages(data, bytes);
         return frame;
     }
 };
@@ -2401,7 +2401,7 @@ std::size_t source::PineStrategyHost::RequestCallerIds::frozen_size() const noex
 
 // Reading a text maps the pages around it too, so give back all of them.
 void source::PineStrategyHost::RequestCallerIds::release_frozen_text() const noexcept {
-    ::madvise(frozen_->text, frozen_->text_bytes, MADV_DONTNEED);
+    ::pineforge::detail::give_back_pages(frozen_->text, frozen_->text_bytes);
 }
 
 auto source::PineStrategyHost::RequestCallerIds::frozen_row(std::size_t i) const -> std::pair<RequestCallerKey, Run> {
@@ -3102,7 +3102,7 @@ void source::PineStrategyHost::advance_chart_callers(std::int64_t open_ms) {
 
 void source::PineStrategyHost::ChartCallerPrefix::discard(
         const RequestChartCaller* first, std::size_t n) noexcept {
-    ::madvise(const_cast<RequestChartCaller*>(first), n * sizeof(*first), MADV_DONTNEED);
+    ::pineforge::detail::give_back_pages(const_cast<RequestChartCaller*>(first), n * sizeof(*first));
 }
 
 // Keep the newest opens in memory. A replay can revise an older row, and

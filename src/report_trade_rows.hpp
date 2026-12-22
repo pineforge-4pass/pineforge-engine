@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pineforge/cache_policy.hpp>
+#include <pineforge/detail/mapped_pages.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/metrics_stream.hpp>
@@ -17,7 +18,6 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <sys/mman.h>
 #include <type_traits>
 #include <unistd.h>
 #include <utility>
@@ -138,7 +138,7 @@ public:
         const auto start = std::max(address - address % block, walk - walk % page);
         auto end = address + count * sizeof(T);
         if (!last) end -= end % block;
-        if (end > start && ::madvise(reinterpret_cast<void*>(start), end - start, MADV_DONTNEED) != 0)
+        if (end > start && !detail::give_back_pages(reinterpret_cast<void*>(start), end - start))
             throw detail::ScratchIoError(errno, "release trade row window");
     }
 

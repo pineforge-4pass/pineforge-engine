@@ -1,3 +1,4 @@
+#include <pineforge/detail/mapped_pages.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -99,7 +100,7 @@ void two_parts() {
     first.write(0, rows.data(), rows.size());
     second.write(0, records.data(), records.size());
     auto* view = map(first, rows);
-    require(::madvise(view, rows.size(), MADV_DONTNEED) == 0, "discard failed");
+    require(detail::give_back_pages(view, rows.size()), "discard failed");
     require(std::equal(rows.begin(), rows.end(), view), "discard lost rows");
     view[page] = rows[page] = 92;
     check(first, rows);
@@ -268,7 +269,7 @@ void surviving_view() {
         require(file.descriptor() < 0, "result opened a file");
     }
     require(run.expired(), "result kept the run alive");
-    require(::madvise(rows, expected.size(), MADV_DONTNEED) == 0, "result discard failed");
+    require(detail::give_back_pages(rows, expected.size()), "result discard failed");
     require(std::equal(expected.begin(), expected.end(), rows), "result lost after release");
     require(::munmap(rows, expected.size()) == 0, "result unmap failed");
 }

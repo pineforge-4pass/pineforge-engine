@@ -1,10 +1,10 @@
 #pragma once
 
+#include <pineforge/detail/mapped_pages.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 
 #include <memory>
 #include <new>
-#include <sys/mman.h>
 #include <type_traits>
 
 namespace pineforge::detail {
@@ -65,7 +65,7 @@ public:
         count_ = 0;
     }
     void discard_pages() const noexcept {
-        if (mapped()) ::madvise(data_, count_ * sizeof(T), MADV_DONTNEED);
+        if (mapped()) give_back_pages(data_, count_ * sizeof(T));
     }
     std::size_t resident_bytes() const noexcept { return mapped() ? 0 : count_ * sizeof(T); }
     std::size_t size() const noexcept { return count_; }

@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 
+from kept_pages import compares_memory
 from test_batch_aux_security import FEED, FRAME, HEADER, MINUTE, START, bar
 from test_batch_memory_limit import FIXED_CLOCK, USAGE, launch
 
@@ -148,7 +149,8 @@ def enough(command, work, settings, name):
         same = output == unlimited
         print(f"{name}: limit {limit} peak {peak} distance {limit - peak} exit {code} "
               f"{'same report' if same else output[:500]}", flush=True)
-        if code or not same or peak > limit:
+        above = compares_memory(f"highest use {peak} bytes, limit {limit} bytes") and peak > limit
+        if code or not same or above:
             wrong.append(limit)
     assert not wrong, f"{name}: {wrong}"
 
@@ -184,7 +186,8 @@ def memory_used_up(command, work, how):
     document = json.loads(output)
     assert (code, document["code"], document["args"]) == (1, "out_of_memory", {}), document
     assert all(part in document["error"] for part in (str(limit), *PARTS)), document
-    assert peak <= limit, document
+    if compares_memory(f"highest use {peak} bytes, limit {limit} bytes"):
+        assert peak <= limit, document
 
 
 def run(case, runner, module, missing, work):

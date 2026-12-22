@@ -425,7 +425,7 @@ public:
             file.ensure_size(capacity);
             file.write(0, &latest_, sizeof(View));
             void* start = file.map_report_rows(capacity);
-            if (latest_.start) ::madvise(latest_.start, latest_.length, MADV_DONTNEED);
+            if (latest_.start) give_back_pages(latest_.start, latest_.length);
             latest_ = {start, capacity};
             ++opened_;
             next_ = sizeof(View);

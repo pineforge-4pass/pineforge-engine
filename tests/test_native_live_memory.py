@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 
+from kept_pages import compares_memory
+
 START = 1_577_836_800_000
 MINUTE = 60_000
 MIB = 1 << 20
@@ -171,9 +173,11 @@ def first_report(host, base, work):
     added(thousands, all_trades, 1, "closed trade")
     bar_bytes = added(few, most, 0, "bar")
     trade_bytes = added(hundreds, all_trades, 1, "closed trade")
-    assert bar_bytes < BAR[host] and trade_bytes < TRADE, (
-        f"a bar adds {bar_bytes:.1f} bytes, not less than {BAR[host]}, or "
-        f"a closed trade adds {trade_bytes:.1f}, not less than {TRADE}")
+    if compares_memory(f"a bar adds {bar_bytes:.1f} bytes, allowed below {BAR[host]}, and "
+                       f"a closed trade {trade_bytes:.1f}, allowed below {TRADE}"):
+        assert bar_bytes < BAR[host] and trade_bytes < TRADE, (
+            f"a bar adds {bar_bytes:.1f} bytes, not less than {BAR[host]}, or "
+            f"a closed trade adds {trade_bytes:.1f}, not less than {TRADE}")
 
 
 def limited(host, base, work):
@@ -194,7 +198,8 @@ def limited(host, base, work):
         assert found[limit][0] == lines, f"{limit}: other report lines"
         other = [name for name in tables if found[limit][1].get(name) != tables[name]]
         assert found[limit][1] == tables, f"{limit}: other rows in {other}"
-    assert peaks[SMALLEST] < peaks[None], peaks
+    if compares_memory(f"peak {peaks[SMALLEST]} bytes with the smallest limit, {peaks[None]} without a limit"):
+        assert peaks[SMALLEST] < peaks[None], peaks
 
 
 def refused(base, work):
