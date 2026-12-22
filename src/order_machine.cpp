@@ -2493,13 +2493,18 @@ void Machine::end_cover(Ticket place) {
         erase_exits(lot, [place](const Exit& x) { return x.cover == place; });
 }
 
-void Machine::open(const Fill& fill, Round& round) {
+// A new lot is looked at by the account first, then its exits are made. If that
+// look finds that a limit is reached, they get no order.
+Due Machine::open(const Fill& fill, Round& round, Steps whole) {
     Lot lot{fill.lot, fill.terms.lot_id, sign(fill.side) * fill.opened,
             fill.opened, fill.price, {}};
     reset_book();
     state_.book.push_back({lot.id, lot.steps, lot.number});
     if (common_ == lots().size()) ++common_;
     remember(lot.id);
+    Due due;
+    if (money_)
+        due = money_->booked({lot.number, lot.steps, lot.opened_at, true, fill.place, whole, {}}, waiting());
     // At birth a play can spend the lot without putting its neighbours to sleep.
     for (bool general : {false, true}) {
         for (bool close : {true, false}) {
@@ -2514,6 +2519,7 @@ void Machine::open(const Fill& fill, Round& round) {
     state_.lots.push_back(std::move(lot));
     holdings_.add(lots().back().steps);
     ++book_revision_;
+    return due;
 }
 
 void Machine::as_placed(const Order& order, double, double price,
@@ -2765,7 +2771,7 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
     if (rest) {
         result.opened = std::abs(rest);
         result.lot = order.place;
-        open(result, round);
+        const auto found = open(result, round, whole);
         for (const auto& exit : state_.lots.back().exits) {
             for (const auto& work : exit.work) {
                 if (!work.steps || work.kind == Price::Market) continue;
@@ -2776,8 +2782,9 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
             }
         }
         if (money_) {
-            booked({result.lot, rest, price, true, order.place, whole, {}});
-            // Children are attached before the lot reaches the account.
+            // A margin call found by that look goes into the queue behind the exits.
+            update(found, rest);
+            // The account has the lot already. Now it sees the first best of each trail.
             for (const auto& exit : lots().back().exits)
                 if (exit.trail.best)
                     money_->observe_lot(result.lot, initial_best(exit.trail).value_or(*exit.trail.best));

@@ -1616,7 +1616,7 @@ using CallSteps = std::function<Steps()>;
 
 // booked comes once for what a fill closes: steps is the total with
 // the sign of the lots, lot is the first taken. It comes once for what
-// the fill opens, with taken empty.
+// the fill opens, with taken empty, before the new lot's exits are made.
 struct Booked {
     Ticket lot;
     Steps steps;
@@ -2175,7 +2175,7 @@ private:
     void closing_look();
     Fills on_close();
     Fills immediate();
-    void open(const Fill& fill, Round& round);
+    Due open(const Fill& fill, Round& round, Steps whole);
     std::vector<Order>::iterator waiting_order(Order& taken);
     bool can_fill(const Order& order, double price, bool at_print) const;
     bool offer(Turn&, Round&, Fills&, const AtTurn&, std::size_t pending, const storage::SavedTerms&);

@@ -703,7 +703,7 @@ When the opening price leaves enough money for only the smaller of two plain ord
 This holds in either call order, on the same side and on opposite sides.
 When the opening budget covers both, both fill.
 
-**21. The margin call.** The account looks at each pause, at the closing looks of rule 3a and after each lot a fill closes, cuts or opens.
+**21. The margin call.** The account looks at each pause, at the closing looks of rule 3a and after each lot a fill closes, cuts or opens. A new lot is looked at by the account first, then its exits are made. If that look finds that a limit is reached, they get no order.
 The look after a lot does not yet count that lot's new result and fee.
 They count from the next look, even within the same fill.
 Entry fees paid earlier stay paid.
