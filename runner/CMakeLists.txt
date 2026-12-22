@@ -66,6 +66,27 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_missing_options.py
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_cash_fee_strategy>)
             endforeach()
+            foreach(case rows border refusals pipe sums)
+                add_test(NAME test_batch_csv_read_${case}
+                    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_csv_read.py
+                        ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>)
+            endforeach()
+        endif()
+        # The peak is that of the plain program, so not under a checker that adds its own.
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS
+           AND NOT PINEFORGE_ENABLE_COVERAGE)
+            set(_pf_csv_roads native_chart native_chart_pipe native_symbol
+                run_json_chart run_json_quoted_chart run_json_chart_pipe run_json_request_bars run_json_symbol
+                run_strategy_chart_without_numpy run_strategy_pinned_symbol)
+            if(_pf_numpy_import STREQUAL "0")
+                list(APPEND _pf_csv_roads run_strategy_chart run_strategy_request_bars)
+            endif()
+            foreach(road IN LISTS _pf_csv_roads)
+                add_test(NAME test_csv_read_memory_${road}
+                    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_csv_read_memory.py
+                        ${road} $<TARGET_FILE:pineforge-run>)
+                set_tests_properties(test_csv_read_memory_${road} PROPERTIES LABELS "slow;mem")
+            endforeach()
         endif()
         if(TARGET own_feeds_strategy)
             foreach(case own_daily own_absent own_week own_missing_day own_shape own_dup own_record)

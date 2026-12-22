@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import codecs
 import csv
 import ctypes
 import hashlib
@@ -2155,26 +2156,39 @@ def _requests_float(text: str, *, empty_is_nan: bool) -> float:
     return float(text)
 
 
-def _parse_requests_feed(data: bytes, columns: list, label: str, ref: str):
+def _requests_rows(file, columns, label: str, what: str):
+    """How many rows a pinned file holds, and the fields of each, read line by
+    line. The whole text and the header are checked before any row."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    lines, last = 0, b"\n"
+    file.seek(0)
+    try:
+        while piece := file.read(_CSV_PIECE):
+            decoder.decode(piece)
+            lines += piece.count(b"\n")
+            last = piece[-1:]
+        decoder.decode(b"", True)
+    except UnicodeDecodeError:
+        _requests_refuse(label, f"{what} is not UTF-8")
+    if last != b"\n":
+        lines += 1
+    file.seek(0)
+    rows = (line.rstrip(b"\n").decode("utf-8").split(",") for line in file)
+    if next(rows, None) != list(columns):
+        _requests_refuse(label, f"{what} header is not {','.join(columns)}")
+    return lines - 1, rows
+
+
+def _parse_requests_feed(file, columns: list, label: str, ref: str):
     """A feed file's bars, closes and named columns, strictly: the header is
     the manifest's columns, every row has one field per column, the stamps
     are integers, the prices finite; an empty (or NaN) volume or extra value
     is a value the symbol does not publish."""
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        _requests_refuse(label, f"feed {ref} is not UTF-8")
-    lines = text.split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    if not lines or lines[0].split(",") != list(columns):
-        _requests_refuse(label, f"feed {ref} header is not {','.join(columns)}")
-    count = len(lines) - 1
+    count, rows = _requests_rows(file, columns, label, f"feed {ref}")
     bars = (BarC * count)()
     close_ms = (ctypes.c_int64 * count)()
     extras = [(name, (ctypes.c_double * count)()) for name in columns[7:]]
-    for row_index, line in enumerate(lines[1:]):
-        fields = line.split(",")
+    for row_index, fields in enumerate(rows):
         if len(fields) != len(columns):
             _requests_refuse(label, f"feed {ref} row {row_index + 1} has {len(fields)} fields, "
                                     f"not {len(columns)}")
@@ -2201,22 +2215,12 @@ def _parse_requests_feed(data: bytes, columns: list, label: str, ref: str):
     return bars, close_ms, count, extras
 
 
-def _parse_requests_tape(data: bytes, label: str, ref: str):
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        _requests_refuse(label, f"recorded series {ref} is not UTF-8")
-    lines = text.split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    if not lines or lines[0].split(",") != list(_REQUESTS_RECORDED_COLUMNS):
-        _requests_refuse(label, f"recorded series {ref} header is not "
-                                f"{','.join(_REQUESTS_RECORDED_COLUMNS)}")
-    count = len(lines) - 1
+def _parse_requests_tape(file, label: str, ref: str):
+    count, rows = _requests_rows(file, _REQUESTS_RECORDED_COLUMNS, label,
+                                 f"recorded series {ref}")
     open_ms = (ctypes.c_int64 * count)()
     values = (ctypes.c_double * count)()
-    for row_index, line in enumerate(lines[1:]):
-        fields = line.split(",")
+    for row_index, fields in enumerate(rows):
         if len(fields) != 2:
             _requests_refuse(label, f"recorded series {ref} row {row_index + 1} has "
                                     f"{len(fields)} fields, not 2")
@@ -2250,7 +2254,8 @@ def load_probe_requests(strategy_dir: Path, environ=None) -> dict | None:
         return None
     label = str(manifest_path)
     try:
-        return _read_probe_requests(probe_dir, manifest_path, slug, label, env)
+        with ExitStack() as opened:
+            return _read_probe_requests(probe_dir, manifest_path, slug, label, env, opened)
     except RequestsManifestError:
         raise
     except (OSError, ValueError, TypeError, OverflowError, RecursionError) as error:
@@ -2262,7 +2267,7 @@ def load_probe_requests(strategy_dir: Path, environ=None) -> dict | None:
 
 
 def _read_probe_requests(probe_dir: Path, manifest_path: Path, slug: str,
-                         label: str, env) -> dict:
+                         label: str, env, opened: ExitStack) -> dict:
     manifest_bytes = manifest_path.read_bytes()
     try:
         document = json.loads(manifest_bytes.decode("utf-8"))
@@ -2281,19 +2286,23 @@ def _read_probe_requests(probe_dir: Path, manifest_path: Path, slug: str,
         if not path.is_file():
             _requests_refuse(label, f"{entry['role']} {entry['ref']} names files/{sha}, which "
                                     "is missing")
-        data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != sha:
+        # The file stays open, so the rows come from the bytes hashed here.
+        file = contents[sha] = opened.enter_context(path.open("rb"))
+        hasher = hashlib.sha256()
+        while piece := file.read(_CSV_PIECE):
+            hasher.update(piece)
+        if hasher.hexdigest() != sha:
             _requests_refuse(label, f"{entry['role']} {entry['ref']}: files/{sha} does not "
                                     "hash to its name")
-        contents[sha] = data
     feeds = []
     for feed in document["feeds"]:
         ref = f"{feed['symbol']}@{feed['timeframe']}"
-        data = contents[feed["sha256"]]
-        if len(data) != feed["bytes"]:
-            _requests_refuse(label, f"feed {ref} is {len(data)} bytes, the manifest says "
+        file = contents[feed["sha256"]]
+        size = file.seek(0, os.SEEK_END)
+        if size != feed["bytes"]:
+            _requests_refuse(label, f"feed {ref} is {size} bytes, the manifest says "
                                     f"{feed['bytes']}")
-        bars, close_ms, count, extras = _parse_requests_feed(data, feed["columns"], label, ref)
+        bars, close_ms, count, extras = _parse_requests_feed(file, feed["columns"], label, ref)
         feeds.append({"symbol": feed["symbol"], "timeframe": feed["timeframe"],
                       "sha256": feed["sha256"], "bytes": feed["bytes"],
                       "columns": list(feed["columns"][7:]), "bars": count,
@@ -3748,6 +3757,9 @@ _OHLCV_BAR_DTYPE = [
     ("open", "<f8"), ("high", "<f8"), ("low", "<f8"),
     ("close", "<f8"), ("volume", "<f8"), ("timestamp", "<i8"),
 ]
+_OHLCV_ROW = struct.Struct("5dq")  # one BarC, in this host's byte order
+_OHLCV_PIECE_ROWS = 2048
+_CSV_PIECE = 64 * 1024
 _OHLCV_TIMESTAMP_ERROR = "expected a decimal integer timestamp in the signed 64-bit range"
 
 
@@ -3782,29 +3794,39 @@ def _ohlcv_dict_rows(stream, path: Path):
 
 def _numpy_ohlcv(np, stream, *, timestamps_only: bool = False,
                  warn_empty: bool = False):
-    """Read selected columns without routing timestamps through a float."""
+    """Read selected columns without routing timestamps through a float, in
+    arrays of a few thousand rows. The last one is None, with the stream at its
+    start again, when csv has to read the file instead."""
     header = next(csv.reader(stream), ())
     names = ("timestamp",) if timestamps_only else tuple(name for name, _ in _OHLCV_BAR_DTYPE)
     cols = tuple(header.index(name) for name in names)
     converters = {cols[-1]: _parse_ohlcv_timestamp}
     dtype = "<i8" if timestamps_only else _OHLCV_BAR_DTYPE
-    try:
-        with warnings.catch_warnings():
-            if not warn_empty:
-                warnings.filterwarnings("ignore", message="loadtxt: input contained no data")
-            return np.loadtxt(stream, delimiter=",", comments=None, quotechar='"', usecols=cols,
-                              dtype=dtype, converters=converters, ndmin=1,
-                              encoding="utf-8")
-    except (ValueError, OverflowError):
-        # Replay through csv: NumPy row indices omit blank lines, and csv also
-        # handles quoted cells. Report an invalid timestamp's physical line.
-        pass
-    except TypeError as error:
-        # NumPy before 1.23 cannot recognize quoted delimiters.
-        if "unexpected keyword argument 'quotechar'" not in str(error):
-            raise
-    stream.seek(0)
-    return None
+    more = True
+    while more:
+        rows = None
+        try:
+            with warnings.catch_warnings():
+                # A row limit alone makes NumPy warn of a blank line.
+                warnings.filterwarnings("ignore", message="Input line .* contained no data")
+                if not warn_empty:
+                    warnings.filterwarnings("ignore", message="loadtxt: input contained no data")
+                rows = np.loadtxt(stream, delimiter=",", comments=None, quotechar='"', usecols=cols,
+                                  dtype=dtype, converters=converters, ndmin=1,
+                                  encoding="utf-8", max_rows=_OHLCV_PIECE_ROWS)
+        except (ValueError, OverflowError):
+            # Replay through csv: NumPy row indices omit blank lines, and csv also
+            # handles quoted cells. Report an invalid timestamp's physical line.
+            pass
+        except TypeError as error:
+            # NumPy before 1.23 cannot recognize quoted delimiters.
+            if "unexpected keyword argument 'quotechar'" not in str(error):
+                raise
+        if rows is None:
+            stream.seek(0)
+        yield rows
+        more = rows is not None and len(rows) == _OHLCV_PIECE_ROWS
+        warn_empty = False  # only an empty file is worth a warning, not the end
 
 
 def _ohlcv_timestamp_mask(np, stamps, start_ms, end_ms):
@@ -3821,6 +3843,72 @@ def _ohlcv_timestamp_mask(np, stamps, start_ms, end_ms):
     return keep
 
 
+def _count_csv_rows(file, hasher=None) -> int:
+    """Read a CSV file once ahead: how many rows follow its header, or 0 for a
+    pipe, which can be read only once. A row is a line that is not blank; line
+    ends between quotes make the count too high, never too low."""
+    if not file.seekable():
+        return 0
+    lines, last = 0, b"\n"
+    while piece := file.read(_CSV_PIECE):
+        if hasher is not None:
+            hasher.update(piece)
+        found = piece.splitlines()
+        lines += len(found) - found.count(b"")
+        if found[0] and last not in b"\r\n":
+            lines -= 1  # the rest of a line counted with the piece before
+        last = piece[-1:]
+    file.seek(0)
+    return max(lines - 1, 0)
+
+
+def _read_ohlcv(stream, path: Path, room: int, start_ms, end_ms, *,
+                warn_empty: bool = False) -> tuple[ctypes.Array, int, str, bool]:
+    """Read an open OHLCV CSV into one BarC[]: the bars inside the inclusive
+    bounds, their number, the hash of every row's values, and whether there
+    was any row. ``room`` is the number of rows, 0 when it is not known."""
+    # NumPy parses the prices in bulk and packs BarC's layout directly. Only
+    # the timestamp field uses a Python converter, keeping millisecond values
+    # exact in the packed records and in the selection mask.
+    try:
+        import numpy as _np
+    except ImportError:
+        _np = None
+    bounded = start_ms is not None or end_ms is not None
+    size, used, found = ctypes.sizeof(BarC), 0, False
+    # Bounds keep an unknown part of the rows, so their array grows as well.
+    packed = bytearray(0 if bounded else room * size)
+    hasher = _new_source_feed_hasher()
+    replay = _np is None
+    if _np is not None:
+        for rows in _numpy_ohlcv(_np, stream, warn_empty=warn_empty):
+            if rows is None:
+                hasher, used, found, replay = _new_source_feed_hasher(), 0, False, True
+                break
+            hasher.update(memoryview(rows))
+            found = found or len(rows) > 0
+            if bounded:
+                rows = rows[_ohlcv_timestamp_mask(_np, rows["timestamp"], start_ms, end_ms)]
+            data = rows.tobytes()
+            packed[used:used + len(data)] = data
+            used += len(data)
+    if replay:
+        for row, ts in _ohlcv_dict_rows(stream, path):
+            parsed = (float(row["open"]), float(row["high"]), float(row["low"]),
+                      float(row["close"]), float(row["volume"]), ts)
+            _update_source_feed_hash(hasher, parsed)
+            found = True
+            if start_ms is not None and ts < start_ms:
+                continue
+            if end_ms is not None and ts > end_ms:
+                continue
+            packed[used:used + size] = _OHLCV_ROW.pack(*parsed)
+            used += size
+    del packed[used:]
+    count = used // size
+    return (BarC * count).from_buffer(packed), count, hasher.hexdigest(), found
+
+
 def _load_bars(csv_path: Path, *, ohlcv_start_ms: int | None = None,
                ohlcv_end_ms: int | None = None) -> tuple[ctypes.Array, int, str]:
     """Read OHLCV CSV (timestamp, open, high, low, close, volume) into BarC[].
@@ -3834,59 +3922,20 @@ def _load_bars(csv_path: Path, *, ohlcv_start_ms: int | None = None,
     Returns ``(effective_bars, effective_count, source_feed_sha256)``. The hash
     covers every parsed source row before either bound is applied.
     """
-    # NumPy parses the prices in bulk and packs BarC's layout directly. Only
-    # the timestamp field uses a Python converter, keeping millisecond values
-    # exact in the packed records and in the selection mask.
-    try:
-        import numpy as _np
-    except ImportError:
-        _np = None
-    rows: list[tuple[float, float, float, float, float, int]] = []
-    feed_hasher = _new_source_feed_hasher()
     with csv_path.open(newline="", encoding="utf-8") as f:
-        if _np is not None:
-            source_rows = _numpy_ohlcv(_np, f, warn_empty=True)
-            if source_rows is not None:
-                if source_rows.dtype.itemsize != _SOURCE_FEED_RECORD.size:  # pragma: no cover
-                    raise RuntimeError("canonical OHLCV dtype does not match <5dq>")
-                feed_hasher.update(memoryview(source_rows))
-                selected = source_rows
-                if ohlcv_start_ms is not None or ohlcv_end_ms is not None:
-                    keep = _ohlcv_timestamp_mask(
-                        _np, source_rows["timestamp"], ohlcv_start_ms, ohlcv_end_ms)
-                    selected = source_rows[keep]
-                n = len(selected)
-                bars = (BarC * n).from_buffer_copy(selected.tobytes()) if n else (BarC * 0)()
-                return bars, n, feed_hasher.hexdigest()
-
-        for row, ts in _ohlcv_dict_rows(f, csv_path):
-            parsed = (float(row["open"]), float(row["high"]), float(row["low"]),
-                      float(row["close"]), float(row["volume"]), ts)
-            _update_source_feed_hash(feed_hasher, parsed)
-            if ohlcv_start_ms is not None and ts < ohlcv_start_ms:
-                continue
-            if ohlcv_end_ms is not None and ts > ohlcv_end_ms:
-                continue
-            rows.append(parsed)
-    n = len(rows)
-    bars = (BarC * n)()
-    for i, (o, h, l, c, v, ts) in enumerate(rows):
-        bars[i].open = o
-        bars[i].high = h
-        bars[i].low = l
-        bars[i].close = c
-        bars[i].volume = v
-        bars[i].timestamp = ts
-    return bars, n, feed_hasher.hexdigest()
+        bars, count, values_sha256, _ = _read_ohlcv(
+            f, csv_path, _count_csv_rows(f.buffer), ohlcv_start_ms, ohlcv_end_ms,
+            warn_empty=True)
+    return bars, count, values_sha256
 
 
 def _load_aux_bars_snapshot(
         csv_path: Path, *,
         before_ms: int | None = None,
         snapshot: bytes | None = None) -> tuple[ctypes.Array, int, str, str, bool]:
-    """Load auxiliary bars and both identities from one immutable byte read.
+    """Load auxiliary bars and both identities from one open file.
 
-    The raw SHA and parsed ``BarC`` values must attest the same bytes. Reading
+    The raw SHA and parsed ``BarC`` values must attest the same bytes. Opening
     the path once eliminates the hash-then-reopen window where a replacement
     file could be executed under the previous file's hash.
 
@@ -3895,58 +3944,22 @@ def _load_aux_bars_snapshot(
     applied. Both identities still cover every row of the file. The last
     result says whether the file held any rows before this cut was applied.
     """
-    if snapshot is None:
-        snapshot = csv_path.read_bytes()
-    source_file_sha256 = hashlib.sha256(snapshot).hexdigest()
-    if not snapshot:
-        raise ValueError(
-            f"auxiliary request.security OHLCV export is empty: {csv_path}")
-
-    try:
-        import numpy as _np
-    except ImportError:
-        _np = None
-    before = None if before_ms is None else int(before_ms)
-    canonical = _new_source_feed_hasher()
-    has_source_rows = False
-    parsed_rows: list[tuple[float, float, float, float, float, int]] = []
-    with io.TextIOWrapper(io.BytesIO(snapshot), newline="", encoding="utf-8-sig") as f:
-        if _np is not None:
-            rows = _numpy_ohlcv(_np, f)
-            if rows is not None:
-                has_source_rows = len(rows) > 0
-                canonical.update(memoryview(rows))
-                if before is not None:
-                    # ts < before as the inclusive ts <= before - 1, through
-                    # the mask that keeps an out-of-int64 bound exact.
-                    rows = rows[_ohlcv_timestamp_mask(
-                        _np, rows["timestamp"], None, before - 1)]
-                count = len(rows)
-                bars = ((BarC * count).from_buffer_copy(rows.tobytes())
-                        if count else (BarC * 0)())
-                return bars, count, canonical.hexdigest(), source_file_sha256, has_source_rows
-
-        for row, ts in _ohlcv_dict_rows(f, csv_path):
-            has_source_rows = True
-            parsed = (
-                float(row["open"]), float(row["high"]), float(row["low"]),
-                float(row["close"]), float(row["volume"]), ts,
-            )
-            _update_source_feed_hash(canonical, parsed)
-            if before is not None and ts >= before:
-                continue
-            parsed_rows.append(parsed)
-    count = len(parsed_rows)
-    bars = (BarC * count)()
-    for index, (open_, high, low, close, volume, timestamp) in enumerate(
-            parsed_rows):
-        bars[index].open = open_
-        bars[index].high = high
-        bars[index].low = low
-        bars[index].close = close
-        bars[index].volume = volume
-        bars[index].timestamp = timestamp
-    return bars, count, canonical.hexdigest(), source_file_sha256, has_source_rows
+    if snapshot is None and not csv_path.is_file():
+        snapshot = csv_path.read_bytes()  # a pipe can be read only once
+    file_hasher = hashlib.sha256()
+    with (csv_path.open(newline="", encoding="utf-8-sig") if snapshot is None
+          else io.TextIOWrapper(io.BytesIO(snapshot), newline="", encoding="utf-8-sig")) as f:
+        if not f.buffer.read(1):
+            raise ValueError(
+                f"auxiliary request.security OHLCV export is empty: {csv_path}")
+        f.buffer.seek(0)
+        room = _count_csv_rows(f.buffer, file_hasher)
+        # ts < before as the inclusive ts <= before - 1, through the mask that
+        # keeps an out-of-int64 bound exact.
+        last_ms = None if before_ms is None else int(before_ms) - 1
+        bars, count, values_sha256, has_source_rows = _read_ohlcv(
+            f, csv_path, room, None, last_ms)
+    return bars, count, values_sha256, file_hasher.hexdigest(), has_source_rows
 
 
 def _checked_aux_bars(path: Path, before_ms, expected_sha256, *, snapshot=None):
@@ -4765,9 +4778,13 @@ def _feed_timestamps(csv_path: Path, *, ohlcv_start_ms: int | None = None,
     with csv_path.open(newline="", encoding="utf-8") as f:
         if _np is not None:
             # _load_bars already warns about an empty feed for the run.
-            ts = _numpy_ohlcv(_np, f, timestamps_only=True)
-            if ts is not None:
-                return ts[_ohlcv_timestamp_mask(_np, ts, start_ms, end_ms)].tolist()
+            for ts in _numpy_ohlcv(_np, f, timestamps_only=True):
+                if ts is None:
+                    out.clear()
+                    break
+                out.extend(ts[_ohlcv_timestamp_mask(_np, ts, start_ms, end_ms)].tolist())
+            else:
+                return out
 
         for _, ts_row in _ohlcv_dict_rows(f, csv_path):
             if start_ms is not None and ts_row < start_ms:
@@ -6056,6 +6073,7 @@ def _main_run(args, resources) -> int:
             run_kwargs.get("syminfo_metadata"), tv_first_bar, feed_ts,
             chart_only=not (has_request_feed or has_probe_requests),
             request_feed_uses_origin=has_request_feed)
+        feed_ts = []  # not kept beside the bars of the run
         run_kwargs["syminfo_metadata"] = origin_plan.metadata
         origin_declared = origin_plan.declared
         print(f"  series-origin: {origin_plan.detail}")

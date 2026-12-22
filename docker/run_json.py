@@ -701,7 +701,11 @@ _BAR_CANONICAL_LINE = re.compile(
     rb"([0-9]{13}),(" + _BAR_FLOAT + rb"),(" + _BAR_FLOAT
     + rb"),(" + _BAR_FLOAT + rb"),(" + _BAR_FLOAT + rb"),("
     + _BAR_FLOAT + rb")\n")
-_BAR_BULK_SLAB_ROWS = 4096
+# The rows converted at once are the most a reader holds beside the array,
+# about 0.2 MiB of Python objects.
+_BAR_BULK_SLAB_ROWS = 256
+_BAR_ROW = struct.Struct("5dq")  # one BarC, in this host's byte order
+_CSV_PIECE = 64 * 1024
 
 
 _RELEASE_OVERRIDE_TYPES = {
@@ -2656,19 +2660,88 @@ def _bar_bulk_layout_matches() -> bool:
     )
 
 
-def _read_bar_bytes(csv_path: Path) -> bytes:
-    try:
-        with csv_path.open("rb", buffering=0) as source:
-            pieces = []
-            while True:
-                piece = source.read(64 * 1024)
-                if not piece:
-                    break
-                pieces.append(piece)
-    except OSError as error:
-        raise _bars_unreadable(
-            f"--ohlcv: {csv_path}: {error.strerror or error}", "io") from None
-    return b"".join(pieces)
+class _CsvFile(io.RawIOBase):
+    """An open CSV file, read in pieces and never kept as a whole.
+
+    count() reads a file once ahead, so its array gets the right size at once.
+    A pipe can be read only once: its row count stays 0 and its array grows.
+    """
+
+    def __init__(self, file, sha256=None):
+        self.file, self.sha256 = file, sha256
+        self.again = file.seekable()
+        self.first = True
+        self.size = self.rows = 0
+        self.last = b""
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        # Fill the buffer, so a pipe is decoded in the same steps as a file.
+        view, used = memoryview(buffer), 0
+        while used < len(view) and (got := self.file.readinto(view[used:])):
+            used += got
+        if self.first:
+            self.size += used
+            if self.sha256 is not None:
+                self.sha256.update(view[:used])
+        return used
+
+    def count(self):
+        """Count the rows behind the header: the lines that are not blank. Line
+        ends between quotes make the count too high, never too low."""
+        if not self.again:
+            return
+        lines, self.last = 0, b"\n"
+        while piece := self.read(_CSV_PIECE):
+            found = piece.splitlines()
+            lines += len(found) - found.count(b"")
+            if found[0] and self.last not in b"\r\n":
+                lines -= 1  # the rest of a line counted with the piece before
+            self.last = piece[-1:]
+        self.rows, self.first = max(lines - 1, 0), False
+
+    def text(self, encoding):
+        if self.again:
+            self.file.seek(0)
+        return io.TextIOWrapper(io.BufferedReader(self), newline="", encoding=encoding)
+
+
+class _Records:
+    """The one array a reader fills. It starts with room for the rows counted
+    ahead; a pipe's array grows with its rows."""
+
+    def __init__(self, kind, room):
+        self.kind, self.size, self.count = kind, ctypes.sizeof(kind), 0
+        self.data = bytearray(room * self.size)
+
+    def add(self, data):
+        at = self.count * self.size
+        self.data[at:at + len(data)] = data
+        self.count += len(data) // self.size
+
+    def array(self):
+        """A ctypes view of the records, not a copy."""
+        del self.data[self.count * self.size:]
+        return (self.kind * self.count).from_buffer(self.data)
+
+
+def _canonical_lines(source):
+    """Each canonical line from here on, up to the first text that is none."""
+    text = b""
+    # A line that goes on for 1 MiB is not one.
+    while len(text) < 16 * _CSV_PIECE and (piece := source.read(_CSV_PIECE)):
+        text += piece
+        used = 0
+        for match in _BAR_CANONICAL_LINE.finditer(text):
+            if match.start() != used:
+                return
+            used = match.end()
+            yield match
+        text = text[used:]
+        if b"\n" in text:
+            return
 
 
 def _pack_bar_bulk_slab(matches):
@@ -2690,31 +2763,29 @@ def _pack_bar_bulk_slab(matches):
     return struct.pack("<" + "5dq" * len(matches), *chain.from_iterable(rows))
 
 
-def _load_bars_bulk(raw: bytes):
-    if not _bar_bulk_layout_matches() or not raw.startswith(_BAR_HEADER):
-        return None
+def _load_bars_bulk(source: _CsvFile):
     # The line grammar requires LF. Decline a partial final line before
-    # converting any earlier slabs that DictReader would have to replay.
-    if not raw.endswith(b"\n"):
+    # converting any earlier slabs that DictReader would have to replay, and
+    # a pipe, which can't be replayed.
+    if not _bar_bulk_layout_matches() or source.last != b"\n":
         return None
-    body = raw[len(_BAR_HEADER):]
-    packed = bytearray()
+    source.file.seek(0)
+    if source.read(len(_BAR_HEADER)) != _BAR_HEADER:
+        return None
+    body = range(len(_BAR_HEADER), source.size)
+    rows = _Records(BarC, source.rows)
     hasher = _new_source_feed_hasher()
-    count = 0
     batch = []
     cursor = 0
-    for match in _BAR_CANONICAL_LINE.finditer(body):
-        if match.start() != cursor:
-            return None
+    for match in _canonical_lines(source):
         batch.append(match.groups())
-        cursor = match.end()
+        cursor += match.end() - match.start()
         if len(batch) == _BAR_BULK_SLAB_ROWS:
             slab = _pack_bar_bulk_slab(batch)
             if slab is None:
                 return None
-            packed.extend(slab)
+            rows.add(slab)
             hasher.update(slab)
-            count += len(batch)
             batch.clear()
     if cursor != len(body):
         return None
@@ -2722,11 +2793,9 @@ def _load_bars_bulk(raw: bytes):
         slab = _pack_bar_bulk_slab(batch)
         if slab is None:
             return None
-        packed.extend(slab)
+        rows.add(slab)
         hasher.update(slab)
-        count += len(batch)
-    bars = (BarC * count).from_buffer_copy(packed)
-    return bars, count, hasher.hexdigest()
+    return rows.array(), rows.count, hasher.hexdigest()
 
 
 def _aux_timestamp(cell: str) -> int:
@@ -2739,20 +2808,15 @@ def _aux_timestamp(cell: str) -> int:
     return stamp
 
 
-def _load_bars_legacy(csv_path: Path, raw: bytes | None = None, *, auxiliary=False):
-    """The original DictReader path, optionally replayed from retained bytes."""
+def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
+    """The original DictReader path; each row goes straight into the one array."""
     option = "--aux-security-feed" if auxiliary else "--ohlcv"
     encoding = "utf-8-sig" if auxiliary else "utf-8"
     timestamp = _aux_timestamp if auxiliary else int
-    rows: list[tuple[float, float, float, float, float, int]] = []
+    rows = _Records(BarC, source.rows)
     feed_hasher = _new_source_feed_hasher()
-    source = None
     try:
-        source = (
-            io.TextIOWrapper(io.BytesIO(raw), newline="", encoding=encoding)
-            if raw is not None else csv_path.open(newline="", encoding=encoding)
-        )
-        with source as f:
+        with source.text(encoding) as f:
             reader = csv.DictReader(f)
             for row in reader:
                 try:
@@ -2772,32 +2836,30 @@ def _load_bars_legacy(csv_path: Path, raw: bytes | None = None, *, auxiliary=Fal
                         f"{option}: {csv_path} line {reader.line_num}: not a number",
                         "value") from None
                 _update_source_feed_hash(feed_hasher, parsed)
-                rows.append(parsed)
+                rows.add(_BAR_ROW.pack(*parsed))
     except OSError as e:
         raise _bars_unreadable(f"{option}: {csv_path}: {e.strerror or e}", "io") from None
     except (UnicodeDecodeError, csv.Error) as e:
         raise _bars_unreadable(f"{option}: {csv_path}: not a UTF-8 CSV ({e})", "value") from None
-    n = len(rows)
-    bars = (BarC * n)()
-    for i, (o, h, l, c, v, ts) in enumerate(rows):
-        bars[i].open      = o
-        bars[i].high      = h
-        bars[i].low       = l
-        bars[i].close     = c
-        bars[i].volume    = v
-        bars[i].timestamp = ts
-    return bars, n, feed_hasher.hexdigest()
+    finally:
+        # A refusal still takes the rest of a pipe, so its writer can finish.
+        while not source.again and source.file.read(_CSV_PIECE):
+            pass
+    return rows.array(), rows.count, feed_hasher.hexdigest()
 
 
 def load_bars(csv_path: Path) -> tuple[ctypes.Array, int, str]:
-    """Load the source tape once and return bars, count, and canonical hash.
+    """Load the source tape and return bars, count, and canonical hash.
     Canonical ASCII tapes use the bounded packed path; every other tape is
     replayed through the unchanged DictReader/conversion contract."""
-    raw = _read_bar_bytes(csv_path)
-    bulk = _load_bars_bulk(raw)
-    if bulk is not None:
-        return bulk
-    return _load_bars_legacy(csv_path, raw)
+    try:
+        with csv_path.open("rb", buffering=0) as file:
+            source = _CsvFile(file)
+            source.count()
+            return _load_bars_bulk(source) or _load_bars_legacy(csv_path, source)
+    except OSError as error:
+        raise _bars_unreadable(
+            f"--ohlcv: {csv_path}: {error.strerror or error}", "io") from None
 
 
 class _MappedBars(dict):
@@ -3762,25 +3824,25 @@ class _AuxSecurityFeed:
                 {"reason": "setter_missing"})
         self.input_tf = _utf8_option(input_tf, "--aux-security-input-tf")
         try:
-            raw = path.read_bytes()
+            with path.open("rb", buffering=0) as file:
+                source = _CsvFile(file, hashlib.sha256())
+                source.count()
+                parsed = (_load_bars_bulk(source)
+                          or _load_bars_legacy(path, source, auxiliary=True))
         except OSError as error:
             raise _request_invalid(f"--aux-security-feed: {path}: {error.strerror or error}",
                                    "arguments") from None
-        if not raw:
+        except ChartBarsError as error:
+            raise _request_invalid(str(error), "arguments") from None
+        if not source.size:
             raise _request_invalid(f"auxiliary request.security OHLCV export is empty: {path}",
                                    "arguments")
-        parsed = _load_bars_bulk(raw)
-        if parsed is None:
-            try:
-                parsed = _load_bars_legacy(path, raw, auxiliary=True)
-            except ChartBarsError as error:
-                raise _request_invalid(str(error), "arguments") from None
         self.bars, self.count, feed_sha256 = parsed
         if not self.count:
             raise _request_invalid("auxiliary request.security OHLCV export contains no bars",
                                    "arguments")
         self.record = {"input_tf": input_tf,
-                       "source_file_sha256": hashlib.sha256(raw).hexdigest(),
+                       "source_file_sha256": source.sha256.hexdigest(),
                        "source_values_sha256": feed_sha256}
 
     def install(self, lib, state):
@@ -3903,10 +3965,28 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
     NaN when the symbol publishes none) and optional time_close (unix ms); other
     columns are ignored."""
     where = f"--symbol-feeds: feed {symbol}@{tf} ({path})"
-    rows, lines = [], []
+
+    def misplaced(line, ts, close, next_line=None, next_open=None):
+        """The refusal of a row by its times and the next row's open, or None."""
+        if next_open is not None and next_open <= ts:
+            return SymbolFeedsError(f"{where} line {next_line}: timestamps must increase",
+                                    "feed_not_increasing")
+        if close <= ts or (next_open is not None and close > next_open):
+            return SymbolFeedsError(
+                f"{where} line {line}: its close {close} is not after its open {ts} "
+                "and at or before the next bar's open (is the timeframe right?)",
+                "feed_close_time_invalid")
+        return None
+
+    refusal = last = None
+    hasher = hashlib.sha256(_SYMBOL_FEED_HASH_PREFIX)
     try:
-        with path.open(newline="", encoding="utf-8-sig") as f:
-            reader = csv.DictReader(f)
+        with path.open("rb", buffering=0) as file:
+            source = _CsvFile(file)
+            with suppress(OSError):  # the rows below meet the same error in their turn
+                source.count()
+            bars, closes = _Records(BarC, source.rows), _Records(ctypes.c_int64, source.rows)
+            reader = csv.DictReader(source.text("utf-8-sig"))
             columns = reader.fieldnames or []
             missing = [c for c in ("timestamp", "open", "high", "low", "close")
                        if c not in columns]
@@ -3935,35 +4015,27 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
                     raise SymbolFeedsError(
                         f"{where} line {line}: a time must be unix milliseconds "
                         f"within +-{_SYMBOL_STAMP_MAX}", "feed_time_out_of_range")
-                rows.append((o, h, l, c, v, ts, close))
-                lines.append(line)
+                if last and not refusal:
+                    refusal = misplaced(*last, line, ts)
+                last = line, ts, close
+                bars.add(_BAR_ROW.pack(o, h, l, c, v, ts))
+                closes.add(struct.pack("q", close))
+                hasher.update(_SYMBOL_FEED_RECORD.pack(o, h, l, c, v, ts, close))
     except OSError as e:
         raise SymbolFeedsError(f"{where}: {e.strerror or e}", "feed_unreadable") from None
     except (UnicodeDecodeError, csv.Error) as e:
         raise SymbolFeedsError(f"{where}: not a UTF-8 CSV ({e})", "feed_not_utf8_csv") from None
-    n = len(rows)
-    bars = (BarC * n)()
-    closes = (ctypes.c_int64 * n)()
-    hasher = hashlib.sha256(_SYMBOL_FEED_HASH_PREFIX)
-    for i, (o, h, l, c, v, ts, close) in enumerate(rows):
-        next_open = rows[i + 1][5] if i + 1 < n else None
-        if next_open is not None and next_open <= ts:
-            raise SymbolFeedsError(f"{where} line {lines[i + 1]}: timestamps must increase",
-                                   "feed_not_increasing")
-        if close <= ts or (next_open is not None and close > next_open):
-            raise SymbolFeedsError(
-                f"{where} line {lines[i]}: its close {close} is not after its open {ts} "
-                "and at or before the next bar's open (is the timeframe right?)",
-                "feed_close_time_invalid")
-        bars[i].open, bars[i].high, bars[i].low, bars[i].close = o, h, l, c
-        bars[i].volume, bars[i].timestamp = v, ts
-        closes[i] = close
-        hasher.update(_SYMBOL_FEED_RECORD.pack(o, h, l, c, v, ts, close))
+    # The order of the rows is judged only once every row could be read.
+    if last and not refusal:
+        refusal = misplaced(*last)
+    if refusal:
+        raise refusal
     # A header-only feed is installed as the engine documents it: its requests
     # read na on every bar (a symbol with no bars in the window).
+    n, bars, closes = bars.count, bars.array(), closes.array()
     record = {"bars": n, "source_values_sha256": hasher.hexdigest()}
     if n:
-        record.update(first_ts=rows[0][5], last_ts=rows[-1][5])
+        record.update(first_ts=bars[0].timestamp, last_ts=bars[n - 1].timestamp)
     return {"timeframe": tf, "bars": bars, "close_ms": closes, "n": n, "record": record}
 
 

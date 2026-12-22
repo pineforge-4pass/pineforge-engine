@@ -146,23 +146,20 @@ public:
 };
 
 struct Bars {
-    vector<pf_bar_t> rows;
-    vector<int64_t> closes;
-    std::shared_ptr<void> mapped, mapped_closes;
+    // A mapped file, or the one array a CSV was read into.
+    std::shared_ptr<void> rows, closes;
     string digest, raw_digest;
     int count = 0;
     std::size_t offset = 0;
     pf_bar_t* data() {
-        auto* p = mapped ? static_cast<pf_bar_t*>(mapped.get()) : rows.data();
+        auto* p = static_cast<pf_bar_t*>(rows.get());
         return offset ? p + offset : p;
     }
     const pf_bar_t* data() const {
-        auto* p = mapped ? static_cast<const pf_bar_t*>(mapped.get()) : rows.data();
+        auto* p = static_cast<const pf_bar_t*>(rows.get());
         return offset ? p + offset : p;
     }
-    const int64_t* ends() const {
-        return mapped_closes ? static_cast<const int64_t*>(mapped_closes.get()) : closes.data();
-    }
+    const int64_t* ends() const { return static_cast<const int64_t*>(closes.get()); }
 };
 struct Feed { string frame; Bars bars; };
 struct Instrument { string key; Value facts; vector<Feed> feeds; };

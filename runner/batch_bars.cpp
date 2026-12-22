@@ -5,7 +5,9 @@
 #include <ctime>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <limits>
+#include <new>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -62,18 +64,123 @@ int64_t end_time(int64_t stamp, const string& tf) {
     return ::timegm(&t) * 1000 + ms;
 }
 
-// Field views point at the original input except when quotes must be unescaped.
+// The one array that stays. realloc moves a large block by its pages, so even
+// a growing array never holds the rows twice.
+template<class T>
+class Array {
+    T* items_ = nullptr;
+    std::size_t room_ = 0;
+    void resize(std::size_t room) {
+        const auto moved = std::realloc(static_cast<void*>(items_), room * sizeof(T));
+        if (!moved) throw std::bad_alloc();
+        items_ = static_cast<T*>(moved);
+        room_ = room;
+    }
+public:
+    std::size_t size = 0;
+    explicit Array(std::size_t room) { if (room) resize(room); }
+    Array(const Array&) = delete;
+    ~Array() { std::free(items_); }
+    const T* data() const { return items_; }
+    void push(const T& item) {
+        if (size == room_) resize(room_ + room_ / 2 + 4096);
+        items_[size++] = item;
+    }
+    std::shared_ptr<void> keep() {
+        if (size && size != room_) resize(size);
+        return {std::exchange(items_, nullptr), [](void* items) { std::free(items); }};
+    }
+};
+
+// The rows of one CSV file, read in pieces of 64 KiB. Of the text only the part
+// not yet used is kept. Field views point at it except when quotes must be
+// unescaped.
 class Csv {
+    const string& path_;
+    std::ifstream in_;
+    bool again_ = false;  // only a regular file can be read a second time
+    Sha256* raw_ = nullptr;
+    vector<char> text_;
     string_view input_;
+    bool end_ = false;
     vector<string_view> row_;
     vector<std::unique_ptr<string>> escaped_;
+
+    [[noreturn]] void unreadable() const {
+        const auto number = errno;
+        throw FeedInputError(path_ + ": " + std::strerror(number), "feed_unreadable");
+    }
+    void fill() {
+        const auto kept = input_.size();
+        if (kept) std::memmove(text_.data(), input_.data(), kept);
+        // Doubling keeps the work for a very long row in proportion to its length.
+        if (kept > text_.size() / 2) text_.resize(2 * text_.size());
+        in_.read(text_.data() + kept, static_cast<std::streamsize>(text_.size() - kept));
+        if (in_.bad()) unreadable();
+        end_ = in_.eof();
+        const auto got = static_cast<std::size_t>(in_.gcount());
+        if (raw_) raw_->update({text_.data() + kept, got});
+        input_ = {text_.data(), kept + got};
+    }
 public:
-    explicit Csv(string_view input) : input_(input) { row_.reserve(8); }
+    explicit Csv(const string& path) : path_(path), in_(path, std::ios::binary), text_(65536) {
+        if (!in_.good()) unreadable();
+        std::error_code none;
+        again_ = std::filesystem::is_regular_file(path, none);
+        row_.reserve(8);
+    }
+    Csv(const Csv&) = delete;
+    ~Csv() {
+        // A refusal still takes the rest of a pipe, so its writer can finish.
+        if (!again_ && !end_) in_.ignore(std::numeric_limits<std::streamsize>::max());
+    }
     int64_t line = 0;
+    // How many rows follow the header, 0 if the text can be read only once: the
+    // lines that are not blank. Line ends between quotes make it too high, never
+    // too low.
+    std::size_t count() {
+        if (!again_) return 0;
+        const auto start = in_.tellg();
+        std::size_t lines = 0;
+        bool inside = false;
+        while (!end_) {
+            input_ = {};
+            fill();
+            for (const char c : input_) {
+                const bool plain = c != '\n' && c != '\r';
+                lines += plain && !inside;
+                inside = plain;
+            }
+        }
+        in_.clear();
+        if (!in_.seekg(start)) unreadable();
+        input_ = {};
+        end_ = false;
+        return lines ? lines - 1 : 0;
+    }
+    void begin(Sha256* raw, bool skip_mark) {
+        raw_ = raw;
+        fill();
+        if (skip_mark && input_.substr(0, 3) == "\xef\xbb\xbf") input_.remove_prefix(3);
+    }
     const vector<string_view>& next() {
+        for (;;) {
+            const auto from = input_;
+            const auto before = line;
+            take();
+            if (!input_.empty() || end_) return row_;
+            // The text ended inside this row or right behind it. Take it again with more.
+            input_ = from;
+            line = before;
+            fill();
+        }
+    }
+    bool more() const { return !input_.empty(); }
+private:
+    void take() {
         row_.clear();
         escaped_.clear();
-        if (input_.empty()) return row_;
+        if (input_.empty()) return;
         ++line;
         for (;;) {
             if (!input_.empty() && input_[0] == '"') {
@@ -116,9 +223,7 @@ public:
             if (c == '\r' && !input_.empty() && input_[0] == '\n') input_.remove_prefix(1);
             break;
         }
-        return row_;
     }
-    bool more() const { return !input_.empty(); }
 };
 
 template<class T>
@@ -180,15 +285,10 @@ Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
     const bool aux = !frame.empty();
     const bool security = mode == CsvMode::AuxSecurity;
     const string label = security ? "--aux-security-feed: " : aux ? "--symbol-feeds: " : "--ohlcv: ";
-    string raw;
-    try { raw = read_file(path); }
-    catch (const std::runtime_error&) {
-        const auto number = errno;
-        throw FeedInputError(path + ": " + std::strerror(number), "feed_unreadable");
-    }
-    string_view view(raw);
-    if ((aux || security) && view.substr(0, 3) == "\xef\xbb\xbf") view.remove_prefix(3);
-    Csv csv(view);
+    Sha256 raw;
+    Csv csv(path);
+    const auto expected = csv.count();
+    csv.begin(mode == CsvMode::Values ? nullptr : &raw, aux || security);
     const auto& header = csv.next();
     const char* names[] = {"open","high","low","close","volume","timestamp","time_close"};
     std::array<std::size_t, 7> index{};
@@ -199,17 +299,14 @@ Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
             throw Failure(string("no column ") + names[k], "symbol_feeds_refused",
                           object({{"reason","feed_columns_missing"}}));
     }
-    Bars bars;
-    if (mode != CsvMode::Values) bars.raw_digest = sha(raw);
-    bars.rows.reserve(raw.size() / 48);
-    if (aux) bars.closes.reserve(bars.rows.capacity());
+    Array<pf_bar_t> rows(expected);
+    Array<int64_t> closes(aux ? expected : 0);
     auto hash = identity(aux);
     std::size_t hashed = 0;
     auto flush = [&] {
-        if (hashed == bars.rows.size()) return;
-        hash_rows(hash, bars.rows.data() + hashed, aux ? bars.closes.data() + hashed : nullptr,
-                  bars.rows.size() - hashed);
-        hashed = bars.rows.size();
+        if (hashed == rows.size) return;
+        hash_rows(hash, rows.data() + hashed, aux ? closes.data() + hashed : nullptr, rows.size - hashed);
+        hashed = rows.size;
     };
     while (csv.more()) {
         const auto& row = csv.next();
@@ -237,7 +334,7 @@ Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
                 if (!within(b.timestamp)) throw FeedInputError("invalid auxiliary row", "feed_time_out_of_range");
                 auto close = trim(cell(6)).empty() ? end_time(b.timestamp, frame) : number<int64_t>(cell(6));
                 if (!within(close)) throw FeedInputError("invalid close", "feed_time_out_of_range");
-                bars.closes.push_back(close);
+                closes.push(close);
             }
         } catch (const std::invalid_argument&) {
             throw Failure(label + path + " line " +
@@ -245,13 +342,19 @@ Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
                           aux ? "symbol_feeds_refused" : "chart_bars_unreadable",
                           object({{"reason", aux ? "feed_value_not_number" : "value"}}));
         }
-        bars.rows.push_back(b);
-        if (bars.rows.size() - hashed == 4096) flush();
+        rows.push(b);
+        if (rows.size - hashed == 4096) flush();
     }
     flush();
-    if (bars.rows.size() > INT_MAX) throw FeedInputError("too many bars", "count");
-    bars.count = static_cast<int>(bars.rows.size());
-    if (aux) validate_feed(bars);
+    if (rows.size > INT_MAX) throw FeedInputError("too many bars", "count");
+    Bars bars;
+    bars.count = static_cast<int>(rows.size);
+    bars.rows = rows.keep();
+    if (aux) {
+        bars.closes = closes.keep();
+        validate_feed(bars);
+    }
+    if (mode != CsvMode::Values) bars.raw_digest = raw.hex_digest();
     bars.digest = hash.hex_digest();
     return bars;
 }
@@ -284,7 +387,7 @@ std::shared_ptr<void> map_file(const string& path, int& count, bool close_file) 
 
 Bars binary_bars(const string& path, bool verify, bool aux) {
     Bars b;
-    b.mapped = map_file(path, b.count, false);
+    b.rows = map_file(path, b.count, false);
     Value meta;
     const auto* p = b.data();
     auto digest = [&](const string& field) {
@@ -308,8 +411,8 @@ Bars binary_bars(const string& path, bool verify, bool aux) {
             (aux && !digest("close_sha256"))) bad_metadata();
     } catch (const Failure&) { throw; }
     catch (const std::runtime_error& e) { throw FeedInputError(e.what(), "sidecar"); }
-    if (aux) b.mapped_closes = map_file(std::filesystem::path(path).replace_extension(".close.bin").string(),
-                                        b.count, true);
+    if (aux) b.closes = map_file(std::filesystem::path(path).replace_extension(".close.bin").string(),
+                                 b.count, true);
     auto hash = identity(aux);
     Sha256 raw, closes;
     for (std::size_t i = 0; i < static_cast<std::size_t>(b.count);) {
@@ -357,11 +460,11 @@ Bars load_aux_security_bars(const string& path, std::optional<int64_t> before_ms
         throw Failure(error.what(), "security_feed_refused", object({{"reason","aux_feed_shape"}}));
     }
     if (before_ms) {
-        auto& rows = bars.rows;
-        rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const pf_bar_t& row) {
+        const auto first = bars.data();
+        const auto last = std::remove_if(first, first + bars.count, [&](const pf_bar_t& row) {
             return row.timestamp >= *before_ms;
-        }), rows.end());
-        bars.count = static_cast<int>(rows.size());
+        });
+        bars.count = static_cast<int>(last - first);
     }
     if (!bars.count)
         throw Failure("--aux-security-feed: " + path + ": no bars", "security_feed_refused",
