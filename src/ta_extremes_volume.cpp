@@ -142,7 +142,7 @@ ExtremeRing::Result ExtremeRing::update(double src, bool advance, bool want_max)
         origin = 0;
     }
 
-    const auto K = values_.size(); // length + 1
+    const auto K = static_cast<std::size_t>(length_) + 1;
     values_.write(lap_.slot(bar, K), src);
     has_written_ = true;
     // The cached extremum {cval_, cbar_} is maintained on every call, warmup
@@ -479,6 +479,8 @@ double Median::calculate(double leaving, double entering) {
         if (value != 0.0 || !zeros_of_both_signs(held, n)) return value;
     }
 
+    // Should a read fail on the way, the next bar sorts anew.
+    ordered_ = false;
 #ifdef PINEFORGE_READ_COUNTERS
     detail::read_counters::Scan scan("median.copy");
 #endif
@@ -497,7 +499,11 @@ double Median::calculate(double leaving, double entering) {
 }
 
 double Median::compute(double src) {
-    if (!bar_.push(buffer_, src, length_) || (int)buffer_.size() < length_) {
+    // A push that fails half-way leaves a window the block doesn't belong to.
+    const bool ordered = std::exchange(ordered_, false);
+    const bool entered = bar_.push(buffer_, src, length_);
+    ordered_ = ordered;
+    if (!entered || (int)buffer_.size() < length_) {
         return na<double>();
     }
 
@@ -924,7 +930,9 @@ double Median::recompute(double src) {
         if (!is_na(src)) {
             // The window stays full: this bar's value alone changes.
             const double replaced = buffer_.back();
+            ordered_ = false;
             buffer_.replace_back(src);
+            ordered_ = true;
             return calculate(replaced, src);
         }
         ordered_ = false;

@@ -40,6 +40,7 @@ void ways_back(int length, WindowCacheCapacity capacity, std::uint64_t file_writ
     ring.push_front(-1.0);
     ring = saved;
     const auto before = ring.cache_stats();
+    const auto alone = saved.cache_stats();
     for (int i = 0; i != 100; ++i) {
         ring.push_front(-1.0);
         ring.update_front(-2.0);
@@ -49,6 +50,10 @@ void ways_back(int length, WindowCacheCapacity capacity, std::uint64_t file_writ
     require_equal(after.copied_values - before.copied_values, 100, "values brought back", length);
     require_equal(after.backing_writes - before.backing_writes, file_writes,
                   "writes to the work file", length);
+    // Several threads may copy a saved window at a time: its read lines rest.
+    const auto copied = saved.cache_stats();
+    require_equal(copied.hits + copied.misses, alone.hits + alone.misses,
+                  "values looked up in the saved window's read lines", length);
     // A save into the copy that stands there is the same way.
     const auto saves = saved.cache_stats();
     for (int i = 0; i != 100; ++i) {

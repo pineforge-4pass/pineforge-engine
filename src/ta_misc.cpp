@@ -149,10 +149,10 @@ ValueWhen::ValueWhen(int max_occurrence)
     : max_occurrence_(std::max(1LL, static_cast<long long>(max_occurrence) + 1)) {}
 
 double ValueWhen::compute(bool condition, double source, int occurrence) {
-    pushed_ = condition;
-    evicted_ = false;
+    pushed_ = evicted_ = false;
     if (condition) {
         values_.push_front(source);
+        pushed_ = true;
         if (static_cast<long long>(values_.size()) > max_occurrence_) {
             evicted_ = true;
             evicted_value_ = values_.back();
@@ -394,9 +394,12 @@ double BarsSince::recompute(bool condition) {
 
 // --- ValueWhen ---
 double ValueWhen::recompute(bool condition, double source, int occurrence) {
-    // Take back what this bar's compute() did, then run the bar again.
-    if (pushed_) values_.pop_front();
-    if (evicted_) values_.push_back(evicted_value_);
+    // Take back what this bar's compute() did, then run the bar again. A move
+    // takes the list along, and then there is nothing to take back.
+    if (!values_.empty()) {
+        if (evicted_) values_.push_back(evicted_value_);
+        if (pushed_) values_.pop_front();
+    }
     return compute(condition, source, occurrence);
 }
 

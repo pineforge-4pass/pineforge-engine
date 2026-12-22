@@ -502,6 +502,15 @@ private:
         notes_.equal.store(notes_.changes, std::memory_order_relaxed);
         open_.store(nullptr, std::memory_order_relaxed);
     }
+    // Several threads may copy one window at a time. Its read lines have one
+    // owner, so a value on the work file is read past them.
+    T read_for_copy(std::size_t index) const {
+        if (!spilled_ || !backing_) return read(index);
+        T value;
+        std::lock_guard<std::mutex> lock(backing_->io_mutex);
+        backing_->file.read(index * sizeof(T), &value, sizeof(T));
+        return value;
+    }
     // Takes the values of `other` in the memory this window has: the places
     // that can differ when both have listed them since they were equal, else
     // all of a block of the same length. False: neither is possible.
@@ -527,10 +536,13 @@ private:
             return false;
         }
         const auto bring = [&](std::size_t index) {
-            put(index, other.read(index));
+            put(index, other.read_for_copy(index));
             add_counter(stats_.copied_values, 1);
         };
-        for (; own != notes_.changes; ++own) bring(notes_.places[own % WindowNotes::kPlaces]);
+        // Should one of them fail to come, this window equals no other.
+        const auto last = notes_.changes;
+        notes_.all_changed();
+        for (; own != last; ++own) bring(notes_.places[own % WindowNotes::kPlaces]);
         for (; others != theirs.changes; ++others)
             bring(theirs.places[others % WindowNotes::kPlaces]);
         made_equal_to(other);
@@ -1214,10 +1226,13 @@ public:
         : buffer_(cache), capacity_(capacity) {}
 
     void push_front(T val) {
-        if (size_ == 0) {
+        if (buffer_.size() == 0) {
             if (capacity_ == 0) return;
-            // Many declared Series never execute. Materialize on first write.
-            if (buffer_.size() == 0) buffer_.reset(capacity_, na<T>());
+            // Many declared Series never execute. Materialize on first write,
+            // and again when a move took the window along.
+            buffer_.reset(capacity_, na<T>());
+        }
+        if (size_ == 0) {
             buffer_.write(0, std::move_if_noexcept(val));
             size_ = 1;
             head_ = 0;

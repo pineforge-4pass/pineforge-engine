@@ -1323,6 +1323,22 @@ class Median {
 
 public:
     explicit Median(int length);
+    Median(const Median&) = default;
+    Median(Median&&) = default;
+    Median& operator=(Median&&) = default;
+    // Without memory for one of its parts a copy stops half-way. The next bar
+    // then sorts the window anew.
+    Median& operator=(const Median& other) {
+        const bool ordered = other.ordered_;
+        ordered_ = false;
+        length_ = other.length_;
+        buffer_ = other.buffer_;
+        scratch_ = other.scratch_;
+        bar_ = other.bar_;
+        sorts_ = other.sorts_;
+        ordered_ = ordered;
+        return *this;
+    }
     double compute(double src);
     double recompute(double src);
     // How often the whole window was sorted.
