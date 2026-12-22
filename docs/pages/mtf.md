@@ -58,6 +58,12 @@ alike. On a day that the run lists with hours of its own that is the end of thos
 hours: with hours to 13:00 the `"60"` bar of 12:30 ends at 13:00. The other days
 keep the usual end.
 
+Inside a request the clock words and the `session` flags speak of the requested bar,
+with lookahead on or off and whatever hours the chart has. So `session.isfirstbar`
+in a `"240"` request with lookahead is true on every chart bar of the day's first
+four hours. With lookahead off it turns true when that requested bar ends and stays
+true until the next one ends.
+
 ## Another symbol's bars
 
 A `request.security` of **another** symbol reads that symbol's own bars; no

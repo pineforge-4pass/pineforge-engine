@@ -1,7 +1,8 @@
 // Every time word and every session word in a request speaks of the requested
 // bar, and a request of the chart's own symbol reads what the same request of
 // another symbol with the same bars reads. What "D", "W" and "M" requests read
-// was recorded on TradingView on 60-minute charts.
+// was recorded on TradingView on 60-minute charts. The same holds by that rule
+// with lookahead and on a chart of the extended hours.
 
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -27,6 +28,7 @@ public:
     std::string other;                 // the requested symbol, empty for the chart's own
     std::vector<std::string> targets;  // the requested timeframes
     bool array = false;                // request.security_lower_tf
+    bool lookahead = false;
     bool beside_lookahead = false;     // one more request, whose values are not compared
     std::map<int, std::vector<Reading>> requested;
 
@@ -36,7 +38,7 @@ public:
         for (const auto& tf : targets) {
             if (other.empty()) {
                 if (array) register_security_lower_tf_eval(id, tf, input_tf_);
-                else register_security_eval(id, tf, input_tf_, false);
+                else register_security_eval(id, tf, input_tf_, lookahead);
             } else {
                 if (array) register_security_lower_tf_eval(id, other, tf, input_tf_);
                 else register_security_eval(id, other, tf, input_tf_, false);
@@ -94,12 +96,14 @@ struct Request {
     std::size_t spare = 0;  // bars at the end that are supplied but not compared
 };
 
-enum class From { chart, chart_beside_lookahead, own_feed, other_symbol };
+enum class From { chart, chart_beside_lookahead, chart_lookahead, extended_chart, own_feed, other_symbol };
 
 const char* label(From from) {
     switch (from) {
         case From::chart: return "own symbol";
         case From::chart_beside_lookahead: return "own symbol beside a request with lookahead";
+        case From::chart_lookahead: return "own symbol with lookahead";
+        case From::extended_chart: return "own symbol on an extended chart";
         case From::own_feed: return "own symbol with bars of the requested timeframe";
         case From::other_symbol: return "other symbol";
     }
@@ -122,6 +126,8 @@ bool check(const std::string& row, const char* hours, const std::string& chart_t
             && host.set_symbol_facts(host.other, "session", "regular")
             && host.set_symbol_facts(host.other, "trading_hours", hours);
     }
+    if (from == From::extended_chart) ready = ready && host.set_syminfo_string("session_kind", "extended");
+    host.lookahead = from == From::chart_lookahead;
     host.beside_lookahead = from == From::chart_beside_lookahead;
     for (const auto& request : requests) {
         host.targets.push_back(request.tf);
@@ -326,7 +332,8 @@ int main() {
             spans("M", "W", 2'628'003, hours, months),
         };
         const auto chart = hourly_chart(hours, weekdays(date(9, 1), date(11, 4)));
-        for (const auto from : {From::chart, From::chart_beside_lookahead, From::other_symbol})
+        for (const auto from : {From::chart, From::chart_beside_lookahead, From::chart_lookahead,
+                                From::extended_chart, From::other_symbol})
             ok &= check("D, W and M", hours.text, "60", chart, table, from);
 
         // Monday 1 September closed: the week and the month open on Tuesday.
@@ -344,7 +351,7 @@ int main() {
         holiday[1].bars[1].erase("time(timeframe.period)");
         dates.push_back(date(9, 15));
         const auto holiday_chart = hourly_chart(hours, dates);
-        for (const auto from : {From::chart, From::other_symbol})
+        for (const auto from : {From::chart, From::chart_lookahead, From::extended_chart, From::other_symbol})
             ok &= check("D and W with a closed Monday", hours.text, "60", holiday_chart, holiday, from);
     }
     // The chart's bars open at 23:35, 23:50 and 00:05, so midnight lies inside

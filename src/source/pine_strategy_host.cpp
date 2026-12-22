@@ -4693,12 +4693,12 @@ struct source::PineStrategyHost::RequestedSession {
     }
     void read_in(const std::string& tf) {
         if (frame.literal() == tf) return;
-        frame = native_calendar::parse_timeframe(tf).value();
+        frame = native_calendar::parse_timeframe(tf).value_or(native_calendar::Timeframe{});
         seconds = request_clock_seconds(tf);
         at.reset();
     }
     std::optional<native_calendar::SessionCalendar> calendar;
-    native_calendar::Timeframe frame;
+    native_calendar::Timeframe frame;  // not valid in a run of one bar that names no timeframe
     int seconds = 0;
     native_calendar::SessionDayMemo memo;
     // What the symbol's bars tell about openings that the hours leave open.
@@ -4883,19 +4883,19 @@ const internal::RequestedBar* source::PineStrategyHost::running_request() const 
 }
 
 // Every clock and session word in a request speaks of the requested bar, for any
-// symbol. Three requests of the chart's own symbol still read the chart's clock: one
-// in the chart's own timeframe and, not recorded on TradingView, one that looks ahead
-// and one on a chart with extended hours. A tuple, not recorded either, reads its bar.
+// symbol, with and without lookahead, whatever hours the chart has. A tuple, not
+// recorded on TradingView, reads its bar too.
+//
+// Null for the chart's own symbol in the chart's own timeframe: such a bar runs by the
+// chart's clock. The session flags still ask for the bar itself (running_request()):
+// the chart publishes its own bar only after the request, and until then it would
+// answer with the flags of the bar before.
 const internal::RequestedBar* source::PineStrategyHost::requested_bar() const {
     const auto* bar = running_request();
     if (!bar || foreign_context_) return bar;
     const auto period = internal::native_feed_period(bar->timeframe);  // none: empty or unreadable
     const bool chart_timeframe = !period || period == internal::native_feed_period(script_tf_);
-    const auto* cursor = request_delivery_stack_.empty()
-        ? nullptr : request_delivery_stack_.back().runtime_cursor;
-    const bool lookahead = cursor ? cursor->lookahead_on
-                                  : pine_security_state(bar->sec_id).lookahead_on;
-    return chart_timeframe || lookahead || syminfo_.session_kind == "extended" ? nullptr : bar;
+    return chart_timeframe ? nullptr : bar;
 }
 
 const std::string& source::PineStrategyHost::session_timeframe() const {
@@ -4904,7 +4904,7 @@ const std::string& source::PineStrategyHost::session_timeframe() const {
 }
 
 bool source::PineStrategyHost::reads_requested_bar(std::int64_t open_ms) const {
-    const auto* bar = requested_bar();
+    const auto* bar = running_request();
     return bar && bar->open_ms == open_ms;
 }
 

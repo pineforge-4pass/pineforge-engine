@@ -344,8 +344,8 @@ and supplies the account, market and calculation settings to the order machine.
   extended hours: both are Pine policies. Generated code reads two of them;
   a generated chart `session.ismarket` asks the session calendar at the bar's open through the transpiler's
   own helper, and one inside a `request.security` payload asks the host for the requested bar's own flag
-  (`pine_session_ismarket` `pine_strategy_host.hpp:974-980`). A request that reads the chart's clock still
-  gets the time-of-day predicate, which on TradingView's tapes misses the week's opening bar of a weekday-masked
+  (`pine_session_ismarket` `pine_strategy_host.hpp:974-980`). Asked for other hours or another instant, that call
+  gives the time-of-day predicate, which on TradingView's tapes misses the week's opening bar of a weekday-masked
   overnight session and every bar of an all-day session, where the kernel's fact is right on every bar (the kernel/adapter differential study).
   A check at the bar's open also puts a bar that opens
   inside a break out of market, which the kernel's fact holds in market; `barstate_islast_`, still a

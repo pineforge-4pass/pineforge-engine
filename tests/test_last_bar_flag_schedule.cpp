@@ -703,8 +703,8 @@ bool worked_out_when_read() {
 
 // A flag does not depend on when the script reads it. Each case reads at some of
 // its calculations only, and gets there what a script gets that reads at all of
-// them. A request of the chart's own symbol runs before the chart's new bar, so it
-// reads the bar before.
+// them. A request of the chart's own symbol runs before the chart's new bar and reads
+// its own bar all the same.
 bool read_late() {
     struct Case {
         const char* name;
@@ -730,9 +730,13 @@ bool read_late() {
     const std::vector<Want> live_thirds{{2, 1145, "0101"}, {3, 830, "0000"}, {4, 815, "0000"}};
     bool ok = true;
     for (const auto& row : {
-             // On the 4th at 08:00 the request reads the last bar of the 3rd.
-             Case{"in a request alone", Reader::None, Batch, 1, {{4, 800, "0101"}}},
-             Case{"in a request alone", Reader::None, Live, 1, {{4, 800, "0101"}}},
+             // On the 4th at 08:00 the request reads the first bar of the 4th. TradingView's
+             // session.isfirstbar in a request is true as long as the chart shows the
+             // requested bar that opened the session's day.
+             // expectation corrected: 0101 -> 1010, because the flags of a request are now
+             // those of the requested bar; they were those of the chart's bar before.
+             Case{"in a request alone", Reader::None, Batch, 1, {{4, 800, "1010"}}},
+             Case{"in a request alone", Reader::None, Live, 1, {{4, 800, "1010"}}},
              // The script buys at the open and sells at once. The bar has a calculation
              // after each of the two fills and one at its close.
              Case{"after a bar's second fill", Reader::Later, Batch, 2, {{3, 800, "1010"}, {3, 945, "0101"}}},

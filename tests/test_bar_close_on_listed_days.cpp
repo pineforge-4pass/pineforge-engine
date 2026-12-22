@@ -92,11 +92,9 @@ private:
     void read(Stamp time) {
         if (time != row_.opens) return;
         readings.push_back({"time_close", time_close()});
-        // With lookahead a call with a timeframe still reads the chart's clock.
-        if (way_ != Lookahead)
-            readings.push_back({"time_close(timeframe.period)",
-                                pine_time_close(time, row_.timeframe, "", "", session_timeframe(),
-                                                syminfo_.timezone, syminfo_.session)});
+        readings.push_back({"time_close(timeframe.period)",
+                            pine_time_close(time, row_.timeframe, "", "", session_timeframe(),
+                                            syminfo_.timezone, syminfo_.session)});
     }
 
     const Row& row_;

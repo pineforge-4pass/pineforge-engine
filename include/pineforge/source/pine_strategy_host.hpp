@@ -2151,7 +2151,7 @@ protected:
     struct SessionFlag {
         const PineStrategyHost& host;
         operator bool() const {
-            const auto* bar = host.requested_bar();
+            const auto* bar = host.running_request();
             return (bar ? host.requested_session_flags(*bar) : host.chart_session_flags()).*Value;
         }
     };
@@ -2430,8 +2430,8 @@ private:
                                            std::int64_t at_ms) const;
     static bool ordered_sessions(const internal::TradingSessions& sessions);
     // The bar whose request expression is running, null on the chart's own
-    // bars. The second form answers for the script's clock and session words:
-    // it is null too where they still speak of the chart's bar.
+    // bars. The second form is null too for a bar of the chart's own symbol
+    // and timeframe, which runs by the chart's clock.
     const internal::RequestedBar* running_request() const noexcept;
     const internal::RequestedBar* requested_bar() const;
     bool reads_requested_bar(std::int64_t open_ms) const;  // whether it opens there
