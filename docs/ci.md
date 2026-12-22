@@ -104,9 +104,9 @@ classification selects the ordinary fast tier and fails the aggregate.
 also avoids the Doxygen build.
 
 The fast and full tiers run `verify-corpus-limits-tests`, `run-strategy-options-tests`
-and `run-strategy-feed-options-tests`. On Linux the command list has 74 fast
+and `run-strategy-feed-options-tests`. On Linux the command list has 78 fast
 and six slow stages. The full invocation adds the actionlint version check
-for a total of 81. Off Linux the two prebuilt checks drop out of the fast tier.
+for a total of 85. Off Linux the two prebuilt checks drop out of the fast tier.
 
 `preflight --tier fast` excludes `verifier-tests`, `kernel-residuals-tests`,
 `retired-test-sources-tests`, `unittest-shards-tests`, `run-json-harness-tests`
@@ -1789,6 +1789,7 @@ the exact hosted image of each pinned job or the exact native profile runner mat
 Fork PRs on hosted runners run without our secrets, so the VM-only fork-refusal hook is not needed.
 Pinned verification jobs carry no deployment secrets, effective id-token permissions or environment and declare no job container or services; pull_request workflows cannot name `gke-*` or `gkp-*` routing. All current workflow jobs use hosted images and need no runner-group entry. The exact legacy isolated and hosted-matrix release forms remain admitted for rollback; restoring a protected route also requires its live group membership and committed mirror entry.
 Retired GCP main/post labels and paid larger-runner labels remain refused.
+The contract also admits the job `build` of `macos.yml` on `macos-26`, without a credential. The workflow follows in a change of its own, because the rules of `main` judge the workflows of a pull request.
 
 The four post build checks are `build (ubuntu-24.04, Release)`,
 `build (ubuntu-24.04, Debug)`, `build (ubuntu-24.04-arm, Release)` and
@@ -2295,3 +2296,9 @@ corpus OLD once no open branch lacks the job.
 The stage evaluates `tests/CMakeLists.txt` and its included `tests/lanes.d/*.cmake` files at the head commit, treating a test file cut from `TEST_SOURCES` as retired only if it stays out of the list and has no registration. Any change in the commit range that adds lines to a retired file fails with exit 1 and names the retired file alongside its registered live twin (a registered `tests/` file whose stem is the retired file's stem followed by `_` and a suffix), or notes that none is registered. Pure line cuts from a retired file, edits to kept behavioral tests, and edits to live twins pass with exit 0.
 
 The range comes from `scripts/check_abi_pin_guard.py`'s `find_range` helper: the pull request or push event payload, else `PINEFORGE_DOC_REVERT_BASE`, else the merge base with `origin/main` or `main`. An unestablishable range, an empty bound range, or a missing or unreadable `tests/CMakeLists.txt` exits 2. Outside a pull request or push event, a `HEAD` already contained in its base prints the same main-tip notice as `abi-pin-guard` and exits 77, which preflight records as skipped.
+
+## Guard for functions that a strategy may leave out
+
+`scripts/check_weak_strategy_names.py` is the preflight stage `weak-strategy-names`; its tests are the stage `weak-strategy-names-tests`. Both run in the `fast` and default `all` tiers.
+
+The library asks a strategy for optional functions, such as `strategy_declares_bar_magnifier`, through a weak reference. On Linux that reference is a null pointer when the strategy leaves the function out. The linker of macOS refuses it, and no Linux build shows that. `PF_LINKED` in `src/strategy_module_symbol.hpp` leaves the reference out on macOS. The stage reads `include/` and `src/` and exits 1 for a weak declaration without `PF_WEAK_STRATEGY_EXPORT`, for a use of such a function outside `PF_LINKED(...)`, and when it finds no such function at all.

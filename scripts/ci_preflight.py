@@ -108,6 +108,9 @@ PR_FAST_ROWS_SHA256 = '2cb4ca445fbf30f813a8bc036e5a88e7b157be40496d9502445581dcd
 # standard x86 image and the reviewed released-archive comparison.
 HOSTED_X86_RUNNER = 'ubuntu-24.04'
 HOSTED_ARM_RUNNER = 'ubuntu-24.04-arm'
+# Only the pull request job of macos.yml, which builds the library on macOS
+# without a credential.
+HOSTED_MAC_RUNNER = 'macos-26'
 PR_RUNNER = HOSTED_X86_RUNNER
 POST_RUNNER = HOSTED_X86_RUNNER
 # The probe, promotion and both release forms keep their release-only events
@@ -328,6 +331,7 @@ HOSTED_JOB_RUNNERS = {
     'docs.yml': {'authz': 'ubuntu-24.04', 'build': 'ubuntu-24.04'},
     'rerun-preempted.yml': {'rerun': 'ubuntu-24.04'},
     'prebuilt-hosted-diagnostic.yml': {'observe': 'ubuntu-24.04'},
+    'macos.yml': {'build': HOSTED_MAC_RUNNER},
     'promote-baseline.yml': GKE_JOB_RUNNERS['promote-baseline.yml'],
     'release-ruleset-probe.yml': GKE_JOB_RUNNERS['release-ruleset-probe.yml'],
 }
@@ -2885,7 +2889,8 @@ def workflow_fleet_findings(workflows: dict[str, str]) -> list[str]:
         runner = POST_RUNNER if reachable & POST_EVENTS else PR_RUNNER
         event_class = 'post-merge events' if reachable & POST_EVENTS else 'pull_request'
         fixed_hosted = {job: label for job, label in HOSTED_JOB_RUNNERS.get(name, {}).items()
-                        if label == HOSTED_X86_RUNNER or (reachable & POST_EVENTS and 'pull_request' not in reachable)}
+                        if label in (HOSTED_X86_RUNNER, HOSTED_MAC_RUNNER)
+                        or (reachable & POST_EVENTS and 'pull_request' not in reachable)}
         if not reachable:
             findings.append(f'{name} must have a reachable event for fleet routing')
         for job, body in _jobs(workflow).items():
@@ -3318,7 +3323,7 @@ def runner_findings(workflows: dict[str, str]) -> list[str]:
         if arm_variant or corpus_variant:
             hosted_pins = {**hosted_pins, **gke_pins}
         fixed_hosted = {job: label for job, label in hosted_pins.items()
-                        if label == HOSTED_X86_RUNNER or name == 'gke-pr.yml'
+                        if label in (HOSTED_X86_RUNNER, HOSTED_MAC_RUNNER) or name == 'gke-pr.yml'
                         or (routes[name] & POST_EVENTS and 'pull_request' not in routes[name])}
         if _LARGER_RUNNER_LABEL.search(code):
             findings.append(f'{name} must not use larger-runner labels; use the GCP fleet or hosted exceptions')
@@ -6565,6 +6570,15 @@ def check_commands(source: Path, output: Path | None = None,
         ('duplicate-test-names',
          [sys.executable, str(source / 'scripts/check_duplicate_test_names.py'),
           '--root', str(source)]),
+        # A function that a strategy may leave out is linked only through
+        # PF_LINKED: the linker of macOS refuses a weak reference that no file
+        # defines, and the Linux builds do not show it.
+        CheckCommand('weak-strategy-names-tests',
+                     [sys.executable, str(source / 'scripts/test_check_weak_strategy_names.py')],
+                     parallel=True),
+        CheckCommand('weak-strategy-names',
+                     [sys.executable, str(source / 'scripts/check_weak_strategy_names.py')],
+                     parallel=True),
     ]
     if tier == 'github-only':
         return [entry for entry in commands if entry[0] in GITHUB_ONLY_PREFLIGHT_STAGES]

@@ -2081,6 +2081,39 @@ class OptionCAdmission(unittest.TestCase):
         self.assertTrue(ci_preflight.runner_findings({'prebuilt-hosted-diagnostic.yml': changed}))
 
 
+class MacosJobRunner(unittest.TestCase):
+    """One pull request job may run on macOS: build of macos.yml, without a credential."""
+
+    WORKFLOW = '''name: macOS build
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - run: cmake -S . -B build
+'''
+
+    def test_the_pinned_job_is_admitted(self):
+        self.assertEqual(ci_preflight.runner_findings({'macos.yml': self.WORKFLOW}), [])
+
+    def test_another_label_job_file_or_a_credential_is_refused(self):
+        for before, after in (
+                ('macos-26', 'macos-latest'), ('macos-26', 'macos-26-large'), ('macos-26', 'ubuntu-24.04'),
+                ('  build:\n', '  other:\n'),
+                ('    steps:\n', '    environment: release\n    steps:\n'),
+                ('    steps:\n', '    permissions:\n      id-token: write\n    steps:\n'),
+                ('cmake -S', 'echo "${{ secrets.DEPLOY_TOKEN }}"; cmake -S')):
+            with self.subTest(before=before, after=after):
+                changed = self.WORKFLOW.replace(before, after, 1)
+                self.assertNotEqual(changed, self.WORKFLOW)
+                self.assertTrue(ci_preflight.runner_findings({'macos.yml': changed}))
+        self.assertTrue(ci_preflight.runner_findings({'other.yml': self.WORKFLOW}))
+
+
 class HostedReleaseAdmission(unittest.TestCase):
     """Keep the hosted release migration bound to its protected surface."""
 
@@ -2261,7 +2294,10 @@ class WorkflowEventFleets(unittest.TestCase):
                 ('GKE pins', ci_preflight.GKE_JOB_RUNNERS),
                 ('release pins', ci_preflight.RELEASE_JOB_RUNNERS)):
             with self.subTest(inventory=name):
-                self.assertEqual(set(inventory) - workflows.keys(), set())
+                # The rule for macos.yml is here before its workflow, because the
+                # rules of main judge the workflows of a pull request.
+                ahead = {'macos.yml'} if name == 'hosted and GKE pins' else set()
+                self.assertEqual(set(inventory) - workflows.keys(), ahead)
         action_sources = {
             path.relative_to(ROOT).as_posix()
             for path in (ROOT / '.github/actions').rglob('*')
@@ -5204,6 +5240,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'public-text-added-tests', 'public-text-added',
             'kernel-seam-rows-tests', 'kernel-seam-rows', 'doc-pine-coverage',
             'doc-pine-coverage-tests', 'duplicate-test-names-tests', 'duplicate-test-names',
+            'weak-strategy-names-tests', 'weak-strategy-names',
         ]
         self.assertEqual(
             {entry[0]: entry[1] for entry in check_commands(ROOT, env={})}[
@@ -5231,8 +5268,10 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # seeded-risk-experiment-tests runs in the full and fast tiers: full 82, fast 75 (73 off Linux).
             # expectation corrected: 82 -> 83, 75 -> 76 and 73 -> 74, because
             # the request calendar tests run in the full and fast tiers.
-            self.assertEqual(len(expected) + 1, 83)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 76)
+            # expectation corrected: 83 -> 85, 76 -> 78 and 74 -> 76, because
+            # both weak strategy name stages run in the full and fast tiers.
+            self.assertEqual(len(expected) + 1, 85)
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 78)
             self.assertEqual(len(check_commands(ROOT, tier='slow')), 6)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
@@ -5241,7 +5280,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 74)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 76)
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):
@@ -7616,6 +7655,7 @@ exit "$lookup_exit"
                           'docs.yml': {'authz': 'ubuntu-24.04', 'build': 'ubuntu-24.04'},
                           'rerun-preempted.yml': {'rerun': 'ubuntu-24.04'},
                           'prebuilt-hosted-diagnostic.yml': {'observe': 'ubuntu-24.04'},
+                          'macos.yml': {'build': 'macos-26'},
                           'docs-post.yml': {'authz': HOSTED_X86, 'build': HOSTED_X86},
                           'native-live.yml': {'authz': HOSTED_X86,
                                               **EXPECTED_GKE_JOBS['native-live.yml'],
@@ -9722,6 +9762,7 @@ finally:
             'run-failure-diff-tests', 'design-inventory', 'design-inventory-tests',
             'doc-anchors', 'doc-anchors-tests', 'doc-lint', 'doc-lint-tests',
             'kernel-seam-rows', 'kernel-seam-rows-tests', 'rerun-preempted-tests',
+            'weak-strategy-names', 'weak-strategy-names-tests',
         }
         for platform in ('linux', 'darwin', 'win32'):
             with mock.patch.object(ci_preflight.sys, 'platform', platform):
