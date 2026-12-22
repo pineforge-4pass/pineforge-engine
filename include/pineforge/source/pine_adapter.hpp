@@ -1525,13 +1525,6 @@ public:
     std::vector<FixturePendingSnapshot> fixture_pending_snapshots() const;
     // Same projection, borrowed from the book. False stops the walk.
     int visit_fixture_pending(const std::function<bool(const OrderLink::StandingOrder&)>& read) const;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    // Ownership boundary control: bypass source admission for a stored limit.
-    // Inline, no new state; absent from ordinary builds.
-    void fixture_value_invalid_drawdown_limit(double value, bool percent) noexcept {
-        set_risk_max_drawdown(value, percent);
-    }
-#endif
     // Fixture-only read of the units still held under this entry id.
     double source_unclosed_qty_for(const SourceId& id) const noexcept {
         return fixture_close_logical_units(id);

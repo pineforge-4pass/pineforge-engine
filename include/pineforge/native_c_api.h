@@ -681,7 +681,7 @@ typedef enum pf_native_report_policy_e {
 /** A generic instrument price grid — `NativePriceGrid`, the `price_grid`
  *  word of #pf_native_run_spec_ext_v1. Both quantizing values require
  *  `price_tick > 0`. With a declared tick all three values use it for
- *  fills and resting triggers, including trail arming. */
+ *  fills and resting triggers, trail arming too, and book the same prices. */
 typedef enum pf_native_price_grid_e {
     PF_NATIVE_PRICE_GRID_NONE                        = 0, /**< Default; allows a zero tick. */
     PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS              = 1,
@@ -689,8 +689,8 @@ typedef enum pf_native_price_grid_e {
 } pf_native_price_grid_t;
 
 /** `NativeGridRounding`, the `grid_rounding` word of #pf_native_run_spec_ext_v1,
- *  read beside `price_grid`. Both words use the nearest tick for chart
- *  prices, ties up, and place levels toward the region the order needs. */
+ *  read beside `price_grid`. Both words use the nearest tick for chart prices, ties
+ *  up, and place levels toward the region the order needs: they book the same. */
 typedef enum pf_native_grid_rounding_e {
     PF_NATIVE_GRID_ROUNDING_HALF_UP     = 0,
     PF_NATIVE_GRID_ROUNDING_DIRECTIONAL = 1
@@ -2052,7 +2052,7 @@ typedef struct pf_native_request_v1 {
     uint64_t cohort;              /**< BIND_COHORT. */
 
     /* Group */
-    uint32_t group_kind;          /**< #pf_native_group_t. */
+    uint32_t group_kind;          /**< #pf_native_group_t. A market order joins no group. */
     uint32_t group_effect;        /**< #pf_native_group_effect_t. */
     uint64_t group_id;            /**< MEMBER only. */
     int64_t  group_cohort;        /**< MEMBER only. */
@@ -2241,7 +2241,7 @@ typedef struct pf_native_run_spec_ext_v1 {
      * layout stops at `risk_action` above and keeps every kernel default.
      * The two blocks below have mask bits of their own. ── */
     uint32_t intrabar_kind;          /**< #pf_native_intrabar_kind_t. */
-    int32_t  intrabar_samples;       /**< Samples per script bar; LOWER_TF and SYNTHESIZED. */
+    int32_t  intrabar_samples;       /**< Per bar. For LOWER_TF with CONTINUOUS_SEGMENTS, this and the next four change no fill. */
     uint32_t intrabar_distribution;  /**< #pf_magnifier_distribution_t. */
     uint32_t intrabar_volume_weighted;             /**< 0/1. */
     int32_t  intrabar_volume_weighted_min_samples;

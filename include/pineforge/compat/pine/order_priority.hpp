@@ -12,8 +12,8 @@ public:
     bool attached() const { return attached_; }
     bool retained_parent_first() const { return retained_parent_first_; }
     void metadata(const std::string& key, double value) {
-        // One declaration owner, including values received while detached.
-        // Metadata never selects Pine execution. Reattachment preserves off.
+        // One declaration owner, also while detached; reattachment preserves off.
+        // The value is kept and hashed, and no order depends on it.
         if (key == "flat_retained_child_fresh_parent_order")
             retained_parent_first_ = std::isfinite(value) && value > 0.0;
     }

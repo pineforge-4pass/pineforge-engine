@@ -132,7 +132,7 @@ int tf_ratio(const std::string& input_tf, const std::string& target_tf);
 /// Detect the timeframe string from an array of bars by computing the median
 /// timestamp delta and mapping to the nearest standard TF.
 /// Returns a TradingView-style TF string (e.g. "1", "5", "15", "60", "D", "W").
-/// Uses up to the first `max_samples` bars for detection.
+/// Uses up to the first `max_samples` gaps between bars.
 /// Returns "1" if detection fails (< 2 bars or irregular data).
 std::string detect_timeframe(const Bar* bars, int n, int max_samples = 100);
 
@@ -313,8 +313,8 @@ int64_t session_period_close_ms(int64_t ms, const std::string& tz,
 /// mask (weekends when a session has no explicit mask),
 /// so an equity week ends Friday 16:00 ET, a month whose last calendar day
 /// is a weekend ends on its last Friday, and the forex week ends Friday
-/// 17:00 ET (the Friday-open session is Saturday's trading date). Exchange
-/// holidays are not modelled. CalendarPeriod::NONE returns `ms`.
+/// 17:00 ET (the Friday-open session is Saturday's trading date). A run's listed
+/// holidays and dated hours move it too. CalendarPeriod::NONE returns `ms`.
 int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
                                             const std::string& session,
                                             CalendarPeriod period);

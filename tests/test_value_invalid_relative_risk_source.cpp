@@ -102,7 +102,7 @@ public:
         if (shape == Shape::InfiniteConfigured) {
             // Test-only injection bypasses the S setter: configured infinity
             // must not be counted as engine-derived at the threshold use.
-            if (index == 0) fixture_value_invalid_drawdown_limit(operand, true);
+            if (index == 0) adapter_.set_risk_max_drawdown(operand, true);
             return;
         }
         if (index == 0) {

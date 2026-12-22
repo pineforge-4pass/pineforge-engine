@@ -622,8 +622,8 @@ PF_API void run_backtest(pf_strategy_t s,
  *                            Empty string → auto-detect from bar timestamps.
  *  @param script_tf          Script timeframe. Empty string → defaults to @p input_tf.
  *  @param bar_magnifier      0: off. Positive: on. Negative: as the script declares, else off.
- *  @param magnifier_samples  Sub-bar samples per parent bar (typical: 4).
- *  @param magnifier_dist     Sampling distribution (see #pf_magnifier_distribution_t).
+ *  @param magnifier_samples  Sub-bar samples per parent bar (typical: 4). Pine runs don't sample by it.
+ *  @param magnifier_dist     Sampling distribution (#pf_magnifier_distribution_t). The same for Pine.
  *  @param out                Output report. Free with #report_free. */
 PF_API void run_backtest_full(pf_strategy_t s,
                               pf_bar_t* bars,
@@ -678,8 +678,8 @@ PF_API void strategy_set_override(pf_strategy_t s,
 
 /** Toggle volume-weighted bar-magnifier sampling.
  *
- *  Has no effect unless the bar magnifier is enabled in
- *  #run_backtest_full. */
+ *  The engine keeps it but samples no bar by it: a Pine run walks each finer
+ *  bar's OHLC, and a native run's path is its spec's. */
 PF_API void strategy_set_magnifier_volume_weighted(pf_strategy_t s,
                                                    int on);
 
@@ -1755,9 +1755,9 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  "session_kind" sets the chart's syminfo.session to "regular" (default)
  *  or "extended". Other values return -1. Set the trading hours separately
  *  with #strategy_set_syminfo_session. "pro_name" sets the full id of the pro_name listing of the chart's ticker (a host with the source layer keeps it; one without returns -1).
- *  When chart bars do not identify a break, "session_legs" retains the
- *  range ("leg") or trading day ("day", default) setting; other values
- *  return -1. In the session string, a comma starts a risk day; `U` continues it. */
+ *  "session_legs" takes "leg" or "day" (default) and changes no trade and no
+ *  script value; other values return -1. In the session string, a comma starts
+ *  a risk day, and `U` continues it. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value);
 

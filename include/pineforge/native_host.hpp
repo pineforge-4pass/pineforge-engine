@@ -696,7 +696,7 @@ struct NativeBeginArgs {
     int n = 0;
     std::string input_tf;
     std::string script_tf;
-    bool bar_magnifier = false;
+    bool bar_magnifier = false;  // These six change no walk unless the host puts them in its spec.
     int magnifier_samples = 4;
     MagnifierDistribution magnifier_distribution = MagnifierDistribution::ENDPOINTS;
     bool magnifier_volume_weighted = false;

@@ -10250,11 +10250,11 @@ def _trade_start_ms(text):
     try:
         stamp = int(text)
     except ValueError:
-        pass
-    else:
-        if _INT64_MIN <= stamp < 1 << 63:
-            return stamp
-    raise argparse.ArgumentTypeError(f"invalid int value: {text!r}")
+        stamp = None
+    if stamp is not None and _INT64_MIN <= stamp < 1 << 63:
+        return stamp
+    raise argparse.ArgumentTypeError(
+        f"invalid int value: {text!r} (takes {_INT64_MIN} to {(1 << 63) - 1} milliseconds)")
 
 
 def _nonnegative_int64(text, description):

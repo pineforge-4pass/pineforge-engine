@@ -20,7 +20,7 @@ enum class Side { Flat, Long, Short };
 
 struct CapConfiguration {
     int limit = 0;
-    bool skip_noop_market = false;
+    bool skip_noop_market = false;  // This and the next two are only hashed: the count comes from fills.
     bool defer_pooc_close = false;
     bool count_pooc_full_close = false;
 };

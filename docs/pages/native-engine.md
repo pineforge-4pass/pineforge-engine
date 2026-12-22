@@ -1411,8 +1411,8 @@ day, and the consecutive-loss-days block that ends the run's openings.
 `NativeRunSpec::calculation` decides when the kernel asks the host to
 calculate. It is `NativeCalculationTrigger::BarClose` by default, which is the
 established surface exactly: one calculation per script bar, at its close. The
-source layer never sets this field, so Pine-compatible runs are unchanged, and
-the spec folds the block into the continuation hash only once the trigger or
+source layer sets it only for `calc_on_order_fills` and `calc_on_every_history_tick`.
+The spec folds the block into the continuation hash only once the trigger or
 the open-bar view is non-default.
 
 Every calculation — including the script bar's own — is delivered through

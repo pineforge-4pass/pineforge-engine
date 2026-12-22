@@ -4307,11 +4307,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         test_source_settlement_row_finite --controls)
 endif()
 
-if(TARGET test_value_invalid_relative_risk_source)
-    target_compile_definitions(test_value_invalid_relative_risk_source PRIVATE
-        PINEFORGE_VALUE_INVALID_FIXTURES)
-endif()
-
 # EN-132 G2: value-injection fixtures. The fee, slippage and counter sites are
 # not reachable from any public input, so this opt-in build compiles the
 # library with PINEFORGE_VALUE_INVALID_FIXTURES (injection hooks that exist
