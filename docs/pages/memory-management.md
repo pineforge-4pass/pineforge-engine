@@ -30,8 +30,8 @@ An explicit store size in the same descriptor takes precedence and is
 deducted first. If the total is too small, `setting_rejected` gives
 `input="cache_policy"`, `reason="value_below_minimum"` and `minimum_bytes`
 as decimal digits. Use that number for the same set of entries. The engine
-reserves each minimum and divides the remainder in proportion to the
-default sizes. Omit the total to use the individual defaults below.
+reserves each minimum and gives every store the same share of the rest, up to
+its default size. Omit the total to use the individual defaults below.
 
 The limit covers the run's store windows together: order and fill history,
 trade and account rows, the equity curve, state hashes, report construction

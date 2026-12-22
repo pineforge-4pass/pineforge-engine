@@ -1015,8 +1015,8 @@ typedef struct pf_cache_policy_entry_v1 {
  *  values before returning and retains neither pointer.
  *  entry_count is a uint64_t count; entries may be NULL only when it is zero.
  *  Each successful replacement starts from internal defaults, then applies
- *  the entries. Omitted stores share the remaining total in proportion to
- *  their defaults after minimums, or use defaults when there is no total.
+ *  the entries. Omitted stores share the remaining total equally after their
+ *  minimums, none above its default, or use defaults when there is no total.
  *  Duplicate and unknown kinds fail. NULL/empty descriptors restore defaults.
  *  No entry limits logical records, retained history or backing extent. */
 typedef struct pf_cache_policy_v1 {
