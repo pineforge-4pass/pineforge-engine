@@ -27,8 +27,10 @@ inline void exit(Desk& machine, const Settings& settings, const ExitCall& call,
         event.group = {om::Group::Reduce, call.group};
 
     // Send the plan even without prices: it still claims units.
-    machine.exit(std::move(event), {call.from_entry}, wish(call.qty, call.percent, settings.step),
-                 std::move(legs));
+    const om::Scope scope{call.from_entry};
+    const auto made = machine.exit(std::move(event), scope, wish(call.qty, call.percent, settings.step),
+                                   std::move(legs));
+    check_made(machine, made.front(), scope, "strategy.exit");
 }
 
 } // namespace pine::orders

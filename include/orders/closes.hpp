@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include <orders/call.hpp>
+#include <orders/sizes.hpp>
 #include <pineforge/order_action.hpp>
 #include <pineforge/quantity_intent.hpp>
 
@@ -54,8 +54,11 @@ inline Call close_all_event(const CloseCall& call, bool bar_closing) {
 inline void send_close(Desk& machine, const Settings& settings,
                        const CloseCall& call, Call event) {
     // An empty scope covers every lot, including for a partial close.
-    machine.close(std::move(event), {call.entry_id}, wish(call.qty, call.percent, settings.step),
-                  settings.close_by_id);
+    const om::Scope scope{call.entry_id};
+    const auto made = machine.close(std::move(event), scope, wish(call.qty, call.percent, settings.step),
+                                    settings.close_by_id);
+    check_made(machine, made.front(), scope,
+               made.front().key == close_all_id ? "strategy.close_all" : "strategy.close");
 }
 
 inline void close(Desk& machine, const Settings& settings, const Moment& moment,
