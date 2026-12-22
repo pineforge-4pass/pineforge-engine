@@ -535,6 +535,40 @@ static void test_session_argument_refusals() {
     CHECK(pine_time(bar, "15", "0930-1600:8", "UTC", "15") == bar);
 }
 
+static void test_session_kind_as_argument() {
+    constexpr int64_t minute = 60000;
+    constexpr int64_t open = 1775568600000LL;  // Tuesday 2026-04-07 09:30 New York, 13:30 UTC
+    const std::string zone = "America/New_York", hours = "0930-1600";
+    const auto start = [&](int64_t at, const char* tf, const std::string& session, const std::string& own) {
+        return pine_time(at, tf, session, "", "15", zone, own);
+    };
+    // Measured on TradingView with owned scripts (2026-12-22), on a chart with regular hours and on
+    // one with extended hours; the date here is made up. Minutes from 09:30: four bars before the
+    // regular hours, four inside them and four from 16:00 on.
+    for (const int at : {-330, -90, -45, -15, 0, 15, 60, 375, 390, 405, 450, 615}) {
+        const int64_t bar = open + at * minute;
+        const bool inside = at >= 0 && at < 390;
+        // "regular" gives what the written hours give, and no time outside them.
+        for (const std::string session : {hours, std::string("regular")}) {
+            CHECK(inside ? start(bar, "", session, hours) == bar : is_na(start(bar, "", session, hours)));
+            CHECK(inside ? start(bar, "60", session, hours) == open + at / 60 * 60 * minute
+                         : is_na(start(bar, "60", session, hours)));
+            CHECK(inside ? start(bar, "D", session, hours) == open : is_na(start(bar, "D", session, hours)));
+            CHECK(is_na(pine_time_close(bar, "60", session, "", "15", zone, hours)) == !inside);
+        }
+        // "extended" gives what an empty text gives: a time on every bar.
+        CHECK(start(bar, "", "extended", hours) == bar);
+        for (const char* tf : {"60", "D"}) {
+            CHECK(!is_na(start(bar, tf, "extended", hours)));
+            CHECK(start(bar, tf, "extended", hours) == start(bar, tf, "", hours));
+            CHECK(pine_time_close(bar, tf, "extended", "", "15", zone, hours)
+                  == pine_time_close(bar, tf, "", "", "15", zone, hours));
+        }
+    }
+    // Derived, not measured: a symbol without hours trades around the clock.
+    CHECK(start(open - 90 * minute, "15", "regular", "") == open - 90 * minute);
+}
+
 static void test_marked_session_clocks() {
     constexpr int64_t minute = 60000;
     constexpr int64_t day = 1440 * minute;
@@ -566,6 +600,7 @@ int main() {
     test_time_weekday_filter_mon_fri_only();
     test_time_close_hourly();
     test_session_argument_refusals();
+    test_session_kind_as_argument();
     test_time_tz_in_session_slot_equiv();
     test_time_tz_in_session_daily_change();
     test_time_real_session_2arg_still_filters();

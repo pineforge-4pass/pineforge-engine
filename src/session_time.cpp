@@ -1568,7 +1568,7 @@ static void check_session_argument(const std::string& session, const std::string
 // session (no filter) but leave tz at the chart/UTC default — do NOT adopt the
 // string as the timezone. The daily boundary then rolls at the chart/exchange
 // (UTC) timezone, matching TradingView.
-//
+// Of the words in syminfo.session, "regular" names the symbol's hours; "extended" reads as no argument.
 // Each of the three is one of the call's own strings or a constant, named by
 // reference, so a call (once per bar per site) copies none.
 struct SessionTzTriple {
@@ -1577,13 +1577,13 @@ struct SessionTzTriple {
     const std::string& tf_tz;
 };
 
-static SessionTzTriple resolve_session_tz(const std::string& session,
-                                          const std::string& tz_in,
-                                          const std::string& syminfo_tz) {
+static SessionTzTriple resolve_session_tz(const std::string& session, const std::string& tz_in,
+        const std::string& syminfo_tz, const std::string* symbol_hours = nullptr) {
     static const std::string kNoSession;
     static const std::string kUtc = "UTC";
-    const bool explicit_tz = !tz_in.empty();
-    return {!explicit_tz && session_arg_is_timezone(session) ? kNoSession : session,
+    const bool explicit_tz = !tz_in.empty(), regular = symbol_hours && session == "regular";
+    return {regular ? *symbol_hours
+                : session == "extended" || (!explicit_tz && session_arg_is_timezone(session)) ? kNoSession : session,
             explicit_tz ? tz_in : !syminfo_tz.empty() ? syminfo_tz : kUtc,
             explicit_tz ? tz_in : kUtc};
 }
@@ -1914,7 +1914,7 @@ int64_t timeframe_time(int64_t bar_ms,
     // a VALID session under a D/W/M tf is the session's own bar in that
     // zone, while no valid session takes the symbol's own D/W/M bar.
     const SessionTzTriple resolved = resolve_session_tz(
-        session, tz_util::resolve_script_timezone(tz_in, "time"), sym_tz);
+        session, tz_util::resolve_script_timezone(tz_in, "time"), sym_tz, &sym_session);
     const std::string& sess = resolved.session;
     const std::string& session_tz = resolved.session_tz;
     const std::string& tf_tz = resolved.tf_tz;
@@ -1967,7 +1967,7 @@ int64_t timeframe_time_close(int64_t bar_ms,
     const std::string& tf = call_timeframe(tf_in, chart_tf);
 
     const SessionTzTriple resolved = resolve_session_tz(
-        session, tz_util::resolve_script_timezone(tz_in, "time_close"), sym_tz);
+        session, tz_util::resolve_script_timezone(tz_in, "time_close"), sym_tz, &sym_session);
     const std::string& sess = resolved.session;
     const std::string& session_tz = resolved.session_tz;
     const std::string& tf_tz = resolved.tf_tz;
