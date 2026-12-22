@@ -792,6 +792,7 @@ A limit leaves the script's waiting orders in place. They can trade later and op
 While one of these limits holds, a margin call makes no order, also for a lot that a waiting order opens later. Under FIFO the account makes no call at all. Under ANY each look that finds money missing still makes one: it takes the next number and, like any other close, keeps its units of each lot while some are left. Nothing is made up for when the limit ends; an order comes with a later call. That the numbers go on when no unit is left to keep is derived.
 Calls made after it don't trade, for the rest of the run or, with the daily limits, of the day.
 A daily block ends with the next day's first bar. Drawdown and consecutive losing days block trading for the run.
+On a chart with extended hours a half day begins with its first early bar like every other day, and the three daily limits count from that bar.
 
 Drop new entries and plain orders during the block.
 A dropped call also removes an older order of its id, unless both are plain orders of the same kind of price, group and group name (rule 5a).
@@ -892,6 +893,9 @@ After the closing calculation and immediate fills, the account looks at
 the close again. With orders on close, it also looks after those orders
 trade. Keep the largest comparison in each direction. Trade excursions
 and risk limits have their own calculations.
+
+A closed trade's profit in percent is its net profit divided by its cost, and the cost counts at the rate of the exit: entry price × size × point value × that rate, plus the entry's commission.
+Its largest rise and largest fall in percent are the largest of what the account sees at its looks, and at each look the move and the cost both count at that look's own rate.
 
 ## Known differences
 
