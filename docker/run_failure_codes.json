@@ -881,7 +881,8 @@
       "udt_objects",
       "drawing_ids",
       "live_drawings",
-      "array_elements"
+      "array_elements",
+      "string_length"
      ]
     },
     "max": {
@@ -904,7 +905,9 @@
     "generic drawing ID domain exhausted",
     "The script keeps more than {max} live drawings of one type; the configured drawing capacity is exceeded.",
     "Matrix is too large. Maximum size of the matrix is {max} elements.",
-    "Array is too large. Maximum size is {max}."
+    "Array is too large. Maximum size is {max}.",
+    "String is too long {length}, max allowed length is {max}.",
+    "Cannot create a single string that repeats the `{text}` string {count} times. The resulting string exceeds the maximum allowed length of {max} characters."
    ],
    "retryable": false,
    "since": "1.4.0"

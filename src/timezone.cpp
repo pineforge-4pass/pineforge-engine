@@ -266,6 +266,7 @@ static const std::string& normalized_zone(const std::string& tz, std::string& no
 
     char posix_sign = (offset_sign == '+') ? '-' : '+';
     std::ostringstream out;
+    out.exceptions(std::ios_base::badbit); // else a failed allocation cuts the text short
     out << "UTC" << posix_sign << hours;
     if (minutes != 0) {
         out << ':' << (minutes < 10 ? "0" : "") << minutes;

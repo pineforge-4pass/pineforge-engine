@@ -279,7 +279,7 @@ other `strategy_create_failed` lines omit it.
 | `pine_map_capacity_exceeded` | `strategy_limit` | no | `bar_index` (integer), `code` (identifier), `currSize` (integer), `maxSize` (integer) | A distinct map insertion exceeds that map's pair limit: the number the caller set, else 50,000 in a converted script and none in a native host. Zero selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070. |
 | `pine_matrix_error` | `strategy` | no | `function` (vocab, 18 values), `reason` (vocab, 12 values) | A matrix built-in refused its arguments (an index, a dimension, a size, a missing element, an empty or a singular matrix). |
 | `pine_na_reference` | `strategy` | no | `object` (vocab, 10 values) | The script called a method on an na reference (an array, matrix, map, drawing or object id). |
-| `pine_runtime_limit` | `strategy_limit` | no | `limit` (vocab, 7 values), `max` (integer, optional) | The script reached a TradingView or PineForge resource limit. |
+| `pine_runtime_limit` | `strategy_limit` | no | `limit` (vocab, 8 values), `max` (integer, optional) | The script reached a TradingView or PineForge resource limit. |
 | `pine_string_error` | `strategy` | no | `reason` (vocab, 6 values) | A string built-in refused its arguments. |
 | `pine_timezone_error` | `strategy` | no | `bar_index` (integer), `function` (vocab, 12 values), `zone` (string) | A timezone argument is not accepted by the calendar. TradingView runtime error RE10133. bar_index is the bar being executed, and -1 when the stop is raised before the first bar (the message then begins "Error before the first bar: " instead of "Error on bar N: "). |
 | `recalc_cap` | `strategy_limit` | no | none | The script's calc_on_order_fills recalculation loop reached its cap. |
@@ -728,10 +728,10 @@ literal. It raises `pine_timezone_error` with the arguments `bar_index`,
 or `Error before the first bar: ` when no bar is being executed) before the
 English it is given, so pass the English without a prefix.
 
-`pine_limit_stop` accepts seven closed `limit` values: `map_pairs`,
+`pine_limit_stop` accepts eight closed `limit` values: `map_pairs`,
 `max_bars_back`, `matrix_elements`, `udt_objects`, `drawing_ids`,
-`live_drawings` and `array_elements`. `max_bars_back` identifies the
-historical buffer limit; `drawing_ids` identifies exhaustion of the logical
+`live_drawings`, `array_elements` and `string_length`. `max_bars_back` identifies
+the historical buffer limit; `drawing_ids` identifies exhaustion of the logical
 drawing-ID domain. `live_drawings` identifies an explicit operator capacity
 for live drawings of one type. `array_elements` identifies an array with
 more elements than `max` allows. Its catalog English template has
@@ -748,6 +748,23 @@ TradingView's own words (its error RE10089):
 In both, the number is the end that the run has: 100,000 in a converted script,
 or the one that the caller set. [One table](@ref memory_script_ends) has the ends
 of arrays, matrices and maps, and how to set them.
+
+A string that a script makes holds at most 40,960 characters, counted as
+`str.length` counts them: a character outside the Basic Multilingual Plane, such
+as most emoji, counts as two. The call that would make a longer one raises
+`pine_runtime_limit` with `{"limit":"string_length","max":40960}` and
+TradingView's own words:
+
+> String is too long 40961, max allowed length is 40960.
+
+`str.repeat` has words of its own:
+
+> Cannot create a single string that repeats the `a` string 40961 times. The resulting string exceeds the maximum allowed length of 40960 characters.
+
+TradingView describes this limit under
+[Strings](https://www.tradingview.com/pine-script-docs/concepts/strings/). A
+string from outside the script, such as an input or the symbol's name, has no
+limit of its own; the first string made from it has.
 
 For series-length TA, a positive `--limit-ta-lookback N` sets the maximum for
 `max_bars_back`. The adapter raises `pine_runtime_limit` with `max: N` when a

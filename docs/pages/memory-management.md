@@ -2104,6 +2104,10 @@ can set another end, or none.
 nothing, the end in the table holds. The call that would go beyond the end stops the
 run. Its message has TradingView's words and the end that this run has.
 
+A string of a script ends at 40,960 characters, counted as `str.length` counts them. No
+setting moves this end; the call that would go beyond it stops the run with
+`pine_runtime_limit`.
+
 * **`pineforge-run` and `run_json.py`** take the options and read the variables. An
   option wins over its variable. In the container, set the variables.
 * **`pineforge-live`** has no option for these ends. A script has the ends of the table

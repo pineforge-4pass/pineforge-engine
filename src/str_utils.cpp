@@ -554,6 +554,7 @@ static std::string tick_text(double value, double mintick) {
     const int decimals = std::isfinite(mintick)
         ? order_action::SizeDecimal(mintick).decimal_places() : 0;
     std::ostringstream oss;
+    oss.exceptions(std::ios_base::badbit); // else a failed allocation cuts the text short
     oss << std::fixed << std::setprecision(decimals) << rounded;
     return oss.str();
 }

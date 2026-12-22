@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "5cc3ac04c9a674105627fe9ff82a8d0e55303cf7b2ec64af9281e906385a873a"
+    "catalogSha256": "c08dd81dc862a1396d624d297556a6b6a8d794abf040a741eecfe293687db6ac"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -255,7 +255,8 @@
             "udt_objects",
             "drawing_ids",
             "live_drawings",
-            "array_elements"
+            "array_elements",
+            "string_length"
           ]
         },
         {
@@ -288,7 +289,9 @@
             "generic drawing ID domain exhausted",
             "The script keeps more than {max} live drawings of one type; the configured drawing capacity is exceeded.",
             "Matrix is too large. Maximum size of the matrix is {max} elements.",
-            "Array is too large. Maximum size is {max}."
+            "Array is too large. Maximum size is {max}.",
+            "String is too long {length}, max allowed length is {max}.",
+            "Cannot create a single string that repeats the `{text}` string {count} times. The resulting string exceeds the maximum allowed length of {max} characters."
           ]
         }
       ]

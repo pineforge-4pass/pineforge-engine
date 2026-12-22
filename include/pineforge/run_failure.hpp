@@ -95,7 +95,7 @@
 //   pine_limit_stop(const char* limit, std::int64_t max, const char* english)
 //       -> pine_runtime_limit {limit, max}
 //          limit: map_pairs | max_bars_back | matrix_elements | udt_objects |
-//                 drawing_ids | live_drawings | array_elements;
+//                 drawing_ids | live_drawings | array_elements | string_length;
 //          max is the bound in force (pass -1 for none)
 //   pine_unsupported_stop(const char* reason, std::int32_t line,
 //                         const char* english)
