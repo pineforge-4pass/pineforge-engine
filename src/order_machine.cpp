@@ -87,13 +87,6 @@ bool erase_if(Items& items, Predicate remove) {
     return true;
 }
 
-// Builds with assertions count their work for the tests that bound it.
-void count_work([[maybe_unused]] std::uint64_t order_action::TradeWork::* field) {
-#ifndef NDEBUG
-    if (auto* work = order_action::TradeWork::active) ++(work->*field);
-#endif
-}
-
 struct Spent {
     Steps rest;        // units of the order, on its side
     std::size_t clean; // leading nonempty lots on that side
@@ -1051,9 +1044,22 @@ void Machine::restore(State state) {
 template<class Predicate>
 bool Machine::erase_exits(Lot& lot, Predicate drop) {
     const auto before = lot.exits.size();
-    if (!erase_if(lot.exits, drop)) return false;
+    if (!erase_if(lot.exits, [&](const Exit& x) {
+            if (!drop(x)) return false;
+            ended(x);
+            return true;
+        })) return false;
     exits_ -= before - lot.exits.size();
     return true;
+}
+
+template<class Predicate>
+bool Machine::erase_covers(Predicate drop) {
+    return erase_if(state_.cover, [&](const Cover& c) {
+        if (!drop(c)) return false;
+        ended(c);
+        return true;
+    });
 }
 
 double Machine::mark(double price) const {
@@ -2139,7 +2145,7 @@ Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets
         removing(o);
         return true;
     });
-    removed |= erase_if(state_.cover, [&](const Cover& c) {
+    removed |= erase_covers([&](const Cover& c) {
         if (!listed(c.number) || queued(c)) return false;
         withdrawn(c, result);
         return true;
@@ -2147,7 +2153,12 @@ Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets
     // A call can end while its orders on other lots keep working.
     // Withdrawing those alone does not undo earlier plays.
     Ticket continuing_team = 0;
-    for (auto& lot : state_.lots) {
+    // While no lot has an exit there is no lot to ask, now or below.
+    const auto asked = exits_ ? state_.lots.size() : 0;
+    count_work(&order_action::TradeWork::asked, asked);
+    for (std::size_t i = 0; i < asked; ++i) {
+        auto& lot = state_.lots[i];
+        if (lot.exits.empty()) continue;
         Ticket replaced_team = 0;
         const Ticket target = targets ? targets->find(lot.number).value_or(0) : 0;
         erase_exits(lot, [&](const Exit& x) {
@@ -2176,7 +2187,8 @@ Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets
         else leave(group, team);
     }
     Round round{match_, mark(state_.here), state_.here, From::NextPoint, Visit::Calculation};
-    for (auto row : ranked({})) review(state_.lots[row.index], round, round.price);
+    if (asked)
+        for (auto row : ranked({}, true)) review(state_.lots[row.index], round, round.price);
     if (removed) reset_book();
     return result;
 }
@@ -2195,23 +2207,24 @@ Outcomes Machine::cancel_all() {
     // Only the account's compulsory close has a scope in the margin slot.
     if (erase_if(state_.orders, [](const Order& o) { return !o.margin || !o.close; }))
         changed_orders();
-    for (const auto& c : cover()) withdrawn(c, result);
-    state_.cover.clear();
+    erase_covers([&](const Cover& c) { withdrawn(c, result); return true; });
     state_.groups.clear();
     for (auto& lot : state_.lots) {
-        for (const auto& x : lot.exits) withdrawn(x, result);
-        lot.exits.clear();
+        erase_exits(lot, [&](const Exit& x) { withdrawn(x, result); return true; });
         lot.spent = {};
     }
-    exits_ = 0;
     reset_book();
     return result;
 }
 
-storage::Rows<Machine::RankedLot> Machine::ranked(const Scope& scope) {
+storage::Rows<Machine::RankedLot> Machine::ranked(const Scope& scope, bool with_exits) {
+    count_work(&order_action::TradeWork::asked, lots().size());
     storage::Rows<RankedLot> selected(match_);
-    for (std::size_t i = 0; i < lots().size(); ++i)
-        if (scope.includes(lots()[i].id)) selected.push_back({i});
+    for (std::size_t i = 0; i < lots().size(); ++i) {
+        const auto& lot = lots()[i];
+        if (with_exits && lot.exits.empty() && lot.spent.empty()) continue;
+        if (scope.includes(lot.id)) selected.push_back({i});
+    }
     if (scope.id.empty() && selected.size() > 1) {
         const auto count = state_.seen.size();
         const auto span = State::first_places * std::max<std::size_t>(count, 1);
@@ -2682,7 +2695,7 @@ bool Machine::queued(Ticket cover) const {
 
 // A waiting call that is replaced or withdrawn takes its exits along.
 void Machine::end_cover(Ticket place) {
-    erase_if(state_.cover, [place](const Cover& c) { return c.number == place; });
+    erase_covers([place](const Cover& c) { return c.number == place; });
     for (auto& lot : state_.lots)
         erase_exits(lot, [place](const Exit& x) { return x.cover == place; });
 }
@@ -2921,6 +2934,7 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
             for (auto& x : lot.exits) {
                 release_start(x.cover, x.trail);
                 leave(x.terms.group, std::exchange(x.team, 0), &round);
+                ended(x);
             }
             exits_ -= lot.exits.size();
             lot.exits.clear();
@@ -2928,7 +2942,7 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
             if (lot.exits.capacity() > exit_storage_.capacity()
                 && lot.exits.capacity() <= CacheDefaults::default_order_bytes / sizeof(Exit))
                 exit_storage_.swap(lot.exits);
-            erase_if(state_.cover, [&](const Cover& c) {
+            erase_covers([&](const Cover& c) {
                 return !c.scope.id.empty() && c.scope.id == lot.id;
             });
             return;
@@ -2956,17 +2970,18 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
     if (clean < lots().size() && holdings_.live() < lots().size())
         erase_if(state_.lots, [&](const Lot& lot) {
             if (lot.steps) return false;
+            for (const auto& x : lot.exits) ended(x);
             exits_ -= lot.exits.size();
             return true;
         });
     if (const auto ticket = cover_to_end(order, result))
-        erase_if(state_.cover, [&](const Cover& c) { return c.number == ticket && !queued(c); });
+        erase_covers([&](const Cover& c) { return c.number == ticket && !queued(c); });
     if (partial) {
         for (auto& lot : state_.lots)
             if (lot.number == partial) review(lot, round, price);
     }
     if (lots().empty() && !result.taken.empty())
-        erase_if(state_.cover, [](const Cover& c) { return !c.waiting; });
+        erase_covers([](const Cover& c) { return !c.waiting; });
     if (rest) {
         result.opened = rest;
         result.lot = order.place;

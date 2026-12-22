@@ -353,6 +353,8 @@ void Account::count(Lot& lot, double price) {
     lot.best = std::max(lot.best, value);
     lot.worst = std::min(lot.worst, value);
     count_percent(lot, value);
+    // Where nobody reads, the mark stays at the first lot.
+    if (unread_) unread_ = std::min(unread_, static_cast<std::size_t>(&lot - state_.lots.data()));
 }
 
 void Account::observe_lot(Ticket owner, double price) {
@@ -511,7 +513,13 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid, c
                 held->run_up_percent, held->drawdown_percent, side});
         held->steps = along(side, after);
         held->below = after < 0;
-        if (!after) lots.erase(held);
+        const auto place = static_cast<std::size_t>(held - lots.begin());
+        if (after) {
+            unread_ = std::min(unread_, place);
+        } else {
+            lots.erase(held);
+            unread_ -= place < unread_;
+        }
         rebuild_basis();
 
         // Margin sees earlier trades and this slice's opening fee.

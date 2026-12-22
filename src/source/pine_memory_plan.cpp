@@ -300,7 +300,8 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
     parts.cuts = plus(exits, 1);
     const auto lots = parts.lots, terms = plus(exits, parts.made_exits, 1);
     parts.position = plus(
-        times(growing_slots(lots), sizeof(order_machine::Lot) + sizeof(order_machine::Account::Lot)),
+        times(growing_slots(lots), sizeof(order_machine::Lot) + sizeof(order_machine::Account::Lot)
+                                   + sizeof(OrderLink::Run::ListedLot)),
         // A list at rest has under two slots a row. The extra lot pays for
         // the one list that grows.
         times(plus(lots, 1), times(exits, 2 * sizeof(order_machine::Exit))),

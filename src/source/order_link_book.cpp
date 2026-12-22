@@ -324,7 +324,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
         selection.cycle = event.cycle_before;
         selection.incarnations.reserve(fill.taken.size());
         for (const auto& taken : fill.taken)
-            selection.incarnations.push_back(openings.at(taken.lot));
+            selection.incarnations.push_back(openings.at(taken.lot).number);
         event.scope = std::move(selection);
     }
     event.definition = std::move(definition);
@@ -404,10 +404,31 @@ Trade::ExitIntent OrderLink::Run::Note::label_trade(SetName set_name) const {
     }
 }
 
+void OrderLink::Run::spent(order_machine::Ticket ticket, Book by) {
+    auto opening = openings.find(ticket);
+    if (!opening) return;
+    if (by == Book::List) opening->place = 0;
+    else opening->standing = false;
+    if (opening->place || opening->standing) {
+        openings.update(ticket, *opening);
+    } else {
+        openings.erase(ticket);
+        machine.release_lot(ticket); // The list no longer needs its sender.
+    }
+}
+
+std::optional<std::size_t> OrderLink::Run::list_index(order_machine::Ticket ticket) const {
+    const auto opening = openings.find(ticket);
+    if (!opening || !opening->place) return {};
+    const auto row = std::lower_bound(entry_lots.begin(), entry_lots.end(), opening->place,
+        [](const ListedLot& lot, std::uint64_t place) { return lot.place < place; });
+    return row - entry_lots.begin();
+}
+
 // The account's cut selects the opening, even when FIFO and the order's
 // scope differ. Read its sender while the original lot tickets are in place.
 void OrderLink::Run::label_opening(std::size_t index, std::string& entry_id) const {
-    const auto ticket = entry_lots[index];
+    const auto ticket = entry_lots[index].ticket;
     Notes::Local text;
     const auto opening = notes.read(machine.lot_sender(ticket).ref, &text);
     opening.label_trade([&](std::string name) { entry_id = std::move(name); });
@@ -500,48 +521,62 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     const bool by_id = whole_child || settings.close_by_id;
     stage.closes = by_id ? !fill.taken.empty()
                          : !entry_lots.empty() && host.position_side_ != stage.incoming;
-    const auto cuts = std::max({entry_lots.size(), rows.size(), fill.taken.size()});
-    stage.prepare(host, entry_lots.size(), stage.closes ? cuts : 0);
-    for (std::size_t i = 0; i < entry_lots.size(); ++i)
-        stage.survivors.push_back(pineforge::detail::StagedLot::capture(i, host.pyramid_entries_[i]));
-    auto& left = remaining_steps;
-    left.clear();
-    for (auto ticket : entry_lots) left.push_back(held.at(ticket).steps);
+    if (stage.closes) {
+        // How many lots the fill ends, the last one perhaps in part.
+        std::size_t cuts = fill.taken.size();
+        if (!by_id) {
+            cuts = 0;
+            for (Steps rest = fill.steps; rest && cuts < entry_lots.size(); ++cuts)
+                rest = order_machine::difference(rest, std::min(entry_lots[cuts].steps, rest));
+        }
+        stage.prepare(host, entry_lots.size(), cuts);
+        count_work(&order_action::TradeWork::listed, entry_lots.size());
+        for (std::size_t i = 0; i < entry_lots.size(); ++i)
+            stage.survivors.push_back(pineforge::detail::StagedLot::capture(i, host.pyramid_entries_[i]));
+    } else {
+        // A fill that only opens leaves every lot in place, with the fees paid on them.
+        stage.prepare(host, 0, 0);
+        stage.prefix.count = entry_lots.size();
+        stage.prefix.fees = host.open_entry_fee_total_;
+    }
 
     // The ticket and its shares use the sizes booked on this fill.
     stage.ticket = order_action::commission_basis(host.execution_ticket(part, whole, rate), whole);
     Steps due = fill.steps;
     const bool priced = !whole_child && (event.definition || !rows.empty());
     const auto take = [&](std::size_t i, Steps count) {
-        if (!count || count > left[i] || count > due)
+        auto& lot = entry_lots[i];
+        if (!count || count > lot.steps || count > due)
             require_applied(Status::InvalidQuantity, action, part.incarnation);
-        if (held.at(entry_lots[i]).opening != host.pyramid_entries_[i].entry_incarnation)
+        if (lot.opening != host.pyramid_entries_[i].entry_incarnation)
             require_applied(Status::InvalidBook, action, part.incarnation);
         if (priced) {
             // The account spent the same order on the same lots.
             const auto next = stage.closing_indices.size();
             const auto cut = next < rows.size() ? rows[next] : Cuts::Row{};
-            if (cut.lot != entry_lots[i] || cut.units() != count)
+            if (cut.lot != lot.ticket || cut.units() != count)
                 require_applied(Status::InvalidBook, action, part.incarnation);
         }
-        left.set(i, order_machine::difference(left[i], count));
+        lot.steps = order_machine::difference(lot.steps, count);
         due = order_machine::difference(due, count);
         stage.closing_indices.push_back(i);
         stage.closing_quantities.push_back(count == fill.steps ? whole : book_units(count, market.step));
-        if (left[i]) {
-            auto& kept = stage.survivors[i];
-            const double remaining = book_units(left[i], market.step);
-            kept.reduce(remaining);
+        if (lot.steps) {
+            stage.survivors[i].reduce(book_units(lot.steps, market.step));
+            account.read_to(0); // The entry's results follow its units.
         }
     };
     // Account for closed lots before marking the remaining position.
     if (by_id) {
-        for (const auto& taken : fill.taken)
-            take(held.at(taken.lot).index, taken.steps);
+        for (const auto& taken : fill.taken) {
+            const auto index = list_index(taken.lot);
+            if (!index) require_applied(Status::InvalidBook, action, part.incarnation);
+            take(*index, taken.steps);
+        }
         if (due != fill.opened) require_applied(Status::InvalidBook, action, part.incarnation);
     } else if (stage.closes) {
-        for (std::size_t i = 0; i < left.size() && due; ++i)
-            take(i, std::min(left[i], due));
+        for (std::size_t i = 0; i < entry_lots.size() && due; ++i)
+            take(i, std::min(entry_lots[i].steps, due));
     }
     const Steps opened = due;
     stage.opening = opened == fill.steps ? whole : book_units(opened, market.step);
@@ -561,26 +596,33 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
 
     // Give the host the rows and the surviving lots together. Its ordinary
     // quantity walk would split the same order a second time in units.
-    Steps total = opened;
-    std::size_t survivors = 0;
-    for (std::size_t i = 0; i < left.size(); ++i) {
-        if (!left[i]) continue;
-        total += left[i];
-        auto& kept = stage.survivors[i];
-        if (survivors != i) stage.survivors[survivors] = std::move(kept);
-        ++survivors;
+    // Only a cut makes the sums of the list anew: they have to stay
+    // additions in the order of the list.
+    ListSum sum;
+    if (stage.closes) {
+        std::size_t survivors = 0;
+        for (std::size_t i = 0; i < entry_lots.size(); ++i) {
+            if (!entry_lots[i].steps) continue;
+            const auto& kept = stage.survivors[i];
+            sum.add(entry_lots[i].steps, kept.price, kept.qty);
+            if (survivors != i) stage.survivors[survivors] = kept;
+            ++survivors;
+        }
+        stage.survivors.resize(survivors);
+    } else if (list_sum) {
+        sum = *list_sum;
+    } else {
+        count_work(&order_action::TradeWork::listed, entry_lots.size());
+        for (std::size_t i = 0; i < entry_lots.size(); ++i)
+            sum.add(entry_lots[i].steps, host.pyramid_entries_[i].price, host.pyramid_entries_[i].qty);
     }
-    stage.survivors.resize(survivors);
+    const Steps total = opened + sum.steps;
     stage.after_qty = total == opened ? stage.opening : book_units(total, market.step);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
     if (opened)
         stage.ticket.amount = internal::fixture_execution_value("fee.opening", stage.ticket.amount);
 #endif
-    stage.after_price = order_machine::booked_average({}, stage.after_qty, survivors,
-        [&](std::size_t i) {
-            const auto& lot = stage.survivors[i];
-            return std::pair{lot.price, lot.qty};
-        }, part.price, stage.opening);
+    stage.after_price = order_machine::booked_average(sum.value, stage.after_qty, 0, {}, part.price, stage.opening);
 
     stage.phase = PineStrategyHost::NativeSettlementStage::Phase::Ready;
     stage.status = Status::Applied;
@@ -602,29 +644,25 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         exit_intent_digest.u(result.closed_trade_count);
         exit_intent_digest.u(static_cast<std::uint8_t>(intent));
     }
-    if (stage.closes) {
-        std::size_t next = 0;
-        for (std::size_t i = 0; i < left.size(); ++i) {
-            const auto ticket = entry_lots[i];
-            if (!left[i]) {
-                held.erase(ticket);
-                continue;
-            }
-            auto lot = held.at(ticket);
-            lot.steps = left[i];
-            lot.index = next;
-            held.set(ticket, lot);
-            entry_lots.set(next++, ticket);
-        }
-        entry_lots.resize(next);
-    }
+    if (stage.closes)
+        entry_lots.erase(std::remove_if(entry_lots.begin(), entry_lots.end(), [&](const ListedLot& lot) {
+            if (!lot.steps) spent(lot.ticket, Book::List);
+            return !lot.steps;
+        }), entry_lots.end());
+    for (const auto& taken : fill.taken)
+        if (!taken.remaining) spent(taken.lot, Book::Machine);
+    std::uint64_t place = 0;
     if (opened) {
         event.opened_units = result.opened_units;
         event.opened_lot_incarnation = result.opened_lot_incarnation;
-        held.insert(fill.place, Held{part.incarnation, opened, entry_lots.size()});
-        entry_lots.push_back(fill.place);
+        place = entry_lots.empty() ? 1 : entry_lots.back().place + 1;
+        entry_lots.push_back({fill.place, part.incarnation, opened, place});
+        sum.add(opened, part.price, stage.opening);
     }
+    list_sum = sum;
     last_opening = part.incarnation;
+    // The machine and the list need not both open a lot. Either names it by the order.
+    if (place || fill.opened) openings.set(fill.place, {last_opening, place, fill.opened != 0});
     event.cycle_after = host.position_cycle_seq_;
     host.count_broker_fill();
     return event;
@@ -635,7 +673,7 @@ bool OrderLink::Run::book_children() {
     using order_machine::Steps;
     const auto count = children.size();
     const auto& lots = host.pyramid_entries_;
-    if (count < 2 || count != held.size() || count != entry_lots.size() || count != lots.size())
+    if (count < 2 || count != entry_lots.size() || count != lots.size())
         return false;
 
     // A prior FIFO close can leave the machine and the account holding
@@ -651,17 +689,16 @@ bool OrderLink::Run::book_children() {
     order.reserve(count);
     for (const auto& child : children) {
         const auto& taken = child.taken.front();
-        const auto it = held.find(taken.lot);
-        if (!it) return false;
-        const auto& lot = it->second;
-        if (lot.index >= count || entry_lots[lot.index] != taken.lot
-            || lots[lot.index].entry_incarnation != lot.opening
+        const auto index = list_index(taken.lot);
+        if (!index) return false;
+        const auto& lot = entry_lots[*index];
+        if (lots[*index].entry_incarnation != lot.opening
             || lot.steps != child.steps || taken.steps != child.steps
-            || lots[lot.index].qty != book_units(lot.steps, market.step)
-            || originals[lot.index].left)
+            || lots[*index].qty != book_units(lot.steps, market.step)
+            || originals[*index].left)
             return false;
-        originals.set(lot.index, {lot.steps, order.size(), {}});
-        order.push_back(lot.index);
+        originals.set(*index, {lot.steps, order.size(), {}});
+        order.push_back(*index);
     }
 
     const bool reordered = !std::is_sorted(order.begin(), order.end());
@@ -679,7 +716,7 @@ bool OrderLink::Run::book_children() {
         while (wanted > 0) {
             if (slices.size() == child_rows) return false;
             const auto& cut = rows[slices.size()];
-            const auto lot = held.at(cut.lot).index;
+            const auto lot = list_index(cut.lot).value();
             auto original = originals[lot];
             const Steps taken = std::abs(cut.steps);
             if (taken <= 0 || taken != std::min(original.left, wanted))

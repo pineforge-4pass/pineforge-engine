@@ -91,11 +91,11 @@ public:
         }
         if (i == kCloseBar) {
             // Rules 3a and 16: the first fill still owns the sole live lot.
-            const auto held = run.held.find(opening);
             CHECK(cancelled == kCancelled);
             CHECK(lots.size() == 1 && lots.front().id == "entry" && lots.front().number == opening);
-            CHECK(run.entry_lots.size() == 1 && run.entry_lots.front() == opening);
-            CHECK(run.held.size() == 1 && held != run.held.end() && held->second.opening == opening);
+            CHECK(run.entry_lots.size() == 1 && run.entry_lots.front().ticket == opening
+                  && run.entry_lots.front().opening == opening);
+            CHECK(run.openings.size() == 1 && run.list_index(opening) == std::size_t{0});
             CHECK(live_position_size() == 1.0);
             strategy_close_all();
         }
@@ -111,7 +111,7 @@ void the_oldest_opening_survives_cancellation_until_close() {
     CHECK(host.trade_count() == 1 && host.get_trade(0).entry_incarnation == host.opening);
     const auto& run = host.run_state();
     CHECK(run.machine.lots().empty() && run.machine.orders().empty());
-    CHECK(run.entry_lots.empty() && run.held.empty());
+    CHECK(run.entry_lots.empty() && run.openings.empty());
 }
 
 native_order::RequestHandle handle(std::uint64_t incarnation, std::uint64_t run = 7) {

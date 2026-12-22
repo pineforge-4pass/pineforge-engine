@@ -276,8 +276,14 @@ public:
     void restore(State state) {
         state_ = std::move(state);
         counted_rate_ = std::numeric_limits<double>::quiet_NaN();
+        unread_ = 0;
         rebuild_basis();
     }
+
+    // For a reader that keeps the lots' best and worst results: every lot in
+    // front of this place still has the units and results of the last reading.
+    std::size_t unread() const noexcept { return unread_; }
+    void read_to(std::size_t place) noexcept { unread_ = place; }
 
     // A direct trade and a settled cut use the same two sums. Even at
     // the same price the next order must see the new balance.
@@ -305,6 +311,7 @@ private:
     // The rate at which the lots saw their lowest and highest price. A look at
     // another rate, or the first one behind a restore, starts both anew.
     double counted_rate_ = std::numeric_limits<double>::quiet_NaN();
+    std::size_t unread_ = 0; // derived from the lots, outside saved State
     // A price belongs to one revision of the book. Discard it on a write,
     // including a fee or profit posted after a lot observer has run.
     struct Mark {

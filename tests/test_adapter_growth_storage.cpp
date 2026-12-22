@@ -236,15 +236,15 @@ public:
         const auto& lots = run.machine.lots();
         const int phase = (bar - 1) % 4;
         require(lots.size() == (phase == 1 ? 2u : 1u) && lots.front().id == "keeper"
-                && run.held.size() == lots.size() && run.entry_lots.size() == lots.size(),
+                && run.openings.size() == lots.size() && run.entry_lots.size() == lots.size(),
                 "settled ids accumulated in the live book");
         if (phase == 1) {
             require(lots.back().id == id, "wrong transient opening");
             if (!cycle) {
-                buckets_ = run.held.bucket_count();
+                buckets_ = run.openings.bucket_count();
                 capacity_ = run.entry_lots.capacity();
             }
-            require(run.held.bucket_count() == buckets_ && run.entry_lots.capacity() == capacity_,
+            require(run.openings.bucket_count() == buckets_ && run.entry_lots.capacity() == capacity_,
                     "two live tickets grew storage with completed ids");
             auto& e = exposures_[cycle];
             e.units.emplace(lots.back().number, lots.back().steps * run.market.step);
@@ -252,7 +252,7 @@ public:
         }
         if (phase == 2) {
             auto& e = exposures_[cycle];
-            require(e.opened.size() == 1 && !run.held.count(e.opened.back().incarnation),
+            require(e.opened.size() == 1 && !run.openings.count(e.opened.back().incarnation),
                     "closed ticket remained held");
             e.units.erase(e.opened.back().incarnation);
             e.opened.pop_back();

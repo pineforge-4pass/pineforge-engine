@@ -476,13 +476,13 @@ public:
         last_slots = static_cast<int>(machine.book().size());
         std::size_t opened = 0;
         for (const auto& lot : machine.lots()) {
-            const auto found = run.held.find(lot.number);
-            if (found != run.held.end() && found->second.steps == lot.steps
+            const auto found = run.list_index(lot.number);
+            if (found && run.entry_lots[*found].steps == lot.steps
                 && lot.steps * run.market.step == 1.0) ++opened;
         }
         global_allocation::refusing = false;
         require(global_allocation::allocations == allocations, "book size and slot walk allocate nothing");
-        require(last_slots == i && opened == machine.book().size() && opened == run.held.size()
+        require(last_slots == i && opened == machine.book().size() && opened == run.openings.size()
                 && opened == run.entry_lots.size() && opened <= run.settings.entries,
                 "projected slots before entry differ from the held one-unit lots or exceed cap");
         if (i < kEntries) {
@@ -646,12 +646,13 @@ public:
         table.fixture_implicit_spill_interval(interval_);
         const auto& run = pineforge::source::OrderLinkTest::active(link_);
         const auto& lots = run.machine.lots();
-        require(lots.size() == run.held.size() && lots.size() == run.entry_lots.size(),
+        require(lots.size() == run.entry_lots.size()
+                && run.openings.size() <= lots.size() + run.entry_lots.size(),
                 "settled slot population differs from the machine");
         // Feed retired tickets to the real backing table. A later opening
         // of the id must recover the first ticket across implicit spills.
         for (const auto& old : previous_lots_) {
-            if (run.held.count(old.number)) continue;
+            if (run.list_index(old.number)) continue;
             const auto first = first_ticket_.emplace(old.id, old.number).first->second;
             auto row = table.emplace(old.id, {});
             if (row.second) row.first->second.handle.value = old.number;

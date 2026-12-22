@@ -100,7 +100,7 @@ public:
         const int bar = pine_bar_index();
         const auto& run = source::OrderLinkTest::active(link_);
         const auto& s = run.machine.state();
-        CHECK(s.lots.size() == run.held.size() && run.entry_lots.size() == s.lots.size());
+        CHECK(s.lots.size() == run.openings.size() && run.entry_lots.size() == s.lots.size());
         CHECK(s.lots.size() <= static_cast<std::size_t>(entries_));
         CHECK(s.seen.size() == (reused_ && !s.lots.empty() ? 1u : s.lots.size()));
         CHECK(s.seen_at.size() == s.seen.size());

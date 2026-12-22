@@ -1396,7 +1396,7 @@ Tables share an allowance unless the row names separate owners.
 | --- | --- | --- |
 | `note_window_bytes` | 65,536 B | Half for note and text numbers, records and exact reverse indexes; the remainder for borrowed text and quantity wishes. A larger byte sequence moves to scratch. |
 | `order_window_bytes` | 2,048 B per calculation | Accepted definitions, replacement indexes, cancellation queue, waiting children and delayed activations. Delivery reads one leg at a time. |
-| `lot_window_bytes` | 65,536 B | Held tickets, entry order and the mutable step balances. A position-tail summary has its own window split equally between opening subtotals and live cohort handles. `opening_pages` controls historical ticket lookups. |
+| `lot_window_bytes` | 65,536 B | The window of a position-tail summary, split equally between opening subtotals and live cohort handles. The link keeps the rows of the trade list in memory, 32 bytes for each open lot, and the memory plan counts them. `opening_pages` controls the lookup of a lot by its ticket. |
 | `settlement_window_bytes` | 65,536 B | Account cuts, grouped child fills, opening states, permutation and slices. Whole and amended trades each use a ledger with its fixed transfer workspace and zero optional cache. |
 | `input_window_bytes` | 65,536 B | Immutable input names, values and their lexical ordering, including sort workspace. |
 | `fx_window_bytes` | 65,536 B | Staged rate timestamps and values, in supplied order. |
@@ -2129,7 +2129,8 @@ memory. On 64-bit
 libstdc++ with 32-byte strings, the structure sizes, **text apart**, are
 248 B per waiting `Order`, 136 B per order-machine `Lot`, 96 B per
 `Account::Lot` and 168 B per `PyramidEntry`. An open lot represented in
-all three books therefore uses 400 B. Add 248 B per standing `Cover`
+all three books therefore uses 400 B, and in a script's run its row in the
+trade list takes 32 B more. Add 248 B per standing `Cover`
 and 400 B per lot `Exit` where applicable. `max_unfilled_orders` counts
 every standing exit instruction beside the waiting orders, so at its
 default of 100,000 the `Cover` entries take at most 25 MB; each open lot

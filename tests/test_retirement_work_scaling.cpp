@@ -78,12 +78,12 @@ public:
     void inspect(int i) {
         const auto& run = source::OrderLinkTest::active(link_);
         const auto& s = run.machine.state();
-        require(s.lots.size() == 1 && s.book.size() == 1 && run.held.size() == 1
+        require(s.lots.size() == 1 && s.book.size() == 1 && run.openings.size() == 1
                 && s.orders.empty(), "expected one held lot and no queued order");
         const auto& lot = s.lots.front();
         require(lot.number == begin_quiet.lot && s.book.front().lot == lot.number
                 && s.book.front().steps == lot.steps && lot.steps * run.market.step == 1.0
-                && run.held.count(lot.number) == 1, "residual lot changed");
+                && run.list_index(lot.number) == std::size_t{0}, "residual lot changed");
         live_rows += s.lots.size() + s.book.size();
         if (shape_ == Shape::Churn) {
             // expectation corrected: 2 -> 1, because the host shows one row per exit with both prices.

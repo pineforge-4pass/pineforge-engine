@@ -889,9 +889,9 @@ class AccountPlayer : public FillPlayer {
                                 ", got " + value(result.opened_units) + " opened");
             orders.lots.push_back({ticket, lot.id, lot.steps, size, lot.price, {}});
             money.lots.push_back({ticket, lot.steps, lot.price, 0});
-            active.held[ticket] = {opening, size, active.entry_lots.size()};
-            active.entry_lots.push_back(ticket);
-            active.openings.assign(ticket, opening);
+            const auto place = active.entry_lots.size() + 1;
+            active.entry_lots.push_back({ticket, opening, size, place});
+            active.openings.set(ticket, {opening, place, true});
         }
         active.machine.restore(std::move(saved));
         active.account.restore(std::move(money));

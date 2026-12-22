@@ -220,7 +220,7 @@ public:
             const auto& s = run.machine.state();
             const bool held = i % 20 >= 1 && i % 20 <= 10;
             CHECK(s.lots.size() == static_cast<std::size_t>(held));
-            CHECK(run.held.size() == s.lots.size() && run.entry_lots.size() == s.lots.size());
+            CHECK(run.openings.size() == s.lots.size() && run.entry_lots.size() == s.lots.size());
             CHECK(s.seen.size() == static_cast<std::size_t>((i + 19) / 20));
             CHECK(s.seen_at.size() == s.seen.size());
             if (held && !s.lots.empty()) {

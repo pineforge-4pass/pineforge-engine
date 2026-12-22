@@ -503,7 +503,7 @@ protected:
         CHECK(x && x->number && !x->asleep && x->made > 0);
         const auto lots = native_open_lots(na);
         CHECK(x && !lots.empty() && lots.front().entry_label == "A"
-              && source::OrderLinkTest::run(link_).openings.find(book().lots().front().number)
+              && source::OrderLinkTest::run(link_).openings.at(book().lots().front().number).number
                      == lots.front().entry_incarnation);
         CHECK(!lots.empty() && lots.front().cycle == cycle && cycle > 0);
         CHECK(!lots.empty() && lots.front().entry_bar_index == first_bar);

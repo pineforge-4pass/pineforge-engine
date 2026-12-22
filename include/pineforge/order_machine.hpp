@@ -2037,6 +2037,9 @@ protected:
     virtual void withdrawn(const Exit&, Outcomes&);
     // The row and its key are still intact, before compaction.
     virtual void removing_order(const Order&) {}
+    // So is the row of a cover or a reservation that leaves, for any reason.
+    virtual void ended(const Cover&) {}
+    virtual void ended(const Exit&) {}
     // After one side's collected turns (or one limit), before collecting again.
     virtual void pass_ended() {}
     // Only a margin call can share its queue ticket with a cover. Until
@@ -2074,6 +2077,8 @@ private:
     std::vector<Exit> exit_storage_;
     template<class Predicate>
     bool erase_exits(Lot& lot, Predicate drop);
+    template<class Predicate>
+    bool erase_covers(Predicate drop);
     storage::Shared match_ = storage::make_pool(CacheDefaults::default_match_pool_bytes);
     storage::Shared output_ = storage::make_pool();
     std::uint64_t max_unfilled_orders_ = kDefaultMaxUnfilledOrders;
@@ -2178,7 +2183,9 @@ private:
     bool act(const Group& group, const Turn* filled, Round* round,
              Withdrawals* withdrawals = nullptr, const Affected& affected = {});
     struct RankedLot { std::size_t index, split = 0, base = 0; };
-    storage::Rows<RankedLot> ranked(const Scope& scope);
+    // The lots in the order of the table of names. A look at the exits needs
+    // no place for a lot without any: the others keep their order.
+    storage::Rows<RankedLot> ranked(const Scope& scope, bool with_exits = false);
     Outcome::What attach(Lot& lot, const Cover& cover, Round& round, bool birth, Ticket replace = 0,
                          std::optional<Steps> plan = {});
     Outcome::What review(Lot& lot, Round& round, double at, Ticket target = 0,
