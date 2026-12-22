@@ -23580,7 +23580,7 @@
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
     "namespace #3",
-    "std :: optional < int64_t > first_tradable_open ( const SessionCalendar & cal , const Timeframe & tf , int64_t at_or_after ) #1",
+    "std :: optional < int64_t > first_tradable_open ( const SessionCalendar & cal , const Timeframe & tf , int64_t at_or_after , internal :: WeekCount weeks = internal :: WeekCount :: from_1969 ) #1",
     "+ + i ) #1"
    ],
    "cls": "assign",
@@ -38319,7 +38319,7 @@
    "symbol": "days",
    "scope": [
     "namespace pineforge #1",
-    "std :: optional < internal :: TradingPeriod > internal :: TradingPeriod :: at ( int64_t ms , const std :: string & tz , const std :: string & session , CalendarPeriod unit , int count , const TradingSessions * dates ) #1",
+    "std :: optional < internal :: TradingPeriod > internal :: TradingPeriod :: at ( int64_t ms , const std :: string & tz , const std :: string & session , CalendarPeriod unit , int count , const TradingSessions * dates , WeekCount weeks ) #1",
     "const auto listed = [ & ] ( int64_t d ) #1"
    ],
    "cls": "assign",
