@@ -1833,10 +1833,20 @@ void Machine::place_price(Instruction terms, Side side, Price price, Steps units
 // It can arm at collection. Its sender checks the balance at the turn.
 void Machine::sleep_prices(const storage::Index<>& spent,
                            const std::function<bool(const std::string&, const Lot&)>& belongs) {
+    auto* const work = order_action::TradeWork::active;
+    // Which lots were spent doesn't depend on the waiting price.
+    storage::Rows<std::size_t> selected(match_);
+    for (std::size_t i = 0; i < state_.lots.size() && selected.size() < spent.size(); ++i) {
+        if (work) ++work->spent_looks;
+        if (spent.count(state_.lots[i].number)) selected.push_back(i);
+    }
+    if (selected.empty()) return;
     for (const auto& order : orders()) {
         if (order.margin || order.price.kind == Price::Market) continue;
-        for (auto& lot : state_.lots) {
-            if (!spent.count(lot.number) || !belongs(order.terms.key, lot)) continue;
+        for (const auto i : selected) {
+            if (work) ++work->spent_looks;
+            auto& lot = state_.lots[i];
+            if (!belongs(order.terms.key, lot)) continue;
             if (std::any_of(lot.exits.begin(), lot.exits.end(),
                     [&](const Exit& x) { return x.terms.key == order.terms.key; })) continue;
             if (!lot.exits.capacity()) lot.exits.swap(exit_storage_);

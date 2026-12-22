@@ -28,6 +28,8 @@ struct TradeWork {
     std::uint64_t lot_looks = 0; // a lot counted at a price
     std::uint64_t marks = 0, rounds = 0; // prices put on their tick, rounds opened
     inline static thread_local TradeWork* active = nullptr;
+    // Looks at a lot while the waiting closes of ended lots are put to sleep.
+    std::uint64_t spent_looks = 0;
 };
 
 // Scientific notation keeps the shortest digits separate from the scale,

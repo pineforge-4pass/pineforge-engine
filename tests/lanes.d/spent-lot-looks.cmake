@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_spent_lot_looks)
+pineforge_add_unit_test(test_spent_lot_looks)
