@@ -295,9 +295,8 @@ int64_t session_period_open_ms(int64_t ms, const std::string& tz,
 /// asserted to be a raw first input. Aggregators retain their actual first
 /// input separately and supply it to the shared writer for a stable prefix
 /// label. Neither a grid label nor first printed data defines a session origin.
-/// This reader and the end reader resolve the day stamp and the session close at their own local times
-/// and count widths as elapsed time from it, also on a day whose clock skips or repeats an hour. In a named
-/// zone the aggregator, tf_change and the range-start cut keep one offset per UTC date (its noon's).
+/// Every reader resolves the day stamp and the session close at their own local times and counts widths
+/// as elapsed time from it, also on a day whose clock skips or repeats an hour.
 int64_t session_intraday_bucket_open_ms(int64_t ms, int64_t bucket_sec,
                                         const std::string& tz,
                                         const std::string& session);
@@ -1118,14 +1117,6 @@ namespace internal {
 /// Compare the intraday bucket keys of two known timestamps on the symbol clock.
 bool intraday_bucket_changes(int64_t prev_ms, int64_t curr_ms, int secs,
                              const std::string& tz, const std::string& session);
-
-/// Open (Unix ms) of the `bucket_sec`-wide intraday bucket holding `ms` on the clock the aggregator
-/// KEYS on: session_intraday_bucket_open_ms's grid, late day opens and point context, but in a named
-/// zone with one offset per UTC date (its noon's) instead of the civil stamp. It is the stamp-only
-/// form of TimeframeAggregator::bucket_open_ms. The request.security range-start cut reads it, so the
-/// bucket it drops or keeps is the bucket the aggregator builds, also on a clock-change date.
-int64_t aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
-                                 const std::string& session);
 
 /// session_period_open_ms(ms, tz, session, CalendarPeriod::DAY) without the masked overnight
 /// interval open: the day stamp of the session-day holding `ms` (the native daily partition's

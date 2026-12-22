@@ -469,9 +469,9 @@ static void test_default_cut_cme_15m_range_start() {
 // EXPECTATION: engine behaviour, not a TradingView measurement.
 // The cut reads the clock the aggregator keys on, also on a clock-change date. A New York 24x7
 // symbol, 60-minute chart from Sun 2025-03-09 04:00Z (23:00 EST, three hours before the spring
-// change) with the 1m feed from Sat 03-08 00:00Z. The aggregator keys "240" on one zone offset per
-// UTC date, so on 03-09 its buckets open at 00:00Z, 04:00Z and 08:00Z.
-// The first two each contain 240 inputs, including the pre-chart hours.
+// change) with the 1m feed from Sat 03-08 00:00Z. "240" counts from each local midnight, as the
+// chart's own bars do: Saturday's last bucket opens at 01:00Z and Sunday's first one at 05:00Z.
+// Both contain 240 inputs, the first one also the pre-chart hours.
 static void test_default_cut_reads_the_aggregator_clock_on_a_clock_change_date() {
     int before = failures;
     const auto every_minute = [](int, int) { return true; };
@@ -483,17 +483,18 @@ static void test_default_cut_reads_the_aggregator_clock_on_a_clock_change_date()
     SplitGateHarness h("240", "240", "240");
     run_split(h, chart, aux, "60", "America/New_York", "24x7", "crypto");
     CHECK_EQ_MS(TimeframeAggregator("240", "60", NY, "24x7").bucket_open_ms(first_chart_bar),
-                first_chart_bar, "240: the aggregator's bucket of the first chart bar opens on it");
+                utc_ms(2025, 3, 9, 1, 0), "240: the first chart bar is the last hour of the aggregator's bucket");
     CHECK(!h.completed[0].empty(), "240 completed across the clock change");
     if (!h.completed[0].empty()) {
-        // expectation corrected: 04:00 -> 00:00, because the auxiliary
-        // series includes the four hours before the chart.
-        CHECK_EQ_MS(h.completed[0].front(), utc_ms(2025, 3, 9),
-                    "240: the first bucket opens at midnight");
+        // expectation corrected: 00:00 -> 01:00 and 04:00 -> 05:00, because
+        // one offset for a whole UTC date is not the clock of the chart's bars.
+        // The auxiliary series includes the hours before the chart.
+        CHECK_EQ_MS(h.completed[0].front(), utc_ms(2025, 3, 9, 1, 0),
+                    "240: the first bucket opens at 20:00 on Saturday");
         CHECK_EQ_MS(static_cast<int64_t>(h.volumes[0].front()), 240,
-                    "240: the midnight bucket holds 240 one-minute inputs");
-        CHECK(h.completed[0].size() > 1 && h.completed[0][1] == first_chart_bar
-              && h.volumes[0][1] == 240, "240: the 04:00 bucket is also whole");
+                    "240: Saturday's last bucket holds 240 one-minute inputs");
+        CHECK(h.completed[0].size() > 1 && h.completed[0][1] == utc_ms(2025, 3, 9, 5, 0)
+              && h.volumes[0][1] == 240, "240: Sunday's first bucket is also whole");
     }
     std::printf("test_default_cut_reads_the_aggregator_clock_on_a_clock_change_date: %s\n",
                 (failures > before) ? "FAIL" : "ok");

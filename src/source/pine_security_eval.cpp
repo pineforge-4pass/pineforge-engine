@@ -758,8 +758,8 @@ int64_t source::PineStrategyHost::requested_open_ms(
     }
     if (request->is_fixed()) {
         const auto grid = aggregator ? aggregator->bucket_open_ms(input_ms)
-            : internal::aggregate_bucket_open_ms(input_ms, request_clock_seconds(timeframe),
-                                                  tz, session);
+            : session_intraday_bucket_open_ms(input_ms, request_clock_seconds(timeframe),
+                                              tz, session);
         return session_covered_instant_ms(grid, tz, session);
     }
     const auto unit = calendar_period_for(timeframe);

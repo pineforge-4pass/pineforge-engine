@@ -306,7 +306,6 @@ int main() {
                         ok &= check<Native>(row, {is_long, closes, stop}, way);
                         ok &= check<Pine>(row, {is_long, closes, stop}, way);
                     }
-        if (std::string(row.zone) != "UTC") continue;  // its series counts by the wall clock
         ok &= check_series<Declared>(row);
         ok &= check_series<Requested>(row);
     }

@@ -395,40 +395,29 @@ static void test_dst_fx_buckets() {
 static void test_dst_24x7_exchange_clock_no_double_completion() {
     std::printf("test_dst_24x7_exchange_clock_no_double_completion\n");
     // A 24x7 feed keyed on the New York clock ('240' from 15m) across both
-    // transitions. The aggregator's zone offset is resolved per UTC day, so
-    // the local clock steps at 00:00Z of the transition Sunday:
-    //  - spring forward: the 16:00-20:00 EST bucket loses its last hour and
-    //    completes lazily on the 00:00Z boundary bar with 12 sub-bars;
-    //  - fall back: the 16:00-20:00 EDT bucket completes by count on 23:45Z
-    //    and the repeated hour (00:00-00:45Z) merges silently — the real-end
-    //    rule must not finalize that bucket a second time.
+    // transitions. Buckets count from the local midnight, so only the last one
+    // of the transition Sunday is short: three hours of a day of 23, one hour
+    // of a day of 25. It completes on its own last input.
     // Every other bucket is full, and no bucket ever completes twice. Both
     // feeds start on a local 4h grid line (Sat 01:00Z = 20:00 EST; Sat
     // 00:00Z = 20:00 EDT) so there is no partial leading bucket.
-    {
-        auto ts = grid(utc_ms(2025, 3, 8, 1, 0), utc_ms(2025, 3, 10, 12, 0), k15m);
+    // expectation corrected: a short bucket on the Saturday -> on the Sunday,
+    // because one offset for a whole UTC date is not the clock of the chart's bars.
+    const auto across = [](int64_t from, int64_t to, int64_t short_open, int64_t short_last, int subs) {
+        auto ts = grid(from, to, k15m);
         TimeframeAggregator agg("240", "15", NY, "24x7");
         auto c = drive(agg, ts);
+        CHECK(c.size() == 15);
         CHECK(distinct_buckets(c));
-        const Completion* lazy = completion_at(c, utc_ms(2025, 3, 9, 0, 0));
-        CHECK(lazy != nullptr);
-        if (lazy) { CHECK(lazy->subs == 12); CHECK_EQ_I64(lazy->bucket_ts, utc_ms(2025, 3, 8, 21, 0)); }
-        for (const auto& x : c) if (x.at != utc_ms(2025, 3, 9, 0, 0)) CHECK(x.subs == 16);
-        CHECK(!has_completion_at(c, utc_ms(2025, 3, 8, 23, 45)));
-    }
-    {
-        auto ts = grid(utc_ms(2025, 11, 1, 0, 0), utc_ms(2025, 11, 3, 12, 0), k15m);
-        TimeframeAggregator agg("240", "15", NY, "24x7");
-        auto c = drive(agg, ts);
-        CHECK(distinct_buckets(c));
-        for (const auto& x : c) CHECK(x.subs == 16);
-        const Completion* sat = completion_at(c, utc_ms(2025, 11, 1, 23, 45));
-        CHECK(sat != nullptr);
-        if (sat) CHECK_EQ_I64(sat->bucket_ts, utc_ms(2025, 11, 1, 20, 0));
-        for (int mi = 0; mi < 60; mi += 15) CHECK(!has_completion_at(c, utc_ms(2025, 11, 2, 0, mi)));
-        CHECK(!has_completion_at(c, utc_ms(2025, 11, 2, 1, 0)));
-        CHECK(has_completion_at(c, utc_ms(2025, 11, 2, 4, 45)));
-    }
+        const Completion* last = completion_at(c, short_last);
+        CHECK(last != nullptr);
+        if (last) { CHECK(last->subs == subs); CHECK_EQ_I64(last->bucket_ts, short_open); }
+        for (const auto& x : c) if (x.at != short_last) CHECK(x.subs == 16);
+    };
+    across(utc_ms(2025, 3, 8, 1, 0), utc_ms(2025, 3, 10, 12, 0),
+           utc_ms(2025, 3, 10, 1, 0), utc_ms(2025, 3, 10, 3, 45), 12);
+    across(utc_ms(2025, 11, 1, 0, 0), utc_ms(2025, 11, 3, 12, 0),
+           utc_ms(2025, 11, 3, 4, 0), utc_ms(2025, 11, 3, 4, 45), 4);
 }
 
 int main() {

@@ -275,8 +275,8 @@ static NumberedDay numbered_day(const std::string& session, const std::string& t
 static int64_t floor_div_day(int64_t ms);
 static int64_t calendar_sum(int64_t a, int64_t b);  // a + b, or the coded EOVERFLOW past int64
 
-/// Return `ts` plus the session zone's UTC offset. `intraday_clock_ms` uses false (noon on the UTC date).
-/// `intraday_bucket` passes `!dated`; timed sessions and close checks use true (the offset at `ts`).
+/// Return `ts` plus the session zone's UTC offset. `intraday_clock_ms` uses false (noon on the UTC date);
+/// `intraday_bucket` and close checks use true (the offset at `ts`).
 static int64_t calendar_clock_ms(int64_t ts, const std::string& tz, bool at_instant = false) {
     if (is_utc_tz(tz)) return ts;
     const int64_t date = ts / kMsPerDay - (ts % kMsPerDay < 0);  // the UTC date, floored
@@ -383,8 +383,8 @@ int64_t next_window_edge(const native_calendar::SessionCalendar& cal, int64_t ms
 /// One pure boundary writer. The key floors the WITHIN-session-day clock, never a continuous multi-day
 /// clock; consumers count encountered key changes globally, without counting empty overnight buckets.
 ///
-/// Stamp-only readers and recorded window grids resolve boundaries on the civil clock.
-/// For other grids the aggregator in a named zone keeps the per-UTC-date clock.
+/// Every reader resolves the day stamp and the boundaries at their own local times and counts widths as
+/// elapsed time, as the native calendar does for the chart's bars.
 ///
 /// A declared late open owns bucket zero, including earlier inputs in the same grid.
 /// A window or session close clips a cell only when it lies between the input and the next key.
@@ -400,8 +400,7 @@ int64_t next_window_edge(const native_calendar::SessionCalendar& cal, int64_t ms
 /// observation, the prefix through 14:44 shares 13:30/14:45 and completes
 /// once. Strict origin anchoring without prefix folding would split it.
 IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& anchor,
-                               const internal::PeriodStamps* late_opens,
-                               int64_t prefix_open_ms, bool civil = false,
+                               const internal::PeriodStamps* late_opens, int64_t prefix_open_ms,
                                const SessionDates::value_type* listed = nullptr,
                                internal::FeedCell* cell = nullptr, internal::BarGrid* grid = nullptr) {
     // A width beyond the clock still covers the whole session. Keep the
@@ -440,12 +439,9 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
     const int lead = day_stamp_lead_minutes(cal);
     const int stamp_minutes = cal ? cal->origin_minutes() - lead : 0;
     const bool window_grid = cal && bucket_sec <= kSecPerDay && cal->has_grid_marks();
-    // A named session's intraday grid measures elapsed time from its
-    // session-day open. Reading one UTC-date offset would insert or remove a
-    // cell when the zone changes offset inside that session day.
-    const bool timed_session = cal && !cal->all_day();
-    const bool dated = !civil && !window_grid && !is_utc_tz(tz) && !timed_session;
-    const auto local = calendar_clock_ms(ms, tz, !dated);
+    // The grid measures elapsed time from the session-day open, also where the
+    // zone changes its offset inside that session day.
+    const auto local = calendar_clock_ms(ms, tz, true);
     const int64_t clock = calendar_sum(local, -int64_t{60000} * stamp_minutes);
     int64_t day = floor_div_day(clock);
     int64_t into = (clock % kMsPerDay + kMsPerDay) % kMsPerDay;
@@ -461,11 +457,8 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
                                    : session_grid_policy::Grid{};
     const int close_minute = window_grid ? group.close
         : cal ? session_grid_policy::regular_end(*cal) + lead : 1440;
-    const int64_t day_start = dated ? calendar_sum(ms, -into) : session_wall_minute_ms(stamp, tz);
-    const auto at_minute = [&](int minute) {
-        return dated ? calendar_sum(day_start, minute * int64_t{60000})
-                     : session_wall_minute_ms(stamp + minute, tz);
-    };
+    const int64_t day_start = session_wall_minute_ms(stamp, tz);
+    const auto at_minute = [&](int minute) { return session_wall_minute_ms(stamp + minute, tz); };
     int64_t grid_start = group.open != 0 ? at_minute(group.open) : day_start;
     auto regular_end = at_minute(close_minute);
     int64_t grid_end = window_grid && group.extended != group.close
@@ -527,12 +520,11 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
     const int64_t completion_end = clip_intraday_end(ms, end, regular_end);
     if (cell && cal && origin <= grid_start && grid_open <= ms &&
         ms <= std::numeric_limits<int64_t>::max() - kMsPerDay) {
-        // The shifted day and the grid must both still hold. A noon offset ends at the next UTC
-        // date. On the civil clock a fold or gap ends it, or it is compared where that is not known.
+        // The shifted day and the grid must both still hold. A fold or gap of the zone's clock
+        // ends them, or the offset is compared where that is not known.
         cell->offset.reset();
         auto until = std::min({completion_end, grid_end, ms + (kMsPerDay - into)});
-        if (dated) until = std::min(until, (floor_div_day(ms) + 1) * kMsPerDay);
-        else if (const auto same = local_offset_until(ms, tz); same > ms) until = std::min(until, same);
+        if (const auto same = local_offset_until(ms, tz); same > ms) until = std::min(until, same);
         else cell->offset = local - ms;
         cell->active = entry ? cal : nullptr;
         if (entry) until = std::min(until, entry->until_ms);
@@ -577,11 +569,10 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
 
 IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                const std::string& session, const internal::PeriodStamps* late_opens,
-                               int64_t prefix_open_ms, bool civil = false,
-                               const SessionDates::value_type* listed = nullptr,
+                               int64_t prefix_open_ms, const SessionDates::value_type* listed = nullptr,
                                internal::BarGrid* grid = nullptr) {
     IntradayClock anchor{tz, session};
-    return intraday_bucket(ms, bucket_sec, anchor, late_opens, prefix_open_ms, civil, listed, nullptr, grid);
+    return intraday_bucket(ms, bucket_sec, anchor, late_opens, prefix_open_ms, listed, nullptr, grid);
 }
 
 // Keep both checked conversions in their original expression for distinct
@@ -598,21 +589,11 @@ bool different_buckets(int64_t a, int64_t b, int64_t seconds, const std::string&
     return !anchor.schedule && first != key(b);
 }
 
-/// Open of the `bucket_sec`-wide bucket holding `ms` on that grid clock.
-int64_t intraday_bucket_open_ms(int64_t ms, int64_t bucket_sec,
-                                const std::string& tz,
-                                const std::string& session,
-                                const internal::PeriodStamps* late_opens,
-                                int64_t prefix_open_ms) {
-    return intraday_bucket(ms, bucket_sec, tz, session, late_opens, prefix_open_ms).open_ms;
-}
-
 }  // namespace
 
 static IntradayBucket chart_intraday_bucket(int64_t ms, int64_t bucket_sec,
                                             const std::string& tz, const std::string& session) {
-    return intraday_bucket(ms, bucket_sec, tz, session,
-                           chart_late_day_opens(tz, session), ms, true);
+    return intraday_bucket(ms, bucket_sec, tz, session, chart_late_day_opens(tz, session), ms);
 }
 
 int64_t session_intraday_bucket_open_ms(int64_t ms, int64_t bucket_sec,
@@ -1166,7 +1147,7 @@ std::optional<SessionPeriod> dated_period(const SessionDates& dates, const Sessi
     if (grid) *grid = {};
     if (tf.is_fixed()) {
         const auto cell = intraday_bucket(ms, fixed_seconds(tf), tz, session, chart_late_day_opens(tz, session),
-                                          ms, false, day, grid);
+                                          ms, day, grid);
         return SessionPeriod{cell.open_ms, cell.session_end_ms()};
     }
     // The same period answers for every listed instant before `until`.
@@ -1704,7 +1685,7 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
         const auto* day = dates ? dated_session(*dates, cursor) : nullptr;
         IntradayClock anchor{anchor_tz_, anchor_session_};
         const auto bucket = intraday_bucket(cursor, target_seconds_,
-            anchor, &native_late_opens_, prefix, false, day);
+            anchor, &native_late_opens_, prefix, day);
         const auto session_end = bucket.session_end_ms();
         auto close = session_end;
         const auto* schedule = anchor.calendar();
@@ -1905,7 +1886,7 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
         const IntradayBucket input_bucket = held
             ? IntradayBucket{{cell.day, cell.ordinal}, cell.open, cell.end, cell.completion, cell.grid_end}
             : intraday_bucket(ms, target_seconds, anchor, s.late_opens,
-                s.sub_bar_count ? s.observed_first_ms : ms, false, nullptr, generation ? &cell : nullptr);
+                s.sub_bar_count ? s.observed_first_ms : ms, nullptr, generation ? &cell : nullptr);
         const bool boundary = !held && (!s.sub_bar_count
             || (!anchor.can_reuse_key(ms, s.observed_first_ms)
                 && input_bucket.key != (known ? current : intraday_bucket(s.observed_first_ms, target_seconds,
@@ -2885,9 +2866,9 @@ int64_t TimeframeAggregator::bucket_open_ms(int64_t ms, int64_t& until) const {
         internal::FeedCell cell;
         IntradayClock anchor{anchor_tz_, anchor_session_};
         const auto bucket = intraday_bucket(ms, target_seconds_, anchor, &native_late_opens_,
-            sub_bar_count_ > 0 && observed_first_ms_ <= ms ? observed_first_ms_ : ms, false, nullptr, &cell);
+            sub_bar_count_ > 0 && observed_first_ms_ <= ms ? observed_first_ms_ : ms, nullptr, &cell);
         until = cell.until;
-        // On the civil clock the zone can change its offset inside a cell.
+        // The zone can change its offset inside a cell.
         if (cell.offset) until = std::min(until, native_calendar::offset_until(*anchor.schedule, ms));
         return bucket.open_ms;
     }
@@ -2977,7 +2958,7 @@ std::optional<SessionPeriod> TimeframeAggregator::late_open_period(
         int64_t first_ms, const SessionDates& dates) const {
     if (native_late_opens_.empty()) return std::nullopt;
     const auto cell = intraday_bucket(first_ms, target_seconds_, anchor_tz_, anchor_session_,
-                                      &native_late_opens_, first_ms, false, dated_session(dates, first_ms));
+                                      &native_late_opens_, first_ms, dated_session(dates, first_ms));
     if (!cell.late_open || first_ms >= cell.end_ms) return std::nullopt;
     return SessionPeriod{cell.open_ms, cell.end_ms};
 }
@@ -3048,12 +3029,6 @@ static int64_t calendar_session_day(int64_t ms, const std::string& tz, const std
 static int64_t calendar_key_clock_ms(int64_t ms, const std::string& tz, const std::string& session) {
     const int64_t clock = intraday_clock_ms(ms, tz, session), d = floor_div_day(clock);
     return calendar_sum(clock, (civil_session_day(ms, d, tz, session) - d) * kMsPerDay);
-}
-
-/// The stamp-only bucket open on the clock the aggregator keys on (intraday_bucket without `civil`).
-int64_t internal::aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
-                                           const std::string& session) {
-    return intraday_bucket_open_ms(ms, bucket_sec, tz, session, chart_late_day_opens(tz, session), ms);
 }
 
 int64_t internal::period_open_until(int64_t ms, const std::string& tz, const std::string& session,
