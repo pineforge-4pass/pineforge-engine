@@ -646,6 +646,17 @@ void OrderLink::Run::send_account_close(pine::orders::Risk::Reason reason) {
 
 bool OrderLink::Run::passed(double price) {
     finish_children();
+    // The machine and the account trade a whole round before its first fill is delivered, and a
+    // later fill can still name a lot that neither of them holds. Here all are delivered: when
+    // more openings are kept than the two books have lots, drop those of ended lots.
+    const auto& owned = machine.lots();
+    const auto& listed = account.state().lots;
+    if (openings.size() > owned.size() + listed.size()) {
+        order_machine::storage::Index<> live(machine.match_pool());
+        for (const auto& lot : owned) live.insert(lot.number);
+        for (const auto& lot : listed) live.insert(lot.number);
+        openings.erase_if([&](auto ticket) { return !live.count(ticket); });
+    }
     here = price;
     so_far.high = std::max(so_far.high, price);
     so_far.low = std::min(so_far.low, price);
@@ -661,15 +672,6 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
     deliver(fill, machine.sender(fill));
     // A terminal match also ends any pending legs that did not win a price.
     pending_children.erase_parent(parent);
-
-    // Both books can be ahead of delivery. Keep the selection until every
-    // account cut and grouped child has been published, then keep only
-    // tickets that still belong to at least one book.
-    if (fill.taken.empty() || !rows.empty() || !children.empty()) return;
-    order_machine::storage::Index<> live(machine.match_pool());
-    for (const auto& lot : machine.lots()) live.insert(lot.number);
-    for (const auto& lot : account.state().lots) live.insert(lot.number);
-    openings.erase_if([&](auto ticket) { return !live.count(ticket); });
 }
 
 void OrderLink::Run::deliver(const order_machine::Fill& fill, pine::orders::Sender sender) {

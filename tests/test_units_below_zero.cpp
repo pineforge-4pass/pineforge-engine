@@ -189,7 +189,10 @@ void play(Script& script, const std::vector<Move>& moves, const std::vector<Read
                at_bar(script.seen, i));
 }
 
-enum class Act { close_a, close_b, close_all, exit_a, half_a, one_a, half_and_rest, exit_b, exit_all, sale };
+enum class Act {
+    close_a, close_b, close_all, exit_a, half_a, one_a, half_and_rest, exit_b, exit_all, sale, open_c,
+    close_c_and_sale
+};
 
 void act(Script& s, Act what) {
     const double passed = s.mirrored(90); // the price is beyond this level: an exit fills at once
@@ -206,6 +209,10 @@ void act(Script& s, Act what) {
     case Act::exit_b: return s.strategy_exit("X", "B", passed, none);
     case Act::exit_all: return s.strategy_exit("X", "", passed, none);
     case Act::sale: return s.strategy_order("OUT", !s.buy, 12);
+    case Act::open_c: return s.strategy_order("C", s.buy, 12);
+    case Act::close_c_and_sale:
+        s.strategy_close("C");
+        return s.strategy_order("OUT", !s.buy, 5);
     }
 }
 
@@ -385,6 +392,11 @@ int main() {
         // The position is -2 after the sale, so the close buys 2.
         {"a sale of 12, then a close of A", false, {Act::sale, Act::close_a}, 0, {-2, 2}},
         {"a sale of 12, then a close of all lots", false, {Act::sale, Act::close_all}, 0, {-2, 2}},
+        // Derived. After the sale -2 of A and 12 of C are open, so the close of C sells 10. The list
+        // ends A and C with it, while the exits still count -2 of A and 2 of C. The next sale at
+        // the same price ends these two there, and in the list it only opens a lot.
+        {"a close of C and a sale at one price", false, {Act::sale, Act::open_c, Act::close_c_and_sale},
+         -5, {-5}},
         // Each lot gets an order of its own. The one of A sells -2 and ends it.
         {"a close of A", true, {Act::close_a}, 12, {12}},
         {"an exit on A", true, {Act::exit_a}, 12, {12}},
