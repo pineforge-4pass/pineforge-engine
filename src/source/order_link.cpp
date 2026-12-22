@@ -526,9 +526,10 @@ void OrderLink::Run::update_open_excursions() {
         if (!known) break;
         if (*known != entry.entry_incarnation) continue;
         // The host stores points times units, without any fee.
+        // Units below zero gain where a unit loses.
         const double units = entry.qty / (settings.point_value * rate);
-        entry.max_runup = lot->best * units;
-        entry.max_drawdown = std::max(0.0, -lot->worst * units);
+        entry.max_runup = units < 0 ? std::max(0.0, lot->worst * units) : lot->best * units;
+        entry.max_drawdown = std::max(0.0, -(units < 0 ? lot->best : lot->worst) * units);
         entry.sampled_max_runup = lot->run_up_percent;
         entry.sampled_max_drawdown = lot->drawdown_percent;
         ++lot;
@@ -594,7 +595,7 @@ order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
     // A new lot is the last one its fill books, and its exits are made next. If
     // the fill has ended units, a drawdown it has reached gives them no order.
     if (lot.opened)
-        risk.look_drawdown(std::abs(lot.steps) < lot.whole, account.equity(account.state().last));
+        risk.look_drawdown(lot.units() != lot.whole, account.equity(account.state().last));
     return due;
 }
 
@@ -693,10 +694,17 @@ void OrderLink::Run::deliver(const order_machine::Fill& fill, pine::orders::Send
     }
     if (!child || held.size() < 2) return book_fill(fill, sender);
 
+    const auto known = child_rows;
     auto left = fill.steps;
     while (left > 0 && child_rows < rows.size())
-        left -= std::abs(rows[child_rows++].steps);
-    if (left != 0) broken("Exit quantity disagrees with the account's closed rows");
+        left -= rows[child_rows++].units();
+    if (left != 0) {
+        // Beside a lot below zero the list can have less to end than this
+        // exit's own lot. Then the exit is no part of a group.
+        child_rows = known;
+        finish_children();
+        return book_fill(fill, sender);
+    }
     children.push_back({fill, sender});
     if (child_rows == rows.size() || children.size() == held.size()) finish_children();
 }
@@ -713,7 +721,8 @@ void OrderLink::Run::finish_children() {
 void OrderLink::Run::book_fill(const order_machine::Fill& fill, pine::orders::Sender sender) {
     const auto before = closed;
     auto event = settle(fill, sender);
-    if (fill.opened) openings.assign(fill.lot, last_opening);
+    // The machine and the list need not both open a lot. Either names it by the order.
+    if (fill.opened || event.opened_lot_incarnation) openings.assign(fill.place, last_opening);
 
     const auto end = host.closed_trade_count();
     event.closed_trade_count = closed - before;
@@ -859,6 +868,10 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
             f.d(figures.equity); f.d(figures.required);
         }
         if (order.first_leg == order_machine::Passage::Continuous) f.s("resting-limit/v1");
+        if (order.lowered) {
+            f.s("order-called/v1");
+            f.i(order.called());
+        }
         // Merely asking for a receipt, including an invalid edit, adds no bytes.
         const auto* receipt = run.machine.receipt<PineCancellationReceipt>(order);
         if (receipt && !receipt->empty()) {
@@ -886,6 +899,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     for (const auto& lot : state.lots) {
         f.u(lot.number); f.s(lot.id); f.u(run.machine.sender(lot).ref);
         f.i(lot.steps); f.i(lot.size); f.d(lot.opened_at);
+        if (lot.below) f.s("lot-below-zero/v1");
         const auto& done = run.machine.done(lot);
         f.u(done.size());
         for (const auto& id : done) f.s(id);
@@ -911,11 +925,13 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     f.u(account_lots.size());
     for (const auto& lot : account_lots) {
         f.u(lot.number);
-        f.commission(lot.fee, order_machine::book_units(std::abs(lot.steps), run.market.step));
+        f.commission(lot.fee, order_machine::book_units(lot.units(), run.market.step));
+        if (lot.below) f.s("lot-below-zero/v1");
     }
     f.u(state.book.size());
     for (const auto& lot : state.book) {
         f.s(lot.id); f.i(lot.steps); f.u(lot.lot);
+        if (lot.below) f.s("lot-below-zero/v1");
     }
     run.name_hash.apply(f, state.seen,
         [](BrokerStateHashSink& hash, const std::string& id) { hash.s(id); });
@@ -957,7 +973,7 @@ void OrderLink::end() {
         const bool ours = i < lots.size() &&
             run.openings.at(lots[i].number) == open[i].entry_incarnation &&
             order_action::quantity_count(open[i].qty) == order_action::quantity_count(
-                order_machine::book_units(std::abs(lots[i].steps), run.market.step));
+                order_machine::book_units(lots[i].units(), run.market.step));
         unknown += !ours;
     }
     if (unknown || closed != run.closed || open.size() != lots.size())

@@ -1516,11 +1516,11 @@ double source::PineStrategyHost::closed_trade_exit_price(int idx) const {
 }
 
 double source::PineStrategyHost::open_trade_size(int idx) const {
-    return BacktestEngine::open_trade_size(sample_index(idx));
+    return BacktestEngine::open_trade_size(sample_index(idx)); // a long lot of -2 gives -2 (derived)
 }
 
 double source::PineStrategyHost::closed_trade_size(int idx) const {
-    return BacktestEngine::closed_trade_size(sample_index(idx));
+    return BacktestEngine::closed_trade_size(sample_index(idx)); // the same
 }
 
 double source::PineStrategyHost::open_trade_profit_percent(int idx) const {

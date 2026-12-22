@@ -72,11 +72,9 @@ std::optional<Steps> counted(long double count) {
 
 Steps sign(Side side) { return side == Side::Buy ? 1 : -1; }
 
-// One count less another, held inside what the book can count.
-Steps difference(Steps count, Steps other) {
-    constexpr Steps most = std::numeric_limits<Steps>::max();
-    if (other < 0) return count > most + other ? most : count - other;
-    return count < other - most ? -most : count - other;
+// A change of the position as a trade: above zero it buys, below it sells.
+std::pair<Side, Steps> as_trade(Steps change) {
+    return {change < 0 ? Side::Sell : Side::Buy, std::abs(change)};
 }
 
 template<class Items, class Predicate>
@@ -88,41 +86,41 @@ bool erase_if(Items& items, Predicate remove) {
 }
 
 struct Spent {
-    Steps rest;
-    std::size_t clean; // leading nonempty lots on the side of the change
+    Steps rest;        // units of the order, on its side
+    std::size_t clean; // leading nonempty lots on that side
 };
 
-// Take preferred lots first, then the others in age order. A cut can
-// empty a lot, but cannot change its side or move another lot.
+// An order goes through the lots of the other side, preferred ones first,
+// then the others in age order. From each it takes the smaller of what it
+// has left and the lot, both with their sign, until it has nothing left. A
+// cut can empty a lot, but cannot change its side or move another lot.
 template<class Lots, class First, class Record>
-Spent spend(Lots& lots, const LotBalance& balance, Steps change, First first, Record record) {
+Spent spend(Lots& lots, const LotBalance& balance, Side side, Steps steps, First first, Record record) {
     // A restored book can still need compaction even when nothing is cut.
-    if (!balance.against(change)) return {change, balance.live() == lots.size() ? lots.size() : 0};
+    if (!balance.against(side)) return {steps, balance.live() == lots.size() ? lots.size() : 0};
+    const Side against = other_side(side);
     std::size_t other = lots.size(), clean = 0;
     const auto take = [&](std::size_t i, bool preferred) {
-        for (; change && i < lots.size(); ++i) {
+        for (; steps && i < lots.size(); ++i) {
             auto&& lot = lots[i];
             if (!lot.steps) continue;
-            if ((change > 0) == (lot.steps > 0)) {
+            if (lot.side() == side) {
                 if (i == clean) ++clean;
                 continue;
             }
             other = std::min(other, i);
             if (first(lot) != preferred) continue;
-            const Steps used = std::min(std::abs(change), std::abs(lot.steps));
-            const Steps move = change > 0 ? used : -used;
-            change -= move;
-            record(lot, used, i, lot.steps + move);
+            const Steps held = along(against, lot.steps), used = std::min(steps, held);
+            steps = difference(steps, used);
+            record(lot, used, i, along(against, difference(held, used)));
         }
     };
     take(0, true);
     if (other < lots.size()) take(other, false);
-    return {change, clean};
+    return {steps, clean};
 }
 
-Side exit_side(const Lot& lot) {
-    return lot.steps > 0 ? Side::Sell : Side::Buy;
-}
+Side exit_side(const Lot& lot) { return other_side(lot.side()); }
 
 constexpr std::size_t tree_size = 8;     // grow a long list into a tree
 constexpr std::size_t tree_places = 64;  // smaller tables grow first
@@ -157,7 +155,7 @@ bool at_market(const storage::Slice<Leg>& legs) {
 }
 
 bool working(const Working& work) {
-    return work.level && work.steps > 0;
+    return work.level && work.steps;
 }
 
 // A withdrawal follows the name. A fill follows its original team even
@@ -167,17 +165,21 @@ bool group_member(const Item& item, const Group& group, Ticket filled_team = 0) 
     return item.team && (filled_team ? item.team == filled_team : item.terms.group == group);
 }
 
+// A plan claims the smaller of its units and what is left, both with their
+// sign. So a lot below zero goes whole at its first claim, whatever the plan.
+Steps claimed(Steps left, Steps plan) { return std::min(left, plan); }
+
 // Only an earlier plan from the same sender holds units back. Each
 // sender starts with the whole lot, even when another has claimed it.
 struct LotClaims {
     const Lot& lot;
-    Steps left = std::abs(lot.steps);
+    Steps left = lot.units();
     Ticket sender = 0, highest = 0;
 
     Steps take(Ticket from, Steps plan, const Exit* before = nullptr) {
         if (from != sender) {
             sender = from;
-            left = std::abs(lot.steps);
+            left = lot.units();
             // Keep one running balance. Only a return to a previous
             // sender can need a recount, so ordered senders take one pass.
             if (from > highest) {
@@ -185,11 +187,11 @@ struct LotClaims {
             } else {
                 for (const auto& older : lot.exits) {
                     if (&older == before) break;
-                    if (older.sender == from) left -= std::min(left, older.plan);
+                    if (older.sender == from) left -= claimed(left, older.plan);
                 }
             }
         }
-        const Steps wanted = std::min(left, plan);
+        const Steps wanted = claimed(left, plan);
         left -= wanted;
         return wanted;
     }
@@ -981,7 +983,7 @@ void Machine::restore(State state) {
     holdings_ = {};
     common_ = exits_ = 0;
     for (const auto& lot : lots()) {
-        holdings_.add(lot.steps);
+        holdings_.add(lot.steps, lot.below);
         exits_ += lot.exits.size();
     }
 }
@@ -1043,7 +1045,7 @@ void Machine::reset_book() {
     book.erase_from({&book, common_});
     for (auto i = common_; i < lots().size(); ++i) {
         const auto& lot = lots()[i];
-        if (lot.steps) book.push_back({lot.id, lot.steps, lot.number});
+        if (lot.steps) book.push_back({lot.id, lot.steps, lot.number, lot.below});
     }
     common_ = book.size() == lots().size() ? lots().size() : 0;
 }
@@ -1383,13 +1385,12 @@ Machine::Quote Machine::closing(Instruction terms, Scope scope, QuantityIntent w
 
 Fill Machine::allocation(Steps change, const Preferred& first) const {
     Fill fill;
-    fill.side = change > 0 ? Side::Buy : Side::Sell;
-    fill.steps = std::abs(change);
+    std::tie(fill.side, fill.steps) = as_trade(change);
     fill.taken = storage::Slice<Taken>(match_);
-    fill.opened = std::abs(spend(lots(), holdings_, change, first,
+    fill.opened = spend(lots(), holdings_, fill.side, fill.steps, first,
         [&](const Lot& lot, Steps used, std::size_t i, Steps left) {
             fill.taken.push_back({lot.number, used, i, left, lot.opened_at});
-        }).rest);
+        }).rest;
     return fill;
 }
 
@@ -1514,7 +1515,10 @@ execution::Status allocate_lots(const Machine::Action& action, double position, 
         const std::function<double(std::size_t)>& quantity;
         const order_action::SizeStep& unit;
         Steps direction;
-        struct Holding { Steps steps; };
+        struct Holding {
+            Steps steps;
+            Side side() const { return lot_side(steps, false); }
+        };
         Holding operator[](std::size_t i) const {
             return {direction * order_action::grid_count(quantity(i), unit).value_or(0)};
         }
@@ -1542,12 +1546,13 @@ execution::Status allocate_lots(const Machine::Action& action, double position, 
         } catch (const StepCountOverflow&) {
             return Status::UnrepresentableQuantity;
         }
-        const auto rest = spend(lots, balance, change, member,
+        const auto [way, traded] = as_trade(change);
+        const auto rest = spend(lots, balance, way, traded, member,
             [&](Book::Holding, Steps used, std::size_t i, Steps left) {
                 record(i, left ? book_units(used, unit) : quantity(i), book_units(std::abs(left), unit));
             }).rest;
-        closed = book_units(std::abs(change - rest), unit);
-        opening = book_units(std::abs(rest), unit);
+        closed = book_units(traded - rest, unit);
+        opening = book_units(rest, unit);
         if (!step && tolerance > 0 && closed && !opening && (reduce || flow)
             && std::abs(request - closed) <= tolerance) closed = request;
         return Status::Applied;
@@ -1580,11 +1585,11 @@ execution::Status allocate_lots(const Machine::Action& action, double position, 
     return std::isfinite(closed + opening) ? Status::Applied : Status::UnrepresentableQuantity;
 }
 
-void Machine::play(const Order& order, Steps change, Ticket owner, const Round* round,
+void Machine::play(const Order& order, Side side, Steps steps, Ticket owner, const Round* round,
                    storage::Index<>* touched) {
     ++book_revision_;
     auto& book = state_.book;
-    const auto [rest, clean] = spend(book.rows_, book.balance(), change, [&](const auto& lot) {
+    const auto [rest, clean] = spend(book.rows_, book.balance(), side, steps, [&](const auto& lot) {
         if (owner) return lot.lot == owner;
         return !order.close || order.close->id.empty() || book.pool()->equal(lot.id, order.close->id);
     }, [&](auto& spent, Steps, std::size_t i, Steps left) {
@@ -1597,7 +1602,7 @@ void Machine::play(const Order& order, Steps change, Ticket owner, const Round* 
         if (found != state_.lots.end()) sleep_exits(*found, round);
     });
     if (clean < book.size()) book.remove_spent(clean);
-    if (rest) book.push_back({order.terms.lot_id, rest, 0});
+    if (rest) book.push_back({order.terms.lot_id, sign(side) * rest, 0, rest < 0});
 }
 
 void Machine::withdrawn(const Cover& cover, Outcomes& result) {
@@ -1655,10 +1660,11 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
     Steps own = *size.steps;
     if (limit) {
         // The limit, less how far the position and the older order are apart.
-        // The older order is the one this call corrects. It counts in full:
-        // with what it closes, and with its sign. A call that corrects none
-        // counts 0 for it. Below zero, the new order trades the other way.
-        const Steps older = same_member ? old->steps : 0;
+        // The older order is the one this call corrects. It counts with the
+        // units of its call: what it closes, its sign, and what its group has
+        // taken since. A call that corrects none counts 0 for it. What comes
+        // out can lie below zero.
+        const Steps older = same_member ? old->called() : 0;
         const Steps apart = on_side < 0 ? 0 : std::abs(difference(on_side, older));
         if (limit->steps) {
             own = std::min(own, *limit->steps - apart);
@@ -1677,16 +1683,18 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
         return {std::move(next), Why::DirectionChange};
     Why why = Why::NoUnits;
     if (money_) {
-        // Ask for the trade it makes: which way, and what that opens in the book.
-        const Steps closes = cap ? std::max<Steps>(0, -projected() * sign(next.trades())) : 0;
-        const Steps opens = std::max<Steps>(0, next.units() - closes);
-        const auto answer = money_->asked({cap.has_value(), next.trades(), opens, next.units(),
+        // The funds count what the order does to the position. Units below
+        // zero lower what this side holds, and need funds only beyond that.
+        const bool below = next.steps < 0;
+        const Steps units = std::abs(next.steps);
+        const auto answer = money_->asked({cap.has_value(), below ? other_side(next.side) : next.side,
+                                           below ? std::max<Steps>(0, units - on_side) : own, units,
                                            next.price, held(), mark(state_.here)});
         check(answer.units >= 0, "Allowed::units", "at least 0", answer.units);
         check(!std::isnan(answer.highest), "Allowed::highest", "a number other than NaN",
               answer.highest);
         if (answer.refused) why = Why::Money;
-        next.steps = answer.refused ? 0 : next.steps < 0 ? -answer.units : answer.units;
+        next.steps = answer.refused ? 0 : below ? -answer.units : answer.units;
         next.terms.highest = answer.highest;
     }
     const bool correction = same_member && next.price.kind == Price::Market;
@@ -1745,13 +1753,16 @@ Outcomes Machine::submit(Quote quote, Address target, Ticket continuing, storage
         old->terms = std::move(next.terms);
         old->side = next.side;
         old->steps = next.steps;
+        old->lowered = 0;
         return {{correction ? What::Corrected : What::Kept, old->terms.key,
                  before, before, Why::None, state_.here}};
     }
     if (next.steps && next.price.kind == Price::Market) {
         // A correction changes the magnitude already played, irrespective
         // of side. Replacing an order never undoes its earlier play.
-        play(next, correction ? difference(next.steps, old->steps) : next.change(), 0, nullptr, spent);
+        const auto [way, units] = correction ? as_trade(difference(next.steps, old->steps))
+                                             : std::pair(next.side, next.steps);
+        play(next, way, units, 0, nullptr, spent);
         if (correction) next.close = old->close; // the fill still starts in the first scope
     }
     Outcomes result(output_);
@@ -1892,9 +1903,10 @@ bool Machine::act(const Group& group, const Turn* filled, Round* round, Withdraw
         std::size_t index, exit = std::string::npos, leg = 0;
     };
     storage::Rows<Survivor> queue(match_);
-    // A count below zero is cut toward zero as well.
+    // A fill lowers the others by its units, with their sign: units below
+    // zero raise them. An order brought down to zero or past it is gone.
     const auto lower = [&](Steps& steps, Side side) {
-        steps -= withdraw(side) ? steps : std::clamp(steps, -filled->order.units(), filled->order.units());
+        steps = withdraw(side) ? 0 : std::max<Steps>(0, difference(steps, filled->order.steps));
     };
     for (std::size_t i = 0; i < state_.orders.size(); ++i) {
         auto& order = state_.orders[i];
@@ -1902,8 +1914,9 @@ bool Machine::act(const Group& group, const Turn* filled, Round* round, Withdraw
         if (affected && !affected(order.terms.key)) continue;
         // A same-side cut waits for the size. Only a withdrawal or a cut
         // that spends known units takes the price out of the queue.
-        const auto before = order.steps;
+        const auto before = order.steps, called = order.called();
         lower(order.steps, order.side);
+        order.lowered = difference(called, order.steps);
         order.armed = false;
         if (order.steps || (!before && !withdraw(order.side))) {
             queue.push_back({false, order.place, i});
@@ -2301,8 +2314,9 @@ What Machine::review(Lot& lot, Round& round, double at, Ticket target, const Cov
         if (!fresh && !selected && !changed
             && std::none_of(x.work.begin(), x.work.end(), revalued)) continue;
         if (fresh && round.collected.count(x.number)) round.collected.set(x.number, false);
-        const Steps units = std::min(wanted, std::max<Steps>(0,
-            -sign(side) * reducible(next ? next->terms : x.terms)));
+        // The position on the lot's side cuts the claim. Without one there is no grant.
+        const Steps on_side = -sign(side) * reducible(next ? next->terms : x.terms);
+        const Steps units = on_side > 0 ? std::min(wanted, on_side) : 0;
         const Ticket tracking = x.trail.best ? x.trail.place : 0;
         const auto made = make(lot, x, round, at, wanted, units, target, next);
         // The lot sees the first best even when this print improves it.
@@ -2310,8 +2324,8 @@ What Machine::review(Lot& lot, Round& round, double at, Ticket target, const Cov
             money_->observe_lot(lot.number, initial_best(x.trail).value_or(*x.trail.best));
         if (selected) result = made;
         if (market && units) {
-            const Steps change = fresh ? sign(side) * units : units - old;
-            play({x.terms, side, units, {}, {}, x.work.front().place, false}, change, lot.number, &round);
+            const auto [way, more] = fresh ? std::pair(side, units) : as_trade(units - old);
+            play({x.terms, side, units, {}, {}, x.work.front().place, false}, way, more, lot.number, &round);
             x.asleep = false;
         }
     }
@@ -2455,7 +2469,7 @@ void Machine::keep_cut(Ticket cover, const QuantityIntent& wish, Steps left) {
             if (x.asleep || x.work.empty()) continue;
             // The fill's own look still counted from the old plan, so its
             // grant can be too large or too small.
-            const Steps units = std::min(x.plan, std::abs(lot.steps));
+            const Steps units = claimed(lot.units(), x.plan);
             storage::Slice<Working> prices(order_pool());
             for (auto work : x.work) {
                 work.steps = units;
@@ -2497,14 +2511,16 @@ void Machine::end_cover(Ticket place) {
 // look finds that a limit is reached, they get no order.
 Due Machine::open(const Fill& fill, Round& round, Steps whole) {
     Lot lot{fill.lot, fill.terms.lot_id, sign(fill.side) * fill.opened,
-            fill.opened, fill.price, {}};
+            std::abs(fill.opened), fill.price, {}};
+    lot.below = fill.opened < 0;
     reset_book();
-    state_.book.push_back({lot.id, lot.steps, lot.number});
+    state_.book.push_back({lot.id, lot.steps, lot.number, lot.below});
     if (common_ == lots().size()) ++common_;
     remember(lot.id);
     Due due;
     if (money_)
-        due = money_->booked({lot.number, lot.steps, lot.opened_at, true, fill.place, whole, {}}, waiting());
+        due = money_->booked({lot.number, lot.steps, lot.opened_at, true, fill.place, whole, {}, 0, lot.below},
+                             waiting());
     // At birth a play can spend the lot without putting its neighbours to sleep.
     for (bool general : {false, true}) {
         for (bool close : {true, false}) {
@@ -2517,7 +2533,7 @@ Due Machine::open(const Fill& fill, Round& round, Steps whole) {
         }
     }
     state_.lots.push_back(std::move(lot));
-    holdings_.add(lots().back().steps);
+    holdings_.add(lots().back().steps, lots().back().below);
     ++book_revision_;
     return due;
 }
@@ -2532,11 +2548,11 @@ void Machine::as_placed(const Order& order, double, double price,
 // does not test its price again. Asking changes nothing.
 bool Machine::can_fill(const Order& order, double price, bool at_print) const {
     const Steps position = held();
-    const Steps against = position != 0 && ((position > 0) == (order.trades() == Side::Sell))
+    const Steps against = position != 0 && ((position > 0) == (order.side == Side::Sell))
         ? std::abs(position) : 0;
     const bool admitted = order.margin || !money_
-        || money_->admits(order, price, std::max<Steps>(0, order.units() - against),
-                          std::min(order.units(), against));
+        || money_->admits(order, price, std::max<Steps>(0, order.steps - against),
+                          std::min(order.steps, against));
     return admitted && !((order.margin || at_print || order.working_price().kind == Price::Stop)
         && order.terms.exceeds_limit(price));
 }
@@ -2581,7 +2597,7 @@ bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
     const double raw = round.booking(order, trigger(working, order.side, order.terms));
     double price = raw;
     if (kind != Price::Limit) {
-        price = mark(price + sign(order.trades()) * market_.slippage);
+        price = mark(price + sign(order.side) * market_.slippage);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
         price = internal::fixture_execution_value("slippage.fill", price);
 #endif
@@ -2605,7 +2621,7 @@ bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
             for (const auto cut : exits) {
                 const auto own = [cut](const Lot& lot) { return lot.number == cut.lot; };
                 const auto lot = std::find_if(lots().begin(), lots().end(), own);
-                if (lot == lots().end() || cut.steps > std::abs(lot->steps))
+                if (lot == lots().end() || cut.steps > lot->units())
                     throw std::logic_error("inspected exit exceeds its lot");
                 result.side = exit_side(*lot);
                 Order leg{order.terms, result.side, cut.steps, {}, Scope{}, ++state_.tail};
@@ -2666,7 +2682,7 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
     const auto& order = due.order;
     const auto working = order.working_price();
     // Each turn takes the whole working order, even when it spends several lots.
-    Fill result{order.terms, order.trades(), order.units(), price, {}, 0, 0, due.owner, due.leg,
+    Fill result{order.terms, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg,
                 order.margin, false, order.place, 0, working, 0, order.team};
     result.trigger = due.trigger;
     result.taken = storage::Slice<Taken>(match_);
@@ -2686,7 +2702,7 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
                     if (cover.scope.id.empty()) result.general_cover = cover.number;
                     break;
                 }
-                stands = round.collected.at(x.number) && !x.asleep && x.made > 0;
+                stands = round.collected.at(x.number) && !x.asleep && x.made;
                 release_start(x.cover, x.trail);
                 return true;
             });
@@ -2699,7 +2715,7 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
     // The order is gone. A refusal leaves its play in the book and
     // spends nothing, even when part of the order could have closed a lot.
     if (!can_fill(order, price, round.at_print())) {
-        result.left = order.units();
+        result.left = order.steps;
         result.steps = 0;
         result.refused = true;
         // A refusal cancels peers but trades no units to reduce.
@@ -2711,13 +2727,13 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
     }
     act(order.terms.group, &due, &round, nullptr, affected);
     Ticket partial = 0; // Only the last cut can leave a lot to review.
-    const Steps change = order.change();
     ++book_revision_;
-    const auto [rest, clean] = spend(state_.lots, holdings_, change, first,
+    const auto [rest, clean] = spend(state_.lots, holdings_, order.side, order.steps, first,
                                     [&](Lot& lot, Steps steps, std::size_t i, Steps left) {
         common_ = std::min(common_, i);
-        holdings_.remove(lot.steps);
-        holdings_.add(left);
+        holdings_.remove(lot.steps, lot.below);
+        lot.below = lies_below(lot.side(), left);
+        holdings_.add(left, lot.below);
         lot.steps = left;
         result.taken.push_back({lot.number, steps, i, left, lot.opened_at});
         if (!lot.steps) {
@@ -2748,10 +2764,13 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
         // took the working units to zero after collection.
         if (lot.number != due.owner || !stands) partial = lot.number;
     });
-    const auto whole = due.ticket_steps ? due.ticket_steps : order.units();
-    if (money_ && !result.taken.empty())
-        booked({result.taken.front().lot, rest - change, price, false,
-                order.place, whole, result.taken});
+    const auto whole = due.ticket_steps ? due.ticket_steps : order.steps;
+    if (money_ && !result.taken.empty()) {
+        // The lots taken can add up to zero or less. They stay on the other side.
+        const Steps closed = along(order.side, difference(rest, order.steps));
+        booked({result.taken.front().lot, closed, price, false, order.place, whole, result.taken,
+                rest, lot_side(closed, false) == order.side});
+    }
     // The booking callback can borrow the book before spent lots leave.
     ++book_revision_;
     if (clean < lots().size() && holdings_.live() < lots().size())
@@ -2769,7 +2788,7 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
     if (lots().empty() && !result.taken.empty())
         erase_if(state_.cover, [](const Cover& c) { return !c.waiting; });
     if (rest) {
-        result.opened = std::abs(rest);
+        result.opened = rest;
         result.lot = order.place;
         const auto found = open(result, round, whole);
         for (const auto& exit : state_.lots.back().exits) {
@@ -2783,7 +2802,7 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
         }
         if (money_) {
             // A margin call found by that look goes into the queue behind the exits.
-            update(found, rest);
+            update(found, along(order.side, rest));
             // The account has the lot already. Now it sees the first best of each trail.
             for (const auto& exit : lots().back().exits)
                 if (exit.trail.best)
@@ -3264,7 +3283,7 @@ std::pair<bool, std::size_t> Machine::rounds(Round& round, Fills& fills, const A
             const auto old = o.place;
             if (!ready(o) || !arm_limit(o, round.price)) continue;
             round.moved(old, o.place);
-            if (money_) money_->activated(o.terms, o.place, {o.price}, round.price, o.trades(), o.units(), 0);
+            if (money_) money_->activated(o.terms, o.place, {o.price}, round.price, o.side, o.steps, 0);
         }
         return true;
     };

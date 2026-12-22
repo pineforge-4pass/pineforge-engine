@@ -2322,8 +2322,10 @@ public:
     // their session date if the symbol calendar has no day holding them.
     std::int64_t pine_time_tradingday_calendar(std::int64_t bar_ms) const;
 
+    // A sum of zero has no average, even with lots still open.
     double position_avg_price() const {
-        return position_side_ == PositionSide::FLAT ? na<double>() : BacktestEngine::position_avg_price();
+        return position_side_ == PositionSide::FLAT || position_qty_ == 0.0
+            ? na<double>() : BacktestEngine::position_avg_price();
     }
 
     // The most elements that an array of this script can have. The generated

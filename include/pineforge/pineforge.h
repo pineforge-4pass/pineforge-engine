@@ -185,7 +185,7 @@ typedef struct pf_trade_s {
     int     is_long;        /**< 1 if long, 0 if short. */
     double  max_runup;      /**< Peak favorable whole-trade excursion, account currency, net of entry fees. */
     double  max_drawdown;   /**< Peak adverse whole-trade excursion, account currency, net of entry fees. */
-    double  qty;            /**< Filled quantity. */
+    double  qty;            /**< Filled quantity, below zero for a lot that units below zero opened. */
     double  commission;     /**< Paid fees in account currency: entry and exit for a
                              *   closed row, only the entry share for an open row. */
     int32_t entry_bar_index;/**< Script-bar index of the entry fill (0-based). */
@@ -845,9 +845,9 @@ PF_API int strategy_stream_begin(pf_strategy_t s,
 PF_API int strategy_stream_api_version(void);
 
 /** One physical emulator lot action. is_long describes the position side:
- *  buy = is_entry == is_long. A reversal is exits followed by an entry.
- *  price/time are emulator reference values, not external broker fills.
- *  Strings are borrowed until the next stream mutation or queue clear. */
+ *  buy = is_entry == is_long, turned round for a quantity below zero. A reversal
+ *  is exits followed by an entry. price/time are emulator reference values, not external
+ *  broker fills. Strings are borrowed until the next stream mutation or queue clear. */
 typedef struct pf_stream_order_action {
     uint64_t sequence;
     int64_t timestamp_ms;
@@ -1409,8 +1409,9 @@ PF_API int strategy_pending_orders_len(pf_strategy_t s);
  *  call, including during the sending calculation. Without a call the
  *  rate is NaN. `qty` gives working units, even on a close-only reversal.
  *  Below zero for an entry above `strategy.risk.max_position_size`: it
- *  sells that many units (a short entry buys them); its price is still
- *  met from the call's side.
+ *  keeps its side, its price is met from there, and it opens a lot of
+ *  that size, below zero. An exit on such a lot shows its units with
+ *  their sign.
  *  Exit prices with different working units occupy separate rows. Before
  *  a lot opens, an exit shows its absolute request or NaN for a share.
  *  `market_admission_observation_requested_quantity` holds the call's
@@ -1553,8 +1554,8 @@ PF_API int strategy_pending_order_effective_levels(pf_strategy_t s, int index, d
 PF_API double strategy_trail_best_price(pf_strategy_t s);
 /** The live position's volume-weighted average entry price
  *  (`position_entry_price_`). NaN when @p s is NULL and NaN when the
- *  position is flat (the engine keeps 0 there; a live reader must not
- *  mistake it for a price). */
+ *  position is flat or its lots add up to 0 (the engine keeps 0 there; a
+ *  live reader must not mistake it for a price). */
 PF_API double strategy_position_avg_price(pf_strategy_t s);
 /** The live position's cycle id (`position_cycle_seq_`): 0 when flat, a
  *  fresh nonzero id per open or reversal, unchanged across same-direction

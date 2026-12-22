@@ -234,6 +234,8 @@ struct BacktestEngine::NativeSettlementStage {
     // book so each intermediate mark sees the survivors of that cut.
     detail::LotTotals prefix;
     std::size_t survivor_count() const { return prefix.count + survivors.size(); }
+    // A staged fill can open a lot with units below zero.
+    bool opens() const { return opening > 0.0 || opening < 0.0; }
 
     double booked_profit(const BacktestEngine&, std::size_t cut, const Trade&) const;
 

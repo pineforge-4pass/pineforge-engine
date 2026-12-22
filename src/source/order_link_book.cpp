@@ -33,7 +33,7 @@ Trade reported_cut(const order_machine::Account::Closed& cut, double units, doub
     Trade row{};
     row.entry_price = cut.entry;
     row.exit_price = cut.exit;
-    row.is_long = cut.steps > 0;
+    row.is_long = cut.side == order_machine::Side::Buy;
     row.qty = units;
     row.entry_commission = cut.entry_fee;
     row.exit_commission = cut.exit_fee;
@@ -138,7 +138,7 @@ memlink_a::Accepted::Record OrderLink::Run::child_order(
 
 native_order::RequestDefinition OrderLink::Run::placement(const order_machine::Order& order,
                                                           std::size_t ref) const {
-    const bool buy = order.trades() == order_machine::Side::Buy;
+    const bool buy = order.side == order_machine::Side::Buy;
     Notes::Local text;
     const auto note = notes.read(ref, &text);
     native_order::RequestDefinition definition;
@@ -147,7 +147,7 @@ native_order::RequestDefinition OrderLink::Run::placement(const order_machine::O
     request.label = note.id;
     request.comment = note.comment;
     request.call_ordinal = order.place;
-    const double units = order_machine::book_units(order.units(), market.step);
+    const double units = order_machine::book_units(order.steps, market.step);
     request.intent = native_order::Transact{buy ? units : -units};
     request.trigger = order_trigger({order.price}, request.anchor);
     return definition;
@@ -204,7 +204,7 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
         for (auto it = fresh ? orders.begin() : first; it != orders.end(); ++it) {
             const auto& order = *it;
             if (order.margin || order.close || !cover.scope.includes(order.terms.lot_id)) continue;
-            const bool buy = order.trades() == order_machine::Side::Buy;
+            const bool buy = order.side == order_machine::Side::Buy;
             const native_order::RequestHandle parent{identity, machine.incarnation(order.place)};
             for (std::size_t i = 0; i < cover.legs.size(); ++i) {
                 const auto& leg = cover.legs[i];
@@ -483,15 +483,16 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     stage.fx = rate;
     stage.was_long = host.position_side_ == PositionSide::LONG;
     stage.incoming = fill.side == order_machine::Side::Buy ? PositionSide::LONG : PositionSide::SHORT;
-    if (fill.steps <= 0 || fill.opened < 0 || fill.opened > fill.steps)
-        require_applied(Status::InvalidQuantity, action, part.incarnation);
+    if (!fill.steps) require_applied(Status::InvalidQuantity, action, part.incarnation);
     const double whole = event.filled_working;
-    stage.opening = fill.opened == fill.steps ? whole : book_units(fill.opened, market.step);
-    const Steps closing_steps = fill.steps - fill.opened;
-    stage.closed = closing_steps == fill.steps ? whole : book_units(closing_steps, market.step);
-    stage.closes = closing_steps != 0;
+    // A close by id ends the machine's lots. FIFO spends the order on this
+    // list's own lots, oldest first: beside a lot below zero the list can end
+    // and open other lots than the machine.
+    const bool by_id = whole_child || settings.close_by_id;
+    stage.closes = by_id ? !fill.taken.empty()
+                         : !entry_lots.empty() && host.position_side_ != stage.incoming;
     const auto cuts = std::max({entry_lots.size(), rows.size(), fill.taken.size()});
-    stage.prepare(host, entry_lots.size(), closing_steps ? cuts : 0);
+    stage.prepare(host, entry_lots.size(), stage.closes ? cuts : 0);
     for (std::size_t i = 0; i < entry_lots.size(); ++i)
         stage.survivors.push_back(pineforge::detail::StagedLot::capture(i, host.pyramid_entries_[i]));
     auto& left = remaining_steps;
@@ -500,17 +501,24 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
 
     // The ticket and its shares use the sizes booked on this fill.
     stage.ticket = order_action::commission_basis(host.execution_ticket(part, whole, rate), whole);
-    Steps due = closing_steps;
+    Steps due = fill.steps;
+    const bool priced = !whole_child && (event.definition || !rows.empty());
     const auto take = [&](std::size_t i, Steps count) {
-        if (count <= 0 || count > left[i] || count > due)
+        if (!count || count > left[i] || count > due)
             require_applied(Status::InvalidQuantity, action, part.incarnation);
         if (held.at(entry_lots[i]).opening != host.pyramid_entries_[i].entry_incarnation)
             require_applied(Status::InvalidBook, action, part.incarnation);
-        left.set(i, left[i] - count);
-        due -= count;
+        if (priced) {
+            // The account spent the same order on the same lots.
+            const auto next = stage.closing_indices.size();
+            const auto cut = next < rows.size() ? rows[next] : Cuts::Row{};
+            if (cut.lot != entry_lots[i] || cut.units() != count)
+                require_applied(Status::InvalidBook, action, part.incarnation);
+        }
+        left.set(i, order_machine::difference(left[i], count));
+        due = order_machine::difference(due, count);
         stage.closing_indices.push_back(i);
-        const double quantity = count == closing_steps ? stage.closed : book_units(count, market.step);
-        stage.closing_quantities.push_back(quantity);
+        stage.closing_quantities.push_back(count == fill.steps ? whole : book_units(count, market.step));
         if (left[i]) {
             auto& kept = stage.survivors[i];
             const double remaining = book_units(left[i], market.step);
@@ -518,22 +526,17 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         }
     };
     // Account for closed lots before marking the remaining position.
-    if (whole_child) {
+    if (by_id) {
         for (const auto& taken : fill.taken)
             take(held.at(taken.lot).index, taken.steps);
-    } else if (rows.empty() && !event.definition) {
-        if (settings.close_by_id) {
-            for (const auto& taken : fill.taken)
-                take(held.at(taken.lot).index, taken.steps);
-        } else {
-            for (std::size_t i = 0; i < left.size() && due; ++i)
-                take(i, std::min(left[i], due));
-        }
-    } else {
-        for (std::size_t i = 0; i < rows.size() && due; ++i)
-            take(held.at(rows[i].lot).index, std::abs(rows[i].steps));
+        if (due != fill.opened) require_applied(Status::InvalidBook, action, part.incarnation);
+    } else if (stage.closes) {
+        for (std::size_t i = 0; i < left.size() && due; ++i)
+            take(i, std::min(left[i], due));
     }
-    if (due) require_applied(Status::InvalidBook, action, part.incarnation);
+    const Steps opened = due;
+    stage.opening = opened == fill.steps ? whole : book_units(opened, market.step);
+    stage.closed = opened ? book_units(order_machine::difference(fill.steps, opened), market.step) : whole;
 
     // The account has already priced these cuts. Lend their numbers to
     // the settlement stage until it has emitted this fill's trade rows.
@@ -549,7 +552,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
 
     // Give the host the rows and the surviving lots together. Its ordinary
     // quantity walk would split the same order a second time in units.
-    Steps total = fill.opened;
+    Steps total = opened;
     std::size_t survivors = 0;
     for (std::size_t i = 0; i < left.size(); ++i) {
         if (!left[i]) continue;
@@ -559,9 +562,9 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         ++survivors;
     }
     stage.survivors.resize(survivors);
-    stage.after_qty = total == fill.opened ? stage.opening : book_units(total, market.step);
+    stage.after_qty = total == opened ? stage.opening : book_units(total, market.step);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    if (fill.opened)
+    if (opened)
         stage.ticket.amount = internal::fixture_execution_value("fee.opening", stage.ticket.amount);
 #endif
     stage.after_price = order_machine::booked_average({}, stage.after_qty, survivors,
@@ -590,7 +593,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         exit_intent_digest.u(result.closed_trade_count);
         exit_intent_digest.u(static_cast<std::uint8_t>(intent));
     }
-    if (closing_steps) {
+    if (stage.closes) {
         std::size_t next = 0;
         for (std::size_t i = 0; i < left.size(); ++i) {
             const auto ticket = entry_lots[i];
@@ -606,11 +609,11 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         }
         entry_lots.resize(next);
     }
-    if (fill.opened) {
+    if (opened) {
         event.opened_units = result.opened_units;
         event.opened_lot_incarnation = result.opened_lot_incarnation;
-        held.insert(fill.lot, Held{part.incarnation, fill.opened, entry_lots.size()});
-        entry_lots.push_back(fill.lot);
+        held.insert(fill.place, Held{part.incarnation, opened, entry_lots.size()});
+        entry_lots.push_back(fill.place);
     }
     last_opening = part.incarnation;
     event.cycle_after = host.position_cycle_seq_;

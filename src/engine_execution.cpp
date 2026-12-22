@@ -1070,7 +1070,7 @@ execution::Status BacktestEngine::prepare_native_settlement_commit(
             ? Status::InvalidAccounting : Status::NoEffect;
 
     build_native_settlement_close_rows(stage, fill, context, rows);
-    if (stage.opening > 0.0
+    if (stage.opens()
         && (position_side_ == PositionSide::FLAT || !stage.survivor_count())
         && (next_position_cycle_seq_ <= 0
             || next_position_cycle_seq_ == std::numeric_limits<int64_t>::max()))
@@ -1228,12 +1228,12 @@ execution::Status BacktestEngine::preflight_native_settlement_effects(
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
     entry_count = fixture_execution_counter("counter.staged.entry", entry_count);
 #endif
-    if (stage.opening > 0.0 && stage.survivor_count()
+    if (stage.opens() && stage.survivor_count()
         && entry_count == std::numeric_limits<int>::max())
         throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
                                          "position entry counter exhausted");
 
-    const size_t events = closed_trades.size() + (stage.opening > 0.0 ? 1 : 0);
+    const size_t events = closed_trades.size() + (stage.opens() ? 1 : 0);
     if (stream_observe_actions_) {
         if (events > std::numeric_limits<uint64_t>::max() - stream_action_sequence_)
             throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
@@ -1242,7 +1242,7 @@ execution::Status BacktestEngine::preflight_native_settlement_effects(
             report_scratch_directory(),scratch_io_policy_for_run());
     }
     reserve_effects(trades_, closed_trades.size());
-    if (stage.opening > 0.0) reserve_effects(pyramid_entries_, 1);
+    if (stage.opens()) reserve_effects(pyramid_entries_, 1);
     return execution::Status::Applied;
 }
 
@@ -1306,7 +1306,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
             else after_lot(pyramid_entries_, outstanding);
         }
     }
-    if (stage.closed > 0.0) {
+    if (!stage.closing_indices.empty()) {
         if (stage.survivors.empty()) {
             reset_position_state_to_flat();
         } else {
@@ -1328,11 +1328,12 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
             position_qty_ = stage.after_qty;
             position_entry_price_ = stage.after_price;
             position_entry_count_ = static_cast<int>(pyramid_entries_.size());
+            if (stage.closed < 0.0 || position_qty_ < 0.0) update_equity_extremes();
         }
         // A new opening can notify a reader as soon as it enters the book.
         range_end_trades_.retain_survivors(stage.survivors.data(), stage.survivors.size());
     }
-    if (stage.opening > 0.0) {
+    if (stage.opens()) {
         PyramidEntry lot{fill.price, context.effective_time_ms, stage.opening, fill.id,
                          context.interval_index, fill.comment};
         lot.entry_incarnation = fill.incarnation;
@@ -1354,7 +1355,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
     applied.current_ticket = stage.ticket.amount;
     applied.first_trade_index = first_trade;
     applied.closed_trade_count = closed_trades.size();
-    applied.opened_lot_incarnation = stage.opening > 0.0 ? fill.incarnation : 0;
+    applied.opened_lot_incarnation = stage.opens() ? fill.incarnation : 0;
     return applied;
 }
 
@@ -1625,7 +1626,7 @@ double BacktestEngine::marked_equity_at(double price, double fx) const {
         return std::numeric_limits<double>::quiet_NaN();
     double fees = 0.0;
     for (const auto& lot : pyramid_entries_) {
-        if (!std::isfinite(lot.qty) || lot.qty <= 0.0)
+        if (!std::isfinite(lot.qty) || lot.qty == 0.0)
             return std::numeric_limits<double>::quiet_NaN();
         fees += open_entry_commission(lot);
     }

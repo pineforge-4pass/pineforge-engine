@@ -802,6 +802,12 @@ public:
 enum class Side { Buy, Sell };
 enum class Passage : std::uint8_t { Jump, Continuous };
 
+inline Side other_side(Side side) { return side == Side::Buy ? Side::Sell : Side::Buy; }
+
+// Units of a side as a change of the position, and such a change as units.
+template<class Count>
+Count along(Side side, Count count) { return side == Side::Buy ? count : -count; }
+
 // The default of the run parameter max_unfilled_orders: the most working
 // orders and standing exit instructions at once. A working order leaves the
 // book when it trades, is cancelled or is replaced, so none of them has filled
@@ -831,6 +837,13 @@ struct OrderSize {
 inline std::optional<Steps> trade_steps(std::optional<Steps> opening, Steps closing) noexcept {
     if (!opening || *opening > std::numeric_limits<Steps>::max() - closing) return {};
     return *opening + closing;
+}
+
+// One count less another, held inside what the book can count.
+inline Steps difference(Steps count, Steps other) noexcept {
+    constexpr Steps most = std::numeric_limits<Steps>::max();
+    if (other < 0) return count > most + other ? most : count - other;
+    return count < other - most ? -most : count - other;
 }
 
 // Spend whole steps. Rounding to the reporting unit happens only when
@@ -1060,15 +1073,32 @@ struct Exit {
     Ticket sender = 0;
 };
 
+// Which side is a lot on? Its balance tells, unless it lies below zero: a
+// long lot of -2 has the balance of a short lot of 2. An order of the other
+// side ends the first and leaves the second alone.
+inline Side lot_side(Steps steps, bool below) {
+    return (steps > 0) != below ? Side::Buy : Side::Sell;
+}
+
+// A lot stays on its side whatever sign a cut leaves it with.
+inline bool lies_below(Side side, Steps steps) {
+    return steps && lot_side(steps, false) != side;
+}
+
 struct Lot {
     Ticket number = 0;
     std::string id;
-    Steps steps = 0; // signed balance
+    Steps steps = 0; // signed balance: what the lot adds to the position
     Steps size = 0;  // original magnitude, the basis for a share
     double opened_at = 0; // the price a distance counts from
     std::vector<Exit> exits;
     // Reservations still standing until the next look at this lot.
     storage::Slice<Ticket> spent = {};
+    bool below = false; // an order of units below zero opened it
+
+    Side side() const { return lot_side(steps, below); }
+    // Units on the lot's own side.
+    Steps units() const { return along(side(), steps); }
 
     bool spent_exit(Ticket exit) const {
         return std::find(spent.begin(), spent.end(), exit) != spent.end();
@@ -1124,23 +1154,22 @@ struct BookLot {
     std::string id;
     Steps steps = 0;
     Ticket lot = 0; // zero for a projected opening
+    bool below = false;
 };
 
 // A restored book can hold both sides, even when the net is zero.
 struct LotBalance {
     Steps net = 0;
     std::size_t buys = 0, sells = 0;
-    void add(Steps steps) {
+    void add(Steps steps, bool below = false) {
         net += steps;
-        buys += steps > 0;
-        sells += steps < 0;
+        if (steps) ++(lot_side(steps, below) == Side::Buy ? buys : sells);
     }
-    void remove(Steps steps) {
+    void remove(Steps steps, bool below = false) {
         net -= steps;
-        buys -= steps > 0;
-        sells -= steps < 0;
+        if (steps) --(lot_side(steps, below) == Side::Buy ? buys : sells);
     }
-    std::size_t against(Steps change) const { return change > 0 ? sells : buys; }
+    std::size_t against(Side side) const { return side == Side::Buy ? sells : buys; }
     std::size_t live() const { return buys + sells; }
 };
 
@@ -1151,6 +1180,8 @@ class ProjectedBook {
         Steps steps;
         Ticket lot;
         std::size_t room;
+        bool below;
+        Side side() const { return lot_side(steps, below); }
     };
     storage::Rows<Row> rows_{storage::make_pool(CacheDefaults::default_order_pool_bytes)};
     LotBalance balance_;
@@ -1185,7 +1216,7 @@ public:
     Steps total_steps() const;
     BookLot operator[](std::size_t i) const {
         const auto row = rows_[i];
-        return {pool()->load(row.id), row.steps, row.lot};
+        return {pool()->load(row.id), row.steps, row.lot, row.below};
     }
     BookLot at(std::size_t i) const { return (*this)[i]; }
     BookLot front() const { return (*this)[0]; }
@@ -1193,7 +1224,8 @@ public:
     void erase_from(const_iterator first) {
         if (!first.index) return clear();
         while (size() > first.index) {
-            balance_.remove(rows_.back().steps);
+            const auto row = rows_.back();
+            balance_.remove(row.steps, row.below);
             rows_.pop_back();
         }
     }
@@ -1205,16 +1237,16 @@ public:
         }
         row.id.size = lot.id.size();
         pool()->write(row.id.offset, lot.id.data(), row.id.size);
-        rows_.push_back({row.id, lot.steps, lot.lot, row.room});
-        balance_.add(lot.steps);
+        rows_.push_back({row.id, lot.steps, lot.lot, row.room, lot.below});
+        balance_.add(lot.steps, lot.below);
     }
     void set_steps(std::size_t i, Steps steps) {
         auto row = rows_[i];
-        const Steps old = row.steps;
+        balance_.remove(row.steps, row.below);
+        row.below = lies_below(row.side(), steps);
         row.steps = steps;
         rows_.set(i, row);
-        balance_.remove(old);
-        balance_.add(steps);
+        balance_.add(row.steps, row.below);
     }
     void remove_spent(std::size_t first = 0) {
         if (balance_.live() == size()) return;
@@ -1251,7 +1283,7 @@ struct Order {
 
     Instruction terms;
     Side side = Side::Buy;
-    Steps steps = 0; // units still working; below zero they trade the other way
+    Steps steps = 0; // units still working; below zero they open a lot below zero
     Price price;
     // A close spends matching lots first, then the oldest remaining lots.
     Target close;
@@ -1264,18 +1296,18 @@ struct Order {
     Ticket team = 0; // collected orders keep the group they joined
     // The first calculation consumes the jump, even if nothing filled.
     Passage first_leg = Passage::Jump;
+    // What fills in its group have taken since its call. The limit on the
+    // position needs it: an entry called with 10 units, of which a fill took
+    // 4, still counts as 10 when it is called again.
+    Steps lowered = 0;
 
     Price working_price() const {
         return armed ? Price{Price::Limit, price.limit} : price;
     }
-    // Which way does this order trade? Its price is met from the call's side
-    // either way: a buy stop with a count below zero is touched from below.
-    Side trades() const {
-        return steps >= 0 ? side : side == Side::Buy ? Side::Sell : Side::Buy;
-    }
-    Steps units() const { return steps < 0 ? -steps : steps; }
+    // The units of its call, whatever its group has taken since.
+    Steps called() const { return steps + lowered; }
     // What the whole order does to the position.
-    Steps change() const { return trades() == Side::Buy ? units() : -units(); }
+    Steps change() const { return along(side, steps); }
 };
 
 // Restore with the same market and rank. A waiting margin call belongs
@@ -1405,7 +1437,7 @@ inline double trail_best_price(const State* state) noexcept {
 
 struct Taken {
     Ticket lot;
-    Steps steps;
+    Steps steps; // units on the lot's side, below zero from a lot below zero
     // A later fill can spend this same lot before the first is delivered.
     std::size_t index = 0; // slot before this fill compacts the book
     Steps remaining = 0;  // signed balance just after this cut
@@ -1418,7 +1450,7 @@ inline constexpr char margin_call_comment[] = "Margin call";
 struct Fill {
     Instruction terms;
     Side side = Side::Buy;
-    Steps steps = 0;
+    Steps steps = 0; // on the order's side, as are the opened units: both can lie below zero
     double price = 0; // on the tick; market orders and stops with slippage, a limit without
     storage::Slice<Taken> taken;
     Steps opened = 0;
@@ -1625,6 +1657,11 @@ struct Booked {
     Ticket place; // same ticket for both postings of a reversal
     Steps whole = 0; // units of the whole fill, over all its lots
     storage::Slice<Taken> taken; // lots cut, in the machine's order
+    Steps rest = 0; // with the cuts: what the same fill opens afterwards, on its side
+    bool below = false; // as on a lot: with the steps it tells the side of the lots
+
+    Side side() const { return lot_side(steps, below); }
+    Steps units() const { return along(side(), steps); }
 };
 
 struct Asked {
@@ -2115,8 +2152,8 @@ private:
     void take_call(Round& round, const TieRank& rank = queue_order);
     void keep_cover(Cover next, std::vector<Cover>::iterator old);
     void end_cover(Ticket place);
-    void play(const Order& order, Steps change, Ticket owner = 0, const Round* round = nullptr,
-              storage::Index<>* spent = nullptr);
+    void play(const Order& order, Side side, Steps steps, Ticket owner = 0,
+              const Round* round = nullptr, storage::Index<>* spent = nullptr);
     void sleep_exits(Lot& lot, const Round* round = nullptr);
     Ticket join(const Group& group, Ticket place);
     void leave(const Group& group, Ticket team, const Round* round = nullptr);

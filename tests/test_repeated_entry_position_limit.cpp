@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Entry calls under a limit on the position. A call gets at most the limit less how far
-// the position and the order it corrects are apart. That order counts with what it closes
-// and with its sign; a call that corrects none counts 0 for it. Below zero the call trades
-// the other way, at market or waiting at its price. An entry on a barred side only ends the
-// other side, and the limit is not asked.
+// the position and the order it corrects are apart. That order counts with the units of its
+// call: what it closes, its sign, and what its group has taken since. A call that corrects
+// none counts 0 for it. Units below zero open a lot below zero, at market or at the call's
+// price. An entry on a barred side only ends the other side, and the limit is not asked.
 // All prices are made up.
 #include <orders/entries.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -22,7 +22,13 @@ constexpr double near = 5, far = 7;
 constexpr double at_market = 0;
 constexpr double passed = -1; // the price is beyond this level: the order fills at the next open
 constexpr double never = 20; // the price does not come to this level
-enum Own { as_asked, zero, barred, other_barred }; // asks for 0; its own side or the other one is barred
+// Asks for 0; its own side or the other one is barred; a plain order instead of an entry.
+enum Own { as_asked, zero, barred, other_barred, by_order };
+struct Group {
+    const char* name = "";
+    int kind = 0; // when a member fills: 1 cancels the others, 2 takes its units from them
+};
+constexpr Group reducing{"G", 2}, other_reducing{"H", 2}, cancelling{"G", 1};
 int failures = 0;
 
 Bar bar(int index, double open, double close) {
@@ -38,6 +44,7 @@ struct Call {
     double away = near; // from the price to the level
     bool other_kind = false; // a stop in the run with limits, a limit in the run with stops
     Own own = as_asked;
+    Group group = {};
 };
 
 struct RepeatCase {
@@ -77,10 +84,15 @@ struct Repeated final : source::PineStrategyHost {
             const bool waits = (id == "A" || id == "B" || id == "C") && call.away != at_market;
             const bool stop = at_stop != call.other_kind;
             const double level = buy == stop ? 100 + call.away : 100 - call.away;
+            const double limit = waits && !stop ? level : none, trigger = waits && stop ? level : none;
             if (call.own == barred) set_pine_risk_direction(buys ? -1 : 1);
             if (call.own == other_barred) set_pine_risk_direction(buys ? 1 : -1);
-            strategy_entry(id, buys, waits && !stop ? level : none, waits && stop ? level : none,
-                           call.own == zero ? 0 : std::abs(call.units));
+            if (call.own == by_order)
+                strategy_order(id, buys, std::abs(call.units), limit, trigger,
+                               call.group.name, call.group.kind);
+            else
+                strategy_entry(id, buys, limit, trigger, call.own == zero ? 0 : std::abs(call.units),
+                               "", call.group.name, call.group.kind);
         }
     }
 
@@ -221,7 +233,7 @@ int main() {
          {{0, "other", -10}, {1, "A", 10}, {2, "other", 0}, {3, "A", 10}, {4, "A", 10}}, 0},
         {"10 opposite, 10, closed, 10 three times",
          {{0, "other", -10}, {1, "A", 10}, {2, "other", 0}, {3, "A", 10}, {4, "A", 10}, {5, "A", 10}}, 10},
-        // No order of the same kind waits under the id. Above the limit the entry sells.
+        // No order of the same kind waits under the id. Above the limit the units are below zero.
         {"12 by a plain order, 5 at market", {{0, "plain", 12}, {1, "A", 5, at_market}}, 10, 12},
         {"12 by a plain order, then 5", {{0, "plain", 12}, {1, "A", 5}}, 10, 12},
         {"10 by a plain order, 5 at market", {{0, "plain", 10}, {1, "A", 5, at_market}}, 10, 10},
@@ -231,7 +243,7 @@ int main() {
          {{0, "A", 6, passed}, {0, "B", 6, passed}, {1, "A", 6, at_market}}, 10, 12, 10, 1, 3},
         {"6 and 6 filled, then 6",
          {{0, "A", 6, passed}, {0, "B", 6, passed}, {1, "A", 6}}, 10, 12, 10, 1, 3},
-        // With pyramiding full an entry does nothing, also where it would sell. Plain orders
+        // With pyramiding full an entry does nothing, also above the limit. Plain orders
         // count as entries there.
         {"6 and 6 filled, pyramiding full, 6 at market",
          {{0, "A", 6, passed}, {0, "B", 6, passed}, {1, "A", 6, at_market}}, 12, 12},
@@ -246,8 +258,22 @@ int main() {
         // An order with the other kind of price takes no room, and it goes.
         {"10 far with the other kind of price, then 10",
          {{0, "A", 10, far, true}, {2, "A", 10}}, 10},
+        // A fill in its group takes 4 of the first call's 10 units. They still count as 10, so
+        // the second call gets 4. Recorded with limit entries, and derived for stop entries.
+        {"10 far, 4 of them taken by its group, then 10",
+         {{0, "A", 10, far, false, as_asked, reducing}, {0, "B", 4, passed, false, by_order, reducing},
+          {1, "A", 10, near, false, as_asked, reducing}}, 8, 4},
+        // An older order in another group, or a plain one, counts 0: the entry gets its 10.
+        // Recorded and derived in the same way. The older one goes, because an id has at most
+        // one working order (docs/order-machine.md).
+        {"10 far in a cancel group, then 10 in none",
+         {{0, "A", 10, far, false, as_asked, cancelling}, {1, "A", 10}}, 10},
+        {"10 far by a plain order, then 10", {{0, "A", 10, far, false, by_order}, {1, "A", 10}}, 10},
+        {"10 far in a reduce group, then 10 in another",
+         {{0, "A", 10, far, false, as_asked, reducing},
+          {1, "A", 10, near, false, as_asked, other_reducing}}, 10},
         // Above the limit the waiting order counts with its sign too, so every further call
-        // adds to what it sells. The seventh one ends on the other side. Recorded with limit
+        // takes it farther below zero. The seventh one turns the position. Recorded with limit
         // entries, and with stop entries for the first three calls with 12 held.
         {"12 by a plain order, then 5 on two bars",
          {{0, "plain", 12}, {1, "A", 5}, {2, "A", 5}}, 8, 12},

@@ -20,7 +20,7 @@ struct EntryValue {
     void add(double price, double units) { weighted += units * price; }
 
     double average(double units) const {
-        return units > 0.0 ? weighted / units : 0.0;
+        return units > 0.0 || units < 0.0 ? weighted / units : 0.0;
     }
 };
 
@@ -211,6 +211,9 @@ public:
         double run_up, drawdown;
         // Each slice takes the lot's percentages through its own fill.
         double run_up_percent, drawdown_percent;
+        Side side = Side::Buy; // of the lot, which the steps alone can't tell
+
+        Steps units() const { return along(side, steps); }
     };
 
     // Closed cuts: drain at each settle. Deliver to the caller's sink or
@@ -233,18 +236,22 @@ public:
         double best = 0, worst = std::numeric_limits<double>::infinity();
         // The largest return and loss need not occur at the cash extremes.
         double run_up_percent = 0, drawdown_percent = 0;
+        bool below = false; // as on the machine's lot
+
+        Side side() const { return lot_side(steps, below); }
+        Steps units() const { return along(side(), steps); }
 
         double entry_fee(double units) const {
             return order_action::commission_share(fee, units);
         }
 
         // Both a close and a mark use the money observed along the path.
-        // Losses carry a minus sign.
+        // Losses carry a minus sign. Units below zero gain where a unit loses.
         double run_up(double units, double per_unit) const {
-            return order_action::runup_after_fee(best, per_unit, units);
+            return order_action::runup_after_fee(units < 0 ? worst : best, per_unit, units);
         }
         double drawdown(double units, double per_unit) const {
-            return -order_action::drawdown_after_fee(-worst, per_unit, units);
+            return -order_action::drawdown_after_fee(units < 0 ? -best : -worst, per_unit, units);
         }
     };
 
@@ -312,6 +319,8 @@ private:
     } basis_;
     void rebuild_basis();
     storage::Rows<Closed> settled_;
+    // Between the two postings of one fill: what this list has left to open.
+    std::optional<Steps> left_;
 };
 
 } // namespace pineforge::order_machine

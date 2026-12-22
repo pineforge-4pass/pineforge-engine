@@ -1216,7 +1216,7 @@ std::vector<PreparedFillAction> prepared_fill_actions(Strategy &s, const Config 
     for (int i = 0; i < n; ++i) {
         pf_stream_order_action_t a{};
         s.check(s.get(s.state, i, &a));
-        if (!a.sequence || a.quantity <= 0 || a.timestamp_ms < 0)
+        if (!a.sequence || a.quantity == 0 || a.timestamp_ms < 0)
             throw std::runtime_error("invalid native order action");
         std::string id = sha256_hex(deployment + ":" + std::to_string(a.sequence));
         Json payload = Json::object(
@@ -1234,11 +1234,12 @@ std::vector<PreparedFillAction> prepared_fill_actions(Strategy &s, const Config 
               Json::object(
                   {{"id", Json::string(a.order_id ? a.order_id : "")},
                    {"comment", Json::string(a.comment ? a.comment : "")},
-                   {"action", Json::string((a.is_entry ? a.is_long : !a.is_long) ? "buy" : "sell")},
+                   // Units below zero trade as many the other way.
+                   {"action", Json::string((a.is_entry == a.is_long) == (a.quantity > 0) ? "buy" : "sell")},
                    {"leg", Json::string(a.is_entry ? "entry" : "exit")},
-                   {"contracts", real(a.quantity)},
+                   {"contracts", real(std::abs(a.quantity))},
                    {"price", real(a.price)},
-                   {"reduce_only", Json::boolean(!a.is_entry)},
+                   {"reduce_only", Json::boolean(!a.is_entry && a.quantity > 0)},
                    {"entry_incarnation", num(a.entry_incarnation)}})}});
         const std::string kind = a.is_entry ? "entry" : "exit";
         const std::string side = a.is_long ? "long" : "short";

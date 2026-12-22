@@ -353,8 +353,10 @@ struct CommissionBasis {
     double count = 0.0;
 
     // Both counts use the same binary scale, even below one quantity unit.
+    // An order of units below zero counts them so, and its lots add up to it.
     double share_for_count(double units) const noexcept {
-        const double whole = std::max(1.0 / quantity_block, count);
+        constexpr double least = 1.0 / quantity_block;
+        const double whole = count < 0 ? std::min(-least, count) : std::max(least, count);
         return rounded_money((units / whole) * amount);
     }
 

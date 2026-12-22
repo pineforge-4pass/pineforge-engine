@@ -627,7 +627,8 @@ public:
                         throw std::runtime_error(
                             "order-events: ExecutionAppliedEvent has zero incarnation");
                     }
-                    if (!std::isfinite(ev.closed_units) || ev.closed_units < 0.0) {
+                    // Lots below zero can bring the sum of a fill's cuts to 0 or below.
+                    if (!std::isfinite(ev.closed_units) || (ev.closed_units < 0.0 && !ev.closed_trade_count)) {
                         throw std::runtime_error(
                             "order-events: ExecutionAppliedEvent has invalid closed_units");
                     }
@@ -635,7 +636,7 @@ public:
                         throw std::runtime_error(
                             "order-events: ExecutionAppliedEvent has invalid opened_units");
                     }
-                    if ((ev.closed_units > 0.0) != (ev.closed_trade_count > 0)) {
+                    if (ev.closed_units > 0.0 && !ev.closed_trade_count) {
                         throw std::runtime_error(
                             "order-events: ExecutionAppliedEvent closed_units / closed_trade_count mismatch at ordinal " +
                             std::to_string(ev.ordinal));

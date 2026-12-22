@@ -797,12 +797,12 @@ void lower_position_cap() {
     Fixture host([](Fixture& self, const Bar&) {
         const int i = self.pine_bar_index();
         self.set_pine_risk_max_position_size(i < 2 ? 3 : 1);
-        // Buy min(5, 3) = 3. With three still held, min(5, 1 - 3) = -2
-        // sells two. Lowering the cap alone sells nothing.
+        // Buy min(5, 3) = 3. With three still held, min(5, 1 - 3) = -2 opens
+        // a long lot of -2 and closes no trade. Lowering the cap alone sells nothing.
         if (i == 0 || i == 2) self.strategy_entry("buy", true, market_price, market_price, 5);
-        // expectation corrected: 3 -> 1, because above the limit an entry sells the excess.
-        // Recorded on TradingView for a position held above the limit; that a second call
-        // lowered the limit is derived.
+        // expectation corrected: 3 -> 1, because above the limit an entry's units are below
+        // zero. Recorded on TradingView for a position held above the limit; that a second
+        // call lowered the limit is derived.
         if (i > 0) CHECK(self.live_position_size() == (i < 3 ? 3 : 1));
     });
     source::PineStrategyConfig config;
@@ -810,9 +810,7 @@ void lower_position_cap() {
     host.configure_pine_strategy(config);
     const auto bars = tape();
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
-    // expectation corrected: 0 -> 1 closed trades, because the entry sells two of the three.
-    check_completed(host, 1);
-    if (host.trade_count() == 1) CHECK(host.get_trade(0).qty == 2);
+    check_completed(host);
     CHECK(host.callbacks.size() == bars.size());
     CHECK(host.risk().max_position_size == 1);
     CHECK(host.live_position_size() == 1);

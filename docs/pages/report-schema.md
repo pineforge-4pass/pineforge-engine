@@ -575,7 +575,7 @@ typedef struct pf_trade_s {
                                account ccy, net of entry fees */
     double  max_drawdown;   /* peak adverse whole-trade excursion,
                                account ccy, net of entry fees */
-    double  qty;            /* filled quantity */
+    double  qty;            /* filled quantity, below zero for a lot that units below zero opened */
     double  commission;     /* ABI v2: entry+exit commission deducted from pnl */
     int32_t entry_bar_index;/* ABI v2: script-bar index of entry fill (0-based) */
     int32_t exit_bar_index; /* ABI v2: script-bar index of exit fill (0-based) */

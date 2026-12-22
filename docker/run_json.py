@@ -34,7 +34,7 @@ Schema:
           "exit_time":    int,       # unix ms
           "entry_price":  float,
           "exit_price":   float,
-          "qty":          float,
+          "qty":          float,     # below zero for a lot that units below zero opened
           "pnl":          float,
           "pnl_pct":      float,
           "max_runup":    float,

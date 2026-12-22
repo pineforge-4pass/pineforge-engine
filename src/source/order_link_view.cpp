@@ -67,7 +67,7 @@ void visit_claims(const Desk& desk, Visit visit) {
         for (std::size_t j = 0; j < exits.size(); ++j) {
             const auto& exit = exits[j];
             if (exit.asleep || !desk.sender(exit).ref) continue;
-            const auto live = exit.work.empty() ? int(exit.made > 0)
+            const auto live = exit.work.empty() ? int(exit.made != 0)
                 : std::count_if(exit.work.begin(), exit.work.end(),
                                 [](const auto& work) { return work.steps != 0; });
             // Rule 11: a stop and limit can have different units after a
@@ -305,8 +305,8 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
             // A market order meets what the turns before it leave. A priced
             // order comes after every market call already in the book.
             const auto before = price.kind == Price::Market ? run.machine.position_at_turn(order) : projected;
-            const auto opposite = std::max<Steps>(0, order.trades() == Side::Buy ? -before : before);
-            row.opening = book_units(std::max<Steps>(0, order.units() - opposite), step);
+            const auto opposite = std::max<Steps>(0, row.buy ? -before : before);
+            row.opening = book_units(opposite ? std::max<Steps>(0, order.steps - opposite) : order.steps, step);
             row.partition = run.notes[run.machine.sender(order).ref].partition;
         }
         return emit(row);
@@ -335,7 +335,7 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
                 auto row = request(exit);
                 row.exit_number = exit.number;
                 row.cover_number = exit.cover;
-                row.buy = lot.steps < 0;
+                row.buy = lot.side() == Side::Sell;
                 row.units = book_units(units, step);
                 row.plan = book_units(exit.plan, step);
                 row.basis = book_units(lot.size, step);

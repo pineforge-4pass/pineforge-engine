@@ -199,7 +199,7 @@ std::size_t OrderLink::Run::check_live_id(const std::string& id, std::uint64_t l
         observe(lot.id);
         collect(lot.exits, [](const auto& exit) {
             return !order_machine::is_account_call(exit.terms) && !exit.asleep && std::any_of(exit.work.begin(), exit.work.end(),
-                [](const auto& leg) { return leg.steps > 0; });
+                [](const auto& leg) { return leg.steps != 0; });
         });
     }
     if (live.size() >= limit && !present)

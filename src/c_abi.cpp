@@ -891,13 +891,14 @@ PF_API double strategy_trail_best_price(pf_strategy_t s) {
     return static_cast<const pineforge::BacktestEngine*>(s)->trail_best_price();
 }
 
-/* NaN when @p s is NULL or the position is flat (the engine keeps
- * position_entry_price_ at 0 there; a live reader must not mistake that for
- * a price), otherwise the volume-weighted average entry price. */
+/* NaN when @p s is NULL, the position is flat or its lots add up to 0 (the
+ * engine keeps position_entry_price_ at 0 there; a live reader must not
+ * mistake that for a price), otherwise the volume-weighted average entry price. */
 PF_API double strategy_position_avg_price(pf_strategy_t s) {
     if (!s) return std::numeric_limits<double>::quiet_NaN();
     const auto* engine = static_cast<const pineforge::BacktestEngine*>(s);
-    if (engine->position_cycle_seq() == 0) return std::numeric_limits<double>::quiet_NaN();
+    if (engine->position_cycle_seq() == 0 || engine->live_position_size() == 0.0)
+        return std::numeric_limits<double>::quiet_NaN();
     return engine->position_avg_price();
 }
 

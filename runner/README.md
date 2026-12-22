@@ -1158,6 +1158,8 @@ The webhook payload schema is `pineforge-native-order-action/v1`:
 `X-PineForge-Signature: sha256=<HMAC-SHA256 of exact body bytes>`. Quantity and
 price come from actual engine fill observations, including same-input
 roundtrips and partial exits; no net-position-only inference is used.
+Units below zero go out as that many contracts the other way.
+The exit of such a lot has `reduce_only` false, since it can make the position larger.
 Pending-order create/replace/cancel operations are not fill actions.
 
 Delivery runs independently of computation, in commit order with bounded

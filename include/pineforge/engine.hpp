@@ -294,7 +294,7 @@ struct PyramidEntry {
     }
 
     double entry_fee(double part) const {
-        if (part <= 0.0) return 0.0;
+        if (part == 0.0) return 0.0;
         return order_action::commission_share({entry_commission_account, entry_commission_count}, part);
     }
 
@@ -2147,15 +2147,18 @@ protected:
             report_sink_state_.equity_prefix.settle(closed, open, window_low_, window_peak_);
     }
 
-    // Only opening or adding a lot can raise a position peak. Sample the
-    // resulting book before another fill can reduce it, even at the same price.
+    // Only opening or adding a lot can raise a position peak, or a cut of
+    // units below zero, or one that leaves such a sum. Sample the resulting
+    // book before another fill can reduce it, even at the same price.
     void update_equity_extremes() {
         double abs_qty = std::abs(position_qty_);
         if (position_side_ != PositionSide::FLAT) {
+            // Units below zero can put the sum on the other side of its lots.
+            const bool is_long = (position_side_ == PositionSide::LONG) == (position_qty_ > 0.0);
             if (abs_qty > max_contracts_held_all_) max_contracts_held_all_ = abs_qty;
-            if (position_side_ == PositionSide::LONG && abs_qty > max_contracts_held_long_)
+            if (is_long && abs_qty > max_contracts_held_long_)
                 max_contracts_held_long_ = abs_qty;
-            if (position_side_ == PositionSide::SHORT && abs_qty > max_contracts_held_short_)
+            if (!is_long && abs_qty > max_contracts_held_short_)
                 max_contracts_held_short_ = abs_qty;
         }
     }
