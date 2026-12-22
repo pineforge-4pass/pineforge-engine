@@ -299,6 +299,13 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
     const bool empty_slice = begin == missing || end == missing;
     // An empty slice contributes one chart candle, even inside the feed.
     const bool use_chart_for_empty_slice = empty_slice && !aux_security_bars_.empty();
+    // When the next chart bar opens. After the last one the symbol's hours say it.
+    const auto next_chart_open = [&]() -> std::optional<int64_t> {
+        if (const auto bar = scheduler_.retained_input_from(chart_index, calling_bar->timestamp))
+            return bar->timestamp;
+        const auto open = pine_time_offset(calling_bar->timestamp, -1, "", "", "", 0, false);
+        return is_na(open) ? std::nullopt : std::optional<int64_t>(open);
+    };
     for (std::size_t state_index = 0; state_index < security_eval_states_.size();
          ++state_index) {
         auto& state = security_eval_states_[state_index];
@@ -337,9 +344,9 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             continue;
         }
         if (chart_bucket_input) {
-            // The candle covers the whole slice, so its close is the next input boundary.
-            const auto close = aux_security_calling_close_ms();
-            pine_feed_security_eval_state(state, *calling_bar, true, close, close);
+            // The candle covers the whole slice, so the next input lies in the next chart bar.
+            pine_feed_security_eval_state(state, *calling_bar, true, next_chart_open(),
+                                          aux_security_calling_close_ms());
             continue;
         }
         state.current_sub_bar_count = 1;  // The calling bar itself is the only input.
@@ -383,6 +390,11 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         // The next input can belong to the next chart bar.
         std::optional<int64_t> next;
         if (i + 1 < aux_security_bars_.size()) next = aux_security_bars_.timestamp(i + 1);
+        // A chart bar without finer bars gives its own candle, before any later finer bar.
+        if (calling_bar_complete && idx + 1 < aux_security_chart_begin_.size()
+            && aux_security_chart_begin_[idx + 1] == missing) {
+            if (const auto open = next_chart_open()) next = open;
+        }
         for (std::size_t state_index = 0; state_index < security_eval_states_.size();
              ++state_index) {
             auto& state = security_eval_states_[state_index];
