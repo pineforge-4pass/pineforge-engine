@@ -24,10 +24,10 @@
 //    of the selected control in tests/test_n_day_chart_timeframe.cpp): each of
 //    the nine is planned once, and the capture state is still the run's at
 //    every bar.
-// 5. The same six bars, not selected, where time() asks each timeframe before
-//    timeframe.change does: they share one partition, which time() has planned.
-//    time_close() needs one more, that of the single trading dates, for the
-//    last date of a period.
+// 5. The same six bars, not selected, and 120 daily bars, where time() asks each
+//    timeframe before timeframe.change does: they share one partition, which
+//    time() has planned. On the daily chart time_close() needs one more, that of
+//    the single trading dates, for the last date of a period.
 // In every run "D", which has no partition, plans nothing; nothing but these
 // calls plans one; and every timeframe pulses on its own days.
 //
@@ -252,8 +252,10 @@ void observe_run(PlanProbe& probe, const Feed& feed, bool host_cache, bool selec
         }
     }
     // time() came first and planned them all, and time_close() the single dates.
+    // expectation corrected: 1 -> 0 on the "3" chart, because a period closes
+    // there where the next one opens.
     CHECK(probe.time_plans == (probe.with_time ? n_day_columns : 0u));
-    CHECK(probe.date_plans == (probe.with_time ? 1u : 0u));
+    CHECK(probe.date_plans == (probe.with_time && feed.chart_tf == "1D" ? 1u : 0u));
     // Nothing but those calls planned a partition during the run.
     CHECK(run_plans == n_day_columns + probe.date_plans);
 
@@ -310,10 +312,10 @@ int main() {
             + (host_cache ? "host cache" : "no host cache");
         observe_run(probe, minutes, host_cache, true);
     }
-    {
+    for (const Feed* feed : {&minutes, &later_days}) {
         PlanProbe probe(columns_through(10), true);
-        scenario = "9 N-day timeframes, with time() and time_close()";
-        observe_run(probe, minutes, true, false);
+        scenario = "9 N-day timeframes, with time() and time_close(), \"" + feed->chart_tf + "\" chart";
+        observe_run(probe, *feed, true, false);
     }
     if (failures != 0) {
         std::printf("test_timeframe_change_partition_plans: %d failure(s) in %d checks\n",

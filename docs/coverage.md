@@ -807,7 +807,7 @@ are inline string predicates.
 
 `tf_change(prev_ms, curr_ms, tf)` and `crosses_boundary(prev_ms, curr_ms, period)` detect a timeframe or calendar boundary; they read a calendar count by its unit alone (`"2D"` as `"D"`).
 Pine's `timeframe.change(tf)` is answered by the Pine host (`PineStrategyHost::tf_change`): an N-day timeframe (`"2D"`, `"3D"`, …) is compared by TradingView's N-day periods, N trading dates
-counted from the year's first (`tests/test_n_day_chart_timeframe.cpp`); every other timeframe goes through `tf_change` on the symbol's timezone and session. On a chart shorter than a day, `time(tf)` and `time_close(tf)` of an N-day timeframe read the same periods (`PineStrategyHost::pine_time`, `tests/test_n_day_time.cpp`): the opening of the first trading date and the close of the last.
+counted from the year's first (`tests/test_n_day_chart_timeframe.cpp`); every other timeframe goes through `tf_change` on the symbol's timezone and session. `time(tf)` and `time_close(tf)` of an N-day timeframe read the same periods (`PineStrategyHost::pine_time`, `tests/test_n_day_time.cpp`, `tests/test_n_day_time_daily_chart.cpp`): `time()` is the opening of the first trading date; `time_close()` is the next period's opening on a chart shorter than a day, and the end of the last date's session on a daily or longer one.
 
 `tf_ratio(input_tf, target_tf)` returns:
 

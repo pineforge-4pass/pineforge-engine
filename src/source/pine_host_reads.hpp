@@ -127,14 +127,14 @@ struct TimeframeChangeState : NativeHostState {
     }
     // The last answers of time() and time_close() in N-day timeframes: every
     // bar of a period asks the same again. Here a period ends where the next
-    // one opens; `close` is that of its last trading date, once read.
+    // one opens; `last` is the opening of its last trading date, once read.
     struct CountedAnswer {
         std::size_t series = 0;
         int days = 0;  // 0: not used yet
         std::int64_t steps = 0;
         SessionPeriod asked{};
         std::optional<SessionPeriod> reached;  // `steps` periods on from `asked`
-        std::optional<std::int64_t> close;
+        std::optional<std::int64_t> last;
     };
     std::array<CountedAnswer, 8> answers;
     std::size_t next_answer = 0;

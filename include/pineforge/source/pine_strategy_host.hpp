@@ -2257,12 +2257,13 @@ protected:
         return pineforge::tf_change(prev_ms, curr_ms, tf);
     }
     // Pine's time(tf, session, tz) and time_close(tf, session, tz), as the
-    // generated class-scope calls spell them. On a chart shorter than a day an
-    // N-day timeframe reads the period that tf_change compares: the opening of
-    // its first trading date, and the close of its last one. The symbol's own
-    // days are read, so a session argument with hours of its own keeps the
-    // namespace-level answer, as does every other timeframe, a daily or higher
-    // chart and a call outside a running run.
+    // generated class-scope calls spell them. An N-day timeframe reads the
+    // period that tf_change compares: the opening of its first trading date.
+    // time_close is the next period's opening on a chart shorter than a day,
+    // and the end of the last date's session on a daily or longer one. The word
+    // "extended" moves both ends to its own hours. A session argument with
+    // hours of its own keeps the namespace-level answer, as does every other
+    // timeframe and a call outside a running run.
     std::int64_t pine_time(std::int64_t bar_ms, const std::string& tf, const std::string& session,
                            const std::string& tz, const std::string& chart_tf,
                            const std::string& sym_tz, const std::string& sym_session) const;
@@ -2441,8 +2442,8 @@ private:
     // Whether time() with these arguments reads the symbol's own days at `ms`.
     bool reads_own_days(std::int64_t ms, const std::string& session, const std::string& tz) const;
     // The opening or the close of the N-day period `steps` periods on from the
-    // one that holds `ms`, na where there is none. Empty where the count does
-    // not apply.
+    // one that holds `ms`, as pine_time and pine_time_close read them, na where
+    // there is none. Empty where the count does not apply.
     std::optional<std::int64_t> counted_time(std::int64_t ms, const std::string& tf,
                                              const std::string& session, const std::string& tz,
                                              std::int64_t steps, bool close) const;

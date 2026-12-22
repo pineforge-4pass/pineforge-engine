@@ -1,7 +1,8 @@
 // The N-day period that holds a bar takes N trading dates, counted from the first
-// one of the year: time() reads the opening of its first date, time_close() the
-// close of its last one, and an offset in timeframe bars that many periods on.
-// All prices, holidays and early closes are made up.
+// one of the year: time() reads the opening of its first date, and an offset in
+// timeframe bars leads that many periods on. On a chart shorter than a day
+// time_close() is the opening of the next period, in a one-day request the end of
+// the last date's session. All prices, holidays and early closes are made up.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -34,7 +35,9 @@ struct Market {
     bool weekends;        // Whether every date trades.
     Stamp first, last;    // The first and the last date of the chart.
     int minutes;          // The length of a chart bar.
+    Stamp early;          // How much earlier the hours of "extended" open, 0 without any.
 };
+constexpr char extended_hours[] = "0400-2000";
 
 // The five-day markets are closed on these dates. Where their days are listed
 // one by one, 7 January, the last date of a period of two, ends at 13:00.
@@ -56,7 +59,7 @@ struct Period {
 };
 
 // The rule, from the year before the chart to the year after it.
-std::vector<Period> count_periods(const Market& market, int days, bool listed) {
+std::vector<Period> count_periods(const Market& market, int days, bool listed, bool on_chart) {
     std::vector<Period> periods;
     for (int year = year_of(market.first) - 1; year <= year_of(market.last) + 1; ++year) {
         int dates = 0;
@@ -66,6 +69,9 @@ std::vector<Period> count_periods(const Market& market, int days, bool listed) {
             periods.back().close = ending(market, date, listed);
         }
     }
+    // expectation corrected: on the chart the end of the last date's session -> the
+    // opening of the next period, because its bars are shorter than a day.
+    for (std::size_t i = 1; on_chart && i < periods.size(); ++i) periods[i - 1].close = periods[i].open;
     return periods;
 }
 
@@ -108,12 +114,14 @@ struct Reader final : source::PineStrategyHost {
     }
 };
 
-// Reports the first wrong bar of each question.
+// Reports the first wrong bar of each question. The word "extended" keeps the dates
+// of a period, but on the chart both ends come `early`.
 bool compare(const std::string& name, const std::vector<Reader::Row>& rows, std::size_t questions,
-             const std::vector<Question>& asked, const std::vector<Period>& periods) {
+             const std::vector<Question>& asked, const std::vector<Period>& periods, Stamp early) {
     bool ok = true;
     for (std::size_t q = 0; q < questions; ++q) {
         const auto bars_back = static_cast<std::size_t>(asked[q].bars_back);
+        const Stamp shift = asked[q].session == std::string("extended") ? early : 0;
         for (std::size_t i = 0; i < rows.size(); ++i) {
             // No bar lies before the chart's first one.
             Period want{na<Stamp>(), na<Stamp>()};
@@ -121,6 +129,8 @@ bool compare(const std::string& name, const std::vector<Reader::Row>& rows, std:
                 const auto next = std::upper_bound(periods.begin(), periods.end(), rows[i - bars_back].at,
                     [](Stamp at, const Period& period) { return at < period.open; });
                 want = *(next - 1 - asked[q].periods_back);
+                want.open -= shift;
+                want.close -= shift;
             }
             const auto& got = rows[i].answers[q];
             if (got.open == want.open && got.close == want.close) continue;
@@ -140,7 +150,9 @@ bool check(const Market& market, int days, bool listed, const Market* other = nu
         + (listed ? ", listed days" : "") + (other ? ", other symbol" : "");
     Reader reader;
     reader.timeframe = std::to_string(days) + "D";
-    reader.questions = {{"", 0, 0}, {"", 1, 0}, {"", 0, -1}, {"", 0, 1}, {"", 0, 2}, {"", 0, 3}};
+    // The two words count the market's own dates.
+    reader.questions = {{"", 0, 0}, {"", 1, 0}, {"", 0, -1}, {"", 0, 1}, {"", 0, 2}, {"", 0, 3},
+                        {"regular", 0, 0}, {"extended", 0, 0}, {"extended", 0, 1}};
     // An always-open session argument changes nothing on a market that never closes.
     if (market.weekends)
         reader.questions.insert(reader.questions.end(),
@@ -148,6 +160,9 @@ bool check(const Market& market, int days, bool listed, const Market* other = nu
     reader.set_syminfo_timezone(market.zone);
     reader.set_syminfo_session(market.hours);
     bool ready = reader.set_syminfo_string("tickerid", "TEST:A");
+    if (market.early)
+        ready = ready && reader.set_syminfo_string("regular_hours", market.hours)
+            && reader.set_syminfo_string("extended_hours", extended_hours);
     if (listed) {
         // The year before the chart, whose periods the first bars step back to, and the chart's.
         std::vector<std::pair<Stamp, Stamp>> list;
@@ -199,10 +214,10 @@ bool check(const Market& market, int days, bool listed, const Market* other = nu
                   << reader.chart.size() << " and " << reader.requested.size() << '\n';
         return false;
     }
-    const auto periods = count_periods(market, days, listed);
-    const auto requested = other ? count_periods(*other, days, false) : periods;
-    const bool chart = compare(name, reader.chart, reader.questions.size(), reader.questions, periods);
-    return compare(name + ", in a one-day request", reader.requested, 1, reader.questions, requested) && chart;
+    const auto periods = count_periods(market, days, listed, true);
+    const auto requested = count_periods(other ? *other : market, days, listed, false);
+    const bool chart = compare(name, reader.chart, reader.questions.size(), reader.questions, periods, market.early);
+    return compare(name + ", in a one-day request", reader.requested, 1, reader.questions, requested, 0) && chart;
 }
 }  // namespace
 
@@ -211,12 +226,12 @@ int main() {
     const Market markets[] = {
         // 20 December is the 354th date of 2029, the last one of a period of two
         // and of one of three: both opened before the chart.
-        {"round the clock", "24x7", "UTC", 0, 0, day, true, on(2029, 12, 20), on(2030, 1, 10), 240},
+        {"round the clock", "24x7", "UTC", 0, 0, day, true, on(2029, 12, 20), on(2030, 1, 10), 240, 0},
         // The first periods of a year: a step back leads into the year before.
         {"by day", "0930-1600", "America/New_York", 5 * hour, 9 * hour + half, 16 * hour, false,
-         on(2031, 1, 2), on(2031, 1, 31), 120},
+         on(2031, 1, 2), on(2031, 1, 31), 120, 5 * hour + half},
         {"overnight", "1700-1600", "America/New_York", 5 * hour, -7 * hour, 16 * hour, false,
-         on(2031, 1, 2), on(2031, 1, 31), 240},
+         on(2031, 1, 2), on(2031, 1, 31), 240, 0},
     };
     bool ok = true;
     for (const int days : {2, 3}) {

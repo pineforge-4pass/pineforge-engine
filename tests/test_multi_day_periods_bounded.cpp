@@ -66,6 +66,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1265,6 +1266,27 @@ void test_hours_that_end_leave_a_final_period() {
     CHECK(last && stamp == sc.chart.back().timestamp);
 }
 
+// The calendar names the years 1 to 9999. The smallest and the largest time lie in
+// no period, and a source says so at once: it has not begun to walk.
+void test_no_period_outside_the_calendar() {
+    std::printf("test_no_period_outside_the_calendar\n");
+    for (const Scenario& sc : {crypto_daily("ordered", civil(2020, 1, 1), 40),
+                               date_order_fixture("rescanned", true, false)}) {
+        const Partition partition = make_partition(sc, 2, false);
+        CHECK_CTX(partition != nullptr, sc.name);
+        if (!partition) return;
+        for (const std::int64_t ms : {std::numeric_limits<std::int64_t>::min(),
+                                      std::numeric_limits<std::int64_t>::max()}) {
+            std::int64_t open = 0, next = 0;
+            bool last = false;
+            const bool none = !partition->stamp_at(ms, open, last)
+                && !partition->period_bounds(ms, open, next) && partition->stamps_held() == 0;
+            CHECK_CTX(none, sc.name + (ms < 0 ? ", the smallest time" : ", the largest time"));
+            if (!none) return;  // Each further question could walk eight thousand years.
+        }
+    }
+}
+
 // ─── The aggregator's side of the contract ───────────────────────────────────
 
 void test_installs_replace_each_other() {
@@ -1617,6 +1639,7 @@ int main(int argc, char** argv) {
         {"partition", test_held_days_advance_one_observation},
         {"partition", test_no_partition_where_the_table_was_empty},
         {"partition", test_hours_that_end_leave_a_final_period},
+        {"partition", test_no_period_outside_the_calendar},
         {"partition", test_installs_replace_each_other},
         {"partition", test_state_does_not_grow_with_days},
         {"partition", test_generation_ignores_the_chart_partition},

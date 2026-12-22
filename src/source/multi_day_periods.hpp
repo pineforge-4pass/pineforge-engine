@@ -14,7 +14,8 @@
 // feeds' dates in their range. Elsewhere a scheduled date needs no bar.
 // A held daily bar supplies its own timestamp; intraday and unheld dates
 // use the session stamp. Planning proves the periods through the year after
-// the last held date. The source goes on after it, as a live run does.
+// the last held date. The source goes on after it, as a live run does, up to
+// the calendar's last year.
 //
 // The bounded form. The periods are never stored. On ordered feeds a
 // generator walks the feeds once, in time order, turning the sessions it
@@ -99,6 +100,9 @@ struct MultiDayFeeds {
 
 namespace multi_day_detail {
 using ::pineforge::detail::FeedTimes;
+
+// The day after the calendar's last year, 9999 (native_calendar::resolve_civil).
+inline constexpr std::int64_t kCalendarEnd = native_calendar::native_civil_days(10000, 1, 1);
 
 // One ledger for each shared allocation, including the STL's actual rebound
 // object/control request. Its owner keeps a copy of that same allocator.
@@ -407,7 +411,8 @@ private:
         for (;;) {
             if (day_ >= year_end_) {
                 // Once the hours have ended for good, a year has no trading date.
-                if (year_ >= p.last_year && (!goes_on_ || count_ == 0)) return false;
+                if (year_end_ >= kCalendarEnd
+                    || (year_ >= p.last_year && (!goes_on_ || count_ == 0))) return false;
                 ++year_;
                 day_ = native_calendar::native_civil_days(year_, 1, 1);
                 year_end_ = native_calendar::native_civil_days(year_ + 1, 1, 1);
@@ -470,7 +475,7 @@ public:
     }
 
     bool stamp_at(std::int64_t ms, std::int64_t& stamp, bool& last) override {
-        if (ms < first_stamp_) return false;
+        if (ms < first_stamp_ || ms >= kCalendarEnd * kMsPerDay) return false;
         if (recent_.empty() || ms < recent_.front()) restart();
         if (recent_.empty()) return false;
         while (has_next_ && next_ <= ms) advance();
@@ -628,7 +633,7 @@ public:
     }
 
     bool stamp_at(std::int64_t ms, std::int64_t& stamp, bool& last) override {
-        if (ms < first_stamp_) return false;
+        if (ms < first_stamp_ || ms >= kCalendarEnd * kMsPerDay) return false;
         if (recent_.empty() || ms < recent_.front()) restart();
         if (recent_.empty()) return false;
         while (has_next_ && next_ <= ms) advance();
