@@ -1036,11 +1036,11 @@ def command_share_runs(runner, probe: Path, shared: Path, arena_directory: Path,
             check(extent > 0, "native dependency drain wrote no command pages")
         return dependencies, reference_row, reference_bytes
 
-    # One grandchild fits the floor. With 4,000, the edge keys and pending
+    # One grandchild fits the floor. With 8,000, the edge keys and pending
     # keys/values coexist with their handles and cross the first chunk.
     floor = dependency_reference(1)
     check(trade_rows > 0, "orders on every bar produced no T rows")
-    crossing = dependency_reference(4000)
+    crossing = dependency_reference(8000)
     for workload, expect_floor in ((floor, True), (crossing, False)):
         one_x = command_placements(*workload, measurements, expect_floor, trade_peak)
         for supplied in (one_x, 2 * one_x):
