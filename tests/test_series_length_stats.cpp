@@ -554,7 +554,14 @@ void check(const char* subject, MakeFixed make_fixed, SeriesCall series_call,
         }
         pf::OwnedStorage storage;
         series.observe_owned_storage(storage);
-        require(storage.usage().logical_payload_bytes > 0, subject,
+        // ta.correlation holds its values in the window itself, and the block
+        // of a window counts as resident payload. The other classes keep a
+        // history beside their window, which counts as logical payload.
+        const auto usage = storage.usage();
+        const std::uint64_t retained =
+            std::is_same_v<Series, pf::source::SeriesCorrelation>
+                ? usage.resident_payload_bytes : usage.logical_payload_bytes;
+        require(retained > 0, subject,
                 "the retained inputs are reported as owned storage");
     }
 

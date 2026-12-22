@@ -180,8 +180,9 @@ static void test_median_even_and_evict() {
     double m2 = med.compute(60.0);
     CHECK(near(m2, 40.0));
 
-    // na in -> na out (and window unchanged).
-    CHECK(is_na(med.compute(na<double>())));
+    // A missing source leaves the window as it is, and its value stands
+    // (measured on TradingView with owned scripts, 2026-12-22).
+    CHECK(near(med.compute(na<double>()), 40.0));
 }
 
 // --- Median: recompute on an EMPTY buffer routes to compute (and stays na
