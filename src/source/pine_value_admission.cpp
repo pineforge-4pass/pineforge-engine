@@ -1,8 +1,8 @@
 #include "pine_value_admit_doors.hpp"
 #include "pine_value_admission.hpp"
+#include <orders/sizes.hpp>
 #include <pineforge/engine.hpp>
 
-#include <cmath>
 #include <cstddef>
 #include <string_view>
 
@@ -90,19 +90,16 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
                          const std::string& oca_name, double, double,
                          const std::optional<std::string>& comment_profit,
                          const std::optional<std::string>& comment_loss,
-                         const std::optional<std::string>& comment_trailing) {
+                         const std::optional<std::string>& comment_trailing,
+                         const std::string& alert_message, const std::string& alert_profit,
+                         const std::string& alert_loss, const std::string& alert_trailing) {
     admit_text(id, value_field::exit_id);
     admit_text(from_entry, value_field::exit_from_entry);
     admit_comment(comment, value_field::exit_comment);
     admit_exit_leg_comments(comment_profit, comment_loss, comment_trailing);
+    admit_exit_alert_texts(alert_message, alert_profit, alert_loss, alert_trailing);
     admit_text(oca_name, value_field::exit_oca_name);
-    if (std::isfinite(qty_percent) && qty_percent < 0)
-        throw coded<std::runtime_error>(
-            RunFailureCode::pine_invalid_argument,
-            {{"function", "strategy.exit"}, {"argument", "RE10025"}, {"rule", "must_be_positive"}},
-            run_error_bar_prefix() +
-                "Invalid value of the 'qty_percent' argument in 'strategy.exit'. "
-                "A positive value is required.");
+    ::pine::orders::check_share(qty_percent, "strategy.exit");
 }
 
 void admit_strategy_exit_cancel_bracket(const std::string& exit_id,

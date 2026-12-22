@@ -170,7 +170,7 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // windows cannot change the union, while changing the first window can
 // change origin and trading-date assignment.
 //
-// Except for the masked multi-window case below:
+// Except for the masked multi-window case below, and where F makes all windows count from a later date:
 // Trading date is the civil date of the final nominal UNMASKED recurring
 // coverage endpoint minus one instant, computed in civil minutes before
 // weekday masks and before UTC DST-gap collapse. A rejected mask or empty

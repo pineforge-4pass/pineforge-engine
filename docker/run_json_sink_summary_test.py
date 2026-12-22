@@ -32,7 +32,9 @@ def test_paid_open_entry_summary():
 @pytest.mark.parametrize("pnls, best, worst, drawdown", [
     ((-4.0, -12.0), -4.0, -4.0, -16.0),
     ((3.0, 15.0), 3.0, 3.0, 0.0),
-    ((-8.0,), 0.0, 0.0, -8.0),
+    # expectation corrected: 0.0 -> null, because docs/pages/report-schema.md
+    # says "null when no trade has closed" and the only trade here is open.
+    ((-8.0,), None, None, -8.0),
 ])
 def test_closed_trade_extrema(tmp_path, route, pnls, best, worst, drawdown):
     import test_run_json_sink_fd as fd

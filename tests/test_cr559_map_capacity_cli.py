@@ -14,9 +14,11 @@ T0 = 1704067200000
 CASES = {
     "finite_boundary": (50000, 7, 0),
     "finite_refusal": (50001, 7, 1),
-    "omitted_a": (50003, 11, 0),
+    # expectation corrected: 0 -> 1 for the two omitted cases, because a script's map
+    # ends at 50,000 pairs, as on TradingView.
+    "omitted_a": (50003, 11, 1),
     "zero_a": (50003, 11, 0),
-    "omitted_b": (50009, 23, 0),
+    "omitted_b": (50009, 23, 1),
     "zero_b": (50009, 23, 0),
     "negative_option": (50003, 11, 2),
 }
@@ -114,39 +116,42 @@ def check(out):
     documents = {}
     for name, (_, _, expected_exit) in CASES.items():
         documents[name] = read_case(out, name, expected_exit)
-    refusal = documents["finite_refusal"]
-    require(set(refusal) == {"engine", "error", "code", "args"},
-            "refusal published a success/partial trade report")
-    require(refusal["code"] == "pine_map_capacity_exceeded", "wrong finite refusal")
-    require(refusal["args"] == {
-        "code": "RE10070", "maxSize": 50000, "currSize": 50001, "bar_index": 1,
-    }, "wrong actual boundary/current/bar context")
-    require(refusal["error"].endswith(
-        "Error on bar 1: A map cannot have more than 50000 key-value pairs. "
-        "The current size is 50001."), "wrong canonical capacity message")
+    # The default is the same end as the number 50000, so all three stop alike.
+    for name in ("finite_refusal", "omitted_a", "omitted_b"):
+        refusal = documents[name]
+        require(set(refusal) == {"engine", "error", "code", "args"},
+                f"{name}: refusal published a success/partial trade report")
+        require(refusal["code"] == "pine_map_capacity_exceeded", f"{name}: wrong refusal")
+        require(refusal["args"] == {
+            "code": "RE10070", "maxSize": 50000, "currSize": 50001, "bar_index": 1,
+        }, f"{name}: wrong actual boundary/current/bar context")
+        require(refusal["error"].endswith(
+            "Error on bar 1: A map cannot have more than 50000 key-value pairs. "
+            "The current size is 50001."), f"{name}: wrong canonical capacity message")
     negative = documents["negative_option"]
     # expectation corrected: arguments -> limit_map_pairs, because the parser names this flag.
     require(negative["code"] == "run_request_invalid" and
             negative["args"] == {"option": "limit_map_pairs"},
             "negative option did not fail at the CLI parser")
     quantities = {}
-    for name in ("finite_boundary", "omitted_a", "zero_a", "omitted_b", "zero_b"):
+    # expectation corrected: five cases -> three that run, because a script's map ends at
+    # 50,000 pairs, as on TradingView. Only a zero takes that end away.
+    for name in ("finite_boundary", "zero_a", "zero_b"):
         pairs, salt, _ = CASES[name]
         quantities[name] = check_success(documents[name], pairs, salt)
-    require(quantities["omitted_a"] == quantities["zero_a"] and
-            quantities["omitted_b"] == quantities["zero_b"], "zero differs from omission")
-    require(quantities["omitted_a"] != quantities["omitted_b"],
+    require(quantities["zero_a"] != quantities["zero_b"],
             "meaningful inputs produced identical map observations")
     raw = {path.name: digest(path) for path in sorted(out.iterdir())
            if path.suffix in (".stdout", ".stderr", ".exit")}
     require(len(raw) == 3 * len(CASES), "unexpected or missing runtime raw artifacts")
     write_json(out / "outcome.json", {
-        "checked_cases": len(documents), "success_cases": 5, "control_cases": 2,
+        "checked_cases": len(documents), "success_cases": 3, "control_cases": 2,
+        "default_refusal_cases": 2,
         "raw_artifact_count": len(raw), "raw_sha256": raw,
         "quantities": quantities,
         "finite_refusal": "CONTROL: real 50001st pair; no success report",
         "historical_baseline_red": "NOT ESTABLISHED",
-        "default_policy": "omitted and zero both exceeded 50000 on exact staged pair",
+        "default_policy": "omitted stopped at pair 50001 and zero exceeded 50000 on exact staged pair",
     })
     print(f"CR559 CLI: {len(documents)} cases checked; finite refusal is CONTROL")
 

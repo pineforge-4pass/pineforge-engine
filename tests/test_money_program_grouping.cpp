@@ -173,10 +173,10 @@ bool fee_and_step_boundaries() {
     ok &= check("zero percent preserves price", size(settings, 1.0000000004, 1), 0);
     settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerUnit, 4e-10);
     ok &= check("unit charge preserves sum", size(settings, 1, 1), 0);
-    // expectation corrected: 1999999999 -> 2000000000, because the fee leaves
-    // 1,999,999,999.50, a half that rounds up before division.
+    // expectation corrected: 2000000000 -> 1999999999, because the money is rounded
+    // before the fee comes off (recorded on TradingView): r(2,000,000,000.25) - 0.75.
     settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 0.75);
-    ok &= check("per-order fee", size(settings, 1, 2'000'000'000.25), 2'000'000'000);
+    ok &= check("per-order fee", size(settings, 1, 2'000'000'000.25), 1'999'999'999);
     return ok;
 }
 
@@ -368,6 +368,15 @@ bool quantity_at_call() {
         ok &= compare(1, 1'000'000'000'001.4, 1, orders::none, orders::none);
         ok &= compare(1, 10, 1, 1'000'000'000'000.4, 1'000'000'000'000);
         ok &= compare(1, 10, 1, 1'000'000'000'001.4, orders::none);
+        // Recorded on TradingView: 1e20 units stop the script. An order of 1e100 to
+        // 1e307 units is dropped and the script runs on. Where between 1e20 and 1e100
+        // the answer changes isn't recorded, so every size below 1e100 stops.
+        ok &= compare(1, 10, 1, 1e20, orders::none);
+        ok &= compare(1, 10, 1, 9e99, orders::none);
+        ok &= compare(1, 10, 1, 1e100, 0);
+        ok &= compare(1, 10, 1, 1e307, 0);
+        ok &= compare(1, 1e20, 1, orders::none, orders::none);
+        ok &= compare(1, 1e100, 1, orders::none, 0);
 
         Settings settings{1, 1, 1};
         settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 2, 100);

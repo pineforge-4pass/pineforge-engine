@@ -165,6 +165,18 @@ class FingerprintSettingsTests(unittest.TestCase):
         self.assertEqual(actual["digest"], expected["digest"])
         self.assertEqual(actual["provenance"], expected["provenance"])
 
+    def test_account_rate_is_the_curve_the_engine_was_handed(self):
+        # The run begins a minute after midnight on 1 January 1970. The pair's first
+        # whole day is the 2nd, and its close counts from the end of that day on.
+        (self.root / "rates.json").write_text(
+            json.dumps({"1969-12-31": 1.1, "1970-01-01": 1.2, "1970-01-02": 1.3}), encoding="utf-8")
+        (self.root / "inputs.json").write_text(json.dumps({"runtime_overrides": {
+            "account_currency_fx_daily_close_json": "rates.json"}}), encoding="utf-8")
+        lib = _FakeLibrary()
+        lib.strategy_set_account_currency_fx_series = mock.Mock(return_value=0)
+        curve = self._fingerprint(lib)["provenance"]["runtime"]["account_currency_fx_series"]
+        self.assertEqual((curve["points"], curve["first_effective_ms"]), (1, 2 * 24 * 3_600_000))
+
 
 if __name__ == "__main__":
     unittest.main()

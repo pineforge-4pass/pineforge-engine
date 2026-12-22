@@ -803,6 +803,74 @@ void convert_identity_or_warn_sites() {
         kToAccountNoRate, "USDT", "EUR", "EUR", "USDT", kStartMs);
 }
 
+// The call generated code makes for both conversions: the supplied rate where
+// one is in effect, the helper elsewhere. TradingView returns na from
+// strategy.convert_to_account on the bars before the first rate, and the rate
+// from then on. The same rule for convert_to_symbol has no recording.
+void conversions_around_the_first_rate() {
+    using Dir = source::PineStrategyHost::CurrencyConversionDirection;
+    const auto bars = tape(5);
+    const std::vector<double> amount(5, 1000.0);
+    const struct {
+        const char* name;
+        const char* symbol;
+        int first_rate;  // the bar the series begins at, or -1 for no series
+        std::vector<double> to_account;
+        std::vector<double> to_symbol;
+        bool warns;
+    } rows[] = {
+        {"series from the third bar", "USDT", 2, {kNaN, kNaN, 1250.0, 1250.0, 1250.0},
+         {kNaN, kNaN, 800.0, 800.0, 800.0}, true},
+        {"series from the first bar", "USDT", 0, std::vector<double>(5, 1250.0),
+         std::vector<double>(5, 800.0), false},
+        {"no series", "USDT", -1, amount, amount, true},
+        {"equal currencies", "EUR", 2, amount, amount, false},
+    };
+    const auto same = [](double got, double want) {
+        return std::isnan(want) ? std::isnan(got) : got == want;
+    };
+    for (const auto& row : rows) {
+        g_case = row.name;
+        ConversionHost host;
+        symbol_currency(host, row.symbol);
+        if (row.first_rate >= 0) {
+            const std::int64_t stamp = bars[static_cast<std::size_t>(row.first_rate)].timestamp;
+            const double rate = 1.25;
+            CHECK(strategy_set_account_currency_fx_series(handle(host), &stamp, &rate, 1) == 0);
+        }
+        std::vector<double> to_account, to_symbol;
+        host.body = [&](ConversionHost& self, const Bar& bar) {
+            const bool rate = self.has_account_currency_fx_at(bar.timestamp);
+            to_account.push_back(
+                rate ? self.strategy_convert_to_account(1000.0, "EUR", bar.timestamp)
+                     : self.strategy_convert_identity_or_warn(1000.0, Dir::to_account, 0, "EUR",
+                                                              bar.timestamp));
+            to_symbol.push_back(
+                rate ? self.strategy_convert_to_symbol(1000.0, "EUR", bar.timestamp)
+                     : self.strategy_convert_identity_or_warn(1000.0, Dir::to_symbol, 1, "EUR",
+                                                              bar.timestamp));
+        };
+        run(host, bars);
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.last_error().empty());
+        CHECK(to_account.size() == 5 && to_symbol.size() == 5);
+        for (std::size_t i = 0; i < to_symbol.size() && i < 5; ++i) {
+            CHECK(same(to_account[i], row.to_account[i]));
+            CHECK(same(to_symbol[i], row.to_symbol[i]));
+        }
+        // One warning for each call site, at the first bar that had no rate.
+        CHECK(warnings(host)
+              == (row.warns ? "[{\"args\":" + refusal_args("convert_to_symbol", "rate_unavailable",
+                                                           "EUR", "USDT", "EUR", "USDT",
+                                                           bars[0].timestamp)
+                                  + ",\"code\":\"" + kCode + "\"},{\"args\":"
+                                  + refusal_args("convert_to_account", "rate_unavailable", "USDT",
+                                                 "EUR", "EUR", "USDT", bars[0].timestamp)
+                                  + ",\"code\":\"" + kCode + "\"}]"
+                            : std::string("[]")));
+    }
+}
+
 struct BarAnswer {
     std::int64_t time_ms;
     bool has_rate;
@@ -1052,6 +1120,7 @@ int main() {
          ignored_invalid_returns_na_with_diagnostic},
         {"rerun_reset_and_diagnostic_dedup", rerun_reset_and_diagnostic_dedup},
         {"convert_identity_or_warn_sites", convert_identity_or_warn_sites},
+        {"conversions_around_the_first_rate", conversions_around_the_first_rate},
         {"immutable_native_curve_presence", immutable_native_curve_presence},
         {"stream_warmup_rejection", stream_warmup_rejection},
         {"source_state_hash_presence_coverage", source_state_hash_presence_coverage},

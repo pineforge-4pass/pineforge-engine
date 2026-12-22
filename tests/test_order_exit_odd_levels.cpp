@@ -24,8 +24,10 @@ struct Strategy final : source::PineStrategyHost {
     explicit Strategy(double tick) {
         if (tick == 2) syminfo_.tickerid = "XEX:ABC1!";
         syminfo_.mintick = syminfo_mintick_ = tick;
-        set_syminfo_metadata("pricescale", 1);
-        set_syminfo_metadata("minmove", tick);
+        // A tick below one is a single step of its own scale.
+        const double scale = tick < 1 ? std::round(1 / tick) : 1;
+        set_syminfo_metadata("pricescale", scale);
+        set_syminfo_metadata("minmove", tick * scale);
         syminfo_.qty_step = qty_step_ = 1;
         initial_capital_ = config_.initial_capital = 10'000;
         commission_value_ = config_.commission_value = 0;
@@ -66,6 +68,27 @@ struct Strategy final : source::PineStrategyHost {
         link_.end();
     }
 
+    // Hold a lot from 3000 and call there. The next bar opens 10 against it
+    // and goes on to 60. Every price is on a tick of 0.01 and of 10.
+    void run_far(int d, const OrderLink::Exit& call) {
+        play(0, 3000, 3000, [&](const auto&, bool) {
+            strategy_entry("lot", d > 0, none, none, 1);
+        });
+        play(1, 3000, 3000, [&](const auto&, bool) { link_.exit(call); });
+        play(2, 3000 - d * 10, 3000 - d * 60, [](const auto&, bool) {});
+        link_.end();
+    }
+
+    // Hold a lot from one price and call there. The next bar goes to the other.
+    void run_through(int d, const OrderLink::Exit& call, double from, double to) {
+        play(0, from, from, [&](const auto&, bool) {
+            strategy_entry("lot", d > 0, none, none, 1);
+        });
+        play(1, from, from, [&](const auto&, bool) { link_.exit(call); });
+        play(2, from, to, [](const auto&, bool) {});
+        link_.end();
+    }
+
     int pending() const { return link_.standing_orders({}); }
 };
 
@@ -91,10 +114,8 @@ void expect_held(const char* name, int d, double tick, Strategy& s) {
     }
 }
 
-void expect_exit(const char* name, int d, double tick, const OrderLink::Exit& call, double open,
-                 double end, double expected, const char* leg) {
-    Strategy s(tick);
-    s.run_exit(d, call, open, end);
+void expect_trade(const char* name, int d, double tick, Strategy& s, double expected,
+                  const char* leg) {
     if (std::isnan(expected)) return expect_held(name, d, tick, s);
     if (s.closed_trade_count() != 1) {
         ++failures;
@@ -109,6 +130,20 @@ void expect_exit(const char* name, int d, double tick, const OrderLink::Exit& ca
                   << " on bar 2, got " << trade.exit_comment << " at " << trade.exit_price
                   << " on bar " << trade.exit_bar_index << '\n';
     }
+}
+
+void expect_exit(const char* name, int d, double tick, const OrderLink::Exit& call, double open,
+                 double end, double expected, const char* leg) {
+    Strategy s(tick);
+    s.run_exit(d, call, open, end);
+    expect_trade(name, d, tick, s, expected, leg);
+}
+
+void expect_far(const char* name, int d, double tick, const OrderLink::Exit& call,
+                double expected, const char* leg) {
+    Strategy s(tick);
+    s.run_far(d, call);
+    expect_trade(name, d, tick, s, expected, leg);
 }
 
 // Rule 12a: the machine needs both choices before it knows the lot's price.
@@ -313,6 +348,112 @@ void host_levels(int d, double tick) {
         s.strategy_exit("out", "lot", stop, none, none, none, none, 100, {}, none, {}, -inf);
     });
 }
+
+// Below zero a level between two ticks stands on the lower one if a rising
+// price reaches it, and on the upper one if a falling price does. The rule is
+// recorded on TradingView; the prices here are our own.
+void levels_below_zero(int d) {
+    for (const double level : {-18.4, -18.6}) {
+        auto limit = whole_exit(), stop = whole_exit(), trail = whole_exit();
+        limit.limit = stop.stop = trail.trail_price = level;
+        trail.trail_offset = 0;
+        const struct { const OrderLink::Exit& call; bool rising; const char* leg; } rows[] = {
+            {limit, d > 0, "limit"}, {stop, d < 0, "stop"}, {trail, d > 0, "trail"}};
+        for (const auto& row : rows) {
+            Strategy s(1);
+            s.run_through(d, row.call, row.rising ? -30 : -8, row.rising ? -8 : -30);
+            expect_trade("level below zero", d, 1, s, row.rising ? -19 : -18, row.leg);
+        }
+    }
+}
+
+// More price steps than a signed 64-bit count holds. The rule is recorded on
+// TradingView; the prices here are our own. A tick of 0.01 is one step, a tick
+// of 10 is ten. The count is held at -2^63 or at 2^63 - 1, and a level that a
+// rising price reaches takes one tick more there and wraps.
+void far_levels(int d, double tick) {
+    const bool one_step = tick < 1;
+    const double open = 3000 - d * 10;
+    // Whether the next open is already past the level. Ten times 2^63 - 1
+    // wraps to -10 and ten times -2^63 to 0. The steps of -1.3e19 wrap to
+    // 2^64 - 1.3e19 = 5446744073709551616, and those of 1.3e19 to its negative.
+    const struct {
+        const char* name;
+        double price;
+        struct { bool one_step, ten_steps; } rising, falling;
+    } rows[] = {
+        {"level -4e300", -4e300, {false, true}, {false, false}},
+        {"level -1.3e19", -1.3e19, {false, false}, {false, true}},
+        {"level 1.3e19", 1.3e19, {true, true}, {true, false}},
+        {"level 4e300", 4e300, {true, true}, {true, false}},
+    };
+    for (const auto& row : rows) {
+        for (const bool rising : {true, false}) {
+            // A rising price reaches the limit of a long lot and the stop of a short one.
+            const bool limit = rising == (d > 0);
+            auto call = whole_exit();
+            (limit ? call.limit : call.stop) = row.price;
+            const auto& side = rising ? row.rising : row.falling;
+            const bool past = one_step ? side.one_step : side.ten_steps;
+            expect_far(row.name, d, tick, call, past ? open : none, limit ? "limit" : "stop");
+        }
+    }
+    // As a distance, -2e19 ticks from 3000 are held like -4e300.
+    auto call = whole_exit();
+    (d > 0 ? call.profit : call.loss) = -2e19;
+    expect_far("distance -2e19", d, tick, call, one_step ? none : open, d > 0 ? "limit" : "stop");
+}
+
+// The rule is recorded on TradingView; the prices here are our own.
+void far_trails(int d, double tick) {
+    namespace om = order_machine;
+    const bool one_step = tick < 1;
+    const double open = 3000 - d * 10;
+    // The start is past at the call, so the best price is 3000. The stop does
+    // not wrap: 5e17 ticks are inside the range of the count, 1.2e18 ticks are
+    // beyond it at ten steps a tick, and 2e19 always. A near stop goes on working.
+    for (const double offset : {5e17, 1.2e18, 2e19}) {
+        auto call = whole_exit();
+        call.trail_price = 3000 - d * 100;
+        call.trail_offset = offset;
+        expect_far("far trail stop", d, tick, call, none, "trail");
+        call.stop = 3000 - d * 50;
+        expect_far("far trail stop beside a near stop", d, tick, call, call.stop, "stop");
+    }
+
+    // The count of these starts ends at -2^63 ticks. A falling price never gets
+    // there. For a rising one it is past at the call, so the best price is 3000
+    // and the stop one tick off. Ten times -2^63 wraps to zero, but only a start
+    // of zero ticks runs from the call.
+    const struct { const char* name; double price, points; } starts[] = {
+        {"far start", d * 7e300, none},
+        {"infinite start", d * inf, none}, // derived: it counts like a huge one
+        {"far start by points", none, 3e19},
+    };
+    for (const auto& start : starts) {
+        auto call = whole_exit();
+        call.trail_price = start.price;
+        call.trail_points = start.points;
+        call.trail_offset = 1;
+        expect_far(start.name, d, tick, call, d > 0 ? open : none, "trail");
+    }
+    const auto steps = om::fill_run_grid(tick, 1, one_step ? 100 : 1, one_step ? 1 : 10).prices;
+    const double level = source::counted_exit_level(tick, steps, {om::Price::Trail, d * 7e300},
+                                                    d > 0 ? om::Side::Sell : om::Side::Buy);
+    if (level != -0x1p63 * tick) {
+        ++failures;
+        std::cerr << "far start side " << d << " tick " << tick << ": expected " << -0x1p63 * tick
+                  << ", got " << level << '\n';
+    }
+
+    // The other way the count is held at 2^63 - 1: past for a falling price,
+    // not for a rising one. Ten times that is -10, and it is the other way round.
+    auto other = whole_exit();
+    other.trail_price = -d * 7e300;
+    other.trail_offset = 1;
+    expect_far("far start on the other side", d, tick, other, (d > 0) != one_step ? open : none,
+               "trail");
+}
 } // namespace
 
 int main() {
@@ -328,6 +469,13 @@ int main() {
             trail_levels(d, tick);
             offset_with_sibling(d, tick);
             host_levels(d, tick);
+        }
+    }
+    for (int d : {1, -1}) levels_below_zero(d);
+    for (double tick : {0.01, 10.0}) {
+        for (int d : {1, -1}) {
+            far_levels(d, tick);
+            far_trails(d, tick);
         }
     }
     return failures ? 1 : 0;

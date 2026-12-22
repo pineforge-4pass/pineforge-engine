@@ -697,10 +697,12 @@ void multi_day_shared_params_and_sources_census() {
 
 // Closed-form UTC daily opens are independent of the generator's walk/restart
 // algorithm. Caller-owned input and reference tables live outside the census.
-std::vector<int64_t> utc_period_opens(int year, std::size_t input_days, int days) {
+// The plan proves one year after the last input day; the source goes on.
+std::vector<int64_t> utc_period_opens(int year, std::size_t input_days, int days,
+                                      int years_after = 1) {
     const auto begin = native_calendar::native_civil_days(year, 1, 1);
     const auto last_year = native_calendar::native_civil_date(
-        begin + static_cast<int64_t>(input_days) - 1).year + 1;
+        begin + static_cast<int64_t>(input_days) - 1).year + years_after;
     std::vector<int64_t> result;
     for (auto y = static_cast<int64_t>(year); y <= last_year; ++y) {
         const auto start = native_calendar::native_civil_days(y, 1, 1);
@@ -717,6 +719,7 @@ void multi_day_generator_answers_copy_restart_and_release_census() {
         std::optional<std::size_t> cold_requests, warm_requests;
         for (const std::size_t input_days : {43u, 277u, 803u}) {
             const auto opens = utc_period_opens(2024, input_days, days);
+            const auto later = utc_period_opens(2024, input_days, days, 2);
             std::vector<Bar> chart, aux;
             const auto begin = native_calendar::native_civil_days(2024, 1, 1) * kMsPerDay;
             for (std::size_t i = 0; i < input_days; ++i) {
@@ -739,7 +742,7 @@ void multi_day_generator_answers_copy_restart_and_release_census() {
             CHECK(parsed.has_value());
             if (!parsed) continue;
             TimeframeAggregator reference("D", "1");
-            reference.set_native_periods(opens, opens, CalendarPeriod::DAY);
+            reference.set_native_periods(later, later, CalendarPeriod::DAY);
             // Resolve the same calendar paths before measuring retained owners.
             {
                 auto warm = source::make_multi_day_period_source(feeds);
@@ -747,7 +750,7 @@ void multi_day_generator_answers_copy_restart_and_release_census() {
                 if (!warm) continue;
                 int64_t stamp = 0;
                 bool last = false;
-                CHECK(warm->stamp_at(opens.back(), stamp, last));
+                CHECK(warm->stamp_at(later.back(), stamp, last));
             }
             AllocationCensus census;
             {
@@ -799,14 +802,17 @@ void multi_day_generator_answers_copy_restart_and_release_census() {
                 }
 
                 const auto question = [&](int64_t ms) {
-                    const auto after = std::upper_bound(opens.begin(), opens.end(), ms);
+                    const auto after = std::upper_bound(later.begin(), later.end(), ms);
                     for (const auto& partition : {ordered, rescanned}) {
                         int64_t stamp = -1;
                         bool last = false;
-                        CHECK(partition->stamp_at(ms, stamp, last) == (after != opens.begin()));
-                        if (after != opens.begin()) {
+                        CHECK(partition->stamp_at(ms, stamp, last) == (after != later.begin()));
+                        if (after != later.begin()) {
                             CHECK(stamp == *(after - 1));
-                            CHECK(last == (after == opens.end()));
+                            // expectation corrected: the final flag from the
+                            // plan's last open on, set -> not set, because the
+                            // source goes on after the plan's end.
+                            CHECK(!last);
                         }
                     }
                     CHECK(one.bucket_open_ms(ms) == reference.bucket_open_ms(ms));
@@ -824,7 +830,7 @@ void multi_day_generator_answers_copy_restart_and_release_census() {
                     question(ms);
                     question(ms + 1);
                 }
-                question(opens.back() + 2 * kMsPerDay); // nominal last-bound fallback
+                question(opens.back() + 2 * kMsPerDay); // after the plan's last open
                 check_external_census(one, two);
                 const auto warm = external_storage(one, two);
                 if (warm_requests) CHECK(*warm_requests == global_allocation::live_bytes);

@@ -5,12 +5,16 @@
 //   trades   this many closed trades, one for each bar from the second bar on
 //   list     this many numbers added to the script's own list on every bar
 //   stop     the script ends with its own error on this bar, counted from 1
+//   waiting  this many orders that wait far below the market
+//   lots     this many open lots
+//   exits    1 for an exit of its own for each lot
 #include <pineforge/engine.hpp>
 #include <pineforge/log.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -30,6 +34,14 @@ constexpr char kRequests[] =
     R"("heikinashi":false,"lookahead":"barmerge.lookahead_on",)"
     R"("symbol":"syminfo.tickerid","timeframe":"1D"}],"unresolved":[],"version":1})";
 
+// The calls that keep the waiting orders and the open lots: in a loop, with names
+// that are made while it runs.
+constexpr char kBook[] =
+    R"({"version":1,"calls":[{"call":"cancel","id":"dynamic"},{"call":"close","id":"dynamic"},)"
+    R"({"call":"entry","id":"dynamic","comment":"absent","context":"repeatable"},)"
+    R"({"call":"entry","id":"dynamic","comment":"absent","context":"repeatable"},)"
+    R"({"call":"exit","id":"dynamic","from_entry":"dynamic","comment":"absent","context":"repeatable"}]})";
+
 // What the environment says about the work files while this library is loaded.
 const std::string kWorkFileBytes = [] {
     const char* most = std::getenv("PINEFORGE_WORK_FILE_LIMIT_BYTES");
@@ -43,6 +55,9 @@ public:
     int trades = 0;
     int list = 0;
     int stop = 0;
+    int waiting = 0;
+    int lots = 0;
+    int exits = 0;
 
     MemoryStrategy() {
         configure_pine_strategy({});
@@ -72,7 +87,8 @@ public:
         closes_[static_cast<std::size_t>(request)] = bar.close;
     }
 
-    void on_source_bar(const pineforge::Bar&) override {
+    void on_source_bar(const pineforge::Bar& bar) override {
+        if (waiting || lots) keep_book(bar.close);
         if (bar_index_ + 1 == stop)
             pineforge::pine_runtime_error("the script stops here, its work files may hold "
                                           + kWorkFileBytes + " bytes");
@@ -91,8 +107,29 @@ public:
     }
 
 private:
+    // Each of the first 100 bars adds a hundredth of the orders and of the lots. After
+    // that the oldest of each goes on every bar, and a new one comes. The quantity is
+    // small, so that the starting capital pays for all lots.
+    void keep_book(double price) {
+        constexpr double unset = std::numeric_limits<double>::quiet_NaN();
+        constexpr double quantity = 0.01;
+        const int parts = std::min(bar_index_ + 1, 100);
+        const int gone = std::max(bar_index_ - 99, 0);
+        if (gone && waiting) strategy_cancel("W" + std::to_string(gone - 1));
+        if (gone && lots) strategy_close("L" + std::to_string(gone - 1));
+        for (; waiting && placed_ < waiting / 100 * parts + gone; ++placed_)
+            strategy_entry("W" + std::to_string(placed_), true, price / 2, unset, quantity);
+        for (; lots && bought_ < lots / 100 * parts + gone; ++bought_) {
+            const std::string lot = std::to_string(bought_);
+            strategy_entry("L" + lot, true, unset, unset, quantity);
+            if (exits) strategy_exit("X" + lot, "L" + lot, price * 10, price / 10);
+        }
+    }
+
     std::vector<double> closes_;
     std::vector<double> own_list_;
+    int placed_ = 0;
+    int bought_ = 0;
 };
 
 MemoryStrategy& host(pf_strategy_t state) {
@@ -122,6 +159,9 @@ PF_API void strategy_set_input(pf_strategy_t state, const char* key, const char*
     if (name == "trades") host(state).trades = std::atoi(value);
     if (name == "list") host(state).list = std::atoi(value);
     if (name == "stop") host(state).stop = std::atoi(value);
+    if (name == "waiting") host(state).waiting = std::atoi(value);
+    if (name == "lots") host(state).lots = std::atoi(value);
+    if (name == "exits") host(state).exits = std::atoi(value);
 }
 
 PF_API void strategy_set_override(pf_strategy_t state, const char* key, const char* value) {
@@ -138,6 +178,18 @@ PF_API int strategy_capabilities_receipt(pf_strategy_t, char* json, std::size_t 
     *required = sizeof kRequests;
     if (capacity < sizeof kRequests) return PF_SETTINGS_BUFFER_TOO_SMALL;
     std::memcpy(json, kRequests, sizeof kRequests);
+    return PF_SETTINGS_OK;
+}
+
+PF_API std::uint32_t strategy_order_shapes_api_version() { return 1; }
+
+// Without the orders and lots that it keeps, the strategy states nothing of its calls.
+PF_API int strategy_order_shapes_receipt(pf_strategy_t state, char* json, std::size_t capacity,
+                                         std::size_t* required, char*, std::size_t) {
+    if (!host(state).waiting && !host(state).lots) return PF_SETTINGS_UNSUPPORTED;
+    *required = sizeof kBook;
+    if (capacity < sizeof kBook) return PF_SETTINGS_BUFFER_TOO_SMALL;
+    std::memcpy(json, kBook, sizeof kBook);
     return PF_SETTINGS_OK;
 }
 

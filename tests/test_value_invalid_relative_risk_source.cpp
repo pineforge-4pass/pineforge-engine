@@ -102,7 +102,7 @@ public:
         if (shape == Shape::InfiniteConfigured) {
             // Test-only injection bypasses the S setter: configured infinity
             // must not be counted as engine-derived at the threshold use.
-            if (index == 0) fixture_value_invalid_drawdown_limit(operand, true);
+            if (index == 0) adapter_.set_risk_max_drawdown(operand, true);
             return;
         }
         if (index == 0) {
@@ -199,7 +199,9 @@ void row15_finite_relative_sum_overflow() {
     const Case cases[] = {
         {Shape::Profit, "row15_known_profit_sum", 3, false},
         {Shape::Loss, "row15_known_loss_sum", 3, false},
-        {Shape::Trail, "row15_known_trail_sum", 39, true},
+        // A trail's stop stays the number it is beyond the count, so without an
+        // offset the price is at it at the next look.
+        {Shape::Trail, "row15_known_trail_sum", 3, false},
         {Shape::PendingProfit, "row15_fill_profit_sum", 1, false},
         {Shape::PendingLoss, "row15_fill_loss_sum", 1, false},
     };

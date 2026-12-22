@@ -252,7 +252,7 @@ private:
         std::string input_tf;
         std::string script_tf;
         bool bar_magnifier = false;
-        int magnifier_samples = 4;
+        int magnifier_samples = 4;  // This and the four below are kept for the state hash only.
         MagnifierDistribution distribution = MagnifierDistribution::ENDPOINTS;
         bool volume_weighted = false;
         int volume_weighted_min_samples = 2;

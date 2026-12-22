@@ -2,6 +2,7 @@
 #include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/run_failure.hpp>
 
+#include "engine_internal.hpp"
 #include "memory_plan.hpp"
 #include "native_calendar_memo.hpp"
 #include "runtime_ambient.hpp"
@@ -713,6 +714,8 @@ bool resolve_day_from_open(const SessionCalendar& cal, const CivilDate& open_dat
                 }
             }
         }
+        // Windows that name their days can all close before the date they count from.
+        nominal_end_cm = std::max(nominal_end_cm, civil_minutes(add_days(open_date, named_date_ahead(cal)), 1));
     }
     if (dense) {
         spans.reserve(limit);
@@ -953,6 +956,11 @@ IntervalDays* held_interval_days(const Matches& matches) {
 // when the calling thread holds none.
 IntervalDays& interval_days_set(const SessionCalendar& calendar) {
     const auto root = tz_util::ZoneRestoreScope::database_root();
+    // A calendar out of a set of the present round is that set's own.
+    for (std::size_t i = 0; i < tl_round_sets; ++i)
+        if (&tl_interval_days[i]->calendar == &calendar
+            && std::string_view(tl_interval_days[i]->zone_root) == root)
+            return *tl_interval_days[i];
     IntervalDays* const held = held_interval_days([&](const IntervalDays& set) {
         return std::string_view(set.zone_root) == root
             && same_calendar_value(set.calendar, calendar);
@@ -1105,7 +1113,8 @@ std::pair<int64_t, int64_t> calendar_day_bounds(const CivilDate& trading_date,
 
 template <class ReadDay>
 std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeUnit unit,
-                                          int count, CivilDate trading_date, ReadDay read_day) {
+                                          int count, CivilDate trading_date, ReadDay read_day,
+                                          internal::WeekCount weeks = internal::WeekCount::from_1969) {
     const int64_t trading_days = days_from_civil(trading_date.year,
                                                  static_cast<unsigned>(trading_date.month),
                                                  static_cast<unsigned>(trading_date.day));
@@ -1120,13 +1129,9 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
         first_trading = civil_from_days(key);
         next_trading = civil_from_days(next_key);
     } else if (unit == TimeframeUnit::Week) {
-        const int dow_mon0 = (weekday_sun0(trading_date) + 6) % 7;
-        const int64_t monday_days = trading_days - dow_mon0;
-        const int64_t week_i = floor_div(monday_days - kWeekZeroMondayDays, 7);
-        key = floor_div(week_i, count) * count;
-        next_key = key + count;
-        first_trading = civil_from_days(kWeekZeroMondayDays + key * 7);
-        next_trading = civil_from_days(kWeekZeroMondayDays + next_key * 7);
+        const auto dates = internal::week_period(trading_days, count, weeks);
+        first_trading = civil_from_days(dates.first);
+        next_trading = civil_from_days(dates.last + 1);
     } else if (unit == TimeframeUnit::Month) {
         const int64_t month_i =
             static_cast<int64_t>(trading_date.year) * 12 + (trading_date.month - 1);
@@ -1156,7 +1161,7 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     const auto nominal_day = [&](int64_t ordinal) -> decltype(read_day(ordinal)) {
         if (cal.dated()) return read_day(ordinal);
         const CivilDate date = civil_from_days(ordinal);
-        for (int offset : {0, -1, 1, -2, 2}) {
+        for (int offset : {0, -1, 1, -2, 2, -named_date_ahead(cal)}) {
             auto day = read_day(ordinal + offset);
             if (day && same_civil_date(day->nominal_date, date)) return day;
         }
@@ -1193,13 +1198,13 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     return core;
 }
 
-std::optional<PeriodCore> calendar_core(const SessionCalendar& cal,
-                                        TimeframeUnit unit, int count, int64_t ms) {
+std::optional<PeriodCore> calendar_core(const SessionCalendar& cal, TimeframeUnit unit, int count,
+                                        int64_t ms, internal::WeekCount weeks) {
     auto day = session_day_containing(cal, ms);
     if (!day) return std::nullopt;
     return calendar_period(cal, unit, count, day->trading_date, [&](int64_t date) {
         return read_session_day_from_open(cal, civil_from_days(date));
-    });
+    }, weeks);
 }
 
 // Resolve declared minutes on the exchange clock, independently of the
@@ -1266,12 +1271,11 @@ std::optional<PeriodCore> fixed_core(const SessionCalendar& cal,
     return fixed_day_core(cal, *day, ms, bucket);
 }
 
-std::optional<PeriodCore> core_containing(const SessionCalendar& cal,
-                                          const Timeframe& tf,
-                                          int64_t ms) {
+std::optional<PeriodCore> core_containing(const SessionCalendar& cal, const Timeframe& tf, int64_t ms,
+                                          internal::WeekCount weeks = internal::WeekCount::from_1969) {
     if (!cal.valid() || !tf.valid()) return std::nullopt;
     if (tf.is_fixed()) return fixed_core(cal, tf, ms);
-    return calendar_core(cal, tf.unit(), tf.count(), ms);
+    return calendar_core(cal, tf.unit(), tf.count(), ms, weeks);
 }
 
 std::optional<int64_t> next_span_start_at_or_after(const SessionCalendar& cal, int64_t after) {
@@ -1291,17 +1295,17 @@ std::optional<int64_t> next_span_start_at_or_after(const SessionCalendar& cal, i
     return std::nullopt;
 }
 
-std::optional<int64_t> first_tradable_open(const SessionCalendar& cal,
-                                           const Timeframe& tf,
-                                           int64_t at_or_after) {
+std::optional<int64_t> first_tradable_open(const SessionCalendar& cal, const Timeframe& tf,
+                                           int64_t at_or_after,
+                                           internal::WeekCount weeks = internal::WeekCount::from_1969) {
     if (tf.is_fixed()) {
         return next_span_start_at_or_after(cal, at_or_after);
     }
-    auto core = core_containing(cal, tf, at_or_after);
+    auto core = core_containing(cal, tf, at_or_after, weeks);
     if (!core) return std::nullopt;
     int64_t t = at_or_after;
     for (int i = 0; i < 800; ++i) {
-        auto n = core_containing(cal, tf, t);
+        auto n = core_containing(cal, tf, t, weeks);
         if (!n) return std::nullopt;
         if (n->opens_at_or_after(at_or_after)) return n->eligible_open_ms;
         if (n->next_period_open_ms <= t) return std::nullopt;
@@ -1977,6 +1981,9 @@ bool SessionCalendar::valid() const noexcept {
 }
 
 std::optional<Timeframe> parse_timeframe(std::string_view text) {
+#ifndef NDEBUG
+    ++tz_util::ZoneRestoreScope::timeframes_read_for_test;
+#endif
     if (text.empty()) return std::nullopt;
     for (char c : text) {
         if (std::isspace(static_cast<unsigned char>(c))) return std::nullopt;
@@ -2431,13 +2438,21 @@ std::optional<NativeInterval> interval_containing(const SessionCalendar& calenda
                                                   const Timeframe& script_tf,
                                                   const Timeframe& input_tf,
                                                   int64_t ms) {
+    return interval_containing(calendar, script_tf, input_tf, ms, internal::WeekCount::from_1969);
+}
+
+std::optional<NativeInterval> interval_containing(const SessionCalendar& calendar,
+                                                  const Timeframe& script_tf,
+                                                  const Timeframe& input_tf,
+                                                  int64_t ms,
+                                                  internal::WeekCount weeks) {
     if (!calendar.valid() || !script_tf.valid() || !input_tf.valid()) return std::nullopt;
     // Every session day the lookup below reads comes through the days kept
     // for this calendar, and is resolved only when they do not hold it.
     const IntervalDaysScope kept_days(calendar, ms);
-    auto core = core_containing(calendar, script_tf, ms);
+    auto core = core_containing(calendar, script_tf, ms, weeks);
     if (!core) return std::nullopt;
-    auto next_in = first_tradable_open(calendar, input_tf, core->last_traded_close_ms);
+    auto next_in = first_tradable_open(calendar, input_tf, core->last_traded_close_ms, weeks);
     if (!next_in) return std::nullopt;
     NativeInterval iv;
     iv.open_ms = core->open_ms;
@@ -3403,12 +3418,35 @@ std::optional<int64_t> session_day_ordinal(const SessionCalendar& calendar, int6
     return filed_ordinal(calendar, ms, *day);
 }
 
-bool in_session(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo) {
+bool in_session(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo,
+                std::pair<int64_t, int64_t>* window) {
     MemoState& m = memo.state(calendar);
     if (!m.valid) return false;
     const SessionDay* day = memo_session_day_containing(calendar, ms, m);
-    if (!day) return false;
-    return ms_in_spans(day->spans, ms);
+    if (!day || !ms_in_spans(day->spans, ms)) return false;
+    // Every instant of a certified cycle reads its day; in UTC the cycles tile.
+    if (window && !calendar.dated() && (m.utc || memo_certified_cycle(m, ms))) {
+        for (const EpochSpan& span : day->spans)
+            if (span.start_ms <= ms && ms < span.end_ms)
+                *window = {std::max(span.start_ms, day->origin_ms),
+                           std::min(span.end_ms, day->next_origin_ms)};
+    }
+    return true;
+}
+
+// The evening that opens on this date and holds `ms`. Its own window, not the
+// span: a day window can follow without a break.
+static std::optional<EpochSpan> evening_at(const SessionCalendar& hours, const CivilDate& opens, int64_t ms) {
+    for (const SessionWindow& w : hours.windows()) {
+        int64_t start_cm = 0;
+        int64_t end_cm = 0;
+        if (w.start_minutes() < hours.origin_minutes()
+            || !civil_window_instance(w, opens, start_cm, end_cm)) continue;
+        const auto open = resolve_civil_minutes(hours.timezone(), start_cm);
+        const auto close = resolve_civil_minutes(hours.timezone(), end_cm);
+        if (open && close && *open <= ms && ms < *close) return EpochSpan{*open, *close};
+    }
+    return std::nullopt;
 }
 
 std::optional<WeekendNight> weekend_night(const SessionCalendar& calendar,
@@ -3419,28 +3457,63 @@ std::optional<WeekendNight> weekend_night(const SessionCalendar& calendar,
     const auto next = add_days(day->open_date, 1);
     const bool sunday = day_allowed(calendar, next);
     if (sunday == day_allowed(calendar, day->open_date)) return std::nullopt;
-    // Its own window, not the span: a day window can follow without a break.
-    for (const SessionWindow& w : calendar.windows()) {
-        int64_t start_cm = 0;
-        int64_t end_cm = 0;
-        if (w.start_minutes() < calendar.origin_minutes()
-            || !civil_window_instance(w, day->open_date, start_cm, end_cm)) continue;
-        const auto open = resolve_civil_minutes(calendar.timezone(), start_cm);
-        const auto close = resolve_civil_minutes(calendar.timezone(), end_cm);
-        if (open && close && *open <= ms && ms < *close)
-            return WeekendNight{*open, *close, day_number(day->trading_date), sunday};
+    const auto evening = evening_at(calendar, day->open_date, ms);
+    if (!evening) return std::nullopt;
+    return WeekendNight{evening->start_ms, evening->end_ms, day_number(day->trading_date), sunday};
+}
+
+std::optional<int64_t> closed_until(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms,
+                                    int64_t previous, int64_t at, SessionDayMemo& memo) {
+    using Lists = internal::TradingCalendarScope;
+    const Lists dates(nullptr, nullptr, &symbol);
+    const auto& tz = calendar.timezone();
+    const auto& session = calendar.literal();
+    const auto listed = Lists::corrected_day(ms, tz, session);
+    const bool off = listed && listed->carried;
+    // A date with hours of its own has no others. They name no weekday, and the
+    // closed weekend before a Monday counts for it: only an evening trades there.
+    const bool usual = in_session(calendar, ms, memo);
+    const bool due = listed && !off
+        ? listed->trades_at(ms, tz) && (usual || ms >= listed->bounds.open) : usual;
+    if (!due) return ms + 1;
+
+    const auto& hours = schedule_at(calendar, ms);
+    const SessionDay* day = splits_overnight(hours)
+        ? memo_session_day_containing(calendar, ms, memo.state(calendar)) : nullptr;
+    if (const auto evening = day ? evening_at(hours, day->open_date, ms) : std::nullopt) {
+        // The default week leaves out Saturday and Sunday, a list its days off.
+        const bool default_week = opens_both_evenings(calendar);
+        const auto last = day_number(day->trading_date);
+        for (auto date = day_number(day->open_date); date <= last; ++date) {
+            const auto own = Lists::corrected_day(ms, tz, session, date);
+            if (own ? !own->carried : !default_week || day_allowed(calendar, civil_from_days(date))) continue;
+            // It lies beside a day off: open as a whole or not at all.
+            if (previous < evening->start_ms && evening->end_ms <= at) return evening->end_ms;
+            return std::nullopt;
+        }
     }
+    // Trading on a day off is taken as it comes.
+    if (off) return ms + 1;
     return std::nullopt;
 }
 
-int64_t next_open_with_bars(const SessionCalendar& calendar, const Timeframe& input_tf,
-                            int64_t expected, int64_t at, SessionDayMemo& memo) {
-    while (input_tf.is_fixed() && expected < at) {
-        const auto night = weekend_night(calendar, expected, memo);
-        if (!night || night->open_ms != expected) break;
-        const auto last = interval_containing(calendar, input_tf, night->close_ms - 1, memo);
-        if (!last || last->next_input_open_ms <= expected) break;
-        expected = last->next_input_open_ms;
+int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& input_tf,
+                            int64_t expected, int64_t previous, int64_t at, SessionDayMemo& memo) {
+    if (expected < at && !input_tf.is_fixed()) {
+        // A day, a week or a month has a bar unless all of its dates are off. The
+        // next bar is then the one with the first date that trades.
+        const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
+        const auto listed = internal::TradingCalendarScope::corrected_day(
+            expected, calendar.timezone(), calendar.literal());
+        const auto next = listed && listed->carried
+            ? interval_containing(calendar, input_tf, listed->bounds.close - 1, memo) : std::nullopt;
+        return next ? std::max(expected, next->eligible_open_ms) : expected;
+    }
+    while (expected < at) {
+        const auto closed = closed_until(calendar, symbol, expected, previous, at, memo);
+        const auto slot = closed ? interval_containing(calendar, input_tf, *closed - 1, memo) : std::nullopt;
+        if (!slot || slot->next_input_open_ms <= expected) break;
+        expected = slot->next_input_open_ms;
     }
     return expected;
 }
@@ -3517,29 +3590,60 @@ ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timefra
             chart_open == opening->open_ms && following->last_traded_close_ms == day->last_traded_ms};
 }
 
-bool follows_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
-                        int64_t previous, int64_t next, SessionDayMemo& memo) {
+// The slot due after the one at `previous` where the hours name no days and one of
+// the two bars lies outside Monday to Friday.
+static std::optional<NativeInterval> due_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
+                                                    int64_t previous, int64_t next, SessionDayMemo& memo) {
     if ((in_session(calendar, previous, memo) && in_session(calendar, next, memo))
         || !calendar.every_schedule([](const auto& hours) { return !hours.declared_days(); }))
-        return false;
+        return std::nullopt;
     auto& open = memo.state(calendar).any_day;
     if (!open) open = MemoState::AnyDay{calendar.without_day_mask(), {}};
     const auto usual = interval_containing(calendar, tf, previous, memo);
     const auto slot = interval_containing(open->calendar, tf, previous, open->memo);
     const auto day = session_day_at(open->calendar, next, open->memo);
-    if (!usual || !slot || !day) return false;
+    if (!usual || !slot || !day) return std::nullopt;
     // Slots left out before the day of `next` are no gap up to the calendar's own next one.
     const auto from = std::max(slot->next_input_open_ms,
                                std::min(usual->next_input_open_ms, day->origin_ms));
-    const auto due = interval_containing(open->calendar, tf, from, open->memo);
+    return interval_containing(open->calendar, tf, from, open->memo);
+}
+
+bool follows_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
+                        int64_t previous, int64_t next, SessionDayMemo& memo) {
+    const auto due = due_on_any_day(calendar, tf, previous, next, memo);
     return due && (next == due->open_ms || next == due->eligible_open_ms);
 }
 
-bool follows_without_gap(const SessionCalendar& calendar, const Timeframe& tf,
+bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
                          int64_t previous, int64_t next, SessionDayMemo& memo) {
     const auto slot = interval_containing(calendar, tf, previous, memo);
-    return (slot && next == next_open_with_bars(calendar, tf, slot->next_input_open_ms, next, memo))
+    return (slot && next == next_open_with_bars(calendar, symbol, tf, slot->next_input_open_ms,
+                                                previous, next, memo))
         || follows_on_any_day(calendar, tf, previous, next, memo);
+}
+
+std::optional<int64_t> missing_bar(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
+                                   int64_t previous, int64_t next, SessionDayMemo& memo) {
+    if (const auto slot = interval_containing(calendar, tf, previous, memo)) {
+        const auto due = next_open_with_bars(calendar, symbol, tf, slot->next_input_open_ms, previous, next, memo);
+        if (due < next) return due;
+    }
+    const auto due = due_on_any_day(calendar, tf, previous, next, memo);
+    if (due && due->eligible_open_ms < next) return due->eligible_open_ms;
+    return std::nullopt;
+}
+
+std::string gap_text(const char* words, const SessionCalendar& calendar, std::optional<int64_t> missing) {
+    if (!missing) return words;
+    std::tm local{};
+    decompose_ms_local(*missing, calendar.timezone(), local);
+    const auto two = [](int n) { return (n < 10 ? "0" : "") + std::to_string(n); };
+    return std::string(words) + ": the first missing bar opens at " + std::to_string(local.tm_year + 1900) + '-'
+        + two(local.tm_mon + 1) + '-' + two(local.tm_mday) + ' ' + two(local.tm_hour) + ':' + two(local.tm_min)
+        + (local.tm_sec ? ':' + two(local.tm_sec) : "") + " (" + calendar.timezone() + "). If the market was "
+        "closed, add a day off to the run's session_holidays, or a short day with its hours to its "
+        "session_corrections.";
 }
 
 }  // inline namespace native_calendar_v2

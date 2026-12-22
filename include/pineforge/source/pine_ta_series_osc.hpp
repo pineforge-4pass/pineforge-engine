@@ -38,11 +38,11 @@
 //   ta::Mom and ta::ROC bit for bit; after an na bar those two classes read
 //   the length-th previous present sample instead, and the positional rule
 //   here is the one of Pine's history subscript.
-// * SeriesRising, SeriesFalling: the last `length + 1` non-na sources, as
-//   ta::Rising and ta::Falling keep them. An na source answers 0 and records
-//   nothing. The answer is 1 when every consecutive pair of that window
-//   rises (falls) strictly, else 0; the result type is the double those two
-//   classes return.
+// * SeriesRising, SeriesFalling: the source of the call before and how many times
+//   in a row it has risen (fallen), counted by ta::RisingRun as for ta::Rising
+//   and ta::Falling. The answer is 1 when that count reaches the length of the
+//   call, else 0, on an na source as well; the result type is the double those
+//   two classes return.
 // * SeriesCci: the last `length` non-na sources, as ta::CCI keeps them. An na
 //   source answers na and records nothing. A window whose mean deviation is
 //   zero up to rounding (inside the comparison band) answers 0, as PineCci
@@ -603,67 +603,50 @@ private:
     series_osc_detail::History history_;
 };
 
-// ta.rising(source, length) with a series length: 1 when the last
-// `length + 1` non-na sources rise strictly from each one to the next, else
-// 0; 0 on an na source and until that many sources exist.
+// ta.rising(source, length) with a series length: 1 when the source has risen at
+// least `length` times in a row (ta::RisingRun), else 0. There is no history to
+// cache.
 class SeriesRising {
 public:
-    SeriesRising() : SeriesRising(WindowCacheScope::current()) {}
-    explicit SeriesRising(WindowCacheCapacity cache)
-        : history_(cache, series_osc_detail::history_slots(max_lookback_, 1)) {}
+    SeriesRising() = default;
+    explicit SeriesRising(WindowCacheCapacity) {}
     double compute(double source, double length) { return update(source, length, false); }
     double recompute(double source, double length) { return update(source, length, true); }
-    void observe_owned_storage(OwnedStorage& out) const noexcept {
-        history_.observe_owned_storage(out);
-    }
+    // All retained fields are inline scalars.
+    void observe_owned_storage(OwnedStorage&) const noexcept {}
 
 private:
     double update(double source, double length, bool replace) {
         const std::uint64_t n =
             series_osc_detail::checked_length(length, "rising", max_lookback_);
-        // `length + 1` sources: more than `length` of them.
-        if (!series_osc_detail::present_window(history_, source, 1, replace) ||
-            history_.size() <= n) {
-            return 0.0;
-        }
-        for (auto back = static_cast<std::size_t>(n); back > 0; --back) {
-            if (history_.newest(back - 1) <= history_.newest(back)) return 0.0;
-        }
-        return 1.0;
+        const long long moves = replace ? run_.recompute(source) : run_.compute(source);
+        return static_cast<std::uint64_t>(moves) >= n;
     }
 
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
-    series_osc_detail::History history_;
+    ta::RisingRun run_;
 };
 
 // ta.falling(source, length) with a series length: SeriesRising's mirror.
 class SeriesFalling {
 public:
-    SeriesFalling() : SeriesFalling(WindowCacheScope::current()) {}
-    explicit SeriesFalling(WindowCacheCapacity cache)
-        : history_(cache, series_osc_detail::history_slots(max_lookback_, 1)) {}
+    SeriesFalling() = default;
+    explicit SeriesFalling(WindowCacheCapacity) {}
     double compute(double source, double length) { return update(source, length, false); }
     double recompute(double source, double length) { return update(source, length, true); }
-    void observe_owned_storage(OwnedStorage& out) const noexcept {
-        history_.observe_owned_storage(out);
-    }
+    // All retained fields are inline scalars.
+    void observe_owned_storage(OwnedStorage&) const noexcept {}
 
 private:
     double update(double source, double length, bool replace) {
         const std::uint64_t n =
             series_osc_detail::checked_length(length, "falling", max_lookback_);
-        if (!series_osc_detail::present_window(history_, source, 1, replace) ||
-            history_.size() <= n) {
-            return 0.0;
-        }
-        for (auto back = static_cast<std::size_t>(n); back > 0; --back) {
-            if (history_.newest(back - 1) >= history_.newest(back)) return 0.0;
-        }
-        return 1.0;
+        const long long moves = replace ? run_.recompute(-source) : run_.compute(-source);
+        return static_cast<std::uint64_t>(moves) >= n;
     }
 
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
-    series_osc_detail::History history_;
+    ta::RisingRun run_;
 };
 
 }  // namespace source

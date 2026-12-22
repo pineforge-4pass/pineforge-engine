@@ -13,7 +13,9 @@
 // Where held sessions supply the calendar and no holiday is listed, count the
 // feeds' dates in their range. Elsewhere a scheduled date needs no bar.
 // A held daily bar supplies its own timestamp; intraday and unheld dates
-// use the session stamp. Generate through the year after the last held date.
+// use the session stamp. Planning proves the periods through the year after
+// the last held date. The source goes on after it, as a live run does, up to
+// the calendar's last year.
 //
 // The bounded form. The periods are never stored. On ordered feeds a
 // generator walks the feeds once, in time order, turning the sessions it
@@ -81,7 +83,7 @@ inline constexpr std::size_t kUnorderedRescanDays = 366;
 
 /// What a run holds of the symbol the N-day request reads.
 struct MultiDayFeeds {
-    int days = 0;                    ///< N of the request, at least 2
+    int days = 0;                    ///< N of the request, at least 2 (see single_dates)
     const Bar* chart = nullptr;      ///< the chart's bars, strictly increasing
     int n_chart = 0;
     bool daily_chart = false;        ///< a chart bar's own open dates its session day
@@ -90,10 +92,17 @@ struct MultiDayFeeds {
     std::string tz;                  ///< the symbol's timezone
     std::string session;             ///< the symbol's session
     bool exchange_calendar = false;  ///< the held sessions are the trading dates
+    bool single_dates = false;       ///< with days = 1: every trading date is a period
+    /// Without bars: the scheduled periods, beginning with the last one of the
+    /// year before this instant's.
+    std::optional<std::int64_t> scheduled_from;
 };
 
 namespace multi_day_detail {
 using ::pineforge::detail::FeedTimes;
+
+// The day after the calendar's last year, 9999 (native_calendar::resolve_civil).
+inline constexpr std::int64_t kCalendarEnd = native_calendar::native_civil_days(10000, 1, 1);
 
 // One ledger for each shared allocation, including the STL's actual rebound
 // object/control request. Its owner keeps a copy of that same allocator.
@@ -159,7 +168,7 @@ struct Params {
     std::int64_t first = 0;       // the first and last session day any feed holds
     std::int64_t last = 0;
     std::int64_t first_year = 0;  // the year of the first held day
-    std::int64_t last_year = 0;   // the year after the last held day's
+    std::int64_t last_year = 0;   // the year after the last held day's, the last one planned
 
 private:
     OwnedAllocator<Params> allocation_;
@@ -298,13 +307,15 @@ private:
     bool live_;
 };
 
-// Both date lookups feed the same year count and opening clock.
+// Both date lookups feed the same year count and opening clock. The walk that
+// proves a plan ends with its last year; the one a source reads goes on.
 template<class Days>
 class PeriodWalk {
 public:
-    explicit PeriodWalk(const Params& params)
+    explicit PeriodWalk(const Params& params, bool goes_on = false)
         : params_(&params),
           held_(params),
+          goes_on_(goes_on),
           year_(params.first_year),
           day_(native_calendar::native_civil_days(params.first_year, 1, 1)),
           year_end_(native_calendar::native_civil_days(params.first_year + 1, 1, 1)) {}
@@ -393,14 +404,15 @@ private:
         return (mask_ & (1u << day)) != 0;
     }
 
-    // The opens of every year from the first held day's through the year after
-    // the last's: the year's trading dates counted from its first, one in N
-    // opening a period.
+    // The opens of every year from the first held day's on: the year's trading
+    // dates counted from its first, one in N opening a period.
     bool next_open(Open& open) {
         const Params& p = *params_;
         for (;;) {
             if (day_ >= year_end_) {
-                if (year_ >= p.last_year) return false;
+                // Once the hours have ended for good, a year has no trading date.
+                if (year_end_ >= kCalendarEnd
+                    || (year_ >= p.last_year && (!goes_on_ || count_ == 0))) return false;
                 ++year_;
                 day_ = native_calendar::native_civil_days(year_, 1, 1);
                 year_end_ = native_calendar::native_civil_days(year_ + 1, 1, 1);
@@ -434,6 +446,7 @@ private:
     Days held_;
     const native_calendar::SessionCalendar* active_ = nullptr;
     std::uint8_t mask_ = 0;
+    bool goes_on_;
     std::int64_t year_;
     std::int64_t day_;
     std::int64_t year_end_;
@@ -462,7 +475,7 @@ public:
     }
 
     bool stamp_at(std::int64_t ms, std::int64_t& stamp, bool& last) override {
-        if (ms < first_stamp_) return false;
+        if (ms < first_stamp_ || ms >= kCalendarEnd * kMsPerDay) return false;
         if (recent_.empty() || ms < recent_.front()) restart();
         if (recent_.empty()) return false;
         while (has_next_ && next_ <= ms) advance();
@@ -517,7 +530,7 @@ private:
     // one after it.
     void restart() {
         NativeDayPartitionScope nominal(nullptr);
-        stamps_ = std::make_unique<Stamps>(*params_);
+        stamps_ = std::make_unique<Stamps>(*params_, true);
         recent_.clear();
         has_next_ = false;
         std::int64_t first = 0;
@@ -620,7 +633,7 @@ public:
     }
 
     bool stamp_at(std::int64_t ms, std::int64_t& stamp, bool& last) override {
-        if (ms < first_stamp_) return false;
+        if (ms < first_stamp_ || ms >= kCalendarEnd * kMsPerDay) return false;
         if (recent_.empty() || ms < recent_.front()) restart();
         if (recent_.empty()) return false;
         while (has_next_ && next_ <= ms) advance();
@@ -669,7 +682,7 @@ private:
         NativeDayPartitionScope nominal(nullptr);
         // Release the previous date window before allocating the next one.
         stamps_.reset();
-        stamps_ = std::make_unique<RescannedStamps>(*params_);
+        stamps_ = std::make_unique<RescannedStamps>(*params_, true);
         recent_.clear();
         has_next_ = false;
         std::int64_t first = 0;
@@ -757,15 +770,16 @@ inline bool continuous_symbol_session(const std::string& session) {
 }
 
 /// How many partitions this thread was asked to plan: the calls of
-/// make_multi_day_period_source for two or more days. A witness for
-/// tests/test_timeframe_change_partition_plans.cpp, which holds
-/// timeframe.change to one planning per N-day timeframe per run; nothing in
-/// the engine reads it.
+/// make_multi_day_period_source for two or more days, or for the single
+/// dates. A witness for tests/test_timeframe_change_partition_plans.cpp, which
+/// holds timeframe.change, time and time_close to one planning per timeframe
+/// per run; nothing in the engine reads it.
 inline thread_local std::uint64_t multi_day_plans_for_test = 0;
 
 /// The N-day partition of `feeds`, or null where TradingView's rule yields
-/// none: fewer than two days, a session that does not parse, no held session
-/// day, no period opening at or before the first held day, an open that does
+/// none: fewer than two days unless single dates are asked for, a session that
+/// does not parse, no held session day (a plan without bars needs none), no
+/// period opening at or before the first held day, an open that does
 /// not come after the one before it, or a date whose local noon does not
 /// exist. Ordered planning walks the feeds twice (the first and last held
 /// day, then every period once to prove the partition whole). An unordered
@@ -774,7 +788,7 @@ inline thread_local std::uint64_t multi_day_plans_for_test = 0;
 inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_source(
         const MultiDayFeeds& feeds, std::shared_ptr<const native_calendar::SessionCalendar> shared) {
     namespace detail = multi_day_detail;
-    if (feeds.days < 2) return nullptr;
+    if (feeds.days < (feeds.single_dates ? 1 : 2)) return nullptr;
     ++multi_day_plans_for_test;
     NativeDayPartitionScope nominal(nullptr);
     std::optional<native_calendar::SessionCalendar> parsed;
@@ -802,7 +816,13 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_
     // Reuse the feed's calendar for continuous sessions. Only explicit
     // windows that together cover the full day need a midnight clock.
     params->use_session = !params->every_day || calendar.all_day();
-    {
+    if (feeds.scheduled_from) {
+        const auto day = native_calendar::session_day_at(calendar, *feeds.scheduled_from);
+        if (!day) return nullptr;
+        const auto year = native_calendar::native_civil_date(day->ordinal).year;
+        params->first = native_calendar::native_civil_days(year, 1, 1) - 1;
+        params->last = day->ordinal;
+    } else {
         detail::HeldDays held(*params);
         detail::HeldDay day;
         bool any = false;

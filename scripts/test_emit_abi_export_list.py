@@ -132,8 +132,17 @@ class ExportListTests(unittest.TestCase):
         # expectation corrected: 137 -> 138 and 117 -> 118, because pineforge.h
         # declares strategy_write_run_warnings_v1: "Hands the text of
         # #strategy_get_run_warnings to write in pieces of any size".
-        self.assertEqual(len(runtime), 138)
-        self.assertEqual(len(implemented_names), 118)
+        # expectation corrected: 138 -> 140 and 118 -> 120, because pineforge.h
+        # declares two more setters beside the one of maps: "Set this module's
+        # array-element creation policy" and "Set this module's matrix-element
+        # creation policy".
+        # expectation corrected: 140 -> 141 and 120 -> 121, because pineforge.h
+        # declares strategy_set_aux_security_feed_borrowed_v1: "Install the feed of
+        # #strategy_set_aux_security_feed without copying it."
+        self.assertEqual(len(runtime), 141)
+        self.assertEqual(len(implemented_names), 121)
+        self.assertIn(["pf_array_elements_limit_set_checked", "pineforge.h", "yes"], runtime)
+        self.assertIn(["pf_matrix_elements_limit_set_checked", "pineforge.h", "yes"], runtime)
         self.assertIn(["strategy_memory_plan_v1", "memory_plan.h", "yes"], runtime)
         self.assertIn(["strategy_set_trade_totals_fd_v1", "pineforge.h", "yes"], runtime)
         self.assertIn(["strategy_stream_push_calculation", "pineforge.h", "yes"], runtime)
@@ -151,6 +160,8 @@ class ExportListTests(unittest.TestCase):
         self.assertIn(["strategy_get_run_warnings", "pineforge.h", "yes"], runtime)
         self.assertIn(["strategy_write_run_warnings_v1", "pineforge.h", "yes"], runtime)
         self.assertIn(
+            ["strategy_set_aux_security_feed_borrowed_v1", "pineforge.h", "yes"], runtime)
+        self.assertIn(
             ["strategy_set_account_currency_fx_scalar", "pineforge.h", "yes"], runtime)
         self.assertIn(["strategy_release_run_results_v1", "pineforge.h", "yes"], runtime)
         self.assertIn(
@@ -166,8 +177,12 @@ class ExportListTests(unittest.TestCase):
         # strategy_memory_plan_v1 (memory_plan.h: "The runtime supplies the definition.").
         # expectation corrected: 117 -> 118, because the runtime also defines
         # strategy_write_run_warnings_v1, declared in pineforge.h.
+        # expectation corrected: 118 -> 120, because c_abi.cpp implements the
+        # setters of the bounds of arrays and matrices.
+        # expectation corrected: 120 -> 121, because the runtime also defines
+        # strategy_set_aux_security_feed_borrowed_v1, declared in pineforge.h.
         # Each runtime definition gets one yes row.
-        self.assertEqual(yes_count, 118)
+        self.assertEqual(yes_count, 121)
         self.assertEqual(yes_count, len(implemented_names))
         for symbol, header, _ in runtime + native:
             with self.subTest(symbol=symbol, header=header):

@@ -170,6 +170,12 @@ the event kind:
 Whatever leaves unread is counted, per kind, by `native_events_dropped(kind)`
 (C: `strategy_native_events_dropped_v1`), so a poller that fell behind knows
 how many it missed; a host that only uses its callbacks is unaffected.
+
+`--process-memory-limit` includes `window` and also sets an upper number for
+the whole process. What this section says of a run with `window` is true for
+every run with that limit, also with a converted strategy. See
+[the memory of a live run](../docs/pages/memory-management.md#memory_live).
+
 Even under `window`, some state still grows with the run: the engine's closed
 trades (`trades_`, whose older rows sit in the engine's own scratch files
 behind a fixed cache) and, when broker-state hash recording is on, one 8-byte
@@ -199,8 +205,11 @@ naming the cause (`cumulative report spool write failed: ...`), keeps the rows
 it could not write and every later settled row in memory, as 1.13.0 did, and
 goes on with the same bytes; from then on its memory grows with the inputs, in
 every mode, `--native-event-retention window` included. Free disk beside the
-ledger, and a restart, bring the spool back. The ledger and the curve scratch
-file are not covered by this: a write of either past such a limit ends the
+ledger, and a restart, bring the spool back. Under `--process-memory-limit` no
+row stays in memory this way. A file for these rows that cannot be made or
+written then ends the run with exit status 1, and a restart replays the ledger.
+The ledger and the curve scratch
+file are not covered by this: a write of either past the per-file size limit ends the
 process with SIGXFSZ unless the process ignores that signal (the ledger's does
 so in 1.13.0), and a failed write of the curve scratch file (written only
 with `window`; this is the `window` contract) ends the run (exit
@@ -216,16 +225,17 @@ fail part way through a run (`test_native_live_report_spool_write_failure`).
 These apply without any option, for every module with the matching
 stamp: the spool files and their fall-back to memory, the settled rows'
 memory-filesystem warning, and the checkpoint fold from cursor 0 (below).
-Only `--native-event-retention window` adds the curve scratch file and the
-release of the engine's curve points (only once
+Only `--native-event-retention window` or `--process-memory-limit` adds the
+curve scratch file and the release of the engine's curve points (only once
 the stream is realtime; the engine refuses an earlier release with an internal
 error, and a whole-report read puts the points back first).
 Report lines, ledger rows, checkpoint payload bytes
 and exports are the same as without them. The BLOB storage of a large
-checkpoint payload or first report (below) applies only with `--native-event-retention window`.
-The first report carries every trade the warm-up closed. Its trade rows go to
-those files one at a time, and the ledger compares, hashes and stores the
-report from them.
+checkpoint payload (below) applies only with `--native-event-retention window`
+or `--process-memory-limit`.
+The first report carries every trade the warm-up closed and a point of the
+equity curve for each of its bars. These rows go to those files one at a time,
+and the ledger compares, hashes and stores the report from them.
 Cumulative stdout writes its line from those files instead of rebuilding it;
 legacy report verification and checkpoint equality still serialize the fold of
 the ledger's suffix patches, for one row. Selected, sink and whole-array
@@ -233,7 +243,8 @@ report routes first put the curve back in the engine and keep their existing
 memory use. `test_native_live_report_memory` checks the claim: it prints
 `mem n=<N> peak_rss_kib=<K>` for each completed size on Linux (a skip reason on
 macOS) and fails when the runner's peak RSS at the largest completed size
-exceeds the peak at the size before it by more than a fixed budget.
+exceeds the peak at the size before it by more than a fixed budget. On Linux
+for ARM the peak is printed and not compared.
 
 `--ratio-interval K` takes a positive integer and defaults to 1. **K = 1 (the
 default) is unchanged behaviour:** every input's cumulative report and delta
@@ -284,7 +295,7 @@ payload length supplies the extra-payload reservation. After the input commits,
 the checkpoint is inserted in its own admitted transaction while retaining the
 writer mutex, with a byte ceiling no greater than the input's reservation.
 Charging that payload to the boundary input is intended
-(`Ledger::commit_input`, `runner/store.cpp:1352`): the boundary input can hit a
+(`Ledger::commit_input`, `runner/store.cpp:1370`): the boundary input can hit a
 storage stop when the input alone would fit, up to the cumulative payload's
 reservation earlier than strictly necessary. This cost buys the guarantee that
 no input commits with a checkpoint admitted without room in its reservation.
@@ -304,21 +315,26 @@ no longer repeated by it; the bytes written are the same. The read runs inside
 the boundary input's own transaction, so that input's commit takes as long as
 the read. Where no spool file can be created or written in that directory, the
 fold keeps those rows in memory (the one warning above) and the checkpoint is
-still written. With `--native-event-retention window` on a module that has the engine layout stamp, a payload above 1 MiB is
+still written. Under `--process-memory-limit` such a fold fails, its checkpoint
+is left out (`write_failed`, reason `build`) and the run goes on. With
+`--native-event-retention window` or `--process-memory-limit`, on a module that has the engine layout stamp, a payload above 1 MiB is
 hashed and written into its row in pieces, at any cursor (stored as a BLOB with
 the same bytes; the column is declared `TEXT`, but SQLite keeps each value's
 own type, so `SELECT payload` returns a blob for such a row and text for the
 others, and `CAST(payload AS TEXT)` reads both; a payload of 2 GiB or more is beyond
 SQLite's blob I/O and fails as a checkpoint write failure, with the input
-durable), so its memory does not grow with T, the full report size. Without
-that option, or for a module without the stamp, the payload is built as one string and stored as TEXT, as in
-1.13.0, and a ledger of such a run has the 1.13.0 form. The report row of cursor 0 follows the same rule:
-above 1 MiB it is a BLOB with the option, and one TEXT value without it, which SQLite takes only whole.
+durable), so its memory does not grow with T, the full report size. With
+neither option, or for a module without the stamp, the payload is built as one string and stored as TEXT, as in
+1.13.0. The report row of cursor 0 does not follow the option: above 1 MiB
+every run of a module with the stamp writes it in pieces and stores it as a BLOB
+with the same bytes, because SQLite takes a TEXT value only whole. Except for
+that row, a ledger of a run without the option has the 1.13.0 form.
 A checkpoint still reads O(N) report rows at a boundary,
 which can delay the input loop, and it does not provide constant export time.
 With a ledger byte budget SQLite keeps a transaction's pages in memory until
-it commits, except for that streamed checkpoint write, which is admitted
-whole first and spills its pages (`--max-ledger-bytes`, below).
+it commits, except for that streamed checkpoint write and a first report above
+1 MiB, which are admitted whole first and spill their pages
+(`--max-ledger-bytes`, below).
 
 `--checkpoint-interval K` sets the first/base interval, default 1024 committed
 inputs. Subsequent boundaries double: K, 2K, 4K, ... . For a fixed K with all
@@ -343,6 +359,9 @@ written and their bytes count against the storage budget, but they can never be
 read back. Each export and restart that encounters one reconstructs from the
 individual report rows. That fallback can return a larger report when each
 stored row fits the parser limit; no checkpoint read bound is claimed for it.
+The same limit holds for a first report above 1 MiB: no checkpoint can be folded
+over it (recorded as `write_failed`, reason `build`), and `pineforge-live report`
+refuses it.
 
 This avoids quadratic report storage under bounded per-input report growth.
 If cumulative payload bytes satisfy `B(c) <= H + b*c`, the geometric
@@ -364,8 +383,8 @@ first need reports or integrity digests populated
 retry after startup replay, before new inputs. Later opens add no startup copy
 when a checkpoint already exists.
 Startup and post-replay checkpoints intentionally have no input reservation
-behind them (`Ledger::checkpoint_recovered_report`, `runner/store.cpp:1497`;
-the post-replay call is `checkpoint_recovered_report`, `runner/main.cpp:1384`).
+behind them (`Ledger::checkpoint_recovered_report`, `runner/store.cpp:1517`;
+the post-replay call is `checkpoint_recovered_report`, `runner/main.cpp:1808`).
 With a large budget, either can spend most of the remaining headroom on an
 O(T) payload before the first live input. The run can stop sooner, never over
 budget; this is the intended cost of preparing the report shortcut at startup.
@@ -416,7 +435,8 @@ with no per-input term, or when the runner's own processor time per byte of
 cumulative output at the largest size exceeds four times that at the size
 before it plus 1 ns (`largest_cost <= 4*previous_cost + 1`). Both compare two
 sizes measured by the same build. These are the test's bounds, not
-measured baselines. The time check catches work per output byte that grows
+measured baselines. On Linux for ARM the peak is printed and not compared. The
+time check catches work per output byte that grows
 with the input count, for example a step that is quadratic in the cursor on
 top of the output. It does not catch a walk of the retained rows that is
 linear in the cursor at every input: the default exact ratios already walk the
@@ -607,9 +627,21 @@ pineforge-live probe --status-file status.json --max-age 3 --ready
   processed. Every event a narrower retention lets go unread is counted per
   kind by `native_events_dropped`. The choice changes no decision, report
   byte, run spec digest or state hash. `window` also writes a report
-  checkpoint payload or first report above 1 MiB in pieces and stores it as a
-  BLOB, with the same bytes (above); `commands`, `full` and no option store it
-  as TEXT.
+  checkpoint payload above 1 MiB in pieces and stores it as a BLOB, with the
+  same bytes (above); `commands`, `full` and no option store it as TEXT. A first
+  report above 1 MiB is a BLOB with every choice.
+- `--memory-plan` prints the memory that this run needs, as one line of JSON,
+  and starts nothing. No ledger is opened or made.
+- `--process-memory-limit BYTES|auto` holds the whole process to a limit for as
+  long as it runs. `auto` takes the run's own number, `total_bytes` of the plan.
+  `PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES` says the same, and the option wins. A
+  limit below `minimum_bytes` is refused before a ledger is made. At the limit
+  the run ends with exit status 1 and names the option to raise. Started again
+  with a larger limit, it goes on from its ledger. The limit includes
+  `--native-event-retention window`. It refuses `commands` and `full`, because
+  these grow with the inputs. The folder of the ledger has to lie on a disk.
+  The parts of the number and the rules are in the
+  [memory guide](../docs/pages/memory-management.md#memory_live).
 
 Headroom is approximately twice the accounted SQLite page bytes, plus any
 earlier WAL pages still owed to the main file, at most one sector of frame
@@ -905,6 +937,20 @@ settings. The bundled example has no inputs or configurable overrides. It also e
 `run_backtest`/`run_backtest_full`/`report_free`, so the same C++ strategy can
 be loaded by either a batch or native live harness.
 
+A strategy's own arrays, matrices and maps end where these options say:
+
+| Option | Without it, in a converted script | Without it, in a native strategy |
+| --- | --- | --- |
+| `--limit-array-elements N` | 100,000 elements | the runner doesn't bound its containers |
+| `--limit-matrix-elements N` | 100,000 cells | no end |
+| `--limit-map-pairs N` | 50,000 pairs | no end |
+
+`N` is a whole number from 0, and 0 means no end. The strategy takes the numbers
+when it is made and keeps them. A checked strategy names an end other than its
+default in its settings receipt, so it is part of the deployment identity: a
+ledger is resumed with the ends it was started with. A list that goes past its
+end stops the strategy with the errors of the [failure codes](../docs/pages/run-failure-codes.md).
+
 ## Feed format
 
 The feed is a small, broker-neutral JSON contract. Your external feed adapter
@@ -1111,7 +1157,25 @@ The webhook payload schema is `pineforge-native-order-action/v1`:
 `X-PineForge-Signature: sha256=<HMAC-SHA256 of exact body bytes>`. Quantity and
 price come from actual engine fill observations, including same-input
 roundtrips and partial exits; no net-position-only inference is used.
+Units below zero go out as that many contracts the other way.
+The exit of such a lot has `reduce_only` false, since it can make the position larger.
 Pending-order create/replace/cancel operations are not fill actions.
+
+`order.id` is the id the script gave to `strategy.entry`, `strategy.exit` or
+`strategy.order`. A close has the name of its own order:
+
+| Close | `order.id` |
+|---|---|
+| `strategy.close("L")`, whole or partial, and `strategy.close("")` | `Close entry(s) order strategy.close_<k>`, where `<k>` is the place of that call in the script, counted from 0 |
+| `strategy.close_all()` | `Close position order` |
+| Margin call | `Margin call <n>`, numbered from 0 |
+| Limit `strategy.risk.max_drawdown` | `Close Position (Max Drawdown)` |
+| Limit `strategy.risk.max_intraday_loss` | `Close Position (Max intraday Loss)` |
+| Limit `strategy.risk.max_intraday_filled_orders` | `Close Position (Max number of filled orders in one day)` |
+| Limit `strategy.risk.max_cons_loss_days` | `Close Position (Max consecutive loss days)` |
+
+1.16.0 sent other names. The [change log](../CHANGELOG.md) lists both, under
+"breaking for webhook alerts".
 
 Delivery runs independently of computation, in commit order with bounded
 per-target concurrency. A receiver can accept a request before its result is
@@ -1164,7 +1228,7 @@ your own applications, never exchanges or fill-ingestion endpoints.
 - Rules are checked in file order and the **first match wins**; with no match, the default target is used. Every predicate given must match; an omitted predicate matches anything. Matching is exact and case-sensitive.
 - **One target per action** (no fan-out), so the same action is never sent to two venues by accident.
 - Selectors:
-  - **B1:** `order_id` (the `strategy.entry` / `strategy.exit` / `strategy.order` id), `kind` (`entry` / `exit`) and `side` (the position side: long / short). These are available today.
+  - **B1:** `order_id` (the `strategy.entry` / `strategy.exit` / `strategy.order` id, or the name of a close as in the table [above](#durable-orders-and-recovery)), `kind` (`entry` / `exit`) and `side` (the position side: long / short). These are available today.
   - **B2 (planned):** `alert_message` and `kind: "close"`. These need a small additive engine + codegen extension that carries Pine's `alert_message` and a distinct close provenance with each action. Until a strategy library provides it, a rule using these selectors is refused at startup, never guessed.
 
 ### 3. Webhooks are optional

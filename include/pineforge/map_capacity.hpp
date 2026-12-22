@@ -1,5 +1,6 @@
 #pragma once
 
+#include <pineforge/detail/list_limits.hpp>
 #include <pineforge/run_failure.hpp>
 
 #include <cstddef>
@@ -28,13 +29,6 @@ public:
 
 namespace detail {
 
-// The thread's creation policy. A host captures it before its constructor
-// creates maps and reinstalls it around script preparation and callbacks.
-// Every map stores its own copy. Zero means no pair limit.
-std::uint64_t map_pair_limit() noexcept;
-std::uint64_t exchange_map_pair_limit(std::uint64_t maximum) noexcept;
-int set_map_pair_limit_checked(const std::int64_t* maximum,
-                               char* error, std::size_t capacity) noexcept;
 [[noreturn]] void map_capacity_error(std::uint64_t maximum, std::uint64_t current);
 
 // Borrowed call context, never durable state. Native callbacks use their own
@@ -59,18 +53,6 @@ public:
 
 private:
     MapBarContext previous_;
-};
-
-class MapPairLimitScope {
-public:
-    explicit MapPairLimitScope(std::uint64_t maximum) noexcept
-        : previous_(exchange_map_pair_limit(maximum)) {}
-    MapPairLimitScope(const MapPairLimitScope&) = delete;
-    MapPairLimitScope& operator=(const MapPairLimitScope&) = delete;
-    ~MapPairLimitScope() { exchange_map_pair_limit(previous_); }
-
-private:
-    std::uint64_t previous_;
 };
 
 } // namespace detail

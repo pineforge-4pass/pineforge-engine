@@ -12,11 +12,11 @@ from test_batch_aux_security import HEADER, MINUTE, START, bar
 RUN_JSON = Path(__file__).resolve().parents[1] / "docker" / "run_json.py"
 
 
-def refused(command, expected):
+def refused(command, expected, **switches):
     """The one record on stdout, and the whole of stderr."""
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("PINEFORGE_", "PF_"))}
-    result = subprocess.run(command, capture_output=True, env=env)
+    result = subprocess.run(command, capture_output=True, env={**env, **switches})
     if result.returncode != expected:
         raise AssertionError(f"NOT COMPARED: expected exit {expected}, got {result.returncode}: "
                              f"{command} {result.stdout!r} {result.stderr!r}")

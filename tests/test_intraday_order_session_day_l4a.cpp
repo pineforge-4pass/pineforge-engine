@@ -179,7 +179,9 @@ void test_other_timed_sessions_resume_on_the_next_open() {
     };
     constexpr int64_t day = 1748304000000LL;
     for (const Market market : {
-            Market{"America/New_York", "0930-1600", day+13*hour+30*minute, minute},
+            // expectation corrected: the day's last minute 09:29 -> 23:59, because a bar
+            // ahead of the opening counts for its own date, as recorded on TradingView.
+            Market{"America/New_York", "0930-1600", day+13*hour+30*minute, 9*hour+31*minute},
             Market{"America/Chicago", "1700-1600", day+22*hour, minute},
             // The daily stamp falls in the closed hour. Check the last
             // trading hour and the actual reopen.

@@ -11,8 +11,8 @@
  *     incarnation accessor, setters, strategy_get_last_error,
  *     strategy_get_last_error_code, strategy_get_last_error_args,
  *     strategy_get_run_warnings, strategy_write_run_warnings_v1, the
- *     security-feed and symbol-data setters (including the borrowed feed
- *     export), the strategy_stream_*
+ *     security-feed and symbol-data setters (including the two borrowed
+ *     feed exports), the strategy_stream_*
  *     lifecycle including strategy_stream_push_calculation,
  *     the strategy_outputs_* readers, native stream bar
  *     input/action polling/fingerprint/API-version exports, strategy_stream_engine_layout_version, the live-runtime
@@ -35,8 +35,8 @@
  *     strategy_report_pointvalue, strategy_set_report_replay_v1,
  *     strategy_set_trade_totals_fd_v1,
  *     strategy_script_bars_processed), pf_output_series_limit_set_checked/pf_output_series_limit_failure,
- *     pf_map_pairs_limit_set_checked, pf_ta_lookback_limit_set_checked,
- *     strategy_set_account_currency_fx_scalar, pf_version_get/pf_version_string,
+ *     pf_map_pairs_limit_set_checked, pf_array_elements_limit_set_checked, pf_matrix_elements_limit_set_checked,
+ *     pf_ta_lookback_limit_set_checked, strategy_set_account_currency_fx_scalar, pf_version_get/pf_version_string,
  *     pf_abi_version, strategy_execution_contract,
  *     strategy_configure_native_v1, strategy_configure_native_fx_curve_v1,
  *     strategy_configure_native_fx_curve_ext_v1,
@@ -68,7 +68,7 @@
 #include <pineforge/native_host.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/query_refusal.hpp>
-#include <pineforge/map_capacity.hpp>
+#include <pineforge/detail/list_limits.hpp>
 #include <pineforge/detail/scratch_arena.hpp>
 #include <pineforge/bar.hpp>
 #include <pineforge/magnifier.hpp>
@@ -891,13 +891,14 @@ PF_API double strategy_trail_best_price(pf_strategy_t s) {
     return static_cast<const pineforge::BacktestEngine*>(s)->trail_best_price();
 }
 
-/* NaN when @p s is NULL or the position is flat (the engine keeps
- * position_entry_price_ at 0 there; a live reader must not mistake that for
- * a price), otherwise the volume-weighted average entry price. */
+/* NaN when @p s is NULL, the position is flat or its lots add up to 0 (the
+ * engine keeps position_entry_price_ at 0 there; a live reader must not
+ * mistake that for a price), otherwise the volume-weighted average entry price. */
 PF_API double strategy_position_avg_price(pf_strategy_t s) {
     if (!s) return std::numeric_limits<double>::quiet_NaN();
     const auto* engine = static_cast<const pineforge::BacktestEngine*>(s);
-    if (engine->position_cycle_seq() == 0) return std::numeric_limits<double>::quiet_NaN();
+    if (engine->position_cycle_seq() == 0 || engine->live_position_size() == 0.0)
+        return std::numeric_limits<double>::quiet_NaN();
     return engine->position_avg_price();
 }
 
@@ -1078,7 +1079,8 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type) {
 }
 
 /* Generic string-member injection (ticker / tickerid / currency /
- * basecurrency / description / country / volumetype / type / session_kind / pro_name).
+ * basecurrency / description / country / volumetype / type / session_kind /
+ * regular_hours / extended_hours / pro_name).
  * Returns 0 when set, -1 for a NULL handle, unknown key or invalid value. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value) {
@@ -1611,6 +1613,19 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
     });
 }
 
+PF_API int strategy_set_aux_security_feed_borrowed_v1(
+        pf_strategy_t s, const pf_bar_t* bars, int n, const char* input_tf) {
+    return pf_cabi_int(s, [&] {
+        if (!s || n < 0 || (n > 0 && (!bars || !input_tf))) return -1;
+        const auto* native = reinterpret_cast<const pineforge::Bar*>(bars);
+        return static_cast<pineforge::BacktestEngine*>(s)
+                       ->set_aux_security_feed_borrowed(
+                           native, n,
+                           input_tf ? std::string(input_tf) : std::string())
+            ? 0 : -1;
+    });
+}
+
 } /* extern "C" */
 
 // Additive report sink ABI. The declarations are frozen.
@@ -1742,7 +1757,23 @@ PF_API int pf_output_series_limit_failure(int64_t* maximum) {
 
 PF_API int pf_map_pairs_limit_set_checked(
         const int64_t* maximum, char* error, size_t error_capacity) {
-    return pineforge::detail::set_map_pair_limit_checked(maximum, error, error_capacity);
+    return pineforge::detail::set_list_limit_checked(
+        &pineforge::detail::ListLimits::map, "max map pairs must not be negative",
+        maximum, error, error_capacity);
+}
+
+PF_API int pf_array_elements_limit_set_checked(
+        const int64_t* maximum, char* error, size_t error_capacity) {
+    return pineforge::detail::set_list_limit_checked(
+        &pineforge::detail::ListLimits::array, "max array elements must not be negative",
+        maximum, error, error_capacity);
+}
+
+PF_API int pf_matrix_elements_limit_set_checked(
+        const int64_t* maximum, char* error, size_t error_capacity) {
+    return pineforge::detail::set_list_limit_checked(
+        &pineforge::detail::ListLimits::matrix, "max matrix elements must not be negative",
+        maximum, error, error_capacity);
 }
 
 /* The host's scalar account-currency rate (pineforge.h): 0 when a finite

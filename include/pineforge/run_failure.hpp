@@ -95,8 +95,8 @@
 //   pine_limit_stop(const char* limit, std::int64_t max, const char* english)
 //       -> pine_runtime_limit {limit, max}
 //          limit: map_pairs | max_bars_back | matrix_elements | udt_objects |
-//                 drawing_ids | live_drawings;
-//          max is the limit's engine or transpiler constant (pass -1 for none)
+//                 drawing_ids | live_drawings | array_elements | string_length;
+//          max is the bound in force (pass -1 for none)
 //   pine_unsupported_stop(const char* reason, std::int32_t line,
 //                         const char* english)
 //       -> request_unsupported {reason, line}
@@ -105,7 +105,8 @@
 //   pine_string_stop(const char* reason, const char* english)
 //       -> pine_string_error {reason}
 //          reason: substring_out_of_range | format_index_overflow |
-//                  invalid_regex_pattern | regex_resource_limit
+//                  invalid_regex_pattern | regex_resource_limit |
+//                  format_pattern_invalid | format_argument_type
 //   pine_timezone_stop(const char* function, const char* zone, const char* english)
 //       -> pine_timezone_error {bar_index, function, zone} (TradingView RE10133)
 //          function: time | time_close | timestamp | hour | minute | second |

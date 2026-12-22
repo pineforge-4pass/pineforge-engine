@@ -2801,7 +2801,7 @@ add_test(
 )
 
 # When PINEFORGE_ENABLE_COVERAGE is ON we also instrument the test
-# binaries — header-only code (Series, na, color, log, math::pine_random)
+# binaries — header-only code (Series, na, color, log, math::RandomStream)
 # is otherwise reported as 0% because it's only inlined into test TUs.
 if(PINEFORGE_ENABLE_COVERAGE)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -4157,6 +4157,7 @@ endif()
 list(APPEND TEST_SOURCES test_native_dormant_book_resident)
 list(APPEND TEST_SOURCES test_native_dormant_book_transcript)
 list(APPEND TEST_SOURCES test_native_dormant_book_switch)
+list(APPEND TEST_SOURCES test_native_dormant_book_first_level)
 list(APPEND TEST_SOURCES test_native_dormant_book_tokens)
 list(APPEND TEST_SOURCES test_native_dormant_book_read_failure)
 list(APPEND TEST_SOURCES test_native_dormant_book_index_fault)
@@ -4305,11 +4306,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_source_settlement_row_finite COMMAND test_source_settlement_row_finite)
     pineforge_add_twin_test(test_source_settlement_row_controls
         test_source_settlement_row_finite --controls)
-endif()
-
-if(TARGET test_value_invalid_relative_risk_source)
-    target_compile_definitions(test_value_invalid_relative_risk_source PRIVATE
-        PINEFORGE_VALUE_INVALID_FIXTURES)
 endif()
 
 # EN-132 G2: value-injection fixtures. The fee, slippage and counter sites are
@@ -8540,7 +8536,7 @@ if(UNIX)
     target_link_libraries(test_scratch_arena_threads PRIVATE Threads::Threads)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(test_scratch_arena PRIVATE "-Wl,--wrap=pread" "-Wl,--wrap=fstat" "-Wl,--wrap=mmap")
+    target_link_options(test_scratch_arena PRIVATE "-Wl,--wrap=pread" "-Wl,--wrap=fstat" "-Wl,--wrap=mmap" "-Wl,--wrap=fallocate")
 endif()
 if(TARGET test_scratch_arena)
     add_test(NAME test_mapped_report_growth COMMAND test_scratch_arena mapped-growth)
@@ -9405,9 +9401,11 @@ endif()
 
 # --- lane calendar-resolution-count begin ---
 # Count calls inside the translation unit without changing the linked library.
+# timezone.cpp has the counters that timeframe.cpp raises where asserts are on.
 target_sources(test_calendar_resolution_count PRIVATE
     "${PROJECT_SOURCE_DIR}/src/timeframe.cpp"
-    "${PROJECT_SOURCE_DIR}/src/engine_aux_security.cpp")
+    "${PROJECT_SOURCE_DIR}/src/engine_aux_security.cpp"
+    "${PROJECT_SOURCE_DIR}/src/timezone.cpp")
 target_compile_options(test_calendar_resolution_count PRIVATE -finstrument-functions)
 add_test(NAME test_late_native_feed_work COMMAND test_calendar_resolution_count late-feed)
 if(TARGET test_symbol_feed_copies)
@@ -9544,6 +9542,9 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
     target_compile_options(tick_list_whole_text_strategy PRIVATE -ffp-contract=off)
 endif()
 # --- lane tick-list-report end ---
+# --- lane live-memory begin ---
+target_link_libraries(test_live_memory PRIVATE Threads::Threads)
+# --- lane live-memory end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

@@ -180,9 +180,10 @@ retained fed-input count, including pre-roll, rather than the supplied file
 length. A trial/run receives fresh occupancy, never the prior trial's usage.
 
 The report sink stays **OFF** unless `--report-sink-fd N` explicitly supplies
-a stream. Without it, the host uses ordinary report arrays and the in-memory
-JSON path, including lazy arrays; optional recorded outputs use the ordinary
-retained-output reader. This preserves the existing report format but does
+a stream. Without it, the host uses ordinary report arrays, including lazy
+arrays, and writes the JSON text from them in pieces without keeping it;
+optional recorded outputs use the ordinary retained-output reader. This
+preserves the existing report format but does
 not make array report assembly bounded in bars or trades. With an fd sink,
 the reserved report channel carries the summary and failures, while native fd 1
 diagnostics go to stderr; the trusted finalizer consumes the v1 records. Neither
@@ -309,7 +310,7 @@ Unjailed file mode needs writable output and spool directories.
 The finalizer's stdout mode (`--out -` with a positive `--max-bytes`) remains
 accepted and writes no file. In valid jailed `docker/run_json.py` runs, the
 final JSON spool and output-column/series temporaries are unreachable:
-reports stay resident, fd outputs stay in the stream, and path sinks are refused.
+report text goes to stdout in pieces, fd outputs stay in the stream, and path sinks are refused.
 
 **The HOST must configure SIGXFSZ.** APP's `pf-jail.c` must install
 `SIG_IGN` for SIGXFSZ **before** applying `RLIMIT_FSIZE`, including the zero

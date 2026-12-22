@@ -1,6 +1,6 @@
+#include <pineforge/engine.hpp>
 #include <pineforge/market_driver.hpp>
 #include <pineforge/native_run_spec.hpp>
-
 #include "native_calendar_memo.hpp"
 
 #include <algorithm>
@@ -100,6 +100,14 @@ NativeInputPreflightResult preflight_native_inputs(
         // This preflight's own memo of the session parsed above: the few
         // session days the input spans are resolved once, not once per bar.
         native_calendar::SessionDayMemo memo;
+        // The gap check reads the hours and the dates that the run lists.
+        SymInfo symbol;
+        if (policy == NativeInputPolicy::StreamWarmup) {
+            symbol.timezone = parsed_session->timezone();
+            symbol.session = parsed_session->literal();
+            symbol.session_corrections = spec.session_corrections;
+            symbol.session_holidays = spec.session_holidays;
+        }
         std::optional<native_calendar::NativeInterval> previous;
         for (int i = 0; i < n; ++i) {
             const Bar& bar = bars[i];
@@ -142,7 +150,7 @@ NativeInputPreflightResult preflight_native_inputs(
                 }
                 // The slot's first traded instant, whichever of its two labels the bar has.
                 if (policy == NativeInputPolicy::StreamWarmup
-                    && !native_calendar::follows_without_gap(*parsed_session, *parsed_tf, previous->open_ms,
+                    && !native_calendar::follows_without_gap(*parsed_session, symbol, *parsed_tf, previous->open_ms,
                                                              interval->eligible_open_ms, memo)) {
                     out.error = NativeInputPreflightError::InSessionGap;
                     out.index = i;

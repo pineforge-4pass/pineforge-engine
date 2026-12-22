@@ -251,6 +251,15 @@ void refused_begin_rows(const std::vector<pineforge::Bar>& minute) {
                    {"symbol_metadata_rejected", R"({"field":"session"})",
                     "Pine adapter produced invalid native run spec field session", 0, 0});
     }
+    // The hours of "regular" and "extended" are refused as the session is.
+    for (const char* key : {"regular_hours", "extended_hours"}) {
+        Handle h(rfc::kForged);
+        h.input("Case", "0");
+        CHECK(strategy_set_syminfo_string(h.s, key, "bogus") == 0);
+        expect_row(key, h.run(minute, "1", "1"),
+                   {"symbol_metadata_rejected", R"({"field":"session"})",
+                    "Pine adapter produced invalid native run spec field session", 0, 0});
+    }
     {
         // Field 22 (QuantityGrid, lot_grid_rejected) has no C ABI road: the
         // setter keeps only a finite positive qty_step and drops the rest, so
@@ -465,6 +474,9 @@ void helper_contract_rows() {
         {"pine_limit_stop array_elements",
          [] { pine_limit_stop("array_elements", 100000, "E"); },
          "pine_runtime_limit", R"({"limit":"array_elements","max":100000})"},
+        {"pine_limit_stop string_length",
+         [] { pine_limit_stop("string_length", 40960, "E"); },
+         "pine_runtime_limit", R"({"limit":"string_length","max":40960})"},
         {"pine_limit_stop no max", [] { pine_limit_stop("udt_objects", -1, "E"); },
          "pine_runtime_limit", R"({"limit":"udt_objects"})"},
         {"pine_limit_stop outside list", [] { pine_limit_stop("loop_iterations", 5, "E"); },
@@ -479,6 +491,11 @@ void helper_contract_rows() {
          "engine_invariant", "{}"},
         {"pine_string_stop", [] { pine_string_stop("substring_out_of_range", "E"); },
          "pine_string_error", R"({"reason":"substring_out_of_range"})"},
+        // Generated code writes these two for a str.format call.
+        {"pine_string_stop format pattern", [] { pine_string_stop("format_pattern_invalid", "E"); },
+         "pine_string_error", R"({"reason":"format_pattern_invalid"})"},
+        {"pine_string_stop format argument", [] { pine_string_stop("format_argument_type", "E"); },
+         "pine_string_error", R"({"reason":"format_argument_type"})"},
         {"pine_string_stop outside list", [] { pine_string_stop("bad_utf8", "E"); },
          "engine_invariant", "{}"},
         {"pine_engine_invariant", [] { pine_engine_invariant("E"); }, "engine_invariant", "{}"},

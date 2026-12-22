@@ -121,13 +121,15 @@ void call_at_most_held() {
     CHECK(call.size() == 1 && call[0].steps == 80 && !call[0].opened && !m.held());
 }
 
-// Derived from rule 21 (machine play); no TradingView reading
-// The shortage after a lot is a count, not yet
-// a sale. Eight units at 100 need 800 against 500, hence twelve.
+// The rule is recorded on TradingView for a position that turned; the prices here are our own.
+// The shortage after a lot is a count, not yet a sale. Eight units at 100 need 800
+// against 500. Four times three steps are twelve, but only eight are held.
+// expectation corrected: 12 -> 8, because a call counts "at most as what is held at that look"
+// (docs/order-machine.md, "The margin call").
 void count_before_issue() {
     Account account({1, 1}, {500});
     const auto due = account.booked({1, 8, 100, true, 0, 8, {}}, 0);
-    CHECK(due.sent && due.steps == 12);
+    CHECK(due.sent && due.steps == 8);
     CHECK(due.highest && std::isinf(*due.highest));
 }
 
@@ -206,10 +208,12 @@ void growth_before_collection() {
         m.start();
         m.order({"first", "first"}, Side::Buy, 5);
         m.order({"second", "second"}, Side::Buy, 5);
-        // Derived from rule 21 (machine play); no TradingView reading
-        // Ten need 500 against 300. Four times four steps wait.
+        // The rule is recorded on TradingView for a position that turned; the prices here are our own.
+        // Ten need 500 against 300. Four times four steps are sixteen, but only ten are held.
+        // expectation corrected: 16 -> 10, because a call counts "at most as what is held at that
+        // look" (docs/order-machine.md, "The margin call").
         CHECK(m.jump(100).size() == 2 && m.held() == 10);
-        CHECK(m.orders().size() == 1 && m.orders().front().steps == 16);
+        CHECK(m.orders().size() == 1 && m.orders().front().steps == 10);
         // At 200 the gain covers two more units without a fresh shortage.
         CHECK(m.point(200).empty());
         m.start();
@@ -222,7 +226,11 @@ void growth_before_collection() {
             CHECK(fill.margin && !fill.refused && !fill.opened);
             cut += fill.steps;
         }
-        CHECK(cut == 12 && m.held() == 0);
+        // Under FIFO the call sells its ten, and the two added units stay. Under ANY it sells up
+        // to ten of every lot, so all twelve go.
+        // expectation corrected, FIFO: sold 12 -> 10, held 0 -> 2, because the count of ten stands
+        // when the position grows (docs/order-machine.md, "The margin call").
+        CHECK(cut == (fifo ? 10 : 12) && m.held() == (fifo ? 2 : 0));
     }
 }
 
@@ -264,7 +272,7 @@ void partial_call_after_growth() {
     m.order({"B", "B"}, Side::Buy, 5);
     const auto first = m.jump(100);
     CHECK(first.size() == 2 && m.held() == 10);
-    // Rule 21b: sixteen wait. At 500 the gain funds seven more units.
+    // Ten wait, all that is held. At 500 the gain funds seven more units.
     CHECK(m.point(500).empty());
     m.start();
     m.order({"A", "A"}, Side::Buy, 7);
@@ -272,7 +280,7 @@ void partial_call_after_growth() {
     CHECK(added.size() == 1 && m.held() == 17);
     const auto fills = m.margin_call(500);
     // A call larger than every lot takes each lot whole, in map-slot order.
-    // No lot holds sixteen, so every lot goes whole, by name again.
+    // No lot holds ten, so every lot goes whole, by name again.
     CHECK(fills.size() == 3);
     CHECK(fills[0].taken.at(0).lot == added[0].lot && fills[0].steps == 7);
     CHECK(fills[1].taken.at(0).lot == first[1].lot && fills[1].steps == 5);

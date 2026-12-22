@@ -66,7 +66,9 @@ Outcome ended(bool matrix) {
     for (int i = 0; i < kFull + 20; ++i)
         bars.push_back({100.0 + i, 101.0 + i, 99.0 + i, 100.0 + i, 1,
                         1704067200000LL + static_cast<std::int64_t>(i) * 60000});
-    const detail::MapPairLimitScope limit(kFull);
+    detail::ListLimits limits;
+    limits.map.chosen = kFull;
+    const detail::ListLimitsScope in_force(limits);
     Script host(matrix);
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
 

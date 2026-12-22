@@ -176,9 +176,6 @@ BAR_VIEW_READS = {
         'context.interval.next_period_open_ms = feed.close_ms[at];',
         'at + 1 < total ? feed.bars.data[at + 1].timestamp : feed.close_ms[at];',
         'if (!invoke_timeframe_callback(engine, feed.bars.data[at], context)) return false;',
-        # consume_confirmed_input: the close of a night beside a weekend, read
-        # from the calendar. No feed is read here.
-        'if (!night || night->open_ms <= previous || bar.timestamp < night->close_ms) {',
     ),
     'src/source/pine_security_eval.cpp': (
         # requested_open_ms: without a finer feed, the first official bar of a
@@ -193,7 +190,7 @@ BAR_VIEW_READS = {
         # pine_feed_security_eval_state, fixed-period lookahead route: each period
         # reads its feed through the routing index prepare_native_security_feeds
         # set (src/engine_aux_security.cpp:298), at least 0 on this route
-        # (src/engine_security.cpp:80). The read refuses the run when the feed
+        # (src/engine_security.cpp:82). The read refuses the run when the feed
         # list changed after that routing (src/engine_aux_security.cpp:104, :128
         # and :130, src/native_execution_consumer.cpp:10107) or the index is past
         # it (src/source/pine_security_eval.cpp:1215).
@@ -221,6 +218,9 @@ BAR_VIEW_READS = {
         'feed.close_ms.assign(close_ms, close_ms + n);',
         '? symbol_feed_views_[static_cast<std::size_t>(found)].size : data.bars.size;',
         ': data.bars.size;',
+        # request_rows: the requested timeframe's own rows name the requested bar
+        # before the one being read and the row after it; only their times are read.
+        'const auto& supplied = native_security_feeds_[static_cast<std::size_t>(feed)].bars;',
         # has_native_daily_feed: asks only whether a bound "D" feed holds bars (a
         # native daily feed makes the chart-only key redundant, #1123); it reads no
         # bar and no close.
@@ -276,11 +276,9 @@ BAR_VIEW_READS = {
         # window and with the first requested open; it reads no price or close.
         'if (!feed.bars.empty() && outside_request_data(feed.bars.front().timestamp)) return false;',
         'if (!feed.bars.empty() && feed.bars.front().timestamp < open',
-        # calendar_input: inside a foreign request, day groups and time offsets
-        # use the requested feed's installed bars.
+        # calendar_input: inside a foreign request, day groups, time offsets and
+        # session flags use the requested feed's installed bars.
         'const auto bars = native_instrument_feed_view(installed_symbol_feed(feed), view).bars;',
-        # Foreign history rows come from the installed feed.
-        'const auto bars = native_instrument_feed_view(installed_symbol_feed(site.feed), view).bars;',
         # PineStrategyHost::time_close reads the foreign bar's close.
         'if (foreign_context_) return foreign_context_->close_ms;',
         'return NativeInstrumentFeedView{{slot.bars, slot.size}, slot.close_ms};',

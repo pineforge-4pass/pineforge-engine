@@ -117,9 +117,11 @@ Pine translation, and compiles the copy. The local opt-out skips only the
 digest check. Empty or whitespace-only source, a finding from the allowlist,
 or an allowlist check that cannot run stops the request before compilation.
 
-The container compiles the strategy first, and that needs about 700 MB,
-whatever limit is set for the run (`PINEFORGE_MEMORY_LIMIT_BYTES`). Give it
-1 GB or more.
+The container compiles the strategy first, whatever limit is set for the run. That took 700 to 850 MB and
+about 10 seconds for the 312 strategies that we measured. Give it 1 GiB. `PINEFORGE_MEMORY_PLAN=1` prints how
+much memory the run itself needs, in the place of the run. `PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto` then
+keeps the run and its files inside the container. See
+[the size of a container](../docs/pages/memory-management.md#memory_container).
 
 ### Check the compiled strategy before loading
 
@@ -165,10 +167,9 @@ Transpile mode is on for exactly `1` or `true` too.
 The manifest is one ASCII-escaped JSON object with schema
 `pineforge-engine-step/v1`, atomically published with mode 0600. Its `argv`
 is the single Bash array assembled for the ordinary engine invocation.
-`argv[0]` is the absolute result of resolving `python3` during the build;
-phase 2 performs no interpreter lookup through `PATH`. An interpreter
-resolution that is relative, or a manifest publication failure, returns
-status 4 with `harness_internal_error`. Other phase-1 failures retain their
+`argv[0]` is the absolute path of `pineforge-run`, so phase 2 looks up no
+program through `PATH`. A path that is relative, or a manifest publication failure,
+returns status 4 with `harness_internal_error`. Other phase-1 failures retain their
 ordinary statuses: missing input or C++ attestation or allowlist refusal 2,
 copying, compilation or binding 3, compile-guard refusal 4, translation 5.
 
@@ -179,7 +180,7 @@ is authoritative.
 
 | Arguments | Source and inclusion rule |
 | --- | --- |
-| Interpreter, `run_json.py` | Resolved `python3`, then `${PINEFORGE_PREFIX:-/opt/pineforge}/bin/run_json.py` |
+| Program | `${PINEFORGE_PREFIX:-/opt/pineforge}/bin/pineforge-run` |
 | `--so`, `--ohlcv` | Built library, then the input directory's `ohlcv.csv` |
 | `--inputs`, `--overrides` | `PINEFORGE_INPUTS`, `PINEFORGE_OVERRIDES`; always passed, empty when unset |
 | `--input-tf`, `--script-tf`, `--bar-magnifier` | Corresponding `PINEFORGE_INPUT_TF`, `PINEFORGE_SCRIPT_TF`, `PINEFORGE_BAR_MAGNIFIER`; always passed, empty when unset |
@@ -191,22 +192,25 @@ is authoritative.
 | `--aux-security-feed`, `--aux-security-input-tf` | Nonempty `PINEFORGE_AUX_SECURITY_FEED`, `PINEFORGE_AUX_SECURITY_INPUT_TF`, in that order; both or neither |
 | `--symbol-feeds` | Nonempty `PINEFORGE_SYMBOL_FEEDS` |
 | `--max-symbol-feeds` | `PINEFORGE_MAX_SYMBOL_FEEDS` is set, including empty or `0` |
-| `--tv-compat`, `--max-inventory-bytes` | Compatibility flag when `PINEFORGE_TV_COMPAT` is `1`, `true`, `yes` or `on`; then the inventory value when `PINEFORGE_MAX_INVENTORY_BYTES` is set, including empty or `0`. Neither flag is forwarded on the compile-guard branch; the runner reads those settings from the inherited environment when the flags are absent |
+| `--tv-compat`, `--max-inventory-bytes` | Compatibility flag when `PINEFORGE_TV_COMPAT` is exactly `1`, `true`, `yes` or `on`; then the inventory value when `PINEFORGE_MAX_INVENTORY_BYTES` is set, including empty or `0`. Neither flag is forwarded on the compile-guard branch; the runner reads those settings from the inherited environment when the flags are absent |
 | `--report-sink-fd`, `--run-id` | Corresponding `PINEFORGE_REPORT_SINK_FD`, `PINEFORGE_RUN_ID` is set; empty strings are retained |
 | `--bench`, `--warmup`, `--repeats` | `PINEFORGE_BENCH` is `1`, `true`, `yes` or `on`; warmup/repeats use `PINEFORGE_WARMUP`/`PINEFORGE_REPEATS`, with unset or empty values defaulting to `3`/`20` |
 | `--report-policy`, window arguments | Nonempty `PINEFORGE_REPORT_POLICY`, followed by each nonempty `PINEFORGE_WINDOW_START_MS`, `PINEFORGE_WINDOW_END_MS`, `PINEFORGE_PREROLL_BARS`, `PINEFORGE_FED_START_MS` as `--window-start-ms`, `--window-end-ms`, `--preroll-bars`, `--fed-start-ms` |
-| `--request-feed-inventory` | Last, when the selected path produced a bound inventory |
+| `--request-feed-inventory` | The selected path produced a bound inventory |
+| `--memory-plan` | Last, when `PINEFORGE_MEMORY_PLAN` is `1`, `true`, `yes` or `on`. Without an `ohlcv.csv` an empty `--ohlcv` follows |
 
 Run phase 2 in the manifest's `cwd`, the entrypoint's working directory.
 In particular, relative syminfo and symbol-feed index paths resolve there.
 Preserve the phase-1 environment unchanged, as `inherits.environment` states.
-The runner reads `PINEFORGE_LIMIT_TA_LOOKBACK` from that environment and uses
-it as the default for `--limit-ta-lookback`. The engine also reads
-`PINEFORGE_RUN_JSON_PROFILE`,
+The runner reads `PINEFORGE_LIMIT_TA_LOOKBACK`, `PINEFORGE_LIMIT_ARRAY_ELEMENTS`,
+`PINEFORGE_LIMIT_MATRIX_ELEMENTS` and `PINEFORGE_LIMIT_MAP_PAIRS` from that environment, each as the
+default of its flag (`--limit-ta-lookback` and so on). The engine also reads `PINEFORGE_RUN_JSON_PROFILE`,
 `PINEFORGE_COMMAND_SCRATCH_MAX_BYTES`, `PINEFORGE_COMMAND_SCRATCH_DIR`,
 `TMPDIR`, `PF_SCRATCH_ARENA_FD`, `PF_SCRATCH_ARENA_BYTES`,
-`PF_SCRATCH_ARENA_JAILED`, `PF_SCRATCH_WINDOW_BYTES`, `PATH` and locale
-settings. Build mode exports or clears none of them.
+`PF_SCRATCH_ARENA_JAILED`, `PF_SCRATCH_WINDOW_BYTES`,
+`PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES`, `PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES`,
+`PINEFORGE_WORK_FILE_LIMIT_BYTES`, `PINEFORGE_MEMORY_LIMIT_BYTES`, `PINEFORGE_MEMORY_RECORD`,
+`PATH` and locale settings. Build mode exports or clears none of them.
 
 Preserve stdin and the inherited descriptors. Stdout carries the JSON report;
 stderr carries diagnostics. If `PINEFORGE_REPORT_SINK_FD` is set,
@@ -713,8 +717,10 @@ copies `aux_security_ohlcv_csv` to `/in/aux_security.csv` and sets
 The entrypoint passes `--aux-security-feed /in/aux_security.csv` and
 `--aux-security-input-tf <tf>` together. A missing partner exits with status 2.
 
-The runner calls `strategy_set_aux_security_feed(state, bars, n, input_tf)`
-before the backtest. The host keeps auxiliary history before the chart
+Before the backtest the runner lends these bars to the engine with
+`strategy_set_aux_security_feed_borrowed_v1(state, bars, n, input_tf)`. A strategy
+library without that function gets a copy through `strategy_set_aux_security_feed`.
+The host keeps auxiliary history before the chart
 start and excludes rows at or after the request cutoff, when set. Use
 `--symbol-feeds` separately for requests on other symbols.
 
@@ -798,13 +804,13 @@ docker run --rm \
   timeframe, and `strategy_set_symbol_feed` installs the bars as given. A `240`
   feed does not serve a `D` request, and a `1` feed serves only a request at
   `1`, so give each requested timeframe its own bars.
-- Series-length TA windows keep their full history by default. Set
-  `PINEFORGE_LIMIT_TA_LOOKBACK` to cap them at N bars back; a length of N + 1
-  fits. An explicit `--limit-ta-lookback N` passed to `run_json.py` takes
-  precedence over the environment. `PINEFORGE_TV_COMPAT=1` selects 15,000
-  when neither is supplied.
-  An explicit `0` means unlimited; empty, negative and non-integer values
-  are usage errors.
+- Series-length TA windows keep their full history by default. Set `PINEFORGE_LIMIT_TA_LOOKBACK` to cap
+  them at N bars back; a length of N + 1 fits. `PINEFORGE_TV_COMPAT=1` selects 15,000 when it is not set.
+- A script's arrays, matrices and maps end where TradingView's end. `PINEFORGE_LIMIT_ARRAY_ELEMENTS`,
+  `PINEFORGE_LIMIT_MATRIX_ELEMENTS` and `PINEFORGE_LIMIT_MAP_PAIRS` set another end:
+  [one table](../docs/pages/memory-management.md#memory_script_ends) has the three ends and settings.
+- In all four, `0` means no limit; empty, negative and non-integer values are usage errors. The flag of
+  `run_json.py`, such as `--limit-ta-lookback N`, takes precedence over its variable.
 - An index or feed the harness cannot install (for example: not JSON, a bad
   timeframe spelling, two feeds at one timeframe, a CSV without `close`,
   timestamps that do not strictly increase, a close after the next bar's open,

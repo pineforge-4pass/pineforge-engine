@@ -64,8 +64,6 @@ constexpr std::uint64_t kMostPeriods = 3;
 constexpr std::size_t kSessionChars = 64;
 // The longest name of a time zone.
 constexpr std::size_t kZoneChars = 32;
-// A list of the script ends here.
-constexpr std::uint64_t kListRows = 100000;
 
 using Version = std::uint32_t (*)();
 using Receipt = int (*)(pf_strategy_t, char*, std::size_t, std::size_t*, char*, std::size_t);
@@ -185,6 +183,9 @@ MemorySites memory_sites(const BacktestEngine& host, bool again) {
     if (!lists || lists->kind != Json::Kind::Array) return sites;
     const bool recalculates = again || word(*document, "recalculates") != "false";
     bool left_out = word(*document, "lists_in_objects") != "false";
+    // Where this run ends a list. Without an end one counts at the usual end.
+    const auto end = NativeExecutionConsumer::bound(host).list_limits().array.maximum();
+    const auto longest = end ? end : kScriptListLimits.array_elements;
     std::uint64_t bytes = 0, largest = 0;
     for (const auto& list : lists->items) {
         const auto element = number(&list, "bytes"), history = number(&list, "history");
@@ -192,7 +193,7 @@ MemorySites memory_sites(const BacktestEngine& host, bool again) {
         // A list that grew has up to twice the room. A second calculation
         // keeps one more copy of a var list, and one to undo it.
         const auto copies = plus(2, *history, recalculates && word(list, "var") != "false" ? 2 : 0);
-        const auto rows = times(*element, kListRows);
+        const auto rows = times(*element, longest);
         bytes = plus(bytes, times(rows, copies));
         largest = std::max(largest, rows);
         left_out = left_out || word(list, "text") != "false";
@@ -299,7 +300,8 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
     parts.cuts = plus(exits, 1);
     const auto lots = parts.lots, terms = plus(exits, parts.made_exits, 1);
     parts.position = plus(
-        times(growing_slots(lots), sizeof(order_machine::Lot) + sizeof(order_machine::Account::Lot)),
+        times(growing_slots(lots), sizeof(order_machine::Lot) + sizeof(order_machine::Account::Lot)
+                                   + sizeof(OrderLink::Run::ListedLot)),
         // A list at rest has under two slots a row. The extra lot pays for
         // the one list that grows.
         times(plus(lots, 1), times(exits, 2 * sizeof(order_machine::Exit))),
@@ -339,8 +341,10 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
     for (const auto& [key, facts] : host.symbol_facts_) {
         feed = plus(feed, node_bytes<Facts>, heap_bytes(key), heap_bytes(facts.canonical),
                     heap_bytes(facts.type), heap_bytes(facts.country), heap_bytes(facts.timezone),
-                    heap_bytes(facts.session), heap_bytes(facts.currency), heap_bytes(facts.pro_name),
-                    heap_bytes(facts.session_corrections), heap_bytes(facts.session_holidays));
+                    heap_bytes(facts.session), heap_bytes(facts.regular_hours),
+                    heap_bytes(facts.extended_hours), heap_bytes(facts.currency),
+                    heap_bytes(facts.pro_name), heap_bytes(facts.session_corrections),
+                    heap_bytes(facts.session_holidays));
         for (const auto& correction : facts.session_corrections)
             feed = plus(feed, heap_bytes(correction.second));
         if (facts.trading_hours) feed = plus(feed, heap_bytes(*facts.trading_hours));
@@ -354,17 +358,20 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
     for (const auto* field : {host.symbol_calendar_opens_.get(), host.symbol_calendar_closes_.get()})
         if (field) feed = plus(feed, sizeof(*field), field->resident_bytes());
 
-    // Recorded series and finer feeds lie on disk behind their windows.
+    // Recorded series lie on disk behind their windows.
     if (host.series_accounting_) feed = plus(feed, host.recorded_series_resident_bytes());
     const auto window = consumer.cache_policy_config().recorded_series_pages.capacity_bytes;
     for (const auto& series : host.recorded_series_)
         feed = plus(feed, series.second.cache_capacity_override.value_or(window));
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // A feed has three columns: its bars, and the first and last bar of each chart row.
-    const std::uint64_t columns = (host.aux_security_bars_.size() ? 3 : 0)
-        + (host.aux_security_finer_feed_ && host.aux_security_finer_feed_->enabled() ? 3 : 0);
-    feed = plus(feed, times(columns, plus(consumer.host_windows().feed_window_bytes,
-        2 * ::pineforge::detail::FeedProjection<Bar>::transfer_workspace_bytes())));
+    // A finer feed is lent or copied. The first one has two columns behind windows
+    // beside it: its first and last bar of each chart row.
+    feed = plus(feed, heap_bytes(host.aux_security_bars_.copied()));
+    if (host.aux_security_finer_feed_)
+        feed = plus(feed, heap_bytes(host.aux_security_finer_feed_->bars()));
+    if (!host.aux_security_bars_.empty())
+        feed = plus(feed, times(2, plus(consumer.host_windows().feed_window_bytes,
+            2 * ::pineforge::detail::FeedProjection<std::size_t>::transfer_workspace_bytes())));
 #endif
 }
 

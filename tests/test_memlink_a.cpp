@@ -135,7 +135,7 @@ struct Windows<Policy, std::void_t<typename Policy::LinkWindows>> {
     template<class Run>
     static bool sample(const Run& run, std::size_t bytes, bool& spilled) {
         bool disk = true;
-        for (const auto& pool : {run.note_pool, run.order_pool, run.lot_pool, run.settlement_pool}) {
+        for (const auto& pool : {run.note_pool, run.order_pool, run.settlement_pool}) {
             const auto usage = pool->usage();
             const auto resident = usage.resident_bytes
                 + (pool == run.note_pool ? run.borrowed.resident_bytes() : 0);

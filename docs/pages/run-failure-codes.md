@@ -118,7 +118,8 @@ added in 1.12.0, 1 added in 1.13.0, and 1 added in 2.0.0. One unnamed
 The 2.0.0 addition is `max_unfilled_orders_exceeded` (class
 `strategy_limit`, code 90), the stop of a run whose next order would make the
 orders open in the book that have not filled any part more than the run
-parameter `max_unfilled_orders` allows (default 100000). Its `count` is the
+parameter `max_unfilled_orders` allows (default 100000). A standing exit
+instruction counts as one such order. Its `count` is the
 number of such orders the placement would make and its `limit` the
 parameter's value; at the parameter exactly the run goes on. Its
 retryability and typed arguments are listed below.
@@ -144,8 +145,9 @@ retryability and typed arguments are listed below.
 
 In 1.14.0, generated `strategy.convert_to_account` and
 `strategy.convert_to_symbol` calls can use `strategy_convert_identity_or_warn`.
-That helper returns the input value and records the same warning once per
-call site if it cannot read a rate.
+That helper records the same warning once per call site if it cannot read a
+rate. It returns `na` on a bar before the first point of a supplied rate
+curve, and the input value otherwise.
 
 The 1.11.0 additions are `runtime_history_budget_exhausted` (class
 `resource`), the refusal of a dynamic runtime context that exceeds its
@@ -273,12 +275,12 @@ other `strategy_create_failed` lines omit it.
 | `outputs_limit` | `strategy_limit` | no | `max` (integer), `reason` (vocab, 3 values) | A recorded-outputs capacity limit was reached at declaration or during the run. |
 | `outputs_rejected` | `input` | no | `reason` (vocab, 3 values) | Recorded outputs were asked of a strategy library that records none, or the recording cannot be honoured as asked. |
 | `pine_array_error` | `strategy` | no | `collection` (vocab, 2 values, optional), `method` (vocab, 12 values, optional), `reason` (vocab, 5 values) | An array call failed: an index out of bounds, an inverted slice, an empty array, an invalid size, or a modified historical collection. |
-| `pine_invalid_argument` | `strategy` | no | `argument` (identifier, optional), `function` (identifier, optional), `rule` (vocab, 6 values) | A built-in refused the value of one of its arguments. |
-| `pine_map_capacity_exceeded` | `strategy_limit` | no | `bar_index` (integer), `code` (identifier), `currSize` (integer), `maxSize` (integer) | A distinct map insertion exceeds that map's configured pair limit. Zero or omitted selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070. |
+| `pine_invalid_argument` | `strategy` | no | `argument` (identifier, optional), `function` (identifier, optional), `rule` (vocab, 7 values) | A built-in refused the value of one of its arguments. |
+| `pine_map_capacity_exceeded` | `strategy_limit` | no | `bar_index` (integer), `code` (identifier), `currSize` (integer), `maxSize` (integer) | A distinct map insertion exceeds that map's pair limit: the number the caller set, else 50,000 in a converted script and none in a native host. Zero selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070. |
 | `pine_matrix_error` | `strategy` | no | `function` (vocab, 18 values), `reason` (vocab, 12 values) | A matrix built-in refused its arguments (an index, a dimension, a size, a missing element, an empty or a singular matrix). |
 | `pine_na_reference` | `strategy` | no | `object` (vocab, 10 values) | The script called a method on an na reference (an array, matrix, map, drawing or object id). |
-| `pine_runtime_limit` | `strategy_limit` | no | `limit` (vocab, 7 values), `max` (integer, optional) | The script reached a TradingView or PineForge resource limit. |
-| `pine_string_error` | `strategy` | no | `reason` (vocab, 4 values) | A string built-in refused its arguments. |
+| `pine_runtime_limit` | `strategy_limit` | no | `limit` (vocab, 8 values), `max` (integer, optional) | The script reached a TradingView or PineForge resource limit. |
+| `pine_string_error` | `strategy` | no | `reason` (vocab, 6 values) | A string built-in refused its arguments. |
 | `pine_timezone_error` | `strategy` | no | `bar_index` (integer), `function` (vocab, 12 values), `zone` (string) | A timezone argument is not accepted by the calendar. TradingView runtime error RE10133. bar_index is the bar being executed, and -1 when the stop is raised before the first bar (the message then begins "Error before the first bar: " instead of "Error on bar N: "). |
 | `recalc_cap` | `strategy_limit` | no | none | The script's calc_on_order_fills recalculation loop reached its cap. |
 | `recorded_request_missing` | `no_data` | no | none | No recorded series is installed for a request the script reads. |
@@ -726,10 +728,10 @@ literal. It raises `pine_timezone_error` with the arguments `bar_index`,
 or `Error before the first bar: ` when no bar is being executed) before the
 English it is given, so pass the English without a prefix.
 
-`pine_limit_stop` accepts seven closed `limit` values: `map_pairs`,
+`pine_limit_stop` accepts eight closed `limit` values: `map_pairs`,
 `max_bars_back`, `matrix_elements`, `udt_objects`, `drawing_ids`,
-`live_drawings` and `array_elements`. `max_bars_back` identifies the
-historical buffer limit; `drawing_ids` identifies exhaustion of the logical
+`live_drawings`, `array_elements` and `string_length`. `max_bars_back` identifies
+the historical buffer limit; `drawing_ids` identifies exhaustion of the logical
 drawing-ID domain. `live_drawings` identifies an explicit operator capacity
 for live drawings of one type. `array_elements` identifies an array with
 more elements than `max` allows. Its catalog English template has
@@ -737,12 +739,32 @@ TradingView's own words (its error RE10043):
 
 > Array is too large. Maximum size is {max}.
 
-A matrix of any type holds at most 100,000 cells. The call that would make
-it larger raises `pine_runtime_limit` with
-`{"limit":"matrix_elements","max":100000}` and TradingView's own words
-(its error RE10089):
+The call that would make a matrix of any type larger than its end raises
+`pine_runtime_limit` with `{"limit":"matrix_elements","max":100000}` and
+TradingView's own words (its error RE10089):
 
 > Matrix is too large. Maximum size of the matrix is 100000 elements.
+
+In both, the number is the end that the run has: 100,000 in a converted script,
+or the one that the caller set. [One table](@ref memory_script_ends) has the ends
+of arrays, matrices and maps, and how to set them.
+
+A string that a script makes holds at most 40,960 characters, counted as
+`str.length` counts them: a character outside the Basic Multilingual Plane, such
+as most emoji, counts as two. The call that would make a longer one raises
+`pine_runtime_limit` with `{"limit":"string_length","max":40960}` and
+TradingView's own words:
+
+> String is too long 40961, max allowed length is 40960.
+
+`str.repeat` has words of its own:
+
+> Cannot create a single string that repeats the `a` string 40961 times. The resulting string exceeds the maximum allowed length of 40960 characters.
+
+TradingView describes this limit under
+[Strings](https://www.tradingview.com/pine-script-docs/concepts/strings/). A
+string from outside the script, such as an input or the symbol's name, has no
+limit of its own; the first string made from it has.
 
 For series-length TA, a positive `--limit-ta-lookback N` sets the maximum for
 `max_bars_back`. The adapter raises `pine_runtime_limit` with `max: N` when a
@@ -817,6 +839,29 @@ descriptors are checked in that order before adding any of the deltas.
 Partial realization remains charged; cancel returns only the unrealized
 portion. Successful shrink or last-close releases storage; already produced
 output stays charged for the whole attempt, including repetitions.
+
+The [limit for the work files](@ref memory_work_files) of a run ends it with
+`run_resource_quota_exceeded` too. It needs none of the host inputs above. Its
+sum is taken after the writes, so here `used` is above `limit`:
+
+- `limit` is the limit for the work files;
+- `used` is what the run's open work files take now, in blocks in use;
+- `peak` is the highest `used` so far;
+- `requested` is the size of the next write;
+- `resource` is `scratch_bytes`;
+- `stage` is `execution` when the engine was writing. `artifact` is then `sink`
+  for the file of the report sink, else `table`;
+- `stage` is `assembly` and `artifact` is `json` when the program was writing;
+- `stage` is `publication` and `artifact` is `stdout` when the finished report does
+  not fit. That is so only with a [limit for a container](@ref memory_container),
+  where the files of the run have a share of it. `requested` is then the size of the
+  report, `used` has it in it, and no byte of the report was written.
+
+The engine reads this limit from `PINEFORGE_WORK_FILE_LIMIT_BYTES`. A value there
+that is not a positive decimal number ends the run with
+`scratch_configuration_invalid` before the first bar. `pineforge-run` and
+`run_json.py` look at the value before the engine does. They refuse a text that
+is not a number, with `run_request_invalid`.
 
 The required `stage` vocabulary is `admission`, `transpile`, `compile`,
 `execution`, `assembly`, `finalizer`, `converter`, `publication`. Resource

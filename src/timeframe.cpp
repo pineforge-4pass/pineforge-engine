@@ -116,6 +116,9 @@ int timeframe_seconds(int count, int unit_seconds, const std::string& tf) {
 }  // namespace
 
 int internal::tf_to_clock_seconds(const std::string& tf) {  // Months use the calendar marker.
+#ifndef NDEBUG
+    ++tz_util::ZoneRestoreScope::timeframes_read_for_test;
+#endif
     if (tf.empty()) return 0;
 
     // Check for trailing letter
@@ -359,6 +362,23 @@ struct IntradayClock {
     }
 };
 
+// Where a grid by windows can change after `ms`, which lies `into` its session
+// day: at the first edge of a window before `until`, else there.
+int64_t next_window_edge(const native_calendar::SessionCalendar& cal, int64_t ms, int64_t into,
+                         int64_t until) {
+    const auto edge = [&](int minute) {
+        const auto delta = minute * int64_t{60000} - into;
+        if (delta > 0 && delta < until - ms) until = ms + delta;
+    };
+    for (const auto& window : cal.windows()) {
+        const auto start = session_grid_policy::offset(cal, window.start_minutes());
+        edge(start);
+        edge(start + session_grid_policy::duration(window.start_minutes(), window.end_minutes()));
+        edge(start + session_grid_policy::duration(window.start_minutes(), window.extended_end_minutes()));
+    }
+    return until;
+}
+
 /// One pure boundary writer. The key floors the WITHIN-session-day clock, never a continuous multi-day
 /// clock; consumers count encountered key changes globally, without counting empty overnight buckets.
 ///
@@ -382,7 +402,7 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
                                const internal::PeriodStamps* late_opens,
                                int64_t prefix_open_ms, bool civil = false,
                                const SessionDates::value_type* listed = nullptr,
-                               internal::FeedCell* cell = nullptr) {
+                               internal::FeedCell* cell = nullptr, internal::BarGrid* grid = nullptr) {
     // A width beyond the clock still covers the whole session. Keep the
     // ordinary positive widths on the same single range check.
     constexpr int64_t max_seconds = std::numeric_limits<int64_t>::max() / 1000;
@@ -429,8 +449,9 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
     int64_t day = floor_div_day(clock);
     int64_t into = (clock % kMsPerDay + kMsPerDay) % kMsPerDay;
     // An early listed open precedes this day's usual stamp, after yesterday's close.
-    if (listed && window_grid && into >= session_grid_policy::regular_end(*cal) * int64_t{60000}
-        && listed->second > session_wall_minute_ms((day + 1) * 1440 + stamp_minutes, tz)) {
+    const bool early = listed && window_grid && into >= session_grid_policy::regular_end(*cal) * int64_t{60000}
+        && listed->second > session_wall_minute_ms((day + 1) * 1440 + stamp_minutes, tz);
+    if (early) {
         ++day;
         into = 0;
     }
@@ -482,13 +503,13 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
     const int64_t completion_end = clip_intraday_end(ms, end, regular_end);
     if (cell && cal && origin <= grid_start && grid_open <= ms &&
         ms <= std::numeric_limits<int64_t>::max() - kMsPerDay) {
-        // The shifted day and the grid must both still hold. A noon
-        // offset ends at the next UTC date. On the civil clock a fold
-        // or gap can instead change the offset inside a cell.
+        // The shifted day and the grid must both still hold. A noon offset ends at the next UTC
+        // date. On the civil clock a fold or gap ends it, or it is compared where that is not known.
         cell->offset.reset();
         auto until = std::min({completion_end, grid_end, ms + (kMsPerDay - into)});
         if (dated) until = std::min(until, (floor_div_day(ms) + 1) * kMsPerDay);
-        else if (!is_utc_tz(tz)) cell->offset = local - ms;
+        else if (const auto same = local_offset_until(ms, tz); same > ms) until = std::min(until, same);
+        else cell->offset = local - ms;
         cell->active = entry ? cal : nullptr;
         if (entry) until = std::min(until, entry->until_ms);
         if (window_grid) {
@@ -505,6 +526,25 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
         }
         cell->until = until;
     }
+    if (grid && listed && !early && ms >= std::max(origin, grid_start) && ms < grid_end
+        && grid_end <= std::numeric_limits<int64_t>::max() - std::max(bucket_ms, kMsPerDay)) {
+        auto until = entry ? std::min(grid_end, entry->until_ms) : grid_end;
+        // Hours of one window take all their cells from the listed day. Others
+        // read the minute of the day, which moves with the clock only while
+        // the zone keeps its offset.
+        if (window_grid || (cal && cal->windows().size() > 1)) {
+            until = std::min(until, ms + (kMsPerDay - into));
+            if (window_grid) until = next_window_edge(*cal, ms, into, until);
+            if (!is_utc_tz(tz)) until = std::min(until, native_calendar::offset_until(*schedule, ms));
+        }
+        // A count that stops for a pause is known for this cell only.
+        const bool pauses = window_grid && cal->windows().size() > 1
+            && cal->literal().find('S') != std::string::npos;
+        const int64_t close = std::max(actual_open, std::min(end, grid_end));
+        if (pauses) *grid = {ms, std::min(until, close), 0, 0, actual_open, 0, close};
+        else *grid = {ms, until, origin, bucket_ms, grid_start,
+                      window_grid ? std::min(regular_end, grid_end) : grid_end, grid_end};
+    }
     return {{entry ? entry->date : day, window_grid || entry ? grid_open : ordinal}, actual_open,
             end, completion_end, grid_end, origin > grid_start};
 }
@@ -512,9 +552,10 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
 IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                const std::string& session, const internal::PeriodStamps* late_opens,
                                int64_t prefix_open_ms, bool civil = false,
-                               const SessionDates::value_type* listed = nullptr) {
+                               const SessionDates::value_type* listed = nullptr,
+                               internal::BarGrid* grid = nullptr) {
     IntradayClock anchor{tz, session};
-    return intraday_bucket(ms, bucket_sec, anchor, late_opens, prefix_open_ms, civil, listed);
+    return intraday_bucket(ms, bucket_sec, anchor, late_opens, prefix_open_ms, civil, listed, nullptr, grid);
 }
 
 // Keep both checked conversions in their original expression for distinct
@@ -629,6 +670,11 @@ static int64_t floor_div_day(int64_t ms) {
     return d;
 }
 
+/// Days from the date a session opens on to the one it closes on.
+static int closing_date_shift(const native_calendar::SessionCalendar& calendar) {
+    return (calendar.origin_minutes() + session_grid_policy::regular_end(calendar) - 1) / 1440;
+}
+
 /// Length of the first session window in minutes: 0930-1600 -> 390,
 /// 1700-1700 -> 1440 (wraps midnight), 24x7/empty -> 1440.
 /// Length of the session DAY in minutes, from its open to its close: the
@@ -639,14 +685,15 @@ static int64_t floor_div_day(int64_t ms) {
 static int trading_date_shift(const std::string& session) {
     const auto* calendar = native_calendar::kept_calendar(session, {});
     if (!calendar || calendar->dated()) return 0;
-    return (calendar->origin_minutes() + session_grid_policy::regular_end(*calendar) - 1) / 1440;
+    return std::max(closing_date_shift(*calendar), native_calendar::named_date_ahead(*calendar));
 }
 
 /// Days from a session-day's nominal OPEN date to its TradingView trading
 /// date: the local date the session closes on (last instant before the
-/// close). 1700-1700 -> +1 (the Sunday-17:00 open is Monday's bar);
-/// 0930-1600, 0000-0000 and 24x7 -> 0. So do several entries, whose days are
-/// numbered by trading date.
+/// close), or a later one that its windows name. 1700-1700 -> +1 (the
+/// Sunday-17:00 open is Monday's bar), 1830F-2130F -> +1; 0930-1600,
+/// 0000-0000 and 24x7 -> 0. So do several entries, whose days are numbered
+/// by trading date.
 int internal::session_trading_date_shift_days(const std::string& session) {
     return trading_date_shift(session);
 }
@@ -769,13 +816,13 @@ int native_day_partition_index(const NativeDayPartition& p, int64_t ms) {
     return stamp_index(p.stamps, p.last_bound, ms);
 }
 
-static std::optional<int64_t> partition_trade_day(int64_t ms, const std::string& tz,
-                                                   const std::string& session) {
-    if (const auto* p = matching_day_partition(tz, session)) {
-        const int k = native_day_partition_index(*p, ms);
-        if (k >= 0) return p->trade_day[static_cast<std::size_t>(k)];
-    }
-    return std::nullopt;
+static std::optional<int64_t> day_by_hours(int64_t ms, const std::string& tz, const std::string& session);
+static std::optional<int64_t> partition_trade_day(int64_t ms, const std::string& tz, const std::string& session) {
+    const auto* p = matching_day_partition(tz, session);
+    const int k = p ? native_day_partition_index(*p, ms) : -1;
+    if (k >= 0) return p->trade_day[static_cast<std::size_t>(k)];
+    // The chart's own bars date its days only as far as they reach.
+    return p && ms >= p->last_bound ? day_by_hours(ms, tz, session) : std::nullopt;
 }
 
 const NativeDayPartition* set_active_native_day_partition(const NativeDayPartition* p) {
@@ -853,8 +900,10 @@ static int64_t partition_day_index(int64_t ms, const std::string& tz,
 
 int64_t session_day_index(int64_t ms, const std::string& tz,
                           const std::string& session) {
-    if (const auto day = internal::TradingCalendarScope::corrected_day(ms, tz, session))
-        return day->date - trading_date_shift(session);
+    // A day that began on a listed holiday has the number of its trading date on
+    // every bar. Its own hours can count from the evening before a weekend.
+    if (const auto date = internal::TradingCalendarScope::filed_date(ms, tz, session))
+        return *date - trading_date_shift(session);
     return partition_day_index(ms, tz, session, true);
 }
 
@@ -1054,7 +1103,18 @@ int64_t session_close_date(int64_t close, const std::string& tz) {
     return floor_div_day(calendar_clock_ms(close - 1, tz, true));
 }
 
+int64_t internal::session_trading_date(int64_t close, const std::string& tz, const std::string& session) {
+    const auto date = session_close_date(close, tz);
+    // Only windows with F can all close before the date they count from.
+    const auto* calendar = session.find('F') == session.npos ? nullptr : native_calendar::kept_calendar(session, {});
+    if (!calendar || calendar->dated()) return date;
+    return date + std::max(0, native_calendar::named_date_ahead(*calendar) - closing_date_shift(*calendar));
+}
+
 const SessionDates::value_type* dated_session(const SessionDates& dates, int64_t ms) {
+#ifndef NDEBUG
+    ++tz_util::ZoneRestoreScope::days_searched_for_test;
+#endif
     const auto day = std::upper_bound(dates.begin(), dates.end(), ms,
         [](int64_t t, const auto& row) { return t < row.second; });
     return day != dates.end() && day->first <= ms ? &*day : nullptr;
@@ -1063,13 +1123,31 @@ const SessionDates::value_type* dated_session(const SessionDates& dates, int64_t
 std::optional<SessionPeriod> dated_period(const SessionDates& dates, int64_t ms,
         const native_calendar::Timeframe& tf, const std::string& tz, const std::string& session) {
     const auto* day = dated_session(dates, ms);
-    if (!day) return std::nullopt;
+    return day ? dated_period(dates, *day, ms, tf, tz, session) : std::nullopt;
+}
+
+// The width of a parsed time frame in minutes or seconds, without its text. The
+// text's own reader still refuses one that is too long for it.
+static int64_t fixed_seconds(const native_calendar::Timeframe& tf) {
+    const auto seconds = native_calendar::fixed_bucket_ms(tf) / 1000;
+    return seconds <= std::numeric_limits<int>::max() ? seconds : internal::tf_to_clock_seconds(tf.literal());
+}
+
+std::optional<SessionPeriod> dated_period(const SessionDates& dates, const SessionDates::value_type& listed,
+        int64_t ms, const native_calendar::Timeframe& tf, const std::string& tz, const std::string& session,
+        internal::BarGrid* grid) {
+    const auto* day = &listed;
+    if (grid) *grid = {};
     if (tf.is_fixed()) {
-        const auto width = internal::tf_to_clock_seconds(tf.literal());
-        const auto cell = intraday_bucket(ms, width, tz, session, chart_late_day_opens(tz, session),
-                                          ms, false, day);
+        const auto cell = intraday_bucket(ms, fixed_seconds(tf), tz, session, chart_late_day_opens(tz, session),
+                                          ms, false, day, grid);
         return SessionPeriod{cell.open_ms, cell.session_end_ms()};
     }
+    // The same period answers for every listed instant before `until`.
+    const auto keep = [&](const SessionPeriod& period, int64_t until) {
+        if (grid) *grid = {ms, until, 0, 0, period.open, 0, period.close};
+        return period;
+    };
     // Counted days start with the year's first scheduled date. Count roster
     // rows, including dates with no price. A roster beginning midyear has
     // no count phase for that year; keep the run's supplied partition there.
@@ -1078,7 +1156,9 @@ std::optional<SessionPeriod> dated_period(const SessionDates& dates, int64_t ms,
             const auto corrected = internal::TradingCalendarScope::corrected_day(ms, tz, session);
             auto bounds = corrected ? corrected->bounds : SessionPeriod{day->first, day->second};
             bounds.open = internal::TradingCalendarScope::early_open(ms, tz, session, corrected).value_or(bounds.open);
-            return bounds;
+            if (!grid) return bounds;
+            return keep(bounds, std::min(day->second,
+                                         internal::TradingCalendarScope::unchanged_until(ms, tz, session)));
         }
         const auto ordinal = session_close_date(day->second, tz);
         const auto year = native_calendar::native_civil_date(ordinal).year;
@@ -1095,19 +1175,31 @@ std::optional<SessionPeriod> dated_period(const SessionDates& dates, int64_t ms,
         const auto remaining = after_year - first;
         if (remaining < tf.count() && after_year == dates.end()) return std::nullopt;
         const auto last = first + std::min<std::ptrdiff_t>(remaining, tf.count()) - 1;
-        return SessionPeriod{first->first, last->second};
+        return keep({first->first, last->second}, last->second);
     }
     // Use the same trading dates as the chart and time_tradingday. A served
     // daily feed owns the dates it covers; the roster supplies the rest.
-    const auto group = internal::TradingPeriod::at(ms, tz, session,
-        calendar_period_for(tf.literal()), tf.count(), &dates);
+    const auto unit = tf.unit() == native_calendar::TimeframeUnit::Week ? CalendarPeriod::WEEK
+                                                                        : CalendarPeriod::MONTH;
+    const auto group = internal::TradingPeriod::at(ms, tz, session, unit, tf.count(), &dates);
     if (!group || !group->last_close) return std::nullopt;
-    if (tf.count() == 1) {
-        if (const auto end = internal::TradingPeriod::dated_close(ms, tz, session,
-                                                                  calendar_period_for(tf.literal())))
-            return SessionPeriod{group->open, *end};
+    SessionPeriod period{group->open, *group->last_close};
+    if (tf.count() == 1)
+        period.close = internal::TradingPeriod::dated_close(ms, tz, session, unit).value_or(period.close);
+    if (!grid || !internal::TradingCalendarScope::counts_by(dates, tz, session)) return period;
+    auto until = std::min({*group->last_close, group->next_open.value_or(*group->last_close),
+                           internal::TradingCalendarScope::unchanged_until(ms, tz, session)});
+    // Its end by the hours belongs to the week or month that the hours name.
+    // Later instants never have an earlier session day, so the last one decides.
+    if (tf.count() == 1 && internal::TradingCalendarScope::lists_days(tz, session)) {
+        const auto named = [&](int64_t at) {
+            return session_period_first_day(calendar_session_day(at, tz, session), session, unit);
+        };
+        const auto here = named(ms);
+        if (until > ms && named(until - 1) != here) until = std::min(until, day->second);
+        if (until > ms && named(until - 1) != here) until = ms;
     }
-    return SessionPeriod{group->open, *group->last_close};
+    return keep(period, until);
 }
 
 bool build_native_day_partition(NativeDayPartition& out,
@@ -1171,9 +1263,9 @@ void internal::build_calendar_day_partition(
     for (const auto& day : days) p.stamps.push_back(day.first);
     p.last_bound = days.back().second;
     project_day_partition(p, [&](std::size_t k) {
-        // Use the date of the day's last instant on the local clock. The
-        // partition stores session ordinals, so undo their trading date shift.
-        return session_close_date(days[k].second, tz) - trading_date_shift(session);
+        // The partition stores session ordinals, so undo the shift of the
+        // day's trading date.
+        return session_trading_date(days[k].second, tz, session) - trading_date_shift(session);
     }, projection_cache_bytes, scratch_directory);
     out = std::move(p);
 }
@@ -1305,9 +1397,8 @@ int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
 
 /// Exclusive close (real epoch ms) of the session WINDOW that holds `ms`, where an intraday bucket
 /// that ends at `bucket_end_ms` is clipped. A break can end trading without ending the grid.
-static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
-                                       const std::string& session, int64_t bucket_ms, int64_t bucket_end_ms,
-                                       std::optional<int64_t> next_input_ms) {
+static int64_t session_window_close_ms(int64_t ms, const std::string& tz, const std::string& session,
+        int64_t bucket_ms, int64_t bucket_end_ms, std::optional<int64_t> next_input_ms) {
     const auto local = calendar_clock_ms(ms, tz, true);
     const auto* calendar = native_calendar::kept_calendar(session, tz);
     const auto* cal = calendar ? &native_calendar::schedule_at(*calendar, ms) : nullptr;
@@ -1317,6 +1408,10 @@ static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
         const auto minute = static_cast<int>((local - stamp * 60000) / 60000);
         const auto group = session_grid_policy::grid_at(*cal, minute, bucket_ms);
         const auto plain = session_wall_minute_ms(stamp + group.close, tz);
+        // The run's list can end the last window of a day earlier.
+        if (const auto listed = internal::TradingCalendarScope::corrected_day(ms, tz, session);
+            listed && !listed->carried && ms < listed->bounds.close && listed->bounds.close < plain)
+            return listed->bounds.close;
         if (group.extended != group.close && bucket_end_ms >= plain) {
             const auto end = session_wall_minute_ms(stamp + group.extended, tz);
             return next_input_ms && *next_input_ms >= plain && *next_input_ms < end ? plain : end;
@@ -1326,13 +1421,11 @@ static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
     return session_period_last_traded_close_ms(ms, tz, session, CalendarPeriod::DAY);
 }
 
-/// Period key for D/W/M attribution by SESSION-DAY: every bar belongs to the
-/// session that contains it, and that session belongs to the calendar period
-/// of its TRADING date (see session_trading_date_shift_days). Forex weeks
-/// therefore start at the weekend-open session (TV's Sun-17:00-ET week) and
-/// forex months at the session closing on the 1st, while equity/24x7 feeds —
-/// whose sessions open and close on one local date — resolve exactly as
-/// before (weeks stay Monday-partitioned over traded days; months unchanged).
+/// Period key for D/W/M attribution by SESSION-DAY: every bar belongs to the session that contains
+/// it, and that session belongs to the calendar period of its TRADING date (see
+/// session_trading_date_shift_days). Forex weeks therefore start at the weekend-open session (TV's
+/// Sun-17:00-ET week) and forex months at the session closing on the 1st, while equity/24x7 sessions
+/// open and close on one local date (weeks stay Monday-partitioned over traded days).
 int64_t internal::session_period_key(int64_t ms, const std::string& tz, const std::string& session,
                                      CalendarPeriod period) {
     if (const auto group = internal::TradingPeriod::at(ms, tz, session, period)) return group->first_date;
@@ -1341,10 +1434,9 @@ int64_t internal::session_period_key(int64_t ms, const std::string& tz, const st
 }
 static int64_t calendar_key_clock_ms(int64_t ms, const std::string& tz, const std::string& session);
 
-// The PF_SEC_TRACE diagnostic switch (stderr traces of the calendar
-// aggregator's boundary and completion decisions), read from the environment
-// once per process, on first use. Both readers run on the per-bar path of
-// every calendar bucket, and the switch is a process-start setting, so no
+// The PF_SEC_TRACE diagnostic switch (stderr traces of the calendar aggregator's boundary and
+// completion decisions), read from the environment once per process, on first use. Both readers run
+// on the per-bar path of every calendar bucket, and the switch is a process-start setting, so no
 // call re-reads the environment.
 static bool security_trace_enabled() {
     static const bool enabled = tz_util::environment_value("PF_SEC_TRACE") != nullptr;
@@ -1381,15 +1473,15 @@ bool crosses_boundary(int64_t prev_ms, int64_t curr_ms, CalendarPeriod period,
                 return session_day_index(prev_ms, tz, session) != session_day_index(curr_ms, tz, session);
             // Under the chart's native daily partition two instants share a
             // D period exactly when their partitioned ordinals agree (the
-            // Mon 05-26 17:00 CT reopen stays in Sunday's stamp); an instant
-            // the partition does not hold keeps its nominal ordinal, which a
-            // held period's trade day never repeats.
-            if (const NativeDayPartition* p = matching_day_partition(tz, session)) {
-                if (native_day_partition_index(*p, prev_ms) >= 0
-                    || native_day_partition_index(*p, curr_ms) >= 0) {
-                    return session_day_index(prev_ms, tz, session)
-                           != session_day_index(curr_ms, tz, session);
-                }
+            // Mon 05-26 17:00 CT reopen stays in Sunday's stamp). Where only
+            // the chart's bars date its days, a night after the last of them
+            // agrees with the day part it counts for in the same way. Any
+            // other instant the partition does not hold keeps its nominal
+            // ordinal, which a held period's trade day never repeats.
+            if (partition_trade_day(prev_ms, tz, session)
+                || partition_trade_day(curr_ms, tz, session)) {
+                return session_day_index(prev_ms, tz, session)
+                       != session_day_index(curr_ms, tz, session);
             }
             return prev_tm.tm_yday != curr_tm.tm_yday ||
                    prev_tm.tm_year != curr_tm.tm_year;
@@ -1438,6 +1530,7 @@ TimeframeAggregator::TimeframeAggregator(const std::string& target_tf,
                                          const std::string& input_tf) {
     CalendarPeriod target_period = calendar_period_for(target_tf);
 
+    periods_.emplace();
     if (target_period != CalendarPeriod::NONE) {
         // Calendar-based aggregation (D, W, M targets, or ratio targets
         // that also have calendar semantics like daily from intraday).
@@ -1445,7 +1538,6 @@ TimeframeAggregator::TimeframeAggregator(const std::string& target_tf,
         cal_period_ = target_period;
         if (cal_period_ == CalendarPeriod::WEEK && target_tf.size() > 1)
             ratio_ = std::max(1, timeframe_count(target_tf));
-        periods_.emplace();
         periods_->target = native_calendar::parse_timeframe(target_tf);
         periods_->input = native_calendar::parse_timeframe(input_tf);
     } else {
@@ -1479,11 +1571,11 @@ TimeframeAggregator::TimeframeAggregator(const std::string& target_tf,
         native_calendar::kept_calendar(anchor_session_, anchor_tz_);
 }
 
-void TimeframeAggregator::reset_current(const Bar& bar) {
+void TimeframeAggregator::reset_current(const Bar& bar, int64_t label) {
     current_bar_ = bar;
+    current_bar_.timestamp = label;
     observed_first_ms_ = bar.timestamp;
     sub_bar_count_ = 1;
-    current_bar_.timestamp = bar_label_ms(bar.timestamp);
     current_emitted_complete_ = false;
 }
 
@@ -1646,20 +1738,18 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
 
 namespace {
 
-// Session-day bounds of an nW bucket. Week zero starts on the trading
-// date Monday 1969-12-29, including for sessions that open the prior day.
+// Session-day bounds of an nW bucket. Its weeks are counted by trading date,
+// including for sessions that open the prior day.
 struct WeekGroup {
     int64_t first_day;
     int64_t next_day;
 };
 
 WeekGroup week_group(int64_t ms, const std::string& tz, const std::string& session,
-                     int weeks) {
-    const int64_t day = partition_day_index(ms, tz, session, false);
-    const int64_t width = static_cast<int64_t>(weeks) * 7;
-    const int64_t offset = day + trading_date_shift(session) + 3;
-    const int64_t first = day - (offset % width + width) % width;
-    return {first, first + width};
+                     int weeks, internal::WeekCount count) {
+    const int64_t shift = trading_date_shift(session);
+    const auto dates = internal::week_period(partition_day_index(ms, tz, session, false) + shift, weeks, count);
+    return {dates.first - shift, dates.last + 1 - shift};
 }
 
 struct FeedState {
@@ -1722,12 +1812,30 @@ bool reaches_close(int64_t start, int64_t duration_ms, int64_t end) {
         <= static_cast<uint64_t>(duration_ms);
 }
 
+// The inputs from `ms` on that only merge, where every question about the end
+// of their bucket has one answer until `settled`.
+MergeRange merge_range(int64_t ms, int64_t input_seconds, int64_t settled,
+                       int below = std::numeric_limits<int>::max()) {
+    const auto width = input_seconds * 1000;
+    if (width <= 0 || settled <= ms || settled - ms <= width) return {};
+    return {settled - width + 1, below};
+}
+
+// Whether the input at `ms` is one of them itself.
+bool only_merges(const MergeRange& range, int64_t ms, std::optional<int64_t> next_input_ms, int held) {
+    return (next_input_ms && *next_input_ms > ms ? *next_input_ms : ms) < range.until && held < range.below;
+}
+
+int64_t cell_settled_until(int64_t ms, const std::string& tz, const std::string& session, int64_t bucket_ms,
+                           const internal::FeedCell& cell, internal::FeedCalendar& kept);  // defined last
+
 AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
                                int ratio, int64_t target_seconds,
                                int64_t input_seconds,
                                std::optional<int64_t> next_input_ms,
                                std::optional<int64_t> calling_close_ms,
-                               internal::FeedCell& cell, const internal::CalendarBinding& binding) {
+                               internal::FeedCell& cell, const internal::CalendarBinding& binding,
+                               internal::FeedCalendar* kept) {
     AggregatedBar result{};
     const std::string& atz = s.anchor_tz ? *s.anchor_tz : anchor_utc();
     const std::string& asess = s.anchor_session ? *s.anchor_session : empty_session();
@@ -1746,8 +1854,10 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
         // A confirmed input completes its cell when it reaches the end,
         // even if it is the only child. Use the same bounds for the label.
         const auto ms = input_bar.timestamp;
-        const bool held = generation && cell.generation == generation && cell.roll == internal::tl_day_roll
-            && s.sub_bar_count && cell.first == s.observed_first_ms && ms >= cell.from && ms < cell.until
+        const bool known = generation && cell.generation == generation && cell.roll == internal::tl_day_roll
+            && s.sub_bar_count && cell.first == s.observed_first_ms;
+        const IntradayBucketKey current{cell.day, cell.ordinal};
+        const bool held = known && ms >= cell.from && ms < cell.until
             && (!cell.offset || calendar_clock_ms(ms, atz, true) - ms == *cell.offset)
             && (!cell.active || &native_calendar::schedule_at(*anchor.calendar(), ms) == cell.active);
         const IntradayBucket input_bucket = held
@@ -1756,8 +1866,8 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
                 s.sub_bar_count ? s.observed_first_ms : ms, false, nullptr, generation ? &cell : nullptr);
         const bool boundary = !held && (!s.sub_bar_count
             || (!anchor.can_reuse_key(ms, s.observed_first_ms)
-                && input_bucket.key != intraday_bucket(s.observed_first_ms, target_seconds,
-                    anchor, s.late_opens, s.observed_first_ms).key));
+                && input_bucket.key != (known ? current : intraday_bucket(s.observed_first_ms, target_seconds,
+                    anchor, s.late_opens, s.observed_first_ms).key)));
         if (!held && generation) {
             cell.first = boundary ? ms : s.observed_first_ms;
             cell.day = input_bucket.key.session_day;
@@ -1818,7 +1928,14 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
                     && crosses_boundary(input_bar.timestamp, *next_input_ms,
                                         CalendarPeriod::DAY, atz, asess));
         };
-        const bool complete = cell_complete();
+        if (kept) {
+            const bool exact = ratio * input_seconds == target_seconds
+                && reaches_close(input_bucket.open_ms, target_seconds * 1000, input_bucket.completion_end_ms);
+            result.merges = merge_range(ms, input_seconds,
+                cell_settled_until(ms, atz, asess, target_seconds * 1000, cell, *kept),
+                exact ? ratio : std::numeric_limits<int>::max());
+        }
+        const bool complete = !only_merges(result.merges, ms, next_input_ms, s.sub_bar_count) && cell_complete();
         if (result.is_complete) {
             result.current_reached_end = complete;
             return result;
@@ -1871,38 +1988,42 @@ struct FeedPeriod {
     bool grouped = false;
     const std::string* zone_text = nullptr;
     const std::string* session_text = nullptr;
+    // No instant of this time has a listed date.
+    internal::KeptAnswers::Stretch quiet{};
+    // Until when the inputs have the same explicit interval and cannot end it.
+    int64_t shared_until = std::numeric_limits<int64_t>::min();
 
     // Boundary and close queries on the same civil span share the
     // nominal first day. A supplied trading date still takes precedence.
-    int64_t first_day(int64_t ms, CalendarPeriod period) const {
-        const auto& zone = *zone_text;
-        const auto& session = *session_text;
-        const auto shift = clock->shift;
-        const auto first = [&](DaySpan& span) {
-            if (period < CalendarPeriod::WEEK) return span.day;
-            auto& cached = period == CalendarPeriod::WEEK ? span.week : span.month;
-            if (!cached) cached = session_period_first_day(span.day, shift, period);
-            return *cached;
-        };
+    DaySpan* day_span(int64_t ms) const {
         for (auto& span : clock->spans)
-            if (span.begin <= ms && ms < span.end) return first(span);
+            if (span.begin <= ms && ms < span.end) return &span;
 
         // The noon offset is constant only within a UTC date. Intersect
         // that date with the shifted day, then with each civil boundary
         // used to correct it. At the timestamp limits retain checked math.
         if (ms < std::numeric_limits<int64_t>::min() + 3 * kMsPerDay
-            || ms > std::numeric_limits<int64_t>::max() - 3 * kMsPerDay)
-            return session_period_first_day(floor_div_day(calendar_key_clock_ms(ms, zone, session)),
-                                            shift, period);
-        const auto local = intraday_clock_ms(ms, zone, session);
+            || ms > std::numeric_limits<int64_t>::max() - 3 * kMsPerDay) return nullptr;
+        const auto local = intraday_clock_ms(ms, *zone_text, *session_text);
         const auto d = floor_div_day(local);
         const auto utc = floor_div_day(ms) * kMsPerDay;
         const auto start = ms - (local - d * kMsPerDay);
         DaySpan span{std::max(utc, start), std::min(utc, start) + kMsPerDay, d};
-        span.day = civil_session_day(ms, d, zone, session, &span);
+        span.day = civil_session_day(ms, d, *zone_text, *session_text, &span);
         auto& slot = clock->spans[clock->next++ % std::size(clock->spans)];
         slot = span;
-        return first(slot);
+        return &slot;
+    }
+
+    int64_t first_day(int64_t ms, CalendarPeriod period) const {
+        auto* span = day_span(ms);
+        if (!span)
+            return session_period_first_day(floor_div_day(calendar_key_clock_ms(ms, *zone_text, *session_text)),
+                                            clock->shift, period);
+        if (period < CalendarPeriod::WEEK) return span->day;
+        auto& cached = period == CalendarPeriod::WEEK ? span->week : span->month;
+        if (!cached) cached = session_period_first_day(span->day, clock->shift, period);
+        return *cached;
     }
 
     int64_t nominal_end(int64_t ms, CalendarPeriod period) const {
@@ -1915,7 +2036,7 @@ struct FeedPeriod {
     }
 
     int64_t key(int64_t ms, CalendarPeriod period) const {
-        if (period == CalendarPeriod::DAY) {
+        if (period == CalendarPeriod::DAY && !quiet.holds(ms)) {
             if (const auto day = internal::TradingCalendarScope::corrected_day(ms, *zone_text, *session_text);
                 day && day->carried) return first_day(day->filed_at, period);
         }
@@ -1936,6 +2057,22 @@ struct FeedPeriod {
                 group && group->last_close) return *group->last_close;
         }
         return nominal_end(ms, period);
+    }
+
+    // Until when an input of this width with a successor inside this time
+    // cannot end the period that `ms` shares with the bucket's `label`. `ms`
+    // where a list or a standalone feed is asked for each input.
+    int64_t settled_until(int64_t ms, int64_t label, CalendarPeriod period, int64_t width) const {
+        const bool day = period == CalendarPeriod::DAY;
+        if (!clock) return quiet.holds(ms) ? std::min(shared_until, quiet.until) : ms;
+        if (!clock->generation || grouped || (day && (clock->masked || !quiet.holds(ms)))) return ms;
+        const auto* span = day_span(ms);
+        if (!span) return ms;
+        const auto end = day ? std::min(span->end, quiet.until) : span->end;
+        if (key(label, period) != key(ms, period)) return ms;
+        if (!clock->trading) return end;
+        // A day that begins at night ends with its last whole slot.
+        return std::min(end, nominal_end(ms, period) - (day && clock->night_first ? width : 0));
     }
 };
 
@@ -1960,7 +2097,8 @@ internal::FeedCalendar* feed_calendar(int64_t ms, const std::string& zone,
     fresh.roll = internal::tl_day_roll;
     fresh.trading = has_trading_session(*cal);
     fresh.shift = trading_date_shift(session);
-    fresh.split = cal->windows().size() > 1;
+    // Only parts that open days ahead date a week or month themselves.
+    fresh.split = cal->windows().size() > 1 && (native_calendar::opens_ahead(*cal) || internal::TradingPeriod::has_dates(zone, session));
     fresh.night_first = session_grid_policy::night_leg_first(session, zone, ms);
     fresh.window_mask = native_calendar::window_mask_calendar(session, zone, ms) != nullptr;
     fresh.masked = fresh.window_mask && native_calendar::extends_past_midnight(*cal);
@@ -2008,6 +2146,14 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     const bool native_periods = s.agg && s.agg->has_native_periods();
     const bool has_later_input = next_input_ms && *next_input_ms > input_bar.timestamp;
     auto* calendar = period.clock;
+    // The bar and its neighbours mostly lie in one time without a listed date.
+    // Only these periods ask for one.
+    if (cal_period == CalendarPeriod::DAY || interval)
+        period.quiet = internal::TradingCalendarScope::quiet_around(input_bar.timestamp, atz, asess);
+    const auto listed = [&](int64_t at) {
+        return period.quiet.holds(at) ? std::nullopt
+            : internal::TradingCalendarScope::corrected_day(at, atz, asess);
+    };
     const auto trading_session = [&] {
         return calendar ? calendar->trading : has_trading_session(asess);
     };
@@ -2030,8 +2176,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     // gap, with these bounds.
     const auto in_interval = [&](int64_t stamp) {
         // Holiday trading is part of its trading date's period.
-        if (const auto day = internal::TradingCalendarScope::corrected_day(stamp, atz, asess);
-            day && day->carried) stamp = day->filed_at;
+        if (const auto day = listed(stamp); day && day->carried) stamp = day->filed_at;
         const int64_t instant = s.period_open ? stamp : session_covered_instant_ms(stamp, atz, asess);
         return interval->open_ms <= instant && instant < interval->next_period_open_ms;
     };
@@ -2053,13 +2198,13 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         ? !in_interval(s.observed_first_ms)
         : changes(s.current_bar.timestamp, input_bar.timestamp));
     const auto pending_result = [&]() -> AggregatedBar {
+        const auto merges = merge_range(input_bar.timestamp, input_seconds, period.settled_until(
+            input_bar.timestamp, s.current_bar.timestamp, cal_period, input_seconds * 1000));
         if (result.earlier_completion)
-            return {s.last_completed_bar, true, result.earlier_completion->sub_bar_count};
-        return {s.current_bar, false, s.sub_bar_count};
+            return {s.last_completed_bar, true, result.earlier_completion->sub_bar_count, false, std::nullopt, merges};
+        return {s.current_bar, false, s.sub_bar_count, false, std::nullopt, merges};
     };
-    const auto dated = cal_period == CalendarPeriod::DAY
-        ? internal::TradingCalendarScope::corrected_day(input_bar.timestamp, atz, asess)
-        : std::nullopt;
+    const auto dated = cal_period == CalendarPeriod::DAY ? listed(input_bar.timestamp) : std::nullopt;
     if (s.sub_bar_count == 0 || boundary) {
         // On a continuous calendar the first trade sets the prices, not the period's open.
         if (!boundary && !interval && !native_periods && !trading_session())
@@ -2079,7 +2224,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         }
         if (dated && dated->carried) s.period_open = s.agg->bucket_open_ms(input_bar.timestamp);
         feed_reset_current(s, input_bar);
-        if (!interval && weeks == 1 && !counted_close && !s.confirmation.confirm) return pending_result();
+        if (!interval && weeks == 1 && !s.agg->counts_days() && !s.confirmation.confirm) return pending_result();
     } else {
         feed_merge_into_current(s, input_bar);
     }
@@ -2087,6 +2232,9 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     // These prices belong to the following day, which cannot finish on
     // a holiday print even if that print is the last available input.
     if (dated && dated->carried) return pending_result();
+    // Nor can a period end where every question below still has its answer.
+    if (auto open = pending_result();
+        only_merges(open.merges, input_bar.timestamp, next_input_ms, s.sub_bar_count)) return open;
 
     // After a reset or same-period merge, the aggregated period is
     // complete once we have processed a bar such that the *next* bar of input_tf
@@ -2115,7 +2263,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         int64_t instant = input_bar.timestamp;
         if (calendar) return period.last_close(instant, cal_period);
         if (weeks > 1) {
-            const auto group = week_group(instant, atz, asess, weeks);
+            const auto group = week_group(instant, atz, asess, weeks, s.agg->week_count());
             const auto* several = native_calendar::kept_calendar(asess, atz);
             if (several && several->dated()) {
                 // The final week can be without a listed day.
@@ -2262,10 +2410,26 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
 
 }  // namespace
 
+// The days crosses_boundary compares, read from the kept clock.
+bool internal::shares_session_day(int64_t a, int64_t b, const std::string& tz, const std::string& session,
+                                  FeedCalendar& clock) {
+    if (security_trace_enabled() || !feed_calendar(b, tz, session, clock)) return false;
+    const FeedPeriod period{&clock, false, &tz, &session};
+    return period.first_day(a, CalendarPeriod::DAY) == period.first_day(b, CalendarPeriod::DAY);
+}
+
 std::size_t internal::calendar_key_bytes() noexcept {
     std::size_t bytes = 0;
     for (const auto& slot : minute_cache) bytes += slot.tz.capacity() + 1;
     return bytes;
+}
+
+const internal::FeedPeriods& TimeframeAggregator::request_frames(const std::string& target,
+                                                                 const std::string& input) {
+    if (!periods_) periods_.emplace();
+    feed_timeframe(target, periods_->target);
+    feed_timeframe(input, periods_->input);
+    return *periods_;
 }
 
 AggregatedBar TimeframeAggregator::feed(const Bar& input_bar) {
@@ -2280,8 +2444,7 @@ AggregatedBar TimeframeAggregator::feed(const Bar& bar, const SessionPeriod& per
             last_completed_bar_ = current_bar_;
             has_completed_ = true;
         }
-        reset_current(bar);
-        current_bar_.timestamp = period.open;
+        reset_current(bar, period.open);
     } else {
         merge_into_current(bar);
     }
@@ -2317,8 +2480,8 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar,
         case Mode::RATIO: {
             s.confirmation.confirm = confirmation.confirm && supports_fixed_completion();
             auto result = feed_ratio_mode(input_bar, s, ratio_, target_seconds_,
-                                          input_seconds_, next_input_ms, calling_close_ms,
-                                          cell_, calendar_);
+                                          input_seconds_, next_input_ms, calling_close_ms, cell_, calendar_,
+                                          periods_ && !security_trace_enabled() ? &periods_->clock : nullptr);
             if (result.current_reached_end && s.confirmation.confirm)
                 return complete_boundary_input(result);
             return result;
@@ -2362,7 +2525,7 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, std::optional<int6
     std::optional<internal::TradingPeriod> group;
     if (cal_period_ >= CalendarPeriod::WEEK && (!period.clock || period.grouped))
         group = internal::TradingPeriod::at(input_bar.timestamp, anchor_tz_, anchor_session_,
-                                           cal_period_, count);
+                                           cal_period_, count, nullptr, week_count_);
     if (input_seconds_ > 0 && group && group->last_close && group->next_open) {
         if (count == 1) {
             if (const auto close = internal::TradingPeriod::dated_close(
@@ -2389,6 +2552,10 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, std::optional<int6
                           || (period.clock && !period.clock->window_mask))) return nominal();
     const auto& input = feed_timeframe(input_tf, periods_->input);
     if (!input) return nominal();
+    // Holiday trading is part of its trading date's period.
+    int64_t filed_at = input_bar.timestamp;
+    if (const auto day = internal::TradingCalendarScope::corrected_day(filed_at, anchor_tz_, anchor_session_);
+        day && day->carried) filed_at = day->filed_at;
     const native_calendar::SessionCalendar* calendar;
     if (single_period) {
         if (!input->is_fixed()) return nominal();
@@ -2397,18 +2564,36 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, std::optional<int6
         calendar = native_calendar::kept_calendar(anchor_session_, anchor_tz_);
     }
     if (!calendar) return nominal();
-    const int64_t instant = single_period ? input_bar.timestamp : session_covered_instant_ms(
-        input_bar.timestamp, anchor_tz_, anchor_session_);
+    const int64_t instant = single_period ? filed_at : session_covered_instant_ms(
+        filed_at, anchor_tz_, anchor_session_);
     auto* memo = single_period ? &native_calendar::window_calendar_memo(*calendar) : nullptr;
     const auto input_interval = memo ? native_calendar::interval_containing(*calendar, *input, instant, *memo)
                                      : native_calendar::interval_containing(*calendar, *input, instant);
     const auto target_interval = memo ? native_calendar::interval_containing(*calendar, *target, *input, instant, *memo)
-                                      : native_calendar::interval_containing(*calendar, *target, *input, instant);
-    if (!input_interval || !target_interval) return nominal();
+        : native_calendar::interval_containing(*calendar, *target, *input, instant, week_count_);
+    if (!input_interval || !target_interval) {
+        // The next input can have its intervals again, and they decide then.
+        auto result = nominal();
+        result.merges = {};
+        return result;
+    }
     if (single_period) s.period_open = internal::TradingCalendarScope::evening_open(
         input_bar.timestamp, target_interval->open_ms, anchor_tz_, anchor_session_);
+    FeedPeriod bounds;
+    std::pair<int64_t, int64_t> window{input_bar.timestamp, input_bar.timestamp};
+    if (calendar_.generation && !security_trace_enabled() && input->is_fixed()
+        && internal::tf_to_clock_seconds(input->literal()) == input_seconds_
+        && native_calendar::in_session(*calendar, input_bar.timestamp,
+                                       native_calendar::window_calendar_memo(*calendar), &window)) {
+        // The inputs of one window have the same period, and only its last ones can end
+        // it: on a day that begins at night the last whole slot before the close.
+        const bool night = cal_period_ == CalendarPeriod::DAY
+            && session_grid_policy::night_leg_first(anchor_session_, anchor_tz_, input_bar.timestamp);
+        bounds.shared_until = std::min(window.second,
+            target_interval->last_traded_close_ms - (night ? input_seconds_ * 1000 : 0));
+    }
     return feed_calendar_mode(input_bar, s, cal_period_, input_seconds_,
-                              next_input_ms, calling_close_ms, {},
+                              next_input_ms, calling_close_ms, bounds,
                               &*target_interval, input_interval->last_traded_close_ms);
 }
 
@@ -2502,7 +2687,7 @@ void TimeframeAggregator::set_native_periods(const internal::PeriodStamps& stamp
             && (!multiweek || feed_period == CalendarPeriod::DAY)) {
             const int64_t instant = trade_instants[k];
             const int64_t period = multiweek
-                ? week_group(instant, anchor_tz_, anchor_session_, ratio_).first_day
+                ? week_group(instant, anchor_tz_, anchor_session_, ratio_, week_count_).first_day
                 : session_period_open_ms(instant, anchor_tz_, anchor_session_, cal_period_);
             if (k > 0 && period == prev_period) open = native_group_open_.back();
             prev_period = period;
@@ -2514,7 +2699,7 @@ void TimeframeAggregator::set_native_periods(const internal::PeriodStamps& stamp
     const auto unit = feed_period == CalendarPeriod::NONE ? cal_period_ : feed_period;
     native_last_bound_ = multiweek && unit == CalendarPeriod::WEEK
         ? session_day_stamp_real_ms(week_group(stamps.back(), anchor_tz_, anchor_session_,
-                                               ratio_).next_day, anchor_tz_, anchor_session_)
+                                               ratio_, week_count_).next_day, anchor_tz_, anchor_session_)
         : session_period_close_ms(stamps.back(), anchor_tz_, anchor_session_, unit);
     native_stamps_ = stamps;
     native_group_open_.discard_pages();
@@ -2566,8 +2751,8 @@ int TimeframeAggregator::native_index(int64_t ms) const {
 
 std::optional<int64_t> TimeframeAggregator::counted_day_close(
         int64_t ms, std::optional<int64_t> next_input_ms) const {
-    if (cal_period_ != CalendarPeriod::DAY || (next_input_ms && *next_input_ms > ms)
-        || !periods_->target || periods_->target->count() == 1) return std::nullopt;
+    // A later input that is known says itself whether it leaves the period.
+    if (!counts_days() || (next_input_ms && *next_input_ms > ms)) return std::nullopt;
 
     // The partition counts trading dates and cuts the last group at year end.
     int64_t next = 0;
@@ -2645,7 +2830,7 @@ int64_t TimeframeAggregator::bucket_open_ms(int64_t ms) const {
             if (k >= 0) return native_group_open_[static_cast<std::size_t>(k)];
             if (cal_period_ == CalendarPeriod::WEEK && ratio_ > 1)
                 return session_day_stamp_real_ms(
-                    week_group(ms, anchor_tz_, anchor_session_, ratio_).first_day,
+                    week_group(ms, anchor_tz_, anchor_session_, ratio_, week_count_).first_day,
                     anchor_tz_, anchor_session_);
             return session_period_open_ms(ms, anchor_tz_, anchor_session_,
                                           cal_period_);
@@ -2738,6 +2923,21 @@ static int64_t civil_session_day(int64_t ms, int64_t d, const std::string& tz,
     return before(session_day_close_real_ms(d + 1, tz, session)) ? d + 1 : d;
 }
 
+/// The session-day of `ms` by the hours and the run's two lists, for an instant after the last day
+/// that the chart's own bars date. A night counts for the next day part that trades, and that one
+/// need not have come. Hours that keep a night and its day together have nothing to decide here, and
+/// neither have rows from supplied dates.
+static std::optional<int64_t> day_by_hours(int64_t ms, const std::string& tz, const std::string& session) {
+    if (!internal::TradingPeriod::charted_days(tz, session)) return std::nullopt;
+    const auto* calendar = native_calendar::kept_calendar(session, tz);
+    if (!calendar || !native_calendar::splits_overnight(native_calendar::schedule_at(*calendar, ms)))
+        return std::nullopt;
+    const auto date = native_calendar::session_day_ordinal(
+        *calendar, ms, native_calendar::window_calendar_memo(*calendar));
+    if (!date) return std::nullopt;
+    return *date - trading_date_shift(session);
+}
+
 /// The session-day the D/W/M readers and the D/W/M keys attribute `ms` to, so that a period's
 /// open, close and covered instant hold the instant asked about: session_day_index under the
 /// chart's native daily partition, civil_session_day of the nominal ordinal otherwise.
@@ -2759,6 +2959,23 @@ static int64_t calendar_key_clock_ms(int64_t ms, const std::string& tz, const st
 int64_t internal::aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                            const std::string& session) {
     return intraday_bucket_open_ms(ms, bucket_sec, tz, session, chart_late_day_opens(tz, session), ms);
+}
+
+int64_t internal::period_open_until(int64_t ms, const std::string& tz, const std::string& session,
+                                    CalendarPeriod period, FeedCalendar& clock, int64_t& until) {
+    const auto open = session_period_open_ms(ms, tz, session, period);
+    until = ms;
+    // A day partition and several entries have no kept clock. A day that begins
+    // on another evening, and a leg that trades for the next date, follow the
+    // calendar's own windows.
+    if (period == CalendarPeriod::NONE || !feed_calendar(ms, tz, session, clock)
+        || (period == CalendarPeriod::DAY ? clock.masked : clock.split)) return open;
+    // What is left depends on the session day and on the lists.
+    (void)FeedPeriod{&clock, false, &tz, &session}.first_day(ms, CalendarPeriod::DAY);
+    for (const auto& span : clock.spans)
+        if (span.begin <= ms && ms < span.end)
+            until = std::min(span.end, TradingCalendarScope::settled_until(ms, tz, session, period));
+    return open;
 }
 
 int tf_to_seconds(const std::string& tf) {
@@ -2793,6 +3010,26 @@ int64_t last_slot_close_ms(int64_t ms, int64_t input_seconds, const std::string&
     return reaches_close(ms, 2 * input_seconds * 1000 - 1, close) ? close : 0;
 }
 
+/// Until when an input with a successor inside this time cannot end the cell that holds it: the cell,
+/// its session day and the lists stay the same, and the close that cuts the cell short lies ahead.
+/// `ms` where that is not known: hours of several entries, a day on file, a listed date nearby.
+int64_t cell_settled_until(int64_t ms, const std::string& tz, const std::string& session, int64_t bucket_ms,
+                           const internal::FeedCell& cell, internal::FeedCalendar& kept) {
+    if (!cell.generation || cell.active || cell.offset || ms >= cell.until) return ms;
+    const auto* hours = native_calendar::kept_calendar(session, tz);
+    if (!hours) return ms;
+    if (!has_trading_session(*hours)) return cell.until;
+    const FeedPeriod period{feed_calendar(ms, tz, session, kept), false, &tz, &session,
+                            internal::TradingCalendarScope::quiet_around(ms, tz, session)};
+    const auto* day = period.clock && period.quiet.holds(ms) ? period.day_span(ms) : nullptr;
+    if (!day) return ms;
+    const auto until = std::min({cell.until, day->end, period.quiet.until});
+    const auto close = hours->has_grid_marks()
+        ? session_window_close_ms(ms, tz, session, bucket_ms, cell.completion, std::nullopt)
+        : period.nominal_end(ms, CalendarPeriod::DAY);
+    return ms < close ? std::min(until, close) : until;
+}
+
 }  // namespace
 
 internal::PeriodStamps internal::two_leg_trading_day_stamps(const std::string& tz,
@@ -2821,7 +3058,9 @@ internal::PeriodStamps internal::two_leg_trading_day_stamps(const std::string& t
         prev_day = day;
         prev_night = night;
     }
-    stamps.push_back(session_day_stamp_real_ms(prev_day + 1, tz, session));
+    // No bar shows yet for which day part a night at the end counts. Its own
+    // stamp ends the day before, and the hours date it.
+    if (!prev_night) stamps.push_back(session_day_stamp_real_ms(prev_day + 1, tz, session));
     return stamps;
 }
 
@@ -2833,6 +3072,20 @@ int64_t partition_day_close_ms(const NativeDayPartition& days, std::size_t index
 // The calling thread's declared day roll (runtime_ambient.hpp, DayRollScope):
 // kDayRollUnset outside every scope, the session string's rule.
 thread_local signed char tl_day_roll = kDayRollUnset;
+
+// The calling thread's requested bar (runtime_ambient.hpp, RequestedBarScope).
+thread_local const RequestedBar* tl_requested_bar = nullptr;
 }  // namespace internal
+
+bool TimeframeAggregator::close_ahead(int64_t ms, int64_t end_ms) const {
+    const auto period = mode_ == Mode::CALENDAR ? cal_period_
+        : mode_ == Mode::RATIO && target_seconds_ == kSecPerDay ? CalendarPeriod::DAY : CalendarPeriod::NONE;
+    if (period == CalendarPeriod::NONE
+        || session_grid_policy::night_leg_first(anchor_session_, anchor_tz_, ms)) return false;
+    // A bar of a whole day reaches the end of that day, whenever the day began.
+    if (input_seconds_ >= kSecPerDay)
+        end_ms = std::max(end_ms, session_period_close_ms(ms, anchor_tz_, anchor_session_, CalendarPeriod::DAY));
+    return end_ms < session_period_last_traded_close_ms(ms, anchor_tz_, anchor_session_, period);
+}
 
 } // namespace pineforge

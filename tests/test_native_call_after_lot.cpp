@@ -111,7 +111,7 @@ bool check(const char* name, double capital, double fee, const std::vector<Bar>&
 
 // Tick, point value and FX are 1. The step defaults to 1. For M > 0 take
 // 4 * floor(M / (price / 2) / step) steps, one unit if zero. Limit the
-// request to the holding when the order is made.
+// request to the holding at the look, and again when the order is made.
 
     // derived: page rule 21 :700-:701 / :708-:709 / :716-:717, rules :145 / :213 / :215 / :238
 bool opening_lot() {
@@ -161,18 +161,18 @@ bool whole_unit_at_open() {
                  {{1, 100, 4}, {2, 98, -1, 1}});
 }
 
-// derived: page :716-:718, :728
-// cause ruling: docs/order-machine.md:717-718 (the order is made at its turn; the cap applies when it is made)
-// At 100 the shortfall of 0.00001 asks for one unit. The add at 104
-// and the high at 106 are covered, so the request keeps its size.
-// expectation corrected: 0.50 -> 0.51, because the cap applies at the turn.
-// recorded: fe4t1d c15 first call 1 unit (cap-fe4t1d tv_trades.csv 3ba4aa2d :136)
+// derived: docs/order-machine.md, "The margin call": one whole unit if the
+// floor is zero, and "either at most as what is held at that look".
+// At 100 the shortfall of 0.00001 asks for one unit, but 0.50 are held. The add
+// at 104 and the high at 106 are covered, so the request keeps its size and one
+// hundredth stays.
+// expectation corrected: 0.51 -> 0.50, because the cap holds at the look.
 bool whole_unit_capped_at_look() {
     return check("whole-unit-capped-at-look", 24.99999, 0,
                  {{98, 98, 98, 98, 1, 0}, {98, 106, 88, 100, 1, 60000}},
                  {{{no::Transact{0.5}, "entry", "", no::Stop{100}},
                    {no::Transact{0.01}, "add", "", no::Stop{104}}}},
-                 {{1, 100, 0.5}, {1, 104, 0.01}, {1, 106, -0.51, 0.51}}, 0.000001);
+                 {{1, 100, 0.5}, {1, 104, 0.01}, {1, 106, -0.5, 0.5}}, 0.000001);
 }
 
     // derived: page rule 21 :700-:701 / :708-:709 / :716-:717, rules :145 / :213 / :215 / :238
@@ -193,12 +193,17 @@ bool last_halt_whole_unit_to_open() {
                  {{1, 100, 20}, {1, 98, -1, 1}});
 }
 
-// derived, copy o :101 (reading mcall-c), page :729, :731; seen on cap-fe4a01 c5
-// The request at 100 survives the add at 190 and the high at 200.
-// Selling the full unit leaves 36 + 75 + 2.50 - 7.50 - 4.75 - 20 = 81.25.
-// The closing entry pays 14. The look needs 70 against 67.25: sell one.
-// At 16 that sale leaves six needing 48 against 67.25 - 28 - 1.60 = 37.65.
-// The new look counts 4 * floor(10.35 / 8 / 0.25) steps, or five units.
+// derived: docs/order-machine.md, "The margin call": one whole unit if the
+// floor is zero, and "either at most as what is held at that look".
+// At 100 the lot needs 37.50 against 36: less than a step is missing. One unit is
+// asked for, but 0.75 are held. The request survives the add at 190, 95 against
+// 36 + 67.50 - 7.50 = 96, and the high at 200, 100 against 101.25.
+// Selling 0.75 leaves 36 + 75 - 7.50 - 15 = 88.50 and 0.25 bought at 190. At 20
+// that is 88.50 - 42.50 - 4.75 = 41.25. The closing entry needs 7.25 * 5 = 36.25
+// and pays 14. The look needs 72.50 against 27.25: 4 * floor(45.25 / 10 / 0.25)
+// steps are 18 units, but 7.25 are held. All of them go at the next open.
+// expectation corrected: at 200 1 -> 0.75, and at 16 1, then 5 -> 7.25 at once,
+// because the cap holds at the look.
 bool n1_closing_count_at_open() {
     return check("n1-closing-count-at-open", 36, 10,
                  {{98, 98, 98, 98, 1, 0}, {98, 200, 20, 20, 1, 60000},
@@ -206,8 +211,20 @@ bool n1_closing_count_at_open() {
                  {{{no::Transact{0.75}, "entry", "", no::Stop{100}},
                    {no::Transact{0.25}, "add", "", no::Stop{190}}},
                   {{no::Transact{7}, "next"}}},
-                 {{1, 100, 0.75}, {1, 190, 0.25}, {1, 200, -1, 1},
-                  {1, 20, 7}, {2, 16, -1, 1}, {2, 16, -5, 5}}, 0.25,
+                 {{1, 100, 0.75}, {1, 190, 0.25}, {1, 200, -0.75, 0.75},
+                  {1, 20, 7}, {2, 16, -7.25, 7.25}}, 0.25,
+                 NativeCloseExecution::AfterCalculation);
+}
+
+// derived: docs/order-machine.md, "The margin call".
+// The closing entry pays 14. The look needs 70 against 67.25: sell one.
+// At 16 that sale leaves six needing 48 against 67.25 - 28 - 1.60 = 37.65.
+// The new look counts 4 * floor(10.35 / 8 / 0.25) steps, or five units.
+bool closing_call_then_opening_call() {
+    return check("closing-call-then-opening-call", 81.25, 10,
+                 {{20, 20, 20, 20, 1, 0}, {16, 17, 15, 16, 1, 60000}},
+                 {{{no::Transact{7}, "next"}}},
+                 {{0, 20, 7}, {1, 16, -1, 1}, {1, 16, -5, 5}}, 0.25,
                  NativeCloseExecution::AfterCalculation);
 }
 } // namespace
@@ -222,5 +239,6 @@ int main() {
     ok &= last_halt_to_open();
     ok &= last_halt_whole_unit_to_open();
     ok &= n1_closing_count_at_open();
+    ok &= closing_call_then_opening_call();
     return ok ? 0 : 1;
 }

@@ -290,9 +290,8 @@ public:
             strategy_entry("RX-A", true, kNaN, kNaN, 55.0);
             strategy_entry("RX-B", false, kNaN, kNaN, 55.0);
         } else if (shape_ == Shape::RejectedOverflowExtra) {
-            strategy_entry(
-                "RI-X", true, kNaN, kNaN,
-                std::numeric_limits<double>::max());
+            // Recorded on TradingView: 1e20 units stop the script.
+            strategy_entry("RI-X", true, kNaN, kNaN, 1e20);
             strategy_entry("RI-A", true, kNaN, kNaN, 55.0);
             strategy_entry("RI-B", false, kNaN, kNaN, 55.0);
         } else if (shape_ == Shape::CancelAllThenPair) {

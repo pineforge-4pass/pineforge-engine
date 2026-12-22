@@ -424,6 +424,12 @@ The replay converter retains valid supplied fields and reads older reports
 without them, without inferring a profile or successful admission.
 These diagnostics leave sink wire and fingerprint versions unchanged.
 
+`/diagnostics/list_limits` is an object. It is present only when the arrays,
+matrices or maps of the script don't end at [their default](@ref memory_script_ends).
+It has an integer for each such end, with 0 for no end: `array_elements`,
+`matrix_elements` or `map_pairs`. `applied_runtime` has the same object, so it is
+also in `fingerprint.provenance.runtime`.
+
 The host queries optional per-run diagnostics after report assembly and before
 strategy release for ordinary and selected runs. Cache counters require
 `pf_report_cache_stats`; warnings require `strategy_get_run_warnings`:
@@ -434,6 +440,8 @@ strategy release for ordinary and selected runs. Cache counters require
 | `/diagnostics/cache_bypass_reason` | string | Present only with a positive bypass count; exactly `"alloc_failed"`. |
 | `/diagnostics/allocation_bypass_count` | integer | Present only when greater than zero: the admitted run's total optional command-slab and ledger-directory/page allocation bypasses, including released command owners. Repeated reads of a sticky bypass do not add events. |
 | `/diagnostics/warnings` | array of objects | Present only when the getter returns a nonempty valid warning list. Each element has `code` (string) and `args` (object), in engine order. The first code is `request_timeframe_not_multiple`, with `input_tf` (feed timeframe string), `requested_tf` (requested timeframe string) and `sec_id` (integer site identity) in `args`. |
+| `/diagnostics/dropped_input_rows` | integer | Present only when greater than zero: the rows of a price file that `pineforge-run` left out of the run. Chart rows cut before a selected window are counted in `report_window.preroll.trimmed_input_bars` instead. |
+| `/diagnostics/dropped_input_rows_reason` | string | Present only with `dropped_input_rows`; exactly `"after_window_end"`: auxiliary rows at or after the end of a selected window. |
 
 The timeframe warning covers same-symbol `request.security` sites only;
 other-symbol sites have their own exact-timeframe rules. A site whose requested
@@ -449,8 +457,9 @@ call using `ignore_invalid_currency` returns `na` because it could not read a
 rate. A run reports this once, for the first such request. The 1.14.0
 `strategy_convert_identity_or_warn` helper uses the same
 code once per generated `strategy.convert_to_account` or
-`strategy.convert_to_symbol` call site when it returns the input value because
-no rate is available. In both cases `args` are those of the run failure of the
+`strategy.convert_to_symbol` call site when no rate is available: it returns
+`na` on a bar before the first point of a supplied rate curve, and the input
+value otherwise. In both cases `args` are those of the run failure of the
 same name: `function`, `reason`, `from`, `to`, `account_currency`,
 `symbol_currency` (strings) and `time_ms` (integer, in Unix milliseconds).
 
@@ -496,8 +505,8 @@ Every member of `summary` is present:
 | `win_rate_pct` | number | Wins divided by trade count times 100, rounded to four decimal places; zero for no trades. |
 | `net_pnl` | number | Closed PnL less paid entry fees on open lots. |
 | `avg_trade` | number | Net profit divided by closed count; zero for no closes. |
-| `best_trade` | number | Maximum trade PnL; zero for no trades. |
-| `worst_trade` | number | Minimum trade PnL; zero for no trades. |
+| `best_trade` | number or null | Maximum PnL of a closed trade; null when no trade has closed. |
+| `worst_trade` | number or null | Minimum PnL of a closed trade; null when no trade has closed. |
 | `max_drawdown` | number | Nonpositive ordered trade-PnL-prefix drawdown, not equity drawdown. |
 | `bars_processed` | integer | Evaluated input bars consumed, including selected-run preroll. |
 
@@ -566,7 +575,7 @@ typedef struct pf_trade_s {
                                account ccy, net of entry fees */
     double  max_drawdown;   /* peak adverse whole-trade excursion,
                                account ccy, net of entry fees */
-    double  qty;            /* filled quantity */
+    double  qty;            /* filled quantity, below zero for a lot that units below zero opened */
     double  commission;     /* ABI v2: entry+exit commission deducted from pnl */
     int32_t entry_bar_index;/* ABI v2: script-bar index of entry fill (0-based) */
     int32_t exit_bar_index; /* ABI v2: script-bar index of exit fill (0-based) */
@@ -587,8 +596,8 @@ In JSON reports, each trade's `entry_price`, `exit_price`, `pnl`,
 `max_drawdown`, and each equity-curve point's `equity` and `open_profit`, are
 `null` when the calculated value is too large for a double. The run goes on,
 and a sum that meets such a value is `null` as well.
-A trade's `qty` is not a calculated value: `pineforge-run` prints no trade
-without it and fails with `report_result_invalid`.
+A trade's `qty` is not a calculated value: `pineforge-run` and `run_json.py`
+print no trade without it and fail with `report_result_invalid`.
 
 For path and fd report sinks, an `E` record with nonfinite `equity` or
 `open_profit` is written with `null` in that column.
@@ -599,6 +608,30 @@ and finalizer keep a null E in the verified stream.
 In ordinary mode without `--run-phase-fd`, a non-finite double elsewhere in the
 report document fails with `report_result_invalid`, `field` equal to
 `report.document` and `reason` equal to `nonfinite`.
+
+### Numbers as TradingView shows them
+
+The report keeps a trade's numbers as 64-bit floats with all their digits.
+TradingView shows fewer. In its trade list the entry and exit price, the profit,
+the run-up, the drawdown and the cumulative profit, as amounts and as
+percentages, are the nearest 32-bit float in its shortest form. The size, the
+value of the position and the commission keep all 64 bits. The largest winning
+and the largest losing trade in percent are rounded to 12 decimals. A CSV file
+exported from TradingView can round its percentages to two decimals instead.
+
+`scripts/run_strategy.py` writes the trade list three times, with the same rows
+and columns:
+
+| File | How it prints numbers |
+| --- | --- |
+| `engine_trades.csv` | Fixed decimals: six for prices and amounts, four for the percentage, at most eight for the quantity. |
+| `engine_trades_full.csv` | All digits of the report's numbers; the percentage has four decimals. |
+| `engine_trades_tv_digits.csv` | TradingView's digits: the quantity as a 64-bit float; prices, profits, percentages and excursions as 32-bit floats. |
+
+Use the third list to compare digit by digit. It writes no exponent, no decimal
+point after a whole number, and an empty cell for a missing number. Profits are
+added with all their digits and only the printed sum is rounded: profits that
+were rounded first can add up to another number.
 
 ## Bar processing
 

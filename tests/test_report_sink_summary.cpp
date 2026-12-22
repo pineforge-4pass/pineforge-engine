@@ -194,6 +194,10 @@ pf_report_sink_summary_v1 reference(const ReportC& report) {
         peak = std::max(peak, *it);
         result.max_drawdown = std::min(result.max_drawdown, *it - peak);
     }
+    // expectation corrected: 0 -> missing after a P&L or a sum that is not finite, because
+    // docs/pages/report-schema.md says "a sum that meets such a value is `null` as well".
+    if (!std::all_of(pnls.begin(), pnls.end(), [](double sum) { return std::isfinite(sum); }))
+        result.max_drawdown = missing;
     return result;
 }
 void equal(const pf_report_sink_summary_v1& actual, const pf_report_sink_summary_v1& expected,
@@ -643,6 +647,7 @@ int main() {
             presented_case(directory, {+0.0, -0.0}, 0, capture);
         }
         presented_case(directory, {1e16, 1.0, -1e16, -2.0}); // ordered cancellation
+        presented_case(directory, {1e308, 1e308, -1.0}); // each P&L fits a double, their sum does not
         for (int field = 5; field <= 12; ++field)
             presented_case(directory, {1.0, -2.0}, field, field % 2 == 0);
         lifecycle(directory);

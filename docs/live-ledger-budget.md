@@ -24,6 +24,8 @@ allocations therefore do not change the request for the same write. A refusal
 rolls back the cached changes before any database or WAL growth. Dirty pages
 stay resident until admission and COMMIT, so a large transaction also needs
 memory for its dirty pages. Unlimited ledgers retain SQLite's normal spilling.
+Two writes are admitted before the transaction begins and may then spill: a
+checkpoint payload that is written in pieces, and a first report above 1 MiB.
 
 An identical committed input, routing document, report or redelivery request
 needs no write admission. Schema creation and migration use the same cached
@@ -115,7 +117,7 @@ transaction's report state before its admission. The input is refused before
 growth if its cached pages plus that margin do not fit. A refused boundary
 input leaves database, WAL and SHM byte-identical, including repeated refusals.
 Charging the cumulative payload to the boundary input is intended
-(`Ledger::commit_input`, `runner/store.cpp:1352`). A boundary input can therefore
+(`Ledger::commit_input`, `runner/store.cpp:1370`). A boundary input can therefore
 hit a storage stop when the input alone would fit, up to the cumulative
 payload's reservation earlier than strictly necessary. This cost buys the
 guarantee that no input commits with a checkpoint admitted without room in its
@@ -142,7 +144,7 @@ Startup and recovery checkpoints also admit their actual cached pages before
 COMMIT, using the configured budget without an input reservation. They are
 optional on refusal and publish the same diagnostic. This is intended for both
 startup and post-replay checkpoints (`Ledger::checkpoint_recovered_report`,
-`runner/store.cpp:1497`; the post-replay call is `checkpoint_recovered_report`,
+`runner/store.cpp:1517`; the post-replay call is `checkpoint_recovered_report`,
 `runner/main.cpp`): with a large budget, either can spend most of the
 remaining headroom on an O(report) payload before the first live input. The run
 can stop sooner, never over budget. Opening files already

@@ -294,7 +294,7 @@ struct PyramidEntry {
     }
 
     double entry_fee(double part) const {
-        if (part <= 0.0) return 0.0;
+        if (part == 0.0) return 0.0;
         return order_action::commission_share({entry_commission_account, entry_commission_count}, part);
     }
 
@@ -750,6 +750,8 @@ struct SymInfo {
     double qty_step = 0.0;
     PriceTickTable tick_table;  // Optional rounding bands leave the declared tick unchanged.
     std::string session_kind = "regular";
+    std::string regular_hours;   // The hours of the "regular" kind; empty when not given.
+    std::string extended_hours;  // The hours of the "extended" kind; empty when not given.
     double finest_tick() const noexcept {
         return tick_table.empty() ? mintick : tick_table.finest_tick();
     }
@@ -2051,11 +2053,15 @@ protected:
     AggregatedBar aggregate_security_input(SecurityEvalState&, const Bar&,
                                             const std::string& feed_tf, bool confirmed,
                                             std::optional<int64_t> next);
+    // `open_is_held`: the caller has seen that the hours hold the opening of
+    // the chart bar this input belongs to. `kept`: the request's own answers
+    // of the calendar, which the caller has put under the mark of this moment.
     AggregatedBar aggregate_request_input(TimeframeAggregator& aggregator,
         const Bar& bar, const std::string& input, const std::string& target,
         std::optional<int64_t> next, std::optional<int64_t> caller_close,
         bool confirmed, const SessionDates& dates,
-        const std::string& timezone, const std::string& session);
+        const std::string& timezone, const std::string& session, bool open_is_held = false,
+        internal::KeptPeriods* kept = nullptr);
     bool native_fixed_security_clock(const SecurityEvalState&) const;
     std::optional<AggregatedBar> next_native_fixed_security_bar(
         SecurityEvalState&, int64_t horizon_ms, int64_t input_ms = 0,
@@ -2145,15 +2151,18 @@ protected:
             report_sink_state_.equity_prefix.settle(closed, open, window_low_, window_peak_);
     }
 
-    // Only opening or adding a lot can raise a position peak. Sample the
-    // resulting book before another fill can reduce it, even at the same price.
+    // Only opening or adding a lot can raise a position peak, or a cut of
+    // units below zero, or one that leaves such a sum. Sample the resulting
+    // book before another fill can reduce it, even at the same price.
     void update_equity_extremes() {
         double abs_qty = std::abs(position_qty_);
         if (position_side_ != PositionSide::FLAT) {
+            // Units below zero can put the sum on the other side of its lots.
+            const bool is_long = (position_side_ == PositionSide::LONG) == (position_qty_ > 0.0);
             if (abs_qty > max_contracts_held_all_) max_contracts_held_all_ = abs_qty;
-            if (position_side_ == PositionSide::LONG && abs_qty > max_contracts_held_long_)
+            if (is_long && abs_qty > max_contracts_held_long_)
                 max_contracts_held_long_ = abs_qty;
-            if (position_side_ == PositionSide::SHORT && abs_qty > max_contracts_held_short_)
+            if (!is_long && abs_qty > max_contracts_held_short_)
                 max_contracts_held_short_ = abs_qty;
         }
     }
@@ -2489,7 +2498,7 @@ protected:
     // Both scalar setters mark valid rates supplied; invalid rates clear the
     // mark, restore the 1.0 fallback and return false.
     bool install_account_currency_fx_scalar(double rate) noexcept;
-
+    virtual bool lists_trading_days() const noexcept { return false; }  // a list schedules every day's end
     // Only listed sessions can imply a short day without a dated close.
     bool calendar_knows_short_days() const noexcept;
     bool feed_defines_sessions(const SessionDates& dates) const noexcept;
@@ -2636,6 +2645,10 @@ public:
     // intentionally deferred to run(), where failures reach last_error().
     virtual bool set_aux_security_feed(const Bar* bars, int n,
                                const std::string& input_tf);
+    // The same feed without a copy: the caller keeps the rows alive and
+    // unchanged until the feed is replaced or cleared.
+    virtual bool set_aux_security_feed_borrowed(const Bar* bars, int n,
+                                                const std::string& input_tf);
     // Copies a second feed, finer than the one above (aux_finer_feed.hpp),
     // for subsequent historical runs. n == 0 clears it.
     virtual bool set_aux_security_finer_feed(const Bar* bars, int n,
@@ -2961,7 +2974,17 @@ public:
             set_syminfo_metadata(key, mode == Code::per_range ? 1.0 : 0.0);
             return true;
         }
-        default: return set_host_symbol_string(key, value);
+        default:
+            // These two keys are longer than a setting code.
+            if (key == "regular_hours") {
+                assign_setting("regular_hours", syminfo_.regular_hours, value);
+                return true;
+            }
+            if (key == "extended_hours") {
+                assign_setting("extended_hours", syminfo_.extended_hours, value);
+                return true;
+            }
+            return set_host_symbol_string(key, value);
         }
     }
     bool add_session_correction(std::int32_t date, const char* session) {

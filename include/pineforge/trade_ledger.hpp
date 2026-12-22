@@ -338,11 +338,12 @@ private:
     struct PercentFold {
         // Keep the signed list sum with the ordered percentage sums so a
         // seal or a rewind preserves the exact sequence of additions.
-        double pnl_sum = 0.0;
+        double pnl_sum = 0.0, gains = 0.0, losses = 0.0;
         double all_sum = 0.0, win_sum = 0.0, loss_sum = 0.0;
         size_type all_count = 0, win_count = 0, loss_count = 0;
         void add(double pnl, double pct) noexcept {
             pnl_sum += pnl;
+            (pnl > 0.0 ? gains : losses) += pnl;
             all_sum += pct;
             ++all_count;
             if (pnl > 0.0) { win_sum += pct; ++win_count; }

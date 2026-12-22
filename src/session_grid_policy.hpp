@@ -105,6 +105,22 @@ inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std
     return result;
 }
 
+// Whether a bar of this width opens in a break, trades only behind it and still ends
+// with the bar before it, at the extended close in front of the break.
+inline bool opens_in_break(std::string_view session, std::string_view timezone, std::int64_t bucket_ms) {
+    // Few hours have both, and each bar of a longer request asks.
+    if (session.find('E') == session.npos || session.find('U') == session.npos) return false;
+    const auto* calendar = native_calendar::kept_calendar(session, timezone);
+    return calendar && !calendar->every_schedule([&](const native_calendar::SessionCalendar& cal) {
+        return std::all_of(cal.windows().begin(), cal.windows().end(), [&](const auto& w) {
+            const int start = offset(cal, w.start_minutes());
+            const int close = start + duration(w.start_minutes(), w.end_minutes());
+            const int extended = start + duration(w.start_minutes(), w.extended_end_minutes());
+            return extended <= close || grid_at(cal, close, bucket_ms).close != extended;
+        });
+    });
+}
+
 // Remove stopped time before counting bars, then put it back on each edge.
 // A bar ending exactly at the pause keeps that end; the next opens at the restart.
 template<class Wall>

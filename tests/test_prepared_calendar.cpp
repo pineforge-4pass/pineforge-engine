@@ -66,7 +66,9 @@ struct Host final : PineStrategyHost {
         if (bar.timestamp != price(seen).timestamp) throw std::runtime_error("chart order");
         if (batch_length) {
             const bool first = seen % 1440 == 0;
-            const bool last = (seen + 1) % 1440 == 0 || seen + 1 == batch_length;
+            // expectation corrected: 1 -> 0, because the data stop inside the session. Recorded on TradingView:
+            // a chart whose data stop inside a session has no last flag on its final bar.
+            const bool last = (seen + 1) % 1440 == 0;
             if (!session_ismarket_ || session_isfirstbar_ != first || session_islastbar_ != last
                 || session_isfirstbar_regular_ != first || session_islastbar_regular_ != last
                 || chart_time_close() != bar.timestamp + minute)

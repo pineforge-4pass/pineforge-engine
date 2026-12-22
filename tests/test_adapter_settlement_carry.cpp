@@ -54,12 +54,11 @@ public:
                                  const NativeDecisionContext&) override {
         const auto& run = source::OrderLinkTest::active(link_);
         const auto position = physical_position();
-        CHECK(run.held.size() == run.entry_lots.size());
-        CHECK(run.held.size() == static_cast<std::size_t>(position.lot_count));
+        CHECK(run.entry_lots.size() == static_cast<std::size_t>(position.lot_count));
         order_machine::Steps held = 0;
         for (std::size_t i = 0; i < run.entry_lots.size(); ++i) {
-            const auto& lot = run.held.at(run.entry_lots[i]);
-            CHECK(lot.index == i && lot.steps > 0);
+            const auto& lot = run.entry_lots[i];
+            CHECK(run.list_index(lot.ticket) == i && lot.steps > 0);
             held += lot.steps;
         }
         CHECK(std::round(std::abs(position.signed_units) / run.market.step) == held);

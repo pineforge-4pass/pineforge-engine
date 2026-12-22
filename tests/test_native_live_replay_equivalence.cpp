@@ -4710,11 +4710,10 @@ void verify_batch_framed_order_events_case(const std::string& runner_bin,
               << " [" << kArrayReplayStepNote << "]\n";
 }
 
-void verify_stop_resume_bars_order_events_case(const std::string& runner_bin,
-                                               const std::string& library_path,
-                                               const StrategyLib& lib, const CaseSpec& spec,
-                                               std::size_t cut1, std::size_t cut2,
-                                               bool use_from_input, std::size_t overlap) {
+OrderEventsLiveJournal verify_stop_resume_bars_order_events_case(
+        const std::string& runner_bin, const std::string& library_path,
+        const StrategyLib& lib, const CaseSpec& spec, std::size_t cut1, std::size_t cut2,
+        bool use_from_input, std::size_t overlap) {
     TemporaryDirectory tmp;
     const fs::path warmup_path = tmp.path / "warmup.csv";
     const fs::path full_feed_path = tmp.path / "full.jsonl";
@@ -4825,6 +4824,7 @@ void verify_stop_resume_bars_order_events_case(const std::string& runner_bin,
     std::cout << "PASS " << spec.name << " order_events=" << journal.order_events.size()
               << " (" << format_order_event_counts(journal.counts) << ") event_id_stable=true ["
               << kArrayReplayStepNote << "]\n";
+    return journal;
 }
 
 void verify_stop_resume_ticks_order_events_case(const std::string& runner_bin,
@@ -6160,6 +6160,36 @@ void run_stop_resume_pine_order_events(const std::string& runner, const std::str
     }
 }
 
+// 5,000 inputs with two restarts. "again" is placed at every bar and never fills. "near" fills at
+// bar 40 and takes 100 units off "dear", which costs too much at bar 4500 and is refused. The live
+// run has long let go of its placement by then. The replays keep every row.
+void run_waiting_pine_order_events(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    CaseSpec spec;
+    spec.name = "stop-resume-bars-pine-1m-waiting-order-events";
+    spec.symbol = "TEST:WAITING";
+    spec.split = 25;
+    for (int i = 0; i < 5025; ++i) {
+        const double level = i == 40 ? 112.0 : i == 4500 ? 150.0 : 100.0;
+        const double wick = level == 100.0 ? 1.0 : 0.0;
+        spec.bars.push_back({level, level + wick, level - wick, level, 10.0,
+                             INT64_C(1735689600000) + i * INT64_C(60000)});
+    }
+    const auto journal =
+        verify_stop_resume_bars_order_events_case(runner, library, lib, spec, 1500, 3500, false, 0);
+    std::size_t refused = 0;
+    for (const auto& row : journal.order_events) {
+        if (row.event == "order_reject" && row.order.at("id").text() == "dear" &&
+            row.order.at("quantity").real() == 400.0) {
+            ++refused;
+        }
+    }
+    require_precondition(journal.order_events.size() > 5000 && refused == 1, spec.name,
+                         "an order event for every input, and one refused order of 400 units",
+                         std::to_string(journal.order_events.size()) + "/" + std::to_string(refused),
+                         ">5000/1");
+}
+
 void run_stop_resume_native_config_order_events(const std::string& runner,
                                                 const std::string& library) {
     StrategyLib lib(library);
@@ -6358,6 +6388,7 @@ int main(int argc, char** argv) {
             run_batch_intake_native_config_order_events(runner, library);
         else if (mode == "stop-resume-pine-order-events")
             run_stop_resume_pine_order_events(runner, library);
+        else if (mode == "waiting-pine-order-events") run_waiting_pine_order_events(runner, library);
         else if (mode == "stop-resume-native-config-order-events")
             run_stop_resume_native_config_order_events(runner, library);
         else if (mode == "http-polling-pine-order-events")

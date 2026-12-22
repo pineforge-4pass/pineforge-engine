@@ -38,7 +38,8 @@ SHAPES = {"numbers": ((2_000, 2), (5_000, 2), (5_000, 1_000)),
           "numbers_million": ((1_000_000, 2),)}
 # What a run without an end is fed with, and its options.
 KINDS = {"bars": ("bars", ()), "ticks": ("ticks", ()),
-         "budget": ("bars", ("--max-ledger-bytes", str(1 << 40)))}
+         "budget": ("bars", ("--max-ledger-bytes", str(1 << 40))),
+         "order_events": ("bars", ("--order-events",))}
 # These columns hold the time of day.
 CLOCK = {"events": {"created_at_ms"}, "delivery_state": {"oldest_ms"},
          "delivery_targets": {"last_attempt", "last_success"},
@@ -290,16 +291,12 @@ def refused(host, base, work):
     """What has no largest number and what is no number is named before a ledger is made."""
     ledger = work / "ledger"
     line = [*base, "--warmup", history(work / "history.csv", 10), "--ledger", ledger]
-    if host == "native":
-        kept = {("--native-event-retention", kind): f"--native-event-retention {kind}"
-                for kind in ("commands", "full")}
-    else:
-        kept = {("--order-events",): "--order-events without --native-config"}
-    for options, name in kept.items():
+    for kind in ("commands", "full") if host == "native" else ():
+        kept = ("--native-event-retention", kind)
         for start, asked in (([LIMIT, "auto"], "the process memory limit"), ([PLAN], PLAN)):
-            text = refusal([*line, *options, *start], ledger)
-            assert f"{asked} cannot be combined with {name}: the events that it keeps grow with " \
-                   "the inputs" in text, text
+            text = refusal([*line, *kept, *start], ledger)
+            assert f"{asked} cannot be combined with {' '.join(kept)}: the events that it keeps " \
+                   "grow with the inputs" in text, text
     for value in ("", "64M", "-1", "+1", " 1", str(1 << 64)):
         for name, options, settings in ((LIMIT, [LIMIT, value], {}), (VARIABLE, [], {VARIABLE: value})):
             text = refusal([*line, *options], ledger, settings)

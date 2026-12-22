@@ -40,8 +40,22 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>
                         $<TARGET_FILE:run_json_stdout_strategy>)
             endforeach()
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                # The same strategy in a library without the function that lends the finer bars.
+                add_library(batch_aux_security_copied_strategy MODULE
+                    ${PROJECT_SOURCE_DIR}/tests/batch_aux_security_strategy.cpp)
+                target_link_libraries(batch_aux_security_copied_strategy PRIVATE PineForge::pineforge)
+                target_compile_options(batch_aux_security_copied_strategy PRIVATE -ffp-contract=off)
+                target_link_options(batch_aux_security_copied_strategy PRIVATE
+                    "-Wl,--version-script=${PROJECT_SOURCE_DIR}/tests/batch_aux_security_copied.exports")
+                add_test(NAME test_batch_aux_security_long
+                    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_aux_security.py
+                        long $<TARGET_FILE:pineforge-run>
+                        $<TARGET_FILE:batch_aux_security_copied_strategy>
+                        $<TARGET_FILE:batch_aux_security_strategy>)
+            endif()
             # That module has no memory limit setter either.
-            foreach(case minimum usage flag report paths missing unset entrypoint)
+            foreach(case minimum usage flag report paths missing unset entrypoint array_elements matrix_elements map_pairs)
                 add_test(NAME test_batch_memory_limit_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_memory_limit.py
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>
@@ -58,21 +72,22 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                     "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
                 target_compile_options(batch_process_memory_strategy PRIVATE -ffp-contract=off)
                 # A row symbols_N_B has N other symbols with B bars each, a row files_B_N a chart with B bars and N other symbols.
-                # By hand: trades_100000, jailed_trades_100000, files_100000_10, times, and files_series_100000 with the
-                # library of limit_outputs.
+                # By hand: trades_100000, orders_10000, jailed_trades_100000, files_100000_10, times, and files_series_100000
+                # with the library of limit_outputs.
                 foreach(case plan_bars plan_only plan_unknown plan_sums plan_refused counts_grid counts_symbols counts_refused
                              number_starts number_settings number_targets limit_refused limit_usage limit_missing limit_parts
-                             limit_minimum limit_at_once limit_throws limit_noexcept limit_files record entrypoint
-                             trades_25000 files_20000_2 symbols_0_100000 symbols_1_100000 symbols_2_100000
-                             symbols_5_100000 symbols_10_100000 symbols_10_200000
-                             jailed_grid jailed_area jailed_small_area jailed_report jailed_trades_20000
-                             jailed_symbols_1_100000 jailed_symbols_2_100000 jailed_symbols_5_100000
-                             jailed_symbols_10_100000)
+                             limit_minimum limit_at_once limit_throws limit_noexcept limit_files limit_own_files record entrypoint
+                             trades_25000 orders_1000 files_20000_2 symbols_0_100000 symbols_1_100000 symbols_2_100000
+                             symbols_5_100000 symbols_10_100000 symbols_10_200000 container_auto container_options
+                             jailed_grid jailed_area jailed_small_area jailed_report jailed_trades_20000 container_no_disk
+                             jailed_symbols_1_100000 jailed_symbols_2_100000 jailed_symbols_5_100000 container_closed
+                             jailed_symbols_10_100000 container_shares container_files container_smallest container_full)
                     add_test(NAME test_batch_process_memory_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_process_memory.py
                             ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_process_memory_strategy>
                             $<TARGET_FILE:run_json_stdout_strategy>)
                 endforeach()
+                set_tests_properties(test_batch_process_memory_orders_1000 PROPERTIES LABELS "slow;mem")
                 if(TARGET outputs_series_fixture_strategy)
                     add_test(NAME test_batch_process_memory_limit_outputs
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_process_memory.py
@@ -112,13 +127,21 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>
                         $<TARGET_FILE:run_json_stdout_strategy>)
             endforeach()
+            add_test(NAME test_batch_dropped_input_rows
+                COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_dropped_input_rows.py
+                    $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_cash_fee_strategy>)
             add_library(batch_cash_fee_strategy MODULE
                 ${PROJECT_SOURCE_DIR}/tests/batch_cash_fee_strategy.cpp)
             target_link_libraries(batch_cash_fee_strategy PRIVATE PineForge::pineforge)
             target_compile_options(batch_cash_fee_strategy PRIVATE -ffp-contract=off)
-            foreach(case report entrypoint metrics replay units cut replay_sum)
+            foreach(case report entrypoint metrics replay units cut replay_sum descriptor)
                 add_test(NAME test_batch_missing_values_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_missing_values.py
+                        ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_cash_fee_strategy>)
+            endforeach()
+            foreach(case idle open zero)
+                add_test(NAME test_batch_no_closed_trade_${case}
+                    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_no_closed_trade.py
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_cash_fee_strategy>)
             endforeach()
             foreach(case library chart index both)
@@ -126,15 +149,19 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_missing_options.py
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_cash_fee_strategy>)
             endforeach()
+            add_test(NAME test_batch_tv_compat
+                COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_tv_compat.py
+                    $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_cash_fee_strategy>)
             foreach(case rows border refusals pipe sums)
                 add_test(NAME test_batch_csv_read_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_csv_read.py
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>)
             endforeach()
         endif()
-        # The peak is that of the plain program, so not under a checker that adds its own.
+        # The peak is that of the plain program, so not under a checker that adds its own:
+        # ThreadSanitizer keeps several bytes for each byte the program holds.
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS
-           AND NOT PINEFORGE_ENABLE_COVERAGE)
+           AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
             set(_pf_csv_roads native_chart native_chart_pipe native_symbol
                 run_json_chart run_json_quoted_chart run_json_chart_pipe run_json_request_bars run_json_symbol
                 run_strategy_chart_without_numpy run_strategy_pinned_symbol)
@@ -145,11 +172,11 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                 add_test(NAME test_csv_read_memory_${road}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_csv_read_memory.py
                         ${road} $<TARGET_FILE:pineforge-run>)
-                set_tests_properties(test_csv_read_memory_${road} PROPERTIES LABELS "slow;mem")
+                set_tests_properties(test_csv_read_memory_${road} PROPERTIES LABELS "mem")
             endforeach()
         endif()
         if(TARGET own_feeds_strategy)
-            foreach(case own_daily own_absent own_week own_missing_day own_shape own_dup own_record)
+            foreach(case own_daily own_absent own_week own_missing_day own_shape own_dup own_record session_hours)
                 add_test(NAME test_batch_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_own_feeds.py
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:own_feeds_strategy>)
@@ -275,6 +302,9 @@ if(PINEFORGE_BUILD_TESTS)
         add_test(NAME native_live_service_e2e COMMAND ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/tests/native_live_service_e2e.py $<TARGET_FILE:pineforge-live>
             $<TARGET_FILE:native_live_example> $<TARGET_FILE:native_live_service_example>)
+        add_test(NAME test_native_live_list_limits COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/test_native_live_list_limits.py $<TARGET_FILE:pineforge-live>
+            $<TARGET_FILE:native_live_service_example>)
         target_sources(native_live_example PRIVATE $<TARGET_OBJECTS:native_live_equivalence_observer>)
         set(_pf_report_strategies $<TARGET_FILE:native_live_example>)
         foreach(probe ta-rsi14-cross-50-01 order-entry-implicit-reversal-exit-01 order-tranche-partial-market-close-01 bracket-atr-trailing-stop-state-01)
@@ -859,16 +889,21 @@ if(PINEFORGE_BUILD_TESTS)
         test_native_live_report_interval_ratio_recovery PROPERTIES TIMEOUT 0)
     add_test(NAME test_native_live_report_memory COMMAND test_native_live_report_cli
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_report_example> memory)
-    # The same flat-memory row under a finite --max-ledger-bytes (budgeted mode).
-    add_test(NAME test_native_live_report_memory_budgeted COMMAND test_native_live_report_cli
-        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_report_example> memory-budgeted)
+    set(_pf_live_memory_rows test_native_live_report_memory)
+    # The same flat-memory row under a finite --max-ledger-bytes (budgeted mode). Its bound is
+    # that of the plain program: ThreadSanitizer's own memory grows past it with the ledger.
+    if(NOT PINEFORGE_LIVE_TSAN)
+        add_test(NAME test_native_live_report_memory_budgeted COMMAND test_native_live_report_cli
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_report_example> memory-budgeted)
+        list(APPEND _pf_live_memory_rows test_native_live_report_memory_budgeted)
+    endif()
     # The sanitizer and Debug builds run two sizes (PINEFORGE_REPORT_MEMORY_SIZES in the
     # test); the other builds run its default three. LABELS memory-flat selects the rows.
     if(CMAKE_BUILD_TYPE STREQUAL "Debug" OR PINEFORGE_LIVE_TSAN OR PINEFORGE_ENABLE_SANITIZERS)
-        set_property(TEST test_native_live_report_memory test_native_live_report_memory_budgeted
+        set_property(TEST ${_pf_live_memory_rows}
             PROPERTY ENVIRONMENT "PINEFORGE_REPORT_MEMORY_SIZES=1000,10000")
     endif()
-    set_tests_properties(test_native_live_report_memory test_native_live_report_memory_budgeted PROPERTIES
+    set_tests_properties(${_pf_live_memory_rows} PROPERTIES
         TIMEOUT 0 SKIP_RETURN_CODE 77 LABELS memory-flat)
     add_test(NAME test_native_live_report_event_retention COMMAND test_native_live_report_cli
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_market_example> event-retention)
@@ -1223,6 +1258,9 @@ if(PINEFORGE_BUILD_TESTS)
         add_test(NAME test_native_live_replay_order_events_stop_resume_pine
             COMMAND test_native_live_replay_equivalence
             $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> stop-resume-pine-order-events)
+        add_test(NAME test_native_live_replay_order_events_waiting_pine
+            COMMAND test_native_live_replay_equivalence
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> waiting-pine-order-events)
         add_test(NAME test_native_live_replay_order_events_http_polling_pine
             COMMAND test_native_live_replay_equivalence
             $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_replay_pine_strategy> http-polling-pine-order-events)
@@ -1243,6 +1281,7 @@ if(PINEFORGE_BUILD_TESTS)
             test_native_live_replay_order_events_ticks_pine
             test_native_live_replay_order_events_batch_intake_pine
             test_native_live_replay_order_events_stop_resume_pine
+            test_native_live_replay_order_events_waiting_pine
             test_native_live_replay_order_events_http_polling_pine
             test_native_live_replay_order_events_websocket_pine
             test_native_live_replay_order_events_webhook_pine
@@ -1331,6 +1370,7 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
         set(_pf_live_limit_cases numbers numbers_large bars ticks budget resumed refused throws ends goes_on)
         if(host STREQUAL "pine")
             target_compile_definitions(native_live_limit_${host} PRIVATE TEST_PINE_MODULE=1)
+            list(APPEND _pf_live_limit_cases order_events)
         else()
             list(APPEND _pf_live_limit_cases divided memory_folder below_minimum full_disk)
         endif()
@@ -1340,7 +1380,7 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
                 set(_pf_live_limit_module native_live_limit_${host})
             endif()
             set(_pf_live_limit_labels mem LAB-DISKSCRATCH)
-            if(case MATCHES "^(numbers_large|bars|ticks|budget)$")
+            if(case MATCHES "^(numbers_large|bars|ticks|budget|order_events)$")
                 list(APPEND _pf_live_limit_labels slow)
             endif()
             add_test(NAME native_live_limit_${case}_${host}

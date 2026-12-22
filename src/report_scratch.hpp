@@ -122,6 +122,7 @@ class ScratchCurveWindow {
 public:
     // Byte payload budget; complete shared line metadata is additional.
     // Adjacent backing misses fill aligned blocks of up to kScratchWindowPoints.
+    // The next points of that walk come from the block and leave the cache alone.
     // One fixed 65,520-byte block workspace is included in cache_control_bytes().
     // Sub-point sizes and optional allocation failure bypass.
     // An optional counter must outlive this reader.

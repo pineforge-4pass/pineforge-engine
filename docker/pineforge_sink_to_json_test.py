@@ -948,6 +948,18 @@ def test_own_feeds_and_their_fingerprint_survive_conversion(tmp_path):
     assert not [line for line in diagnostics(result) if line["event"] == "metadata_drop"]
 
 
+def test_list_limits_and_their_fingerprint_survive_conversion(tmp_path):
+    sink, metadata, expected = synthetic(tmp_path)
+    limits = {"array_elements": 60000, "matrix_elements": 0, "map_pairs": 0}
+    expected["applied_runtime"]["list_limits"] = expected["diagnostics"]["list_limits"] = limits
+    expected["fingerprint"] = run_json.build_fingerprint(
+        {"engine": {"version_string": "test"}, "runtime": expected["applied_runtime"]})
+    metadata.write_bytes(report_bytes(projection(expected)))
+    result = invoke(sink, metadata)
+    assert result.returncode == 0 and result.stdout == report_bytes(expected)
+    assert not [line for line in diagnostics(result) if line["event"] == "metadata_drop"]
+
+
 def test_invalid_presentation_cannot_make_a_verified_sink_an_engine_fault(tmp_path):
     sink, metadata, expected = synthetic(tmp_path, outputs=True)
     source = projection(expected)

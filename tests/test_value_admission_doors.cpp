@@ -850,8 +850,11 @@ void entry_qty_rows() {
         {"above_max", 1000000000001.0, -1, true, false},
         {"tv_above_max", 1000001000000.0, -1, true, false},
         {"1e13", 1e13, -1, true, false},
-        {"1e307", 1e307, -1, true, false},
-        {"dbl_max", std::numeric_limits<double>::max(), -1, true, false},
+        // Recorded on TradingView: 1e20 units stop the script.
+        {"1e20", 1e20, -1, true, false},
+        // expectation corrected: RE10024 -> no failure, because TradingView drops this order
+        // and the script runs on (recorded for 1e100 to 1e307 units).
+        {"1e307", 1e307, -1, false, false},
         {"fixed_1e13", 1e13, static_cast<int>(QtyType::FIXED), true, false},
         {"negative", -1.0, -1, true, false},
         {"negative_1e13", -1e13, -1, true, false},

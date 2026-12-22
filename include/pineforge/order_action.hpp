@@ -24,8 +24,23 @@ namespace pineforge::order_action {
 // A borrowed counter for one thread. No order or book owns a sample.
 struct TradeWork {
     std::uint64_t quotients = 0, replacements = 0, label_walks = 0, texts = 0;
+    std::uint64_t lookups = 0, indexed = 0; // tickets a cancel looked up, orders put on their tick
+    std::uint64_t lot_looks = 0; // a lot counted at a price
+    std::uint64_t marks = 0, rounds = 0; // prices put on their tick, rounds opened
+    std::uint64_t asked = 0; // lots and ended calls gone over
+    std::uint64_t listed = 0; // rows of the host's list of open lots gone over
     inline static thread_local TradeWork* active = nullptr;
+    // Looks at a lot while the waiting closes of ended lots are put to sleep.
+    std::uint64_t spent_looks = 0;
 };
+
+// Builds with assertions count their work for the tests that bound it.
+inline void count_work([[maybe_unused]] std::uint64_t TradeWork::* field,
+                       [[maybe_unused]] std::uint64_t rows = 1) {
+#ifndef NDEBUG
+    if (auto* work = TradeWork::active) work->*field += rows;
+#endif
+}
 
 // Scientific notation keeps the shortest digits separate from the scale,
 // even when the price and the quantity step are many powers of ten apart.
@@ -353,8 +368,10 @@ struct CommissionBasis {
     double count = 0.0;
 
     // Both counts use the same binary scale, even below one quantity unit.
+    // An order of units below zero counts them so, and its lots add up to it.
     double share_for_count(double units) const noexcept {
-        const double whole = std::max(1.0 / quantity_block, count);
+        constexpr double least = 1.0 / quantity_block;
+        const double whole = count < 0 ? std::min(-least, count) : std::max(least, count);
         return rounded_money((units / whole) * amount);
     }
 
@@ -451,9 +468,9 @@ inline double money_round(double value) noexcept {
     return rounded_money(value);
 }
 
-// Subtract the per-order fee, then round the money left once before dividing by unit cost.
+// Round the money, then take the per-order fee off it. Nothing is rounded after that.
 inline double budget_after_fee(double budget, double fee_per_order) noexcept {
-    return money_round(budget - fee_per_order);
+    return money_round(budget) - fee_per_order;
 }
 
 // Reject a negative order quote before fees or a step cut can hide it.

@@ -668,14 +668,6 @@ message(STATUS "  build src layer:   ${PINEFORGE_BUILD_SOURCE_LAYER}")
 message(STATUS "  build bench strat: ${PINEFORGE_BUILD_BENCH_STRATEGIES}")
 message(STATUS "")
 
-# The window-plan shared library links the kernel archive, which keeps a weak
-# reference to the optional capability a generated strategy module may define.
-# macOS refuses an undefined symbol in a shared library, so only this one
-# symbol may stay undefined; every other missing symbol is still a link error.
-if(APPLE)
-    target_link_options(pineforge_window_plan PRIVATE "-Wl,-U,_strategy_reads_trade_history")
-endif()
-
 # The pull-request parity subset as ONE target. scripts/check_corpus_parity.sh
 # --subset passes the subset's strategy targets here and builds this target.
 # Named one by one on a build command line, a Makefile generator builds targets

@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_merge_ranges)
+pineforge_add_unit_test(test_merge_ranges)

@@ -711,10 +711,10 @@ void change_size_with_room(int) {
             || !check("NOT COMPARED: original size", 1, orders.front().steps)) return;
         s.enter("A", 1, 3, 99);
         if (check("resized bid remains", 2u, orders.size())) {
-            // expectation corrected: back -> front, because A's first call sets its place.
-            check("resized order", "A", orders.front().terms.key);
-            // expectation corrected: back -> front, because A's last call sets its size in that place.
-            check("full increase fits the room", 3, orders.front().steps);
+            // expectation corrected: front -> back, because another size takes a new turn,
+            // also in the same calculation (recorded on TradingView).
+            check("resized order", "A", orders.back().terms.key);
+            check("full increase fits the room", 3, orders.back().steps);
         }
     });
     s.link.end();
@@ -1893,6 +1893,33 @@ void refused_plain_recall(int) {
     s.link.end();
 }
 
+// Recorded on TradingView (2026-12-22): a refused plain order takes the older one away
+// when it has another kind of price or another group.
+void refused_plain_of_another_kind(int d) {
+    for (const bool stop : {true, false}) {
+        Strategy s;
+        s.begin();
+        s.play(flat(0, 50), [&](const Piece&, bool) {
+            s.link.most_fills_per_day(1);
+            s.link.order("plain", d > 0, 50 - d * 10, none, 1, {}, "old", 1);
+            s.enter("trigger", d, 1);
+        });
+        s.play(flat(1, 50), [&](const Piece&, bool) {
+            const auto& pending = source::OrderLinkTest::orders(s.link);
+            if (!check("NOT COMPARED: the earlier order", 1u, pending.size())) return;
+            if (stop) s.link.order("plain", d > 0, none, 50 + d * 10, 1, {}, "old", 1);
+            else s.link.order("plain", d > 0, 50 - d * 10, none, 1, {}, "new", 1);
+            check(stop ? "a stop takes the limit away" : "another group takes it away", 0u,
+                  pending.size());
+        });
+        // The next bar goes through both prices.
+        s.play(bar(2, 50, 65, 35, 50));
+        check("flat", 0, s.signed_position_size());
+        check("only the first order traded", 1u, s.closed_trade_count());
+        s.link.end();
+    }
+}
+
 // Removing a refused entry also cancels the other members of its cancel group.
 void refused_group_member(int) {
     Strategy s;
@@ -2131,7 +2158,9 @@ void loss_on_last_exit(int) {
     if (!check("NOT COMPARED: exit loss", -1, s.closed_trade(0).pnl)) return;
     if (!check("NOT COMPARED: flat after exit", 0, s.signed_position_size())) return;
     const auto& risk = source::OrderLinkTest::risk(s.link);
-    check("daily loss reason", true, risk.pending_balance() == pine::orders::Risk::Reason::LossPerDay);
+    // expectation corrected: a reason kept for the next open -> none, because nothing is held at
+    // the look after the exit. The day stays stopped.
+    check("no close due while flat", true, risk.pending_balance() == pine::orders::Risk::Reason::None);
 
     s.play(flat(2, 101, 1), [&](const Piece&, bool) { s.enter("again", 1, 1); });
     s.link.end();
@@ -2304,7 +2333,7 @@ void loss_across_sessions(int d) {
     });
     check("both units carried", 2 * d, s.signed_position_size());
     const auto& risk = source::OrderLinkTest::risk(s.link);
-    check("close sent", true, risk.pending_balance() == pine::orders::Risk::Reason::LossPerDay);
+    check("close sent", true, source::OrderLinkTest::machine(s.link).has_waiting_call());
     const double open = 100 + 2 * d;
     s.play(flat(2, open, 1), [&](const Piece&, bool) {
         check("flat after opening round", 0, s.signed_position_size());
@@ -2824,18 +2853,23 @@ void loss_at_overflow(bool percent) {
     machine.start();
     s.enter("same day", 1, 1);
     check("same day stopped", 0u, machine.jump(101).size());
+    // The next days begin at minus infinity.
+    // expectation corrected: 1 -> 0 orders a call in percent, because a base below zero is not
+    // above its own level: the day's first look reaches the limit. Recorded on TradingView for
+    // days that begin at or below zero. In cash nothing is reached on such a day.
+    const std::size_t traded = percent ? 0 : 1;
     for (int day = 2; day <= 4; ++day) {
         s.link.start(101, {day * 86'400'000LL, day, day});
         machine.jump(101);
         machine.look(101);
         machine.start();
         s.enter("later", 1, 1);
-        check("later entry", 1u, machine.jump(101).size());
+        check("later entry", traded, machine.jump(101).size());
         machine.look(101);
         check("no fresh close", 0u, machine.margin_call(101).size());
         machine.start();
         s.link.close_all();
-        check("later script close", 1u, machine.jump(101).size());
+        check("later script close", traded, machine.jump(101).size());
         check("end of day", 0, machine.held());
     }
 }
@@ -2961,24 +2995,26 @@ void limit_after_cut(int d, Reason limit, bool all, CutAt when) {
         || !check("NOT COMPARED: cut price", 100 - adverse * d, s.closed_trade(0).exit_price)
         || !check("NOT COMPARED: cut size", 1, s.closed_trade(0).qty)) return;
     check("only the cancelled number spent", cancel ? 1u : 0u, source::OrderLinkTest::margin_calls(s.link));
-    check("carried position", all ? 0 : d * 9, s.signed_position_size());
-    // A fill cap already has its balance order. The other two carry
-    // only the reason. No shortage may survive until the opening round.
-    const bool cap = limit == Reason::FillsPerDay;
-    check("waiting order", cap && !all, machine.has_waiting_call());
-    check("carried reason", true, risk.pending_balance() == (cap ? Reason::None : limit));
+    // The look after the cut makes the limit's close for the rest. It trades in the closing round
+    // that follows, if there is one, else at the next open. No shortage may survive until then.
+    // expectation corrected: next open -> this close, for the daily loss and the drawdown, as
+    // TradingView's lists show it. The count of filled orders follows the same rule.
+    const bool at_close = all || when == CutAt::BeforeSecond;
+    check("carried position", at_close ? 0 : d * 9, s.signed_position_size());
+    check("waiting order", !at_close, machine.has_waiting_call());
+    check("no reason left", true, risk.pending_balance() == Reason::None);
     s.play(flat(2, 102));
     s.link.end();
     check("flat", 0, s.signed_position_size());
     check("one entry and two reductions", 3u, risk.fills());
     if (!check("NOT COMPARED: trades", 2u, s.closed_trade_count())) return;
     const auto last = s.closed_trade(1);
-    check("last bar", all ? 1 : 2, last.exit_bar_index);
+    check("last bar", at_close ? 1 : 2, last.exit_bar_index);
     if (all) {
         check("script finished", "rest", last.exit_comment);
         check("last cut", 9, last.qty);
     } else {
-        check_limit(last, limit, 102 - 20 * d, 9);
+        check_limit(last, limit, (at_close ? 100 : 102) - 20 * d, 9);
     }
 }
 
@@ -3226,9 +3262,8 @@ int main() {
                 run((row + " after cancel and cut").c_str(),
                     [=](int side) { limit_after_cut(side, limit, all, CutAt::AfterCancel); }, d);
             }
-            if (limit != Reason::FillsPerDay)
-                run((name + " before second closing round").c_str(),
-                    [=](int side) { limit_after_cut(side, limit, false, CutAt::BeforeSecond); }, d);
+            run((name + " before second closing round").c_str(),
+                [=](int side) { limit_after_cut(side, limit, false, CutAt::BeforeSecond); }, d);
         }
     }
     for (bool by_id : {false, true}) {
@@ -3264,6 +3299,8 @@ int main() {
     run("declared band edge", declared_band_edge, 1);
     run("exit with tick alone", tick_only_exit, 1);
     run("refused plain recall", refused_plain_recall, 1);
+    run("refused plain of another kind", refused_plain_of_another_kind, 1);
+    run("refused plain of another kind", refused_plain_of_another_kind, -1);
     run("refused group member", refused_group_member, 1);
     run("symbol step ends with run", symbol_step_ends_with_run, 1);
     run("fractional lots at bar end", fractional_lot_position, -1);

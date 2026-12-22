@@ -123,8 +123,8 @@ enum class NativePriceGrid : std::uint32_t {
 };
 
 /// Both words round chart prices to the nearest declared tick, ties up.
-/// Order levels round toward the price region the resting order needs:
-/// a buy limit rounds down and a sell limit up, a stop the other way.
+/// Order levels round toward the region the resting order needs: a buy limit
+/// down, a sell limit up, a stop the opposite way. Below zero all are reversed.
 enum class NativeGridRounding : std::uint32_t {
     HalfUp = 0,
     Directional = 1,
@@ -314,7 +314,7 @@ struct IntrabarPath {
     struct lower_tf {
         std::vector<Bar> bars;
         std::string tf;
-        int samples = 4;
+        int samples = 4;  // This and the four below change no fill with ContinuousSegments.
         MagnifierDistribution distribution = MagnifierDistribution::ENDPOINTS;
         bool volume_weighted = false;
         int volume_weighted_min_samples = 2;
@@ -573,8 +573,8 @@ struct NativeRunSpec {
     double account_fx = 0.0;    // One positive scalar, not a timestamped FX series.
     double price_tick = 0.0;       // Finite, nonnegative; zero is valid only with price_grid None.
     std::uint32_t slippage_ticks = 0; // <= INT_MAX; applied after rounding.
-    NativePriceGrid price_grid = NativePriceGrid::None;
-    NativeGridRounding grid_rounding = NativeGridRounding::HalfUp;
+    NativePriceGrid price_grid = NativePriceGrid::None;  // With a tick, all three book the same prices.
+    NativeGridRounding grid_rounding = NativeGridRounding::HalfUp;  // Both words book the same prices.
     NativeFeeKind fee_kind = NativeFeeKind::Percent;
     double fee_value = 0.0;     // A percent for Percent (0.1 charges 0.1 % of the
                                // absolute account notional), else cash per unit/execution.
@@ -669,6 +669,8 @@ struct NativeRunSpec {
     SessionCorrections session_corrections;
     SessionHolidays session_holidays;
     std::string session_kind = "regular";
+    std::string regular_hours;   // The hours of the "regular" kind; empty when not given.
+    std::string extended_hours;  // The hours of the "extended" kind; empty when not given.
 };
 
 /// Validation reports the first field it refused, in deterministic order.

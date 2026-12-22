@@ -3,6 +3,7 @@
 #include "order_link_hash_prefix.hpp"
 #include "memlink_a.hpp"
 
+#include <pineforge/detail/live_memory.hpp>
 #include <pineforge/order_machine.hpp>
 #include <pineforge/order_money.hpp>
 #include <pineforge/order_run.hpp>
@@ -63,7 +64,6 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     }
     order_machine::storage::Shared note_pool = window(windows.note_window_bytes / 2, Store::notes);
     order_machine::storage::Shared order_pool = window(windows.order_window_bytes, Store::definitions);
-    order_machine::storage::Shared lot_pool = window(windows.lot_window_bytes, Store::tickets);
     const order_machine::storage::Shared settlement_pool = window(windows.settlement_window_bytes);
     memlink_a::BorrowedBytes borrowed{windows.note_window_bytes - windows.note_window_bytes / 2,
                                      host.report_scratch_directory(), host.scratch_io_policy_for_run()};
@@ -91,6 +91,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         void start() override { start_book(); }
         using Desk::book_revision;
         using Desk::match_pool;
+        using Desk::release_lot;
         using Desk::retire;
 
         void requeued(Place old, Place place) override {
@@ -102,7 +103,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // borrowed note. Rebuilt on demand, outside State and Snapshot.
     struct BookIndex {
         struct Queue {
-            order_machine::Steps held, projected;
+            order_machine::Steps projected;
             std::vector<std::size_t> turns; // empty for an already ordered queue
         };
         struct Claim {
@@ -114,6 +115,9 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         std::optional<std::vector<Claim>> claims;
     };
     mutable BookIndex book_index;
+    // The book's revision when the accepted legs were last looked up in it.
+    // Outside the Snapshot too: a restored run counts its revisions anew.
+    std::optional<std::uint64_t> legs_looked_up;
     BookIndex& current_index() const;
     const std::vector<BookIndex::Claim>* index_claims() const;
     using Visitor = std::function<bool(const StandingOrder&)>;
@@ -150,8 +154,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
                    double, order_machine::Side, order_machine::Steps, order_machine::Ticket) override;
     memlink_a::Activations opening_starts{order_pool};
     std::optional<pine::orders::Call> close_for(pine::orders::Risk::Reason reason);
-    void send_account_close(pine::orders::Risk::Reason reason);
-    bool quiet_piece(const Bar& piece, bool high_first);
+    std::optional<double> quiet_piece(const Bar& piece, bool high_first); // the mark of its close
 
     // Check the proposed working key before keeping any part of its call.
     void require_live_id(const std::string& id) const;
@@ -219,12 +222,12 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     std::size_t note(Note::Kind kind, const std::string& id, const std::string& comment,
                      pf_fill_qty_partition_t partition = PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT,
                      RiskReason reason = RiskReason::None, double requested = 0);
-    // The comments themselves. Two calls differ in their text exactly when
-    // these numbers differ. A collected leg retains its winning text
-    // through settlement. Number 0 is the empty text.
+    // The comments themselves. Number 0 is the empty text. The upper half of
+    // a leg's number is a check number of its alert text, 0 without one. A
+    // collected leg retains its winning text through settlement.
     memlink_a::TextNumbers text_numbers{note_pool};
     memlink_a::Texts texts{borrowed, text_numbers};
-    std::size_t text(const std::string& value);
+    std::size_t text(const std::string& comment, const std::string& alert = {});
 
     mutable ::pineforge::detail::HashPrefix note_hash, text_hash, name_hash;
 
@@ -328,31 +331,28 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         std::size_t index, const order_machine::Leg& leg,
         std::optional<double> level, order_machine::Ticket place) const;
 
-    // The trade list in opening order. Only a close by id spends the
-    // same lots as the machine; FIFO spends these oldest first.
-    struct Held {
+    // The trade list in opening order, a row beside each of the host's
+    // entries. Only a close by id spends the same lots as the machine;
+    // FIFO spends these oldest first.
+    struct ListedLot {
+        order_machine::Ticket ticket = 0;
         std::uint64_t opening = 0; // the host lot's entry_incarnation
         order_machine::Steps steps = 0;
-        std::size_t index = 0; // in the trade list and the host's entries
+        std::uint64_t place = 0; // rises along the list, from one
     };
-    struct HeldIndex : order_machine::storage::Index<Held> {
-        using Index::Index;
-        using Ticket = order_machine::Ticket;
-        struct Slot {
-            HeldIndex& index;
-            Ticket ticket;
-            void operator=(const Held& value) { index.set(ticket, value); }
-        };
-        Slot operator[](Ticket ticket) { return {*this, ticket}; }
-        std::optional<std::pair<Ticket, Held>> find(Ticket ticket) const {
-            if (const auto value = Index::find(ticket)) return std::make_pair(ticket, *value);
-            return {};
+    std::vector<ListedLot, ::pineforge::detail::Live<ListedLot>> entry_lots;
+    // What the list adds up to, each term in the order of the list. A new
+    // lot goes on from there. Unknown until the first fill after a restore.
+    struct ListSum {
+        order_machine::Steps steps = 0;
+        order_machine::EntryValue value;
+        void add(order_machine::Steps count, double price, double units) {
+            steps += count;
+            if (units) value.add(price, units);
         }
-        std::nullopt_t end() const { return std::nullopt; }
-    } held{lot_pool};
-    order_machine::storage::Rows<order_machine::Ticket> entry_lots{lot_pool};
+    };
+    std::optional<ListSum> list_sum;
     void label_opening(std::size_t index, std::string& entry_id) const;
-    order_machine::storage::Rows<order_machine::Steps> remaining_steps{lot_pool};
     std::uint64_t last_opening = 0;
     std::size_t closed = 0; // rows written to the trade list so far
     // Writes one fill: first a row for each trade it closes, then the new lot.
@@ -362,12 +362,22 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     native_order::ExecutionAppliedEvent execution_event(
         const order_machine::Fill& fill, const execution::Fill& part, Note::Kind kind) const;
     void update_open_excursions();
+    double read_rate = 0; // of its last reading
 
-    // Either book can hold a ticket the other has already spent.
-    struct OpeningIndex : order_machine::storage::Index<std::uint64_t> {
-        using Index::Index;
-        void assign(order_machine::Ticket lot, std::uint64_t opening) { set(lot, opening); }
-    } openings;
+    // Either book can hold a lot the other has already spent. The lot
+    // leaves this table with the last of the two.
+    struct Opening {
+        std::uint64_t number = 0; // the host lot's entry_incarnation
+        std::uint64_t place = 0;  // of its row in the trade list, zero without one
+        bool standing = false;    // in the machine
+    };
+    order_machine::storage::Index<Opening> openings;
+    enum class Book { Machine, List };
+    void spent(order_machine::Ticket ticket, Book by);
+    // Where a lot stands in the trade list, and the account's lot of a row.
+    std::optional<std::size_t> list_index(order_machine::Ticket ticket) const;
+    const order_machine::Account::Lot* account_lot(std::size_t index) const;
+    std::size_t next_excursion = 0; // where excursion() looks first
 
     // The account's closed trades still to be matched with the host's rows.
     struct Cuts {
@@ -446,6 +456,17 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     bool book_children();
     void book_fill(const order_machine::Fill& fill, pine::orders::Sender sender);
     void publish(native_order::ExecutionAppliedEvent event, const order_machine::Fill& fill);
+    bool stops_margin_call() const override { return risk.stops_margin_call(); }
+
+    // Recorded on TradingView: with a margin on one side only, the price limit on
+    // the other side is the greatest 64-bit count. Its product with the minimum
+    // move wraps, so an even move puts the limit below zero and an odd one above
+    // every price. The grid cuts the largest double to that count. Derived: a
+    // symbol whose step grows with its price counts by its lowest step.
+    static double free_limit(const order_machine::Market& symbol) {
+        return internal::PriceGrid{symbol.tick, symbol.unit}.directional(
+            std::numeric_limits<double>::max(), false);
+    }
 
     // Ends the run: the machine can't decide this yet.
     [[noreturn]] static void missing(const std::string& name);
@@ -475,7 +496,6 @@ struct OrderLink::Snapshot {
     double rate;
 
     // Tickets resolve physical openings; entries below own both id and comment.
-    decltype(Run::held) held;
     decltype(Run::entry_lots) entry_lots;
     decltype(Run::openings) openings;
     std::uint64_t last_opening;

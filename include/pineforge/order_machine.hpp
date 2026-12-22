@@ -719,6 +719,17 @@ public:
             if (slot.status == Slot::Used && matches(slot.value)) return true;
         return false;
     }
+    // The smallest and the largest number among the keys. Without a key
+    // no number lies between the two.
+    std::pair<Ticket, Ticket> span() const {
+        std::pair<Ticket, Ticket> range{std::numeric_limits<Ticket>::max(), 0};
+        for (const auto& slot : slots_) {
+            if (slot.status != Slot::Used) continue;
+            range.first = std::min(range.first, slot.number);
+            range.second = std::max(range.second, slot.number);
+        }
+        return range;
+    }
     bool insert(Key key, const T& value = T{}) { return put(key, value, false); }
     void set(Key key, const T& value) { put(key, value, true); }
     // Editing an existing value needs neither a vacant slot nor a rehash.
@@ -802,6 +813,12 @@ public:
 enum class Side { Buy, Sell };
 enum class Passage : std::uint8_t { Jump, Continuous };
 
+inline Side other_side(Side side) { return side == Side::Buy ? Side::Sell : Side::Buy; }
+
+// Units of a side as a change of the position, and such a change as units.
+template<class Count>
+Count along(Side side, Count count) { return side == Side::Buy ? count : -count; }
+
 // The default of the run parameter max_unfilled_orders: the most working
 // orders and standing exit instructions at once. A working order leaves the
 // book when it trades, is cancelled or is replaced, so none of them has filled
@@ -831,6 +848,13 @@ struct OrderSize {
 inline std::optional<Steps> trade_steps(std::optional<Steps> opening, Steps closing) noexcept {
     if (!opening || *opening > std::numeric_limits<Steps>::max() - closing) return {};
     return *opening + closing;
+}
+
+// One count less another, held inside what the book can count.
+inline Steps difference(Steps count, Steps other) noexcept {
+    constexpr Steps most = std::numeric_limits<Steps>::max();
+    if (other < 0) return count > most + other ? most : count - other;
+    return count < other - most ? -most : count - other;
 }
 
 // Spend whole steps. Rounding to the reporting unit happens only when
@@ -863,8 +887,8 @@ struct Price {
     bool reached_above(Side side) const {
         return (side == Side::Buy) == (kind == Stop || kind == StopLimit);
     }
+    // Always true for a market order. Other levels compare in whole ticks.
     bool reached(Side side, double price, double tick) const;
-    bool reached_on_leg(Side side, double price, double tick, int legs_left) const;
 };
 
 // Keep the whole counts when the symbol supplies them.
@@ -998,6 +1022,7 @@ struct Trigger : Price { double offset = 0; };
 
 struct TrailState {
     std::optional<double> price, distance; // absolute and relative activation
+    // An order puts the start on a tick. In an exit kept without one it stays as it was called.
     double start = 0, offset = 0;
     std::optional<double> best;
     Ticket place = 0; // no place without a claim
@@ -1060,15 +1085,32 @@ struct Exit {
     Ticket sender = 0;
 };
 
+// Which side is a lot on? Its balance tells, unless it lies below zero: a
+// long lot of -2 has the balance of a short lot of 2. An order of the other
+// side ends the first and leaves the second alone.
+inline Side lot_side(Steps steps, bool below) {
+    return (steps > 0) != below ? Side::Buy : Side::Sell;
+}
+
+// A lot stays on its side whatever sign a cut leaves it with.
+inline bool lies_below(Side side, Steps steps) {
+    return steps && lot_side(steps, false) != side;
+}
+
 struct Lot {
     Ticket number = 0;
     std::string id;
-    Steps steps = 0; // signed balance
+    Steps steps = 0; // signed balance: what the lot adds to the position
     Steps size = 0;  // original magnitude, the basis for a share
     double opened_at = 0; // the price a distance counts from
     std::vector<Exit> exits;
     // Reservations still standing until the next look at this lot.
     storage::Slice<Ticket> spent = {};
+    bool below = false; // an order of units below zero opened it
+
+    Side side() const { return lot_side(steps, below); }
+    // Units on the lot's own side.
+    Steps units() const { return along(side(), steps); }
 
     bool spent_exit(Ticket exit) const {
         return std::find(spent.begin(), spent.end(), exit) != spent.end();
@@ -1124,23 +1166,22 @@ struct BookLot {
     std::string id;
     Steps steps = 0;
     Ticket lot = 0; // zero for a projected opening
+    bool below = false;
 };
 
 // A restored book can hold both sides, even when the net is zero.
 struct LotBalance {
     Steps net = 0;
     std::size_t buys = 0, sells = 0;
-    void add(Steps steps) {
+    void add(Steps steps, bool below = false) {
         net += steps;
-        buys += steps > 0;
-        sells += steps < 0;
+        if (steps) ++(lot_side(steps, below) == Side::Buy ? buys : sells);
     }
-    void remove(Steps steps) {
+    void remove(Steps steps, bool below = false) {
         net -= steps;
-        buys -= steps > 0;
-        sells -= steps < 0;
+        if (steps) --(lot_side(steps, below) == Side::Buy ? buys : sells);
     }
-    std::size_t against(Steps change) const { return change > 0 ? sells : buys; }
+    std::size_t against(Side side) const { return side == Side::Buy ? sells : buys; }
     std::size_t live() const { return buys + sells; }
 };
 
@@ -1151,6 +1192,8 @@ class ProjectedBook {
         Steps steps;
         Ticket lot;
         std::size_t room;
+        bool below;
+        Side side() const { return lot_side(steps, below); }
     };
     storage::Rows<Row> rows_{storage::make_pool(CacheDefaults::default_order_pool_bytes)};
     LotBalance balance_;
@@ -1185,7 +1228,7 @@ public:
     Steps total_steps() const;
     BookLot operator[](std::size_t i) const {
         const auto row = rows_[i];
-        return {pool()->load(row.id), row.steps, row.lot};
+        return {pool()->load(row.id), row.steps, row.lot, row.below};
     }
     BookLot at(std::size_t i) const { return (*this)[i]; }
     BookLot front() const { return (*this)[0]; }
@@ -1193,7 +1236,8 @@ public:
     void erase_from(const_iterator first) {
         if (!first.index) return clear();
         while (size() > first.index) {
-            balance_.remove(rows_.back().steps);
+            const auto row = rows_.back();
+            balance_.remove(row.steps, row.below);
             rows_.pop_back();
         }
     }
@@ -1205,16 +1249,16 @@ public:
         }
         row.id.size = lot.id.size();
         pool()->write(row.id.offset, lot.id.data(), row.id.size);
-        rows_.push_back({row.id, lot.steps, lot.lot, row.room});
-        balance_.add(lot.steps);
+        rows_.push_back({row.id, lot.steps, lot.lot, row.room, lot.below});
+        balance_.add(lot.steps, lot.below);
     }
     void set_steps(std::size_t i, Steps steps) {
         auto row = rows_[i];
-        const Steps old = row.steps;
+        balance_.remove(row.steps, row.below);
+        row.below = lies_below(row.side(), steps);
         row.steps = steps;
         rows_.set(i, row);
-        balance_.remove(old);
-        balance_.add(steps);
+        balance_.add(row.steps, row.below);
     }
     void remove_spent(std::size_t first = 0) {
         if (balance_.live() == size()) return;
@@ -1251,7 +1295,7 @@ struct Order {
 
     Instruction terms;
     Side side = Side::Buy;
-    Steps steps = 0; // units still working; below zero they trade the other way
+    Steps steps = 0; // units still working; below zero they open a lot below zero
     Price price;
     // A close spends matching lots first, then the oldest remaining lots.
     Target close;
@@ -1260,22 +1304,22 @@ struct Order {
     // if the price moves away from the stop or a new bar starts.
     // The current price alone cannot tell us whether the stop was reached.
     bool armed = false;
-    bool margin = false;  // a waiting call keeps its terms; close takes the whole balance
+    bool margin = false;  // a waiting call keeps its terms; with close it is for the whole balance
     Ticket team = 0; // collected orders keep the group they joined
     // The first calculation consumes the jump, even if nothing filled.
     Passage first_leg = Passage::Jump;
+    // What fills in its group have taken since its call. The limit on the
+    // position needs it: an entry called with 10 units, of which a fill took
+    // 4, still counts as 10 when it is called again.
+    Steps lowered = 0;
 
     Price working_price() const {
         return armed ? Price{Price::Limit, price.limit} : price;
     }
-    // Which way does this order trade? Its price is met from the call's side
-    // either way: a buy stop with a count below zero is touched from below.
-    Side trades() const {
-        return steps >= 0 ? side : side == Side::Buy ? Side::Sell : Side::Buy;
-    }
-    Steps units() const { return steps < 0 ? -steps : steps; }
+    // The units of its call, whatever its group has taken since.
+    Steps called() const { return steps + lowered; }
     // What the whole order does to the position.
-    Steps change() const { return trades() == Side::Buy ? units() : -units(); }
+    Steps change() const { return along(side, steps); }
 };
 
 // Restore with the same market and rank. A waiting margin call belongs
@@ -1405,7 +1449,7 @@ inline double trail_best_price(const State* state) noexcept {
 
 struct Taken {
     Ticket lot;
-    Steps steps;
+    Steps steps; // units on the lot's side, below zero from a lot below zero
     // A later fill can spend this same lot before the first is delivered.
     std::size_t index = 0; // slot before this fill compacts the book
     Steps remaining = 0;  // signed balance just after this cut
@@ -1418,7 +1462,7 @@ inline constexpr char margin_call_comment[] = "Margin call";
 struct Fill {
     Instruction terms;
     Side side = Side::Buy;
-    Steps steps = 0;
+    Steps steps = 0; // on the order's side, as are the opened units: both can lie below zero
     double price = 0; // on the tick; market orders and stops with slippage, a limit without
     storage::Slice<Taken> taken;
     Steps opened = 0;
@@ -1616,7 +1660,7 @@ using CallSteps = std::function<Steps()>;
 
 // booked comes once for what a fill closes: steps is the total with
 // the sign of the lots, lot is the first taken. It comes once for what
-// the fill opens, with taken empty.
+// the fill opens, with taken empty, before the new lot's exits are made.
 struct Booked {
     Ticket lot;
     Steps steps;
@@ -1625,6 +1669,11 @@ struct Booked {
     Ticket place; // same ticket for both postings of a reversal
     Steps whole = 0; // units of the whole fill, over all its lots
     storage::Slice<Taken> taken; // lots cut, in the machine's order
+    Steps rest = 0; // with the cuts: what the same fill opens afterwards, on its side
+    bool below = false; // as on a lot: with the steps it tells the side of the lots
+
+    Side side() const { return lot_side(steps, below); }
+    Steps units() const { return along(side(), steps); }
 };
 
 struct Asked {
@@ -1648,7 +1697,7 @@ struct Due {
     // As for Allowed, an order with no stated price cap is unbounded.
     // An absent value requests market exits on individual lots.
     std::optional<double> highest = std::numeric_limits<double>::infinity();
-    bool sent = false; // a fresh shortfall recounts the same waiting call
+    bool sent = false; // money is missing at this look
     std::optional<Instruction> close = {}; // take the balance in place of any margin call
 };
 
@@ -1681,8 +1730,7 @@ public:
     // Mark the position carried to a halt, before its first round trades.
     // Orders from the account still take their turn at look().
     virtual void arrive(double) {}
-    // Without a projection, require finite absolute prices, compare raw
-    // levels and round the winner.
+    // Without a projection, need finite absolute prices, compare raw levels and round the winner.
     virtual ExitLevel exit_level() const { return nullptr; }
     // The caller may have a different required distance for this order.
     virtual double limit_distance(const Instruction&, double distance) const { return distance; }
@@ -1690,6 +1738,10 @@ public:
     virtual std::optional<double> trail_seed(const Instruction&) const { return {}; }
     // A price seen by one lot alone is not a mark of the whole account.
     virtual void observe_lot(Ticket, double) {}
+    virtual bool stops_margin_call() const { return false; } // while true, its exits get no order
+    // Whether the account's own close takes what is held at its turn. Like any other order it
+    // otherwise keeps the units and the side it was made with.
+    virtual bool recounts_close() const { return false; }
 };
 
 // Lots: one balance cannot tell how much of a particular id is left.
@@ -1785,24 +1837,25 @@ public:
     using Prints = std::array<double, 4>;
     // In path order. Only the caller knows whether a calculation or the
     // account needs a stop along the way.
-    template<std::size_t N>
-    bool inside_band(const std::array<double, N>& prices, std::array<double, N>& marks) {
-        static_assert(N != 0);
-        if (!std::isfinite(prices.front())) return false;
-        if ((!standing_.band || standing_.band->revision != book_revision_)
-            && !index_band(mark(prices.front()))) return false;
-        const auto& band = *standing_.band;
-        for (std::size_t i = 0; i < N; ++i) {
-            if (!band.prints.contains(prices[i])) return false;
-            const double price = mark(prices[i]);
-            const double tick = order_action::tick_index(price, market_.tick);
-            // The round, its look and the account each put the price on
-            // the grid. Walk if the product moves on the next conversion.
-            if (!band.ticks.contains(tick) || order_action::tick_price(tick, market_.tick) != price)
-                return false;
-            marks[i] = price;
+    bool inside_band(const Prints& prices, Prints& marks) {
+        for (std::size_t i = 0; i < prices.size(); ++i) {
+            marks[i] = mark(prices[i]);
+            if (!inside_band(prices[i], marks[i], i == 0)) return false;
         }
         return true;
+    }
+    // One print with its mark. The band stands until the book changes. Only
+    // a pending trail start depends on the side it was read from: a path
+    // opens with a jump, so an opening outside the band reads it again.
+    bool inside_band(double print, double price, bool opening = false) {
+        const double tick = order_action::tick_index(price, market_.tick);
+        const auto& band = standing_.band;
+        if ((!band || band->revision != book_revision_ || (opening && !band->ticks.contains(tick)))
+            && (!std::isfinite(tick) || !index_band(tick))) return false;
+        // The round, its look and the account each put the price on
+        // the grid. Walk if the product moves on the next conversion.
+        return band->ticks.contains(tick) && band->prints.contains(print)
+            && order_action::tick_price(tick, market_.tick) == price;
     }
     void pass_print(double price) { begin_tick(price); }
     // A visit borrows its receiver. Only the machine discovers a reached
@@ -1847,12 +1900,12 @@ public:
     // by itself here or with the market orders at the next jump.
     void look(double price);
     void withdraw_call();
-    // The account supplies the side and quantity when it takes this order.
+    // The look that sends this order supplies the side and quantity.
     std::optional<Instruction> balance_close(Instruction terms) const {
         if (lots().empty()) return {};
         return terms;
     }
-    void account_close(Instruction terms); // take the balance at its turn
+    void account_close(Instruction terms); // for all that is held now
     Fills margin_call(double price, const AtTurn& = as_placed);
 
     const State& state() const { return state_; }
@@ -1881,6 +1934,10 @@ public:
     const std::vector<Cover>& cover() const { return state_.cover; }
     Steps held() const;
     Steps projected() const;
+    // The position a waiting market order meets at its turn in queue_order: the
+    // held lots after every market order and close that trades before it. The
+    // account's own call is left out, since a look can still change its size.
+    Steps position_at_turn(const Order& order) const;
     Steps call_steps() const { return call_steps_(); }
     // A change the book can size: a flatten, a reduce, a trade or a reversal.
     using Action = std::variant<execution::Flatten, order_action::Reduce,
@@ -1909,6 +1966,13 @@ protected:
     // A reader indexing the whole book also depends on appends, balances
     // and live reservations. Do not force the name index to rebuild for those.
     std::uint64_t book_revision() const noexcept { return book_revision_; }
+    // A call can say again what its cover says while every exit in its scope
+    // stands as that call made it. Then only the numbers of the call move on:
+    // no exit is made and the book's revision stays. Any other call gets no
+    // answer and changes nothing. used_up tells whether a fill has used the
+    // call's key on a lot that has no exit of it.
+    std::optional<Outcome> repeated(Ticket ticket, const Cover& next,
+                                    const std::function<bool(const Lot&)>& used_up);
     OrderSize cut(double units) const;
     // Read the allocation of a signed change without trading it or taking a place.
     Fill allocation(Steps change, const Preferred& first) const;
@@ -1973,6 +2037,9 @@ protected:
     virtual void withdrawn(const Exit&, Outcomes&);
     // The row and its key are still intact, before compaction.
     virtual void removing_order(const Order&) {}
+    // So is the row of a cover or a reservation that leaves, for any reason.
+    virtual void ended(const Cover&) {}
+    virtual void ended(const Exit&) {}
     // After one side's collected turns (or one limit), before collecting again.
     virtual void pass_ended() {}
     // Only a margin call can share its queue ticket with a cover. Until
@@ -1989,7 +2056,7 @@ private:
     struct PriceLeg {
         double from, to;
         Passage passage;
-        int legs_left = 0; // further destinations in this quote
+        std::optional<double> paused = {}; // where a start last halted this leg
     };
     void rest_limits();
     struct Turn;
@@ -2010,6 +2077,8 @@ private:
     std::vector<Exit> exit_storage_;
     template<class Predicate>
     bool erase_exits(Lot& lot, Predicate drop);
+    template<class Predicate>
+    bool erase_covers(Predicate drop);
     storage::Shared match_ = storage::make_pool(CacheDefaults::default_match_pool_bytes);
     storage::Shared output_ = storage::make_pool();
     std::uint64_t max_unfilled_orders_ = kDefaultMaxUnfilledOrders;
@@ -2057,22 +2126,34 @@ private:
         changed_prices();
         ++order_revision_;
     }
-    void removing(const Order& order) {
-        removing_order(order);
-        changed_orders();
-    }
+    void removing(const Order& order);
     void index_orders();
-    bool index_band(double opening);
+    bool index_band(double from); // the tick it is read from
     bool may_reach(double price) const;
     std::optional<double> next_to_tick(double from, double to, double end) const;
     bool may_have_margin() const noexcept {
         return standing_.margin || standing_.counted != orders().size();
     }
 
+    // An account can also stop its own market call on the lots. The call still
+    // takes its number, and its exits take their units like any other close,
+    // but no order is made. After the stop they wait for a new look at the lot.
+    bool call_stopped() const { return money_ && money_->stops_margin_call(); }
+    bool recounts_close() const { return money_ && money_->recounts_close(); }
+    void count_held(Order& order) const {
+        const Steps position = held();
+        order.side = position > 0 ? Side::Sell : Side::Buy;
+        order.steps = position > 0 ? position : -position;
+    }
+    bool keeps_nothing(const Order& call) const;
+    void erase_order(std::vector<Order>::iterator order) {
+        removing(*order);
+        state_.orders.erase(order);
+    }
     // A risk limit stops the script's calls, not the account's own call
     // (main gates only the script's entries after a limit).
     Steps reducible(const Instruction& terms) const {
-        if (is_account_call(terms)) return projected();
+        if (is_account_call(terms)) return call_stopped() ? 0 : projected();
         const Steps available = call_steps();
         return std::clamp(projected(), -available, available);
     }
@@ -2088,8 +2169,8 @@ private:
     void take_call(Round& round, const TieRank& rank = queue_order);
     void keep_cover(Cover next, std::vector<Cover>::iterator old);
     void end_cover(Ticket place);
-    void play(const Order& order, Steps change, Ticket owner = 0, const Round* round = nullptr,
-              storage::Index<>* spent = nullptr);
+    void play(const Order& order, Side side, Steps steps, Ticket owner = 0,
+              const Round* round = nullptr, storage::Index<>* spent = nullptr);
     void sleep_exits(Lot& lot, const Round* round = nullptr);
     Ticket join(const Group& group, Ticket place);
     void leave(const Group& group, Ticket team, const Round* round = nullptr);
@@ -2098,10 +2179,13 @@ private:
                   Outcomes& result);
     static bool member(Address target, const Order& old, const Order& next);
     Outcome reserve_cover(Cover next, Ticket ticket, const Targets& targets);
+    bool as_called(const Lot& lot, const Exit& called, const Cover& cover, Steps room) const;
     bool act(const Group& group, const Turn* filled, Round* round,
              Withdrawals* withdrawals = nullptr, const Affected& affected = {});
     struct RankedLot { std::size_t index, split = 0, base = 0; };
-    storage::Rows<RankedLot> ranked(const Scope& scope);
+    // The lots in the order of the table of names. A look at the exits needs
+    // no place for a lot without any: the others keep their order.
+    storage::Rows<RankedLot> ranked(const Scope& scope, bool with_exits = false);
     Outcome::What attach(Lot& lot, const Cover& cover, Round& round, bool birth, Ticket replace = 0,
                          std::optional<Steps> plan = {});
     Outcome::What review(Lot& lot, Round& round, double at, Ticket target = 0,
@@ -2110,7 +2194,7 @@ private:
                        Ticket target, const Cover* terms);
     std::optional<double> initial_best(const TrailState& trail) const;
     // A start is compared with the very price the trail is given, to the last bit.
-    // Only at the exit's own call or birth, whose price comes along, does the tick count.
+    // Only at the call or birth of an exit with an order, whose price comes along, does the tick count.
     std::optional<double> next_best(const Lot& lot, const TrailState& trail, double print,
                                     std::optional<double> call = std::nullopt) const;
     std::size_t resolve(const Lot& lot, const storage::Slice<Leg>& legs, const Market& market,
@@ -2121,7 +2205,8 @@ private:
     void release_start(Ticket cover, const TrailState& old, Ticket kept = 0);
     bool advance(Lot& lot, Exit& exit, Round& round, double print);
     // At a halt that a start has made, every trail that looks there sees the tick, also
-    // at a print. Only the pass after the second round shows the chart's own price.
+    // at a print. Only the pass after the second round shows the chart's own price, at an
+    // extreme only one that goes farther than the start.
     bool trails(Round& round, std::size_t first = 0, std::optional<double> tick = std::nullopt,
                 const Eligible& = {});
     void begin_tick(double price);
@@ -2142,11 +2227,11 @@ private:
     Round arrive(double price, Visit visit, const PriceLeg& leg, Fills& fills,
                  const AtTurn& = as_placed, const TieRank& = queue_order);
     Fills halt(double price, Visit visit, const PriceLeg& leg);
-    Fills between(double price, const PriceLeg* leg = nullptr);
+    Fills between(double price, PriceLeg* leg = nullptr);
     void closing_look();
     Fills on_close();
     Fills immediate();
-    void open(const Fill& fill, Round& round);
+    Due open(const Fill& fill, Round& round, Steps whole);
     std::vector<Order>::iterator waiting_order(Order& taken);
     bool can_fill(const Order& order, double price, bool at_print) const;
     bool offer(Turn&, Round&, Fills&, const AtTurn&, std::size_t pending, const storage::SavedTerms&);

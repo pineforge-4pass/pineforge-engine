@@ -1,9 +1,12 @@
 """Runner compatibility checks, independent of a reference trade export."""
 
 import csv
+import json
 import os
 import tempfile
 import unittest
+from bisect import bisect_right
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -122,6 +125,159 @@ class RuntimeTests(unittest.TestCase):
             self.lib.strategy_create.return_value, 1)
 
 
+def _at(text):
+    return datetime.strptime(text, "%Y-%m-%d %H:%M %z")
+
+
+def _ms(moment):
+    return round(moment.timestamp() * 1000)
+
+
+def _opens(first, count, minutes, is_open=lambda local: True):
+    bars = (first + index * timedelta(minutes=minutes) for index in range(count))
+    return [opened for opened in bars if is_open(opened)]
+
+
+class AccountRateTests(unittest.TestCase):
+    """The first three rows are TradingView recordings: where the run begins, when
+    its sessions open, and the bars with a new rate. The closes and the ends of
+    the sessions in Asia are made up."""
+
+    DAILY = "account_currency_fx_daily_close_json"
+    NEW_YORK = {"timezone": "America/New_York", "trading_hours": "1700-1700"}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.strategy = runner.Strategy.__new__(runner.Strategy)
+        self.strategy.lib = Mock(spec=[
+            "strategy_create", "run_backtest_full", "report_free", "strategy_free",
+            "strategy_set_syminfo_metadata", "strategy_set_account_currency_fx_series"])
+        self.curve = self.strategy.lib.strategy_set_account_currency_fx_series
+        self.curve.return_value = 0
+
+    def options(self, document, key=DAILY, **runtime):
+        (self.root / "rates.json").write_text(json.dumps(document), encoding="utf-8")
+        return runner.inputs_run_kwargs({"runtime_overrides": {key: "rates.json", **runtime}},
+                                        self.root, self.root / "bars.csv", env={})[1]
+
+    def points(self, feed, options):
+        """Runs, and returns the times and the rates the engine was handed."""
+        with patch.dict(os.environ, {runner.REPORT_SINK_ENV: "0"}):
+            self.strategy.run(feed, **options)
+        _, times, rates, count = self.curve.call_args.args
+        return times[:count], rates[:count]
+
+    def steps(self, opens, document, key=DAILY, **runtime):
+        """The bars on which the rate changes, with the new rate. The run begins at 1."""
+        bars = (runner.BarC * len(opens))()
+        for index, opened in enumerate(opens):
+            bars[index].timestamp = _ms(opened)
+        times, rates = self.points(Path("bars.csv"), {
+            **self.options(document, key, **runtime), "preloaded_bars": (bars, len(opens))})
+        found, last = [], 1.0
+        for opened in opens:
+            point = bisect_right(times, _ms(opened))
+            rate = rates[point - 1] if point else 1.0
+            if rate != last:
+                found.append((opened, rate))
+                last = rate
+        return found
+
+    def test_chart_and_pair_around_the_clock(self):
+        # Recorded: from midnight UTC, the first rate comes after 96 bars of 15 minutes.
+        opens = _opens(_at("2026-01-06 00:00 +0000"), 2 * 96 + 1, 15)
+        closes = {"2026-01-05": 2.0, "2026-01-06": 1.25, "2026-01-07": 1.6}
+        self.assertEqual(self.steps(opens, closes), [(opens[96], 1.25), (opens[192], 1.6)])
+
+    def test_day_and_evening_session_in_asia(self):
+        # Recorded: from a Thursday morning, the first rate comes on Monday at 09:15,
+        # then a new one every day at 09:15. The pair's day ends at 17:00 in New York,
+        # 06:00 here. Thursday's began at 06:00, before the run; Friday's ends on
+        # Saturday at 06:00, after the evening session.
+        def is_open(local):
+            minute, weekday = local.hour * 60 + local.minute, local.weekday()
+            return (weekday < 5 and (555 <= minute < 990 or minute >= 1035)
+                    or 0 < weekday < 6 and minute < 180)
+
+        opens = _opens(_at("2026-01-08 09:15 +0800"), 6 * 96 + 1, 15, is_open)
+        closes = {"2026-01-08": 2.0, "2026-01-09": 1.25, "2026-01-12": 1.6, "2026-01-13": 1.75}
+        self.assertEqual(self.steps(opens, {**self.NEW_YORK, "closes": closes}), [
+            (_at("2026-01-12 09:15 +0800"), 1.25),
+            (_at("2026-01-13 09:15 +0800"), 1.6),
+            (_at("2026-01-14 09:15 +0800"), 1.75)])
+
+    def test_new_york_session_from_18_to_17(self):
+        # Recorded: from a Tuesday at 19:00, the first rate comes on Thursday at 18:00,
+        # then a new one every day at 18:00. Wednesday's day of the pair began at
+        # 17:00, two hours before the run. Friday's rate waits for Sunday at 18:00.
+        def is_open(local):
+            weekday, hour = local.weekday(), local.hour
+            return hour != 17 and weekday != 5 and not (
+                weekday == 4 and hour > 17 or weekday == 6 and hour < 17)
+
+        opens = _opens(_at("2026-01-06 19:00 -0500"), 6 * 24, 60, is_open)
+        closes = {"2026-01-07": 2.0, "2026-01-08": 1.25, "2026-01-09": 1.6, "2026-01-12": 1.75}
+        self.assertEqual(self.steps(opens, {**self.NEW_YORK, "closes": closes}), [
+            (_at("2026-01-08 18:00 -0500"), 1.25),
+            (_at("2026-01-11 18:00 -0500"), 1.6),
+            (_at("2026-01-12 18:00 -0500"), 1.75)])
+
+    def test_the_pairs_hours_follow_its_local_clock(self):
+        # New York puts its clocks forward on 8 March 2026: 17:00 there is 22:00 UTC
+        # on the 6th and 21:00 UTC on the 9th.
+        opens = _opens(_at("2026-03-05 00:00 +0000"), 6 * 24, 60)
+        closes = {"2026-03-06": 1.25, "2026-03-09": 1.6}
+        self.assertEqual(self.steps(opens, {**self.NEW_YORK, "closes": closes}), [
+            (_at("2026-03-06 22:00 +0000"), 1.25), (_at("2026-03-09 21:00 +0000"), 1.6)])
+
+    def test_bars_loaded_before_the_declared_origin_do_not_count(self):
+        # pineforge.h: the chart script starts on the first bar at or after
+        # series_origin_ms. The day of the 5th began with the loaded bars, before it.
+        opens = _opens(_at("2026-01-05 00:00 +0000"), 3 * 24, 60)
+        origin = _ms(_at("2026-01-05 22:00 +0000"))
+        self.assertEqual(
+            self.steps(opens, {"2026-01-05": 2.0, "2026-01-06": 1.25},
+                       syminfo_metadata={"series_origin_ms": origin}),
+            [(_at("2026-01-07 00:00 +0000"), 1.25)])
+
+    def test_a_magnified_run_begins_with_the_charts_first_bar(self):
+        # The chart's first bar opens with the pair's day. Its first minute has no price.
+        midnight, minute = _ms(_at("2026-01-06 00:00 +0000")), 60_000
+        for name, stamps in (("chart.csv", (0, 15)), ("minutes.csv", (1, 15))):
+            rows = "".join(f"{midnight + stamp * minute},1,1,1,1,1\n" for stamp in stamps)
+            (self.root / name).write_text("timestamp,open,high,low,close,volume\n" + rows,
+                                          encoding="utf-8")
+        plan = runner._declared_magnifier_plan(
+            {"script_tf": "15"}, self.root / "chart.csv",
+            self.options({"2026-01-05": 2.0, "2026-01-06": 1.25}),
+            {runner.MAGNIFIER_FEED_ENV: str(self.root / "minutes.csv")})
+        self.assertEqual(self.points(plan.ohlcv_path, plan.run_kwargs),
+                         ([midnight + 24 * 60 * minute], [1.25]))
+
+    def test_a_run_without_a_whole_day_gets_a_curve_that_begins_after_it(self):
+        # A conversion is na only before the first point of a curve, so there has to be one.
+        opens = _opens(_at("2026-01-06 10:00 +0000"), 8, 60)
+        self.assertEqual(self.steps(opens, {"2026-01-05": 2.0, "2026-01-06": 1.25}), [])
+        self.assertGreater(self.curve.call_args.args[1][0], _ms(opens[-1]))
+
+    def test_ready_points_are_handed_on_as_they_are(self):
+        opens = _opens(_at("2026-01-06 00:00 +0000"), 24, 60)
+        before, inside = _at("2026-01-02 08:00 +0000"), _at("2026-01-06 08:00 +0000")
+        ready = {"timestamps_ms": [_ms(before), _ms(inside)], "rates": [2.0, 1.25]}
+        self.assertEqual(self.steps(opens, ready, key="account_currency_fx_series_json"),
+                         [(opens[0], 2.0), (inside, 1.25)])
+
+    def test_unreadable_hours_of_the_pair_are_refused(self):
+        for hours in ({"timezone": "America/New_York"}, {"trading_hours": "1700-1700"},
+                      {**self.NEW_YORK, "trading_hours": "17-17"},
+                      {**self.NEW_YORK, "trading_hours": "2400-1700"},
+                      {**self.NEW_YORK, "timezone": "Missing/Zone"}):
+            with self.subTest(hours=hours), self.assertRaisesRegex(ValueError, "rates.json"):
+                self.options({**hours, "closes": {"2026-01-06": 1.25}})
+
+
 class TapeTimeTests(unittest.TestCase):
     def test_single_component_zone_uses_the_export_offset(self):
         zone = runner._tv_tzinfo({"tv_trades_csv_tz": "Japan"})
@@ -219,6 +375,85 @@ class TradeCsvTests(unittest.TestCase):
                 rows = self.export(16777217.0, 1.0, sink=sink)
                 self.assertEqual([row["Cumulative PnL"] for row in rows[::2]],
                                  ["16777218.000000", "16777217.000000"])
+
+
+class TradingViewDigitsTests(unittest.TestCase):
+    """TradingView's trade list shows prices and profits as 32-bit floats.
+
+    From 2^n to 2^(n+1) those lie 2^(n-23) apart. A cell shows the nearest one,
+    in the fewest digits that read back as the same float.
+    """
+
+    def export(self, *trades):
+        """The rows of the list, newest trade first. Both writers must agree."""
+        usual = dict(is_long=True, entry_time=0, exit_time=60000, entry_price=1.0,
+                     exit_price=1.0, qty=1.0, pnl=0.0, pnl_pct=0.0, max_runup=0.0,
+                     max_drawdown=0.0)
+        trades = [{**usual, **trade} for trade in trades]
+        source = Mock(counts={"T": len(trades)})
+        source.records.return_value = trades
+        lists = []
+        for given in (trades, runner._SinkRows(source, "T", dict)):
+            with tempfile.TemporaryDirectory() as tmp:
+                runner.write_engine_trades_csv(given, Path(tmp) / "trades.csv")
+                with (Path(tmp) / "trades_tv_digits.csv").open(newline="") as stream:
+                    lists.append(list(csv.DictReader(stream)))
+        self.assertEqual(lists[0], lists[1])
+        return lists[0]
+
+    def test_only_the_size_keeps_all_its_digits(self):
+        exit_row, entry_row = self.export(dict(
+            entry_price=1234567.89, exit_price=123456.789, qty=0.30000000000000004,
+            pnl=992.662865, pnl_pct=12.3456789, max_runup=4321.98765,
+            max_drawdown=250.123456, _engine_total=123456789.0))
+        expected = {
+            "Price": "123456.79",  # 1/128 apart: 123456.7890625
+            "Qty": "0.30000000000000004",
+            "Net PnL": "992.66284",  # 1/16384 apart: 992.662841796875
+            "Net PnL %": "12.345679",  # 1/1048576 apart: 12.3456792831...
+            "Favorable excursion USD": "4321.988",  # 1/2048 apart: 4321.98779296875
+            "Adverse excursion USD": "-250.12346",  # 1/65536 apart: 250.1234588623...
+            "Cumulative PnL": "123456790",  # 8 apart: 123456792
+        }
+        self.assertEqual({column: exit_row[column] for column in expected}, expected)
+        self.assertEqual(entry_row["Price"], "1234567.9")  # 1/8 apart: 1234567.875
+
+    def test_profits_are_added_in_full_and_rounded_once(self):
+        # The float nearest to 0.53 is 8891924/2^24 = 0.52999997138977. A hundred
+        # of those make 52.99999713897705, which would show as 52.999996.
+        rows = self.export(*[dict(pnl=0.53)] * 100)
+        self.assertEqual({row["Net PnL"] for row in rows}, {"0.53"})
+        self.assertEqual((rows[-1]["Cumulative PnL"], rows[0]["Cumulative PnL"]), ("0.53", "53"))
+
+    def test_a_loss_is_rounded_like_a_gain(self):
+        exit_row, _ = self.export(dict(pnl=-992.662865))
+        self.assertEqual((exit_row["Net PnL"], exit_row["Cumulative PnL"]),
+                         ("-992.66284", "-992.66284"))
+
+    def test_zero_has_no_sign_and_a_whole_number_no_point(self):
+        # As in the recorded list tests/fixtures/time_tradingday_tv/tv_trades.csv,
+        # where a size is 1 and a trade that never lost has an adverse excursion of 0.
+        exit_row, _ = self.export(dict(exit_price=20000.0, pnl=-0.0))
+        self.assertEqual(
+            (exit_row["Price"], exit_row["Qty"], exit_row["Net PnL"],
+             exit_row["Adverse excursion USD"]),
+            ("20000", "1", "0", "0"))
+
+    def test_a_missing_number_is_an_empty_cell(self):
+        # docs/pages/report-schema.md: a sum that meets a missing number is missing too.
+        missing = float("nan")
+        rows = self.export(dict(pnl=1.0), dict(pnl=missing, pnl_pct=missing), dict(pnl=2.0))
+        self.assertEqual([row["Net PnL"] for row in rows[::2]], ["2", "", "1"])
+        self.assertEqual([row["Cumulative PnL"] for row in rows[::2]], ["", "", "1"])
+        self.assertEqual([row["Net PnL %"] for row in rows[::2]], ["0", "", "0"])
+
+    def test_no_other_output_may_take_the_name_of_a_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("engine_trades_full.csv", "engine_trades_tv_digits.csv"):
+                arguments = ["run_strategy.py", tmp, "--trace-json", str(Path(tmp) / name)]
+                with self.subTest(name=name), patch("sys.argv", arguments), \
+                        self.assertRaisesRegex(SystemExit, "names a trade list"):
+                    runner.main()
 
 
 if __name__ == "__main__":

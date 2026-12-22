@@ -67,7 +67,7 @@ void visit_claims(const Desk& desk, Visit visit) {
         for (std::size_t j = 0; j < exits.size(); ++j) {
             const auto& exit = exits[j];
             if (exit.asleep || !desk.sender(exit).ref) continue;
-            const auto live = exit.work.empty() ? int(exit.made > 0)
+            const auto live = exit.work.empty() ? int(exit.made != 0)
                 : std::count_if(exit.work.begin(), exit.work.end(),
                                 [](const auto& work) { return work.steps != 0; });
             // Rule 11: a stop and limit can have different units after a
@@ -206,11 +206,10 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
         return static_cast<int>(count);
     }
     const auto* queue = cached(current_index().queue, [&] {
-        return BookIndex::Queue{machine.held(), machine.projected(), ticket_order(orders)};
+        return BookIndex::Queue{machine.projected(), ticket_order(orders)};
     });
     const auto& step = run.market.step;
     const double tick = run.market.tick;
-    const auto held = queue ? queue->held : run.machine.held();
     const auto projected = queue ? queue->projected : run.machine.projected();
     int count = 0;
     const auto emit = [&](const Row& row) {
@@ -289,8 +288,8 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
                 row.comment = order_machine::margin_call_comment;
                 row.id = order.terms.lot_id;
             } else {
+                // A limit's close keeps the side it was made with.
                 row.id = row.comment;
-                row.buy = held < 0;
             }
         }
         row.units = book_units(order.steps, step);
@@ -303,11 +302,11 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
         levels.price[price.kind] = price.level;
         levels.give(row, price.limit);
         if (!order.close && !order.margin) {
-            // Market calls already played into the book. Only a priced
-            // order can use that balance without counting its own play.
-            const auto before = price.kind == Price::Market ? held : projected;
-            const auto opposite = std::max<Steps>(0, order.trades() == Side::Buy ? -before : before);
-            row.opening = book_units(std::max<Steps>(0, order.units() - opposite), step);
+            // A market order meets what the turns before it leave. A priced
+            // order comes after every market call already in the book.
+            const auto before = price.kind == Price::Market ? run.machine.position_at_turn(order) : projected;
+            const auto opposite = std::max<Steps>(0, row.buy ? -before : before);
+            row.opening = book_units(opposite ? std::max<Steps>(0, order.steps - opposite) : order.steps, step);
             row.partition = run.notes[run.machine.sender(order).ref].partition;
         }
         return emit(row);
@@ -336,7 +335,7 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
                 auto row = request(exit);
                 row.exit_number = exit.number;
                 row.cover_number = exit.cover;
-                row.buy = lot.steps < 0;
+                row.buy = lot.side() == Side::Sell;
                 row.units = book_units(units, step);
                 row.plan = book_units(exit.plan, step);
                 row.basis = book_units(lot.size, step);

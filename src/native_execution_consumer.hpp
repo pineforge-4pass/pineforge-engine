@@ -145,7 +145,7 @@ class NativeExecutionConsumer final : public NativeRunDispatch {
     bool run_warnings_unavailable_ = false;
     // Creation-time run policy, captured before the derived host constructs
     // script state. A run reset never adopts another host's thread default.
-    std::uint64_t map_pair_limit_ = detail::map_pair_limit();
+    const std::unique_ptr<detail::ListLimits> list_limits_{new detail::ListLimits(detail::newborn_list_limits())};
 public:
     static int report_cache_stats(const BacktestEngine& engine,
                                   std::uint64_t* resident_bytes,
@@ -336,6 +336,11 @@ public:
         return v;
     }
     void probe_lifecycle(NativeStateView& v) const;
+    // The running run's chart timeframe as it was read at the configuration;
+    // null outside a run and where none was detected.
+    const native_calendar::Timeframe* running_chart_timeframe() const noexcept {
+        return running_spec_ && script_tf_.valid() ? &script_tf_ : nullptr;
+    }
     // view()'s kind, spec and phase, read in place (the per-pump state cache): the
     // running run's own fields, or the lifecycle probe's answer. A host that
     // needs one field reads it here instead of building the whole view
@@ -960,8 +965,6 @@ public:
     const CacheDefaults::NativeWindows& host_windows() const {
         return requests_.instance_->configured;
     }
-    void bind_auxiliary_input(const detail::FeedColumn<Bar>& input);
-    const detail::FeedColumn<Bar>* auxiliary_input() const noexcept;
     detail::NativeWindowStats& host_peaks() { return requests_.instance_->peaks; }
     // Input owners may be installed outside a pump or by another host's
     // callback. Always register their bytes against this consumer's sink.
@@ -3217,6 +3220,17 @@ public:
         scratch_live_order_ids_limit_ = limit;
     }
 
+    // How far this run's own lists may grow.
+    const detail::ListLimits& list_limits() const noexcept { return *list_limits_; }
+    // What this kind of host has where its caller chose nothing. The host's
+    // constructor states it; a host that states nothing has no bounds.
+    void set_usual_list_limits(std::uint64_t array, std::uint64_t matrix,
+                               std::uint64_t map) noexcept {
+        list_limits_->array.usual = array;
+        list_limits_->matrix.usual = matrix;
+        list_limits_->map.usual = map;
+    }
+
 private:
     std::uint64_t scratch_live_order_ids_limit_ = 0;
     const std::int64_t ta_lookback_limit_ = detail::ta_lookback_limit();
@@ -3302,6 +3316,8 @@ private:
     std::string input_tf_;
     std::string timezone_;
     std::string session_;
+    // The calendar of these hours. Each completed bucket asks it once more.
+    internal::CalendarBinding calendar_;
     TimeframeAggregator aggregator_;
     std::shared_ptr<TimeframeAggregator::PeriodSource> source_;
     std::int64_t first_ms_ = 0;

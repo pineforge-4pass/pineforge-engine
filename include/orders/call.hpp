@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <pineforge/detail/live_memory.hpp>
 #include <pineforge/order_machine.hpp>
 #include <pineforge/order_money.hpp>
 
@@ -197,11 +198,13 @@ private:
     // Delivery finishes before the next calculation starts.
     om::storage::Index<Sender> delivery_{order_pool()};
     om::storage::Index<> withdrawals_{order_pool()};
-    // Hints only. A collected price can survive its turn, and a lot
-    // can still be needed by the account after leaving the book.
-    enum class Owner { Order, Reservation, Lot };
+    // What has ended since labels were last retired. A lot's label can
+    // still be needed by the account after the lot leaves the book.
+    enum class Owner { Order, Cover, Exit };
     struct Departure { Ticket number; Owner owner; };
-    om::storage::Rows<Departure> departed_{order_pool()};
+    std::vector<Departure, pineforge::detail::Live<Departure>> departed_;
+    std::vector<Ticket, pineforge::detail::Live<Ticket>> departed_lots_;
+    bool restored_ = false; // a saved book keeps labels, not what had ended
     PlacedCall pending_;
     PlacedCall balance_;
 
@@ -297,7 +300,9 @@ public:
         om::Machine::restore(std::move(saved.broker));
         records_ = std::move(saved.records);
         delivery_ = om::storage::Index<Sender>(order_pool());
-        departed_ = om::storage::Rows<Departure>(order_pool());
+        departed_.clear();
+        departed_lots_.clear();
+        restored_ = true;
         first_ticket_ = om::storage::Index<Ticket>(order_pool());
         indexed_ = 0;
         withdrawals_ = om::storage::Index<>(order_pool());
@@ -414,8 +419,11 @@ protected:
         delivery_.clear();
         om::Machine::start();
     }
+    void retire_calls();
     template<class StillHeld>
     void retire(StillHeld held);
+    // Whoever still held a lot after it left the book lets go of it.
+    void release_lot(Ticket lot) { departed_lots_.push_back(lot); }
 
     template<class Map>
     static void move_placement(Map& records, Ticket old, Ticket place) {
@@ -432,13 +440,13 @@ protected:
     }
 
 private:
-    // Derived from the queue. Appends preserve both the first ticket
-    // for each name and the liveness of previously checked labels.
+    // Derived from the queue. Appends preserve the first ticket for each name.
     om::storage::Index<Ticket> first_ticket_{order_pool()};
     std::size_t indexed_ = 0;
     std::uint64_t indexed_revision_ = 0;
-    std::uint64_t checked_revision_ = 0;
     void removing_order(const om::Order& order) override;
+    void ended(const om::Cover& c) override { departed_.push_back({c.number, Owner::Cover}); }
+    void ended(const om::Exit& x) override { departed_.push_back({x.number, Owner::Exit}); }
     Address address(const std::string& key);
     Ticket cover_ticket(const std::string& key, const om::Scope&) const;
     Targets targets(const Call&, const om::Scope&) const;
@@ -461,12 +469,9 @@ private:
         return matches;
     }
     Ticket cover_to_end(const om::Order& order, const om::Fill& fill) const override {
-        // Only a named leg that closes its own last lot ends the unnamed call.
+        // Only a price first made by a named call ends the unnamed one, when it has
+        // filled and no lot of that name is open, whichever order closed the last.
         if (!fill.owner || !order.close || order.close->id.empty()) return 0;
-        const auto closed_owner = [&](const om::Taken& cut) {
-            return cut.lot == fill.owner && !cut.remaining;
-        };
-        if (std::none_of(fill.taken.begin(), fill.taken.end(), closed_owner)) return 0;
         const auto twin = cover_ticket(order.terms.key, {});
         if (twin && std::none_of(lots().begin(), lots().end(),
                                  [&](const om::Lot& lot) { return lot.id == order.close->id; }))
@@ -594,7 +599,8 @@ inline om::Machine::Targets Desk::targets(const Call& call, const om::Scope& sco
 
 inline om::Cover Desk::bracket(const Call& call, om::Scope scope, Wish wish,
                               std::vector<Leg> legs) {
-    om::Cover next{call.terms(), std::move(scope), wish, om::storage::Slice<Leg>(legs, order_pool())};
+    // The machine keeps its own copy of the legs it accepts.
+    om::Cover next{call.terms(), std::move(scope), wish, om::storage::Slice<Leg>(legs, match_pool())};
     pending_ = {call.sender(), call_origin(call.sender(), none, none)};
     return next;
 }
@@ -602,8 +608,10 @@ inline om::Cover Desk::bracket(const Call& call, om::Scope scope, Wish wish,
 inline Desk::Results Desk::exit(const Call& call, om::Scope scope, Wish wish,
                                std::vector<Leg> legs) {
     const auto ticket = cover_ticket(call.key, scope);
-    const auto owners = targets(call, scope);
     auto next = bracket(call, std::move(scope), wish, std::move(legs));
+    const auto used_up = [&](const om::Lot& lot) { return records_.filled.count({lot.number, call.key}); };
+    if (auto same = repeated(ticket, next, used_up)) return {std::move(*same)};
+    const auto owners = targets(call, next.scope);
     return {ticket ? amend(ticket, std::move(next), owners) : protect(std::move(next), owners)};
 }
 
@@ -625,7 +633,10 @@ inline Desk::Results Desk::cancel(const std::string& key) {
     // A cover can lend its ticket to a waiting leg. Select the first
     // reservation on each lot independently, even if its cover has ended.
     Targets exits(match_pool());
-    for (const auto& lot : lots()) {
+    const auto asked = exit_count() ? lots().size() : 0;
+    count_work(&pineforge::order_action::TradeWork::asked, asked);
+    for (std::size_t i = 0; i < asked; ++i) {
+        const auto& lot = lots()[i];
         for (const auto& x : lot.exits) {
             if (om::is_account_call(x.terms) || x.terms.key != key) continue;
             exits.insert(lot.number, x.number);
@@ -635,7 +646,7 @@ inline Desk::Results Desk::cancel(const std::string& key) {
     withdrawals_.clear();
     auto result = cancel_selected(tickets, &exits);
     if (result.empty()) result.push_back({What::Nothing, key, 0, 0, Why::None, state().here});
-    retire([](Ticket) { return true; });
+    retire_calls();
     return result;
 }
 
@@ -644,18 +655,16 @@ inline Desk::Results Desk::cancel_all() {
         if (!order.margin || !order.close) departed_.push_back({order.place, Owner::Order});
     withdrawals_.clear();
     auto result = om::Machine::cancel_all();
-    retire([](Ticket) { return true; });
+    retire_calls();
     return result;
 }
 
 inline void Desk::withdrawn(const om::Cover& c, Results& result) {
-    departed_.push_back({c.number, Owner::Reservation});
     withdrawals_.insert({sender(c).ref, c.terms.key});
     om::Machine::withdrawn(c, result);
 }
 
 inline void Desk::withdrawn(const om::Exit& x, Results& result) {
-    departed_.push_back({x.number, Owner::Reservation});
     if (withdrawals_.insert({sender(x).ref, x.terms.key}))
         om::Machine::withdrawn(x, result);
 }
@@ -683,8 +692,6 @@ inline void Desk::requeued(Ticket old, Ticket place) {
 }
 
 inline void Desk::collected(const om::Exit& x, const om::Working& price) {
-    departed_.push_back({x.number, Owner::Reservation});
-    departed_.push_back({x.cover, Owner::Reservation});
     const auto& h = sender(x, price);
     delivery_.set(price.place, {sender(x).function, h.ref, h.text});
 }
@@ -698,7 +705,7 @@ inline void Desk::executed(const om::Fill& fill) {
     }
     if (fill.opened) records_.lots.set(fill.lot, {sender(fill)});
     for (const auto& cut : fill.taken)
-        if (!cut.remaining) departed_.push_back({cut.lot, Owner::Lot});
+        if (!cut.remaining) departed_lots_.push_back(cut.lot);
 }
 
 inline void Desk::start() {
@@ -706,67 +713,49 @@ inline void Desk::start() {
     start_book();
 }
 
+// Whoever ended an order, a cover or a reservation has told its number.
+// A cover can lend its ticket to a reservation, so each has its own label.
+inline void Desk::retire_calls() {
+    count_work(&pineforge::order_action::TradeWork::asked, departed_.size());
+    for (const auto [number, owner] : departed_) {
+        if (owner == Owner::Cover) records_.covers.erase(number);
+        else if (owner == Owner::Exit) records_.exits.erase(number);
+        else {
+            records_.orders.erase(number);
+            records_.receipts.erase(number);
+        }
+    }
+    departed_.clear();
+}
+
 template<class StillHeld>
 inline void Desk::retire(StillHeld held) {
-    // Tickets are unique. Count the labels still in use before building
-    // a set to identify any that were left behind. A margin order, for
-    // example, need not have a label.
-    const auto visit = [&](bool check_orders, auto mark) {
-        if (check_orders)
-            for (const auto& order : orders()) mark(records_.orders, order.place);
-        for (const auto& c : cover()) mark(records_.covers, c.number);
-        for (const auto& lot : lots()) {
-            mark(records_.lots, lot.number);
-            for (const auto& x : lot.exits) mark(records_.exits, x.number);
+    retire_calls();
+    count_work(&pineforge::order_action::TradeWork::asked, departed_lots_.size());
+    for (const auto number : departed_lots_) {
+        const auto lot = records_.lots.find(number);
+        if (!lot) continue;
+        for (std::size_t i = 0; i < lot->done; ++i) {
+            const om::storage::Key key{number, i};
+            const auto text = records_.done.find(key);
+            if (!text) continue;
+            records_.filled.erase({number, records_.done.pool()->load(*text)});
+            records_.done.erase(key);
         }
-    };
-    const bool changed = checked_revision_ != order_revision();
-    // Only a whole cut proves the lot gone. Check uncertain departures
-    // against the live tickets in the count pass, including a cover that
-    // lent its ticket to the first reservation.
-    om::storage::Index<> candidates(match_pool());
-    for (const auto item : departed_) {
-        if (item.owner == Owner::Lot) {
-            const auto lot = records_.lots.find(item.number);
-            if (!lot) continue;
-            for (std::size_t i = 0; i < lot->done; ++i) {
-                const om::storage::Key key{item.number, i};
-                const auto text = records_.done.find(key);
-                if (!text) continue;
-                records_.filled.erase({item.number, records_.done.pool()->load(*text)});
-                records_.done.erase(key);
-            }
-            if (!held(item.number)) records_.lots.erase(item.number);
-        } else if (item.owner != Owner::Order || (changed && records_.orders.count(item.number))) {
-            candidates.insert(item.number);
-        }
+        if (!held(number)) records_.lots.erase(number);
     }
-    std::size_t retained = changed ? 0 : records_.orders.size();
-    visit(changed, [&](const auto& entries, Ticket number) {
-        candidates.erase(number);
-        retained += entries.count(number);
-    });
-    if (!candidates.empty()) {
-        for (const auto item : departed_) {
-            if (!candidates.count(item.number)) continue;
-            records_.orders.erase(item.number);
-            records_.receipts.erase(item.number);
-            records_.covers.erase(item.number);
-            records_.exits.erase(item.number);
-        }
-    }
-    // Snapshots retain the labels, not these hints. The full walk below
-    // also covers a restored book and any departure without a hint.
-    departed_.clear();
-    if (retained == records_.orders.size() + records_.covers.size()
-                  + records_.lots.size() + records_.exits.size()) {
-        checked_revision_ = order_revision();
-        return;
-    }
+    departed_lots_.clear();
+    if (!std::exchange(restored_, false)) return;
 
+    // Only a restored book can hold a label that nobody gave up here.
     if (auto* work = pineforge::order_action::TradeWork::active) ++work->label_walks;
     om::storage::Index<> live(match_pool());
-    visit(true, [&](const auto&, Ticket number) { live.insert(number); });
+    for (const auto& order : orders()) live.insert(order.place);
+    for (const auto& c : cover()) live.insert(c.number);
+    for (const auto& lot : lots()) {
+        live.insert(lot.number);
+        for (const auto& x : lot.exits) live.insert(x.number);
+    }
     const auto retired = [&](Ticket number) { return !live.count(number); };
     records_.orders.erase_if(retired);
     // FIFO can still need the opening sender after the physical lot is gone.

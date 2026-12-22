@@ -35,7 +35,7 @@ template <class Base>
 [[noreturn, gnu::noinline, gnu::cold]] void matrix_limit_error(const char* what) {
     throw coded<Base>(RunFailureCode::pine_runtime_limit,
                       {{"limit", "matrix_elements"},
-                       {"max", kMatrixCells}}, what);
+                       {"max", matrix_end()}}, what);
 }
 
 // A method called on an na matrix ID: pine_na_reference.

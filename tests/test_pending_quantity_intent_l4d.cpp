@@ -184,13 +184,10 @@ void minimum_slot_keeps_the_whole_lot() {
 void normalized_full_amount_keeps_its_kind() {
     const Bar bars[] = {point(100, 60'000), point(100, 120'000), point(100, 180'000)};
     HeldExitProbe fraction(HeldExit::OVER_FULL); fraction.run(bars, 3, "1", "1");
-    CHECK(fraction.last_error().empty());
-    const auto* f = find(fraction.rows, "X");
-    CHECK(f != nullptr);
-    // Derived from rule 10; the old value had no TradingView reading
-    CHECK(f && f->qty == 4.0 && f->qty_percent == 150.0 && f->requested_partial == 0U);
-    // Derived from rule 10 (machine play); no TradingView reading
-    CHECK(f && f->quantity_intent_kind == 3U && f->quantity_intent_numerator == 150.0);
+    // expectation corrected: an exit of the whole lot -> a stop, because a share above 100
+    // percent is recorded on TradingView now: it stops the run with RE10025.
+    CHECK(fraction.last_error().find("It must not be above 100.") != std::string::npos);
+    CHECK(find(fraction.rows, "X") == nullptr);
     HeldExitProbe units(HeldExit::FULL_UNITS); units.run(bars, 3, "1", "1");
     CHECK(units.last_error().empty());
     const auto* u = find(units.rows, "X");

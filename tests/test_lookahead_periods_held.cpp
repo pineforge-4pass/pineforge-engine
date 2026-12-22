@@ -4,7 +4,6 @@
 // still read its own period, also when a finer feed cuts the chart's bars.
 
 #include <pineforge/bar.hpp>
-#include <pineforge/cache_policy.hpp>
 #include <pineforge/na.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -54,11 +53,6 @@ public:
     void on_source_bar(const Bar&) override {
         count();
         reads.push_back(visible_);
-    }
-
-    // The finer feed is longer than its window, so its rows lie in pages.
-    bool finer_feed_in_pages() const {
-        return aux_security_bars_.capacity() < aux_security_bars_.size();
     }
 
 private:
@@ -117,8 +111,8 @@ void run(std::size_t periods, bool forming) {
 // The same request beside a one-minute feed of the chart's own symbol. The run
 // hands over each minute as it lies in that feed. Looking for the start of the
 // next period must leave that minute where it is, or the request takes a later
-// one for the present and runs ahead. A feed held in memory cannot show this.
-void run_beside_finer_feed(bool in_pages) {
+// one for the present and runs ahead.
+void run_beside_finer_feed(bool lent) {
     constexpr std::size_t kPeriods = 100;
     constexpr std::size_t kQuarters = 16;  // sixteen 15m bars make one 240m period
     constexpr std::size_t kMinutes = 15;
@@ -134,17 +128,13 @@ void run_beside_finer_feed(bool in_pages) {
             bar.timestamp += kMinuteMs;
         }
     }
-    const char* where = in_pages ? "in pages" : "in memory";
+    const char* where = lent ? "lent" : "copied";
     LookaheadHost host;
-    if (!in_pages) {
-        CacheDefaults::NativeWindows windows;
-        windows.feed_window_bytes = minutes.size() * sizeof(Bar);
-        CacheDefaults{}.apply_native(host, windows);
-    }
-    if (!host.set_aux_security_feed(minutes.data(), static_cast<int>(minutes.size()), "1")
-        || host.finer_feed_in_pages() != in_pages) {
-        std::printf("FAIL finer feed %s: refused, or held another way; %s\n", where,
-                    host.last_error().c_str());
+    const int rows = static_cast<int>(minutes.size());
+    const bool installed = lent ? host.set_aux_security_feed_borrowed(minutes.data(), rows, "1")
+                                : host.set_aux_security_feed(minutes.data(), rows, "1");
+    if (!installed) {
+        std::printf("FAIL finer feed %s: refused; %s\n", where, host.last_error().c_str());
         ++failures;
         return;
     }
@@ -172,6 +162,6 @@ int main() {
         run(100, forming);
         run(5000, forming);
     }
-    for (const bool in_pages : {false, true}) run_beside_finer_feed(in_pages);
+    for (const bool lent : {false, true}) run_beside_finer_feed(lent);
     return failures == 0 ? 0 : 1;
 }

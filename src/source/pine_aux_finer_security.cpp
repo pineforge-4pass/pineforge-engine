@@ -33,9 +33,7 @@ bool source::PineStrategyHost::set_aux_security_finer_feed(const Bar* bars, int 
         return true;
     }
     auto feed = std::make_shared<AuxFinerFeed>();
-    const auto bytes = NativeExecutionConsumer::bound(*this).host_windows().feed_window_bytes;
-    const AuxFinerFeed::Refusal refusal = feed->install(
-        bars, n, input_tf, bytes, report_scratch_directory(), scratch_io_policy_config());
+    const AuxFinerFeed::Refusal refusal = feed->install(bars, n, input_tf);
     if (refusal != AuxFinerFeed::Refusal::none) {
         note_run_failure(*this, AuxFinerFeed::text(refusal),
                          RunFailureCode::security_feed_refused,
@@ -93,9 +91,7 @@ void source::PineStrategyHost::prepare_aux_security_feed_ranges(
     prepare_aux_security_chart_ranges(chart_bars, n_chart, chart_tf);
     if (!aux_security_finer_feed_) return;
     const AuxFinerFeed::Refusal refusal = aux_security_finer_feed_->prepare_ranges(
-        chart_bars, n_chart, chart_tf, aux_security_input_tf_,
-        NativeExecutionConsumer::bound(*this).host_windows().feed_window_bytes,
-        report_scratch_directory(), scratch_io_policy_for_run());
+        chart_bars, n_chart, chart_tf, aux_security_input_tf_);
     if (refusal == AuxFinerFeed::Refusal::none) return;
     // A bar that maps to no chart bar is an invariant of the two feeds, as it
     // is for the first one (prepare_aux_security_chart_ranges); every other
@@ -148,14 +144,22 @@ void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_i
         return;
     }
     const auto close = aux_security_calling_close_ms();
+    for (auto& state : security_eval_states_) {
+        const auto site = pine_security_states_.find(state.sec_id);
+        auto& request = request_inputs(state);
+        request.served = site != pine_security_states_.end() && site->second.finer_feed_served;
+        request.stepped = false;
+    }
     for (std::size_t i = begin; i < end; ++i) {
         const auto& bar = bars[i];
         std::optional<std::int64_t> next;
         if (i + 1 < bars.size()) next = bars.timestamp(i + 1);
         for (auto& state : security_eval_states_) {
-            const auto site = pine_security_states_.find(state.sec_id);
-            if (site == pine_security_states_.end() || !site->second.finer_feed_served) continue;
+            auto& request = request_inputs(state);
+            if (!request.served) continue;
+            if (request.stepped && merge_request_input(state, request, bar, i + 1 == end, next)) continue;
             pine_feed_security_eval_state(state, bar, i + 1 == end, next, close);
+            request.stepped = request.periods.mark.generation != 0;
         }
     }
 }

@@ -43,9 +43,15 @@ constexpr std::uint64_t kPatternChars = 1024;
 
 // The largest work space of one script call. A value over one of these sizes
 // lives on disk, but a call still needs its operands and its result at once.
+// `limits`: where the lists end; without an end one counts at its window's size.
 // `search`: what a pattern search holds.
-std::uint64_t script_call_bytes(const ScriptCachePolicy& policy, std::uint64_t search) noexcept {
-    const std::uint64_t cells = policy.matrix_cells, text = plus(policy.string_chars, 1);
+std::uint64_t script_call_bytes(const ScriptCachePolicy& policy, const ListLimits& limits,
+                                std::uint64_t search) noexcept {
+    const auto longest = [](const ListLimit& limit, std::uint64_t window) {
+        return limit.maximum() ? limit.maximum() : window;
+    };
+    const auto cells = longest(limits.matrix, policy.matrix_cells);
+    const std::uint64_t text = plus(policy.string_chars, 1);
     const auto side = static_cast<std::uint64_t>(std::ceil(std::sqrt(static_cast<double>(cells))));
     const auto largest = std::max({
         // The pseudoinverse of a square matrix: the work space that
@@ -54,7 +60,7 @@ std::uint64_t script_call_bytes(const ScriptCachePolicy& policy, std::uint64_t s
         // A text of separators only, split into empty texts.
         plus(times(growing_slots(text), sizeof(std::string)), text),
         // A list of texts turned into one array.
-        times(policy.array_elements, sizeof(std::string)),
+        times(longest(limits.array, policy.array_elements), sizeof(std::string)),
         // A failure's text, twice and once more with every character escaped.
         times(9, text),
         search});
@@ -99,7 +105,11 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
     // The records of waiting orders and events lie in stores, their two texts do not.
     parts.order = plus(parts.order, times(times(Rows::book + Rows::events, 2), label));
     parts.script = plus(parts.script, script_call_bytes(
-        link_config_->plan ? link_config_->plan->script : script_cache_slot()->policy, search));
+        link_config_->plan ? link_config_->plan->script : script_cache_slot()->policy,
+        *list_limits_, search));
+    // A caller that took an end away left these lists without an upper number.
+    for (const auto* limit : {&list_limits_->array, &list_limits_->matrix})
+        if (limit->named() && !limit->maximum()) parts.open |= OpenPlace::lists;
 
     auto& feed = parts.feed;
     const auto& own = engine.native_security_feeds_;
@@ -138,7 +148,7 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
     auto& fixed = parts.fixed;
     fixed = plus(fixed, sizeof(*this), sizeof(AdmissionPolicies), sizeof(PendingWindows),
         sizeof(CacheDefaults::LinkWindows), sizeof(MemoryPlan), sizeof(StoreMemory),
-        sizeof(ScratchRun), kCohortOpeningIndexBytes,
+        sizeof(ScratchRun), sizeof(ListLimits), kCohortOpeningIndexBytes,
         CacheDefaults::default_order_bytes, // settings changed during a stream
         CacheDefaults::calendar_text_bytes, CacheDefaults::calendar_context_bytes,
         CacheDefaults::calendar_argument_bytes, session_argument_bytes(),
@@ -159,8 +169,9 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
                      heap_bytes(sink.path), heap_bytes(sink.run_id), heap_bytes(sink.scratch_dir));
     std::uint64_t names = 0;
     for (const auto* text : {&info.ticker, &info.tickerid, &info.currency, &info.basecurrency,
-             &info.type, &info.timezone, &info.session, &info.volumetype, &info.description,
-             &info.country, &info.session_kind}) names = plus(names, heap_bytes(*text));
+             &info.type, &info.timezone, &info.session, &info.regular_hours, &info.extended_hours,
+             &info.volumetype, &info.description, &info.country, &info.session_kind})
+        names = plus(names, heap_bytes(*text));
     for (const auto& entry : engine.inputs_)
         names = plus(names, node_bytes<decltype(engine.inputs_)>, heap_bytes(entry.first),
                      heap_bytes(entry.second));

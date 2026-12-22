@@ -4,6 +4,8 @@
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
 
+#include "../src/engine_internal.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -65,6 +67,8 @@ struct Row {
     std::vector<Piece> pieces;
     // time("D") of the chart bar after the last one, where a row asks for it.
     Stamp next_day = 0;
+    // The run also gets a daily feed: one bar for each day, at its opening.
+    bool daily_feed = false;
 };
 
 class Chart final : public source::PineStrategyHost {
@@ -138,6 +142,13 @@ bool play(Chart& chart, const Row& row, const std::vector<Bar>& bars) {
         if (special.hours ? chart.add_session_correction(special.date, special.hours)
                           : chart.add_session_holiday(special.date)) continue;
         std::cerr << "NOT COMPARED " << row.name << ": " << special.date << " was refused\n";
+        return false;
+    }
+    std::vector<Bar> days;
+    for (const auto& piece : row.pieces)
+        if (row.daily_feed && piece.begins == Day) days.push_back({100, 100, 100, 100, 1, piece.opens});
+    if (!days.empty() && !chart.set_native_security_feed("D", days.data(), static_cast<int>(days.size()))) {
+        std::cerr << "NOT COMPARED " << row.name << ": the daily feed was refused\n";
         return false;
     }
     if (row.next_day) chart.ask_at = bars.back().timestamp;
@@ -218,14 +229,14 @@ bool check(const Row& row, Compare what = WithRequest, std::size_t* first_daily 
     return ok;
 }
 
-bool check_all(std::initializer_list<Row> rows, Compare what = WithRequest) {
+bool check_all(std::initializer_list<Row> rows) {
     bool ok = true;
-    for (const auto& row : rows) ok &= check(row, what);
+    for (const auto& row : rows) ok &= check(row);
     return ok;
 }
 
 constexpr std::int32_t friday12 = 20010112, monday15 = 20010115, tuesday16 = 20010116;
-constexpr std::int32_t wednesday17 = 20010117, thursday18 = 20010118;
+constexpr std::int32_t wednesday17 = 20010117, thursday18 = 20010118, friday19 = 20010119;
 constexpr char apart[] = "1900-0745,0830-1320", joined[] = "1900-0745U0830-1320";
 
 // One window through the night, in hourly bars.
@@ -235,14 +246,18 @@ bool one_window() {
     const Piece monday_night{at(Mon15, 1700), at(Tue16, 1500), at(Mon15, 1700), at(Tue16, 1600), Tue16, Day, Last};
     const Piece wednesday_day{at(Tue16, 1700), at(Wed17, 1500), at(Tue16, 1700), at(Wed17, 1600), Wed17, Day, Last};
     const Piece thursday_day{at(Wed17, 1700), at(Thu18, 1500), at(Wed17, 1700), at(Thu18, 1600), Thu18, Day, Last};
-    return check_all({
-        // The holiday's piece opens the day. The session after it is a new
-        // session of the same day.
-        {"a holiday with bars", hours, 60, {{monday15}},
-         {friday_day,
-          {at(Sun14, 1700), at(Mon15, 1100), at(Sun14, 1700), at(Tue16, 1600), Tue16, Day, NotCompared},
-          {at(Mon15, 1700), at(Tue16, 1500), at(Sun14, 1700), at(Tue16, 1600), Tue16, Session, Last},
-          wednesday_day}},
+    // The holiday's piece opens the day. The session after it is a new session
+    // of the same day.
+    const std::vector<Piece> traded_monday{
+        friday_day,
+        {at(Sun14, 1700), at(Mon15, 1100), at(Sun14, 1700), at(Tue16, 1600), Tue16, Day, NotCompared},
+        {at(Mon15, 1700), at(Tue16, 1500), at(Sun14, 1700), at(Tue16, 1600), Tue16, Session, Last},
+        wednesday_day};
+    // A daily feed has one bar for both sessions. The chart reads the same.
+    bool ok = check({"a holiday with bars and a daily feed", hours, 60, {{monday15}}, traded_monday, 0, true},
+                    ChartOnly);
+    ok &= check_all({
+        {"a holiday with bars", hours, 60, {{monday15}}, traded_monday},
         {"a holiday without bars", hours, 60, {{monday15}}, {friday_day, monday_night, wednesday_day}},
         {"two holidays, only the second with bars", hours, 60, {{monday15}, {tuesday16}},
          {friday_day,
@@ -268,6 +283,7 @@ bool one_window() {
          {{at(Fri12, 930), at(Fri12, 1530), at(Fri12, 930), at(Fri12, 1600), Fri12, Day, Last},
           {at(Tue16, 930), at(Tue16, 1530), at(Tue16, 930), at(Tue16, 1600), Tue16, Day, Last}}},
     });
+    return ok;
 }
 
 // Night 18:30-03:15 and day 10:15-14:30 joined by U: one session.
@@ -283,6 +299,12 @@ bool night_and_day() {
         {at(Tue16, 1015), at(Tue16, 1415), at(Fri12, 1830), at(Tue16, 1430), Tue16, Nothing, Last},
         {at(Tue16, 1830), at(Wed17, 300), at(Tue16, 1830), at(Wed17, 1430), Wed17, Day, Inside}};
     bool ok = check_all({
+        {"the night before a holiday Friday", in_one_entry, 15, {{friday19}},
+         {{at(Wed17, 1830), at(Thu18, 300), at(Wed17, 1830), at(Thu18, 1430), Thu18, Day, Inside},
+          {at(Thu18, 1015), at(Thu18, 1415), at(Wed17, 1830), at(Thu18, 1430), Thu18, Nothing, Last},
+          {at(Thu18, 1830), at(Fri19, 300), at(Thu18, 1830), at(Mon22, 1430), Mon22, Day, Inside},
+          {at(Mon22, 1015), at(Mon22, 1415), at(Thu18, 1830), at(Mon22, 1430), Mon22, Nothing, Last},
+          {at(Mon22, 1830), at(Tue23, 300), at(Mon22, 1830), at(Tue23, 1430), Tue23, Day, Inside}}},
         // The night after the holiday's day window belongs to the same day, so
         // that window does not end the session, and the night begins none. Both
         // flags are recorded on TradingView.
@@ -295,9 +317,9 @@ bool night_and_day() {
           {at(Thu18, 1830), at(Fri19, 300), at(Thu18, 1830), at(Fri19, 1430), Fri19, Day, Inside}}},
         {"a holiday Monday, hours by weekday", by_weekday, 15, {{monday15}}, from_friday_evening},
         {"a holiday Monday, hours in one entry", in_one_entry, 15, {{monday15}}, from_friday_evening},
-    }, ChartOnly);
-    // The same where the hours name no days. Both holidays belong to Friday, and
-    // the nights after them go on with its session: derived in the same way.
+    });
+    // The same where the hours name no days. Both holidays belong to Friday, and the
+    // nights after them go on with its session, as recorded for two and three holidays.
     ok &= check_all({
         {"two holidays in the week, no named days", joined, 15, {{wednesday17}, {thursday18}},
          {{at(Tue16, 830), at(Tue16, 1315), at(Mon15, 1900), at(Tue16, 1320), Tue16, Day, Last},
@@ -320,7 +342,7 @@ bool hours_of_their_own() {
     const Piece wednesday_day{at(Tue16, 1730), at(Wed17, 1545), at(Tue16, 1730), at(Wed17, 1600), Wed17, Day, Last};
     const std::vector<Special> long_weekend{{friday12}, {monday15}, {tuesday16, "1730F5-0000F4,0930-1600"}};
     const std::vector<Special> two_nights{{monday15}, {tuesday16, "1730F2-1200F1,1730-1600"}};
-    bool ok = check_all({
+    return check_all({
         {"Friday and Monday off, Tuesday begins on Thursday", hours, 15, long_weekend,
          {thursday_day,
           {at(Thu11, 1730), at(Thu11, 2345), at(Thu11, 1730), at(Tue16, 1600), Tue16, Day, NotCompared},
@@ -349,15 +371,12 @@ bool hours_of_their_own() {
           {at(Sun14, 1730), at(Mon15, 245), at(Sun14, 1730), at(Tue16, 1600), Tue16, Day, NotCompared},
           {at(Tue16, 930), at(Tue16, 1545), at(Sun14, 1730), at(Tue16, 1600), Tue16, Nothing, Last},
           wednesday_day}},
-    });
-    ok &= check_all({
         {"a Monday that is only off", hours, 15, {{monday15}},
          {friday_day,
           {at(Fri12, 1730), at(Sat13, 700), at(Fri12, 1730), at(Tue16, 1600), Tue16, Day, NotCompared},
           {at(Mon15, 1730), at(Tue16, 1545), at(Fri12, 1730), at(Tue16, 1600), Tue16, Session, Last},
           wednesday_day}},
-    }, ChartOnly);
-    return ok;
+    });
 }
 
 // Hours that name no days are open on Friday's evening and on Sunday's. Both
@@ -385,6 +404,31 @@ bool weekend_evenings() {
           {at(Fri19, 845), at(Fri19, 1345), at(Thu18, 1500), at(Fri19, 1346), Fri19, Session, Last}},
          at(Fri19, 1500)},
     });
+}
+
+// A window can name the evening before its date. Its bars belong to that date: in
+// a run, in a list of days that has only opens and closes, and for a requested
+// symbol, which knows only the daily bar at hand.
+bool evenings_only() {
+    constexpr char hours[] = "1830F-2130F:23456";
+    const bool ok = check({"evenings only", hours, 15, {},
+        {{at(Thu11, 1830), at(Thu11, 2115), at(Thu11, 1830), at(Thu11, 2130), Fri12, Day, Last},
+         {at(Sun14, 1830), at(Sun14, 2115), at(Sun14, 1830), at(Sun14, 2130), Mon15, Day, Last},
+         {at(Mon15, 1830), at(Mon15, 2115), at(Mon15, 1830), at(Mon15, 2130), Tue16, Day, Last}}});
+    SymInfo symbol;
+    symbol.timezone = hong_kong;
+    symbol.session = hours;
+    const internal::TradingSessions days{{at(Mon15, 1830), at(Mon15, 2130)}};
+    const internal::TradingCalendarScope scope(nullptr, &days, &symbol);
+    const auto date = scope.held_trading_date(at(Mon15, 1900));
+    NativeDayPartition at_hand;
+    internal::build_calendar_day_partition(at_hand, hong_kong, hours, days, 0, {});
+    const NativeDayPartitionScope request(&at_hand);
+    const bool change = pineforge::tf_change(at(Sun14, 2115), at(Mon15, 1830), "D", hong_kong, hours);
+    if (date == friday + Tue16 && change) return ok;
+    std::cerr << "FAIL evenings only: expected the listed date " << friday + Tue16
+              << " and a new day beside the daily bar, got " << date.value_or(0) << " and " << change << '\n';
+    return false;
 }
 
 // Forty bars of Sunday evening, then Monday by day: the first value of the
@@ -432,6 +476,7 @@ int main() {
     ok &= night_and_day();
     ok &= hours_of_their_own();
     ok &= weekend_evenings();
+    ok &= evenings_only();
     ok &= first_daily_value();
     ok &= week_without_bars();
     return ok ? 0 : 1;

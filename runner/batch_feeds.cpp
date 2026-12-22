@@ -76,13 +76,17 @@ const Value& unwrap(const Value& doc) {
     check(info.kind == Value::Kind::Object, "expected syminfo object");
     return info;
 }
-void validate_key(const string& key) {
+void validate_key(const string& key, std::size_t limit = 256) {
     std::size_t n = 0;
     for (unsigned char c : key) {
         if (c < 32) throw std::runtime_error("invalid symbol text");
         n += (c & 0xc0) != 0x80;
     }
-    check(n > 0 && n <= 256, "invalid symbol length");
+    check(n > 0 && n <= limit, "invalid symbol length");
+}
+// The hours that "regular" and "extended" stand for.
+bool session_word_hours(const string& key) {
+    return key == "regular_hours" || key == "extended_hours";
 }
 template<class Emit>
 void sessions(const Value& info, Emit emit) {
@@ -111,7 +115,8 @@ Value facts(const Value& doc) {
     if (doc.null()) return out;
     const auto& info = unwrap(doc);
     for (const string key : {canonical_key, "type", "timezone", "country", "session", "currency",
-                             "trading_hours", "pro_name", "mintick", "pointvalue"}) {
+                             "trading_hours", "regular_hours", "extended_hours", "pro_name",
+                             "mintick", "pointvalue"}) {
         const auto& v = info.get(key);
         if (v.null() || (v.kind == Value::Kind::String && v.value.empty())) continue;
         if (key == "mintick" || key == "pointvalue") {
@@ -119,7 +124,8 @@ Value facts(const Value& doc) {
             out[key] = v.numeric();
         } else {
             check(v.kind == Value::Kind::String, "invalid text fact");
-            validate_key(v.value);
+            // Hours may name many early closes.
+            validate_key(v.value, session_word_hours(key) ? 65536 : 256);
             out[key == canonical_key ? "canonical" : key] = v;
         }
     }
@@ -394,12 +400,14 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     auto strings = PF_BATCH_OPTION(lib, strategy_set_syminfo_string);
     auto queue_string = [&](const string& key, const string& value) {
         calls.emplace_back([=] {
-            if (strings(state,key.c_str(),value.c_str()) && key == "session_kind")
-                throw Failure("the engine refused syminfo.session_kind","symbol_metadata_rejected",
+            if (strings(state,key.c_str(),value.c_str()) &&
+                (key == "session_kind" || session_word_hours(key)))
+                throw Failure("the engine refused syminfo." + key,"symbol_metadata_rejected",
                               object({{"field","session"}}));
         });
     };
-    for (const string key : {"country", "session_kind", canonical_key, "pro_name"}) {
+    for (const string key : {"country", "session_kind", "regular_hours", "extended_hours",
+                             canonical_key, "pro_name"}) {
         const auto& v = si.get(key);
         if (v.null() || (key != "session_kind" && !present(v))) continue;
         if (v.kind != Value::Kind::String || v.value.find('\0') != string::npos)
@@ -428,7 +436,8 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
             if (!strings) optional.note(key,"strategy_set_syminfo_string");
             else {
                 queue_string(key,value);
-                if (key == "country" || key == "session_kind") applied[key] = value;
+                if (key == "country" || key == "session_kind" || session_word_hours(key))
+                    applied[key] = value;
             }
         }
     }

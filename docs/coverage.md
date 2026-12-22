@@ -42,7 +42,7 @@
 | Strategy risk               | Supported                                                                  | All six `strategy.risk.*` gates are wired (the Pine adapter's risk state + the fill/order gates): `allow_entry_in` direction allow-list, `max_position_size`, `max_drawdown` (abs / % of peak equity), `max_intraday_loss` (abs / % of equity), `max_cons_loss_days`, and `max_intraday_filled_orders` (latch-till-day-rollover cap-close).                                      |
 | Inputs                      | Value support only                                                         | `unordered_map<string,string>` injection plus typed getters (`get_input_*`). UI metadata is the consumer's problem.                                                                                                                                                                                                                                                 |
 | `ta.*`                      | Broad runtime support                                                      | 59 official Pine v6 `ta.*` functions plus 8 official `ta.*` series variables backed by stateful runtime classes, and a free `pivot_point_levels(...)`. Stateful classes expose both `compute(...)` (advance state) and `recompute(...)` (re-run on the same bar without permanently advancing history).                                                             |
-| `math.*`                    | Narrow runtime backing                                                     | Runtime owns only deterministic `pine_random(...)` and rolling `math::Sum`; everything else is left to consumer-emitted code.                                                                                                                                                                                                                                       |
+| `math.*`                    | Narrow runtime backing                                                     | Runtime owns only the random numbers (`math::RandomStream`) and rolling `math::Sum`; everything else is left to consumer-emitted code.                                                                                                                                                                                                                              |
 | `str.*`                     | Narrow runtime backing                                                     | Runtime owns `pine_str_format`, `pine_str_format_time`, `pine_str_match`, `pine_str_split`, `pine_str_tostring`. `pine_str_format_time` keeps a single-quoted span literal and writes a single `Z` outside quotes as the numeric UTC offset.                                                                                                                                                                                                                                                    |
 | `request.security()`        | Partial                                                                    | Runtime owns the security state machine, ratio / calendar aggregation, lookahead / gaps semantics, lower-TF emulation, per-security diagnostics, and the merge of another symbol's installed bars, which pineforge-codegen 1.0.0 lowers a site of another symbol onto (0.10.4 refuses it).                                                                                                                                                                                                                |
 | Bar magnifier               | Supported                                                                  | TradingView's own intrabars, built from a feed finer than the chart (`source/magnifier_intrabars.hpp`); with the chart's own bars only, OHLC-path sampling with 6 distribution modes plus optional volume-weighted sample density.                                                                                                                                                                                                                                                                          |
@@ -54,7 +54,7 @@
 | Color                       | Supported                                                                  | `pine_color` constants plus `new_color`, `r`, `g`, `b`, `t` helpers.                                                                                                                                                                                                                                                                                                |
 | `na` / `is_na`              | Supported                                                                  | Generic `na<T>()` and `is_na(...)` for double / integer / bool, plus null-ID detection for `PineMap<K,V>`.                                                                                                                                                                                                                                                           |
 | Logging / runtime errors    | Supported                                                                  | `pine_log_info / warning / error`, `pine_runtime_error` (throws).                                                                                                                                                                                                                                                                                                   |
-| Maps                        | Supported within explicit codegen boundaries                               | `map.hpp` provides ordered `PineMap<K,V>` handles, Pine alias/copy/null semantics, typed missing values, unlimited default pair capacity with a per-map parameter, and primitive-only rollback snapshots. Select 50,000 pairs explicitly for TV parity. Generated strategies use this runtime for supported string-key/primitive-value maps; unsupported map history, nested map-bearing matrices, and ambiguous specializations fail closed. |
+| Maps                        | Supported within explicit codegen boundaries                               | `map.hpp` provides ordered `PineMap<K,V>` handles, Pine alias/copy/null semantics, typed missing values, a pair limit for each map ([50,000 in a converted script, or your own number](pages/memory-management.md#memory_script_ends)), and primitive-only rollback snapshots. Generated strategies use this runtime for supported string-key/primitive-value maps; unsupported map history, nested map-bearing matrices, and ambiguous specializations fail closed. |
 | Arrays / UDTs               | **No runtime module** (Pine surface still supported via consumer compiler) | Pine arrays and UDTs work through transpiler-emitted `std::vector<T>` and generated C++ structs. Recursive snapshotting for UDTs or collections containing map/reference handles remains a codegen/type-system responsibility.                                                                                                                                        |
 | Drawing / plotting / alerts | Drawings as data; no plotting or alert module | `drawing.hpp` keeps `line` / `box` / `label` / `linefill` / `chart.point` geometry as data that trading logic reads back; visual setters are accepted no-ops. Plots, tables, polylines and alerts: PineForge's transpiler parses-and-skips these so the strategy still compiles and runs, but no visual side-effects are emitted.                                                                                                                                                                            |
 
@@ -62,7 +62,7 @@
 ## Public C ABI
 
 `<pineforge/pineforge.h>` is the **single canonical consumer header**. It has
-exactly 126 public `PF_API` declarations: 106 of the 118 runtime implementations (the other twelve are declared in `execution_observer.h`, `selected_window.h`, `report_sink.h` and `memory_plan.h`) and twenty
+exactly 129 public `PF_API` declarations: 109 of the 121 runtime implementations (the other twelve are declared in `execution_observer.h`, `selected_window.h`, `report_sink.h` and `memory_plan.h`) and twenty
 per-strategy generated exports. Every compiled PineForge strategy `.so` exports
 that public set, except that `strategy_declares_bar_magnifier` is exported only
 by a script that declares `use_bar_magnifier = true` and the three [outputs](outputs.md) exports only by a module that records outputs; older modules lack the six
@@ -88,7 +88,7 @@ module inventory; the grouped table below is a guide, not the count:
 | `strategy_stream_push_tick`              | Push one normalized ordered trade                                |
 | `strategy_stream_push_calculation`       | Calculate on the running bar at a given price and time           |
 | `strategy_stream_push_ticks`             | Push one contiguous ordered-trade array                           |
-| `strategy_stream_advance_time`            | Confirm elapsed bars and materialize quiet intervals              |
+| `strategy_stream_advance_time`            | Confirm elapsed bars; quiet intervals make none                   |
 | `strategy_stream_end`                    | End the realtime lifecycle                                       |
 | `strategy_stream_fill_report`            | Snapshot cumulative warmup + realtime state                       |
 | `strategy_set_chart_timezone`            | Chart display TZ (intraday-day rollover gates)                    |
@@ -135,11 +135,11 @@ single `.hpp`):
 
 | Module             | Header                   | Source                                                                                                                                                                                                                                   | Pine-facing role                                                                                                                                              |
 | ------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Public C ABI       | `pineforge.h`            | `c_abi.cpp` (+ layout `static_assert`s) | 126 public `PF_API` declarations: 106 of the 118 runtime implementations plus twenty per-strategy generated exports. `memory_plan.h` adds `strategy_memory_plan_v1`, which names the bytes of a run before it starts. `strategy_set_account_currency_fx_scalar` installs the host-supplied scalar account-currency rate. `strategy_configure_native_fx_curve_v1` stages the additive native FX curve. `strategy_set_scratch_tables_v1` selects the scratch-table backend. `strategy_set_scratch_live_order_ids_limit_v1` (`include/pineforge/pineforge.h`) optionally limits active order IDs in bounded scratch; zero sets no separate limit. `strategy_release_run_results_v1` (`include/pineforge/pineforge.h`) releases completed-run scratch after the last result read. `strategy_set_cache_policy_v1` selects optional resident cache allowances. `report_sink.h` adds the T-summary query `strategy_report_sink_summary_v1`. `pf_report_cache_stats` reads run-wide command-cache and ledger diagnostics. `pf_output_series_limit_set_checked` and `pf_output_series_limit_failure` configure and report the creation-time recorded-series limit. `pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h`) sets the maximum bars back for series-length TA before the strategy is created. |
+| Public C ABI       | `pineforge.h`            | `c_abi.cpp` (+ layout `static_assert`s) | 129 public `PF_API` declarations: 109 of the 121 runtime implementations plus twenty per-strategy generated exports. `memory_plan.h` adds `strategy_memory_plan_v1`, which names the bytes of a run before it starts. `strategy_set_aux_security_feed_borrowed_v1` installs a finer feed without copying it. `strategy_set_account_currency_fx_scalar` installs the host-supplied scalar account-currency rate. `strategy_configure_native_fx_curve_v1` stages the additive native FX curve. `strategy_set_scratch_tables_v1` selects the scratch-table backend. `strategy_set_scratch_live_order_ids_limit_v1` (`include/pineforge/pineforge.h`) optionally limits active order IDs in bounded scratch; zero sets no separate limit. `strategy_release_run_results_v1` (`include/pineforge/pineforge.h`) releases completed-run scratch after the last result read. `strategy_set_cache_policy_v1` selects optional resident cache allowances. `report_sink.h` adds the T-summary query `strategy_report_sink_summary_v1`. `pf_report_cache_stats` reads run-wide command-cache and ledger diagnostics. `pf_output_series_limit_set_checked` and `pf_output_series_limit_failure` configure and report the creation-time recorded-series limit. `pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h`) sets the maximum bars back for series-length TA before the strategy is created. `pf_array_elements_limit_set_checked`, `pf_matrix_elements_limit_set_checked` and `pf_map_pairs_limit_set_checked` set where [each array, matrix and map ends](pages/memory-management.md#memory_script_ends). |
 | Engine             | `engine.hpp`             | `engine_run.cpp`, `engine_stream.cpp`, `engine_execution.cpp`, `engine_orders.cpp`, `engine_path_resolve.cpp`, `engine_trade_accessors.cpp`, `engine_security.cpp`, `engine_lower_tf.cpp`, `engine_report.cpp`, `native_execution_consumer.cpp` | One-shot and continuous lifecycle, native request matching/settlement, orders, reports, inputs / syminfo, magnifier, TF aggregation, and `request.security` plumbing.                  |
 | Engine internals   | `engine_internal.hpp`    | (private cross-TU header)                                                                                                                                                                                                                | `pineforge::internal::*` types and helpers shared between engine `.cpp` partitions; not part of the public ABI.                                               |
 | Technical analysis | `ta.hpp`                 | `ta_moving_averages.cpp`, `ta_oscillators.cpp`, `ta_volatility_trend.cpp`, `ta_extremes_volume.cpp`, `ta_misc.cpp`                                                                                                                       | Official `ta.*` functions and series variables backed by stateful runtime classes with `compute` / `recompute`, plus `pivot_point_levels(...)` free function. |
-| Math               | `math.hpp`               | `math.cpp`                                                                                                                                                                                                                               | Inline `pine_random(...)` PRNG and rolling `math::Sum` class.                                                                                                 |
+| Math               | `math.hpp`               | `math.cpp`                                                                                                                                                                                                                               | Inline `math::RandomStream` generator and rolling `math::Sum` class.                                                                                          |
 | Strings            | `str_utils.hpp`          | `str_utils.cpp`, `str_match.cpp`                                                                                                                                                                                                         | Format, format-time, regex match, split, and numeric-to-string helpers.                                                                                       |
 | Timeframe          | `timeframe.hpp`          | `timeframe.cpp`                                                                                                                                                                                                                          | TF string parsing, ratio computation, calendar detection, `TimeframeAggregator`.                                                                              |
 | Session / time     | `session_time.hpp`       | `session_time.cpp`                                                                                                                                                                                                                       | `pine_time(...)`, `pine_time_close(...)` with session and timezone gating.                                                                                    |
@@ -147,7 +147,7 @@ single `.hpp`):
 | Bar magnifier      | `magnifier.hpp`          | `magnifier.cpp`                                                                                                                                                                                                                          | OHLC price-path sampling with six distribution modes; optional volume-weighted sample density.                                                                |
 | Matrices           | `matrix.hpp`             | `matrix.cpp`                                                                                                                                                                                                                             | Eigen-backed `PineMatrix`.                                                                                                                                    |
 | Generic matrices   | `generic_matrix.hpp`     | header-only                                                                                                                                                                                                                              | Template `PineGenericMatrix<T>` over `std::vector<std::vector<T>>` (T=bool specialized to `vector<vector<char>>`) for non-double element types.               |
-| Maps               | `map.hpp`                | template runtime plus creation policy in `script_store.cpp`                                                                                                                                                                                | `PineMap<K,V>` handle runtime with insertion ordering, Pine-aware primitive keys, null IDs, a per-map pair limit defaulting to unlimited, explicit container copy, and primitive-value snapshot/restore. The transpiler emits this runtime for its supported map boundary. |
+| Maps               | `map.hpp`                | template runtime plus creation policy in `script_store.cpp`                                                                                                                                                                                | `PineMap<K,V>` handle runtime with insertion ordering, Pine-aware primitive keys, null IDs, a pair limit for each map, explicit container copy, and primitive-value snapshot/restore. The transpiler emits this runtime for its supported map boundary. |
 | Drawings           | `drawing.hpp`            | header-only | `line` / `box` / `label` / `linefill` handles in per-type arenas, and `chart.point`: geometry as data, no rendering. |
 | Series history     | `series.hpp`             | header-only                                                                                                                                                                                                                              | Generic `Series<T>` deque with `push` / `update` / `[k]` indexing.                                                                                            |
 | `na`               | `na.hpp`, `map.hpp`      | header-only                                                                                                                                                                                                                              | `na<T>()` generators and `is_na(...)` checks, including the null-ID overload for `PineMap<K,V>`.                                                             |
@@ -274,7 +274,7 @@ the Pine adapter enforces them (`PineExecutionAdapter::update_risk_state`):
 | Pine limit                                            | Effect                                                                                                        |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `strategy.risk.allow_entry_in` | Block entries against the allowed direction at their call; units that close the opposite position stay.       |
-| `strategy.risk.max_position_size` | An entry gets at most what the limit leaves, its own waiting units counted. Above the limit an entry call sells the excess. |
+| `strategy.risk.max_position_size` | An entry gets at most what the limit leaves, its own waiting units counted. Above the limit an entry call opens a trade below zero for the excess. |
 | `strategy.risk.max_drawdown` | Halt strategy when peak-to-trough drawdown crosses the cap (absolute $ or % of peak equity).                  |
 | `strategy.risk.max_intraday_loss` | Close the position when the intraday loss reaches the cap, then block placements for the rest of the risk day. |
 | `strategy.risk.max_cons_loss_days` | Halt strategy after N consecutive losing days.                                                                |
@@ -344,8 +344,8 @@ and individual scalar accessors (`_bar_year()`, `_bar_hour()`, …) are
 exposed for the consumer to read. A `Bar` stores a single `int64_t`
 timestamp; the Pine host's `time_close()` answers the chart bar's close
 from the session calendar (`pine_time_close` on the chart's trading hours and
-`syminfo.timezone`), and inside another symbol's request payload the feed's
-own close.
+`syminfo.timezone`), and inside a request payload the requested bar's: from
+the same hours for the chart's own symbol, the feed's own for another symbol.
 
 `barstate` flags the runtime tracks (`barstate_islast_` on the engine, the
 tick flags on the Pine host's language state):
@@ -554,7 +554,7 @@ The runtime exposes only two pieces under math:
 
 | Symbol                                            | Signature                                    | Notes                                                                                                          |
 | ------------------------------------------------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `pine_random(lo, call_site, hi, seed, bar_index)` | inline free function                         | Deterministic SplitMix64-style mixer. Stable across platforms / runs; **not** TradingView's PRNG.              |
+| `math::RandomStream`                              | class with `draw(min, max, seed, place)` / `draw(min, max, seed)` | The numbers of `math.random(min, max, seed)`, one object for each place in the script that calls it. The call with `place`, the number of that place, is for a seed that is fixed before the first bar, 0 if there is none; the other is for a seed that is worked out on each bar. |
 | `math::Sum(length)`                               | class with `compute(src)` / `recompute(src)` | Rolling sum used to back PineScript `math.sum(source, length)`. `na` sources are ignored: output stays `na` until `length` non-`na` values exist, then retains the sum of the last `length` non-`na` values, including on `na`-input bars. |
 
 
@@ -562,6 +562,40 @@ Order-fill rounding to mintick lives on `BacktestEngine::round_to_mintick(price)
 Every other Pine math function is the consumer compiler's responsibility
 — the runtime intentionally provides no `abs`, `sqrt`, trig, `min` /
 `max`, etc. PineForge's transpiler emits those inline against `<cmath>`.
+
+### The numbers of `math.random`
+
+`math.random(min, max, seed)` gives `min + u * (max - min)`, where `u` is the
+next number of Java's standard generator (`java.util.Random`, `nextDouble`)
+that began with the seed. With the same seed these are TradingView's numbers.
+
+- Each place in the script that calls `math.random` has a stream for each seed
+  that it has met. The first call with a seed begins the stream, and a seed that
+  comes back goes on where its stream stood. So `seed = bar_index + 1` gives the
+  first number of each seed, bar by bar.
+- As in Java, the low 48 bits of a seed count. A seed that is `na` draws the
+  numbers of Java's seed 0.
+- A function that is called from two places counts as two places. A request is a
+  place of its own: it takes its numbers on the requested bars and begins with
+  the first of them. A requested bar that is still open gives the same number
+  each time it is worked out.
+- Every execution takes the next number, so a loop gets a new number on every
+  pass. The calculation after a fill (`calc_on_order_fills`) takes the next
+  number too: no recalculation gives one back. For the ticks inside a forming
+  bar the same is taken over from there; no recording shows it.
+- `max` may lie below `min`. An end that is `na` gives `na`, and the number is
+  taken all the same.
+- The numbers count from the first bar the script runs on, so a run with a seed
+  gives TradingView's numbers only when it begins on the same first bar as
+  TradingView's chart.
+- Without a seed, or with a 0 that is fixed before the first bar (a constant, an
+  input, a `syminfo` value, a `var` that never changes), TradingView begins
+  anywhere and cannot repeat its own run; ours begins at a fixed number for each
+  place, so a run gives the same trades each time.
+- A seed that is worked out on each bar and is 0 begins no stream: the place goes
+  on with the stream that it drew from last, and before its first seed it draws
+  from state 0 of the generator. So `seed = bar_index` gives 0.0000000000 on the
+  first bar, and after it the first number of each seed.
 
 ## Strings (`<pineforge/str_utils.hpp>`)
 
@@ -572,7 +606,7 @@ Every other Pine math function is the consumer compiler's responsibility
 | `str_format_values`    | `(fmt, vector<StrFormatValue> args)`     | The same, with number arguments: `{N}` renders a number as `#,###.###`, and `{N,number,<style>}` as its style (`integer`, `percent` ×100, `currency`, or a decimal pattern). Text and bool arguments are inserted as text.                   |
 | `pine_str_format_time` | `(timestamp_ms, format, timezone)`       | Maps Pine tokens (`yyyy / MM / dd / HH / mm / ss`) to `strftime` and formats. A span in single quotes is literal, including a `%` inside it; a single `Z` outside quotes is the numeric UTC offset (`+hhmm`); an unmatched quote keeps the previous behaviour. The timezone argument uses the run calendar's acceptance rules; a rejected name raises `pine_timezone_error` with `function=format_time` and the refused zone. A database lookup that cannot be carried out raises `out_of_memory` for a memory failure or `engine_unclassified_error` for another host failure instead. The error message for a refused name is TradingView's text with the engine's bar prefix, `Error on bar N: `, or `Error before the first bar: ` when no bar is being executed, and the arguments carry `bar_index`. Empty / `"UTC"` / `"Etc/UTC"` use `gmtime_r`; other accepted names swap `TZ` under `tz_util::ScopedTimezone` and use `localtime_r`. |
 | `pine_str_match`       | `(source, regex_pattern)`                | Returns the first capture group if any, else the full match. Empty string on no match. An invalid pattern, including syntax the regular-expression library does not support, stops the run with `pine_string_error` and reason `invalid_regex_pattern`. Memory failures reach `out_of_memory`; a pattern over the limits of the engine's regular-expression library stops the run with `pine_string_error` and reason `regex_resource_limit`, which is not retryable. Both stop messages begin with `Error on bar N: `, or `Error before the first bar: ` when no bar is being executed. |
-| `pine_str_split`       | `(source, separator)`                    | Returns `vector<string>`. Empty separator yields `{source}`.                                                                                                                                                                                  |
+| `pine_str_split`       | `(source, separator)`                    | Returns `vector<string>`. Empty separator yields one part for each UTF-16 unit of the source; an empty source yields one empty part.                                                                                                          |
 | `pine_str_tostring`    | `(value, format_mode = "", mintick = 0)` | The value's shortest round-trip decimal digits, rounded half-up on those digits. `NaN`, `Infinity`, `-Infinity`; no sign on a value that rounds to zero. Modes: default (up to ten fraction digits), `"percent"` (up to two, then `%`; the value is not scaled), `"volume"` (K / M / B / T with up to two fraction digits; below a thousand, no fraction digits), `"mintick"` (rounds to mintick, decimal places implied by mintick: the times the tick is multiplied by ten to reach 1, so a 0.25 tick prints one decimal and 0.3 renders `"0.2"`, the rendering generated code delegates to and kept as it was; without a positive tick it is the default mode), or a decimal pattern (`#.##`, `#.00`, `#,###`, `#.##%`). |
 
 
@@ -807,7 +841,7 @@ are inline string predicates.
 
 `tf_change(prev_ms, curr_ms, tf)` and `crosses_boundary(prev_ms, curr_ms, period)` detect a timeframe or calendar boundary; they read a calendar count by its unit alone (`"2D"` as `"D"`).
 Pine's `timeframe.change(tf)` is answered by the Pine host (`PineStrategyHost::tf_change`): an N-day timeframe (`"2D"`, `"3D"`, …) is compared by TradingView's N-day periods, N trading dates
-counted from the year's first (`tests/test_n_day_chart_timeframe.cpp`); every other timeframe goes through `tf_change` on the symbol's timezone and session.
+counted from the year's first (`tests/test_n_day_chart_timeframe.cpp`); every other timeframe goes through `tf_change` on the symbol's timezone and session. `time(tf)` and `time_close(tf)` of an N-day timeframe read the same periods (`PineStrategyHost::pine_time`, `tests/test_n_day_time.cpp`, `tests/test_n_day_time_daily_chart.cpp`): `time()` is the opening of the first trading date; `time_close()` is the next period's opening on a chart shorter than a day, and the end of the last date's session on a daily or longer one.
 
 `tf_ratio(input_tf, target_tf)` returns:
 
@@ -949,9 +983,10 @@ supports it via the consumer compiler's emitted code*.
 - Pine `map<K,V>` has a dedicated `PineMap<K,V>` template runtime in
   `map.hpp`. It implements map-ID aliasing, `map.copy()` container separation,
   insertion-ordered keys/values, typed missing results, null IDs, Pine-aware
-  primitive keys, and a per-map pair-limit parameter defaulting to unlimited.
-  Arenas grow in fixed steps and bucket tables scale with capacity; use
-  `--limit-map-pairs 50000` for TV parity, including typed RE10070 refusal.
+  primitive keys, and a pair limit for each map with the typed RE10070 refusal.
+  In a converted script it is 50,000 unless
+  [a setting](pages/memory-management.md#memory_script_ends) says otherwise.
+  Arenas grow in fixed steps and bucket tables scale with capacity.
   The transpiler now emits this
   runtime for supported string-key/primitive-value maps, including typed and
   inferred `na`, UDF/UDT parameter and return propagation, once-only receiver
@@ -1048,14 +1083,6 @@ Currently `ensure_supported_lower_tf_emulation_flags(...)` throws when
 - **Feasibility:** *Out of scope by design*. Mechanically possible — just remove the guard — but `lookahead_on` combined with synthesized intrabar bars exposes information from a not-yet-complete sub-bar. That is a backtest-validity footgun.
 - **Future story:** No plan to enable it. Higher-TF aggregation already honours `lookahead_on` for partial updates (which is the legitimate use case); the lower-TF synthesis path is fundamentally incompatible with backtest-honest lookahead.
 - **Why not done yet:** Intentional rejection, not an oversight.
-
-#### TradingView-exact PRNG parity
-
-`math.random(...)` byte-for-byte matching TradingView's stream.
-
-- **Feasibility:** *Out of scope by design*. PRNG is deterministic and reproducible across runs / platforms; that is the contract PineForge advertises for paid-parity. TV's PRNG is undocumented and would need black-box reverse engineering to match exactly.
-- **Future story:** None. Determinism is preferred over TV-byte parity. If TradingView publishes their generator we can revisit.
-- **Why not done yet:** Trade-off was made explicitly; see the `pine_random` SplitMix64 comment in `math.hpp`.
 
 ## Deliberate differences from TradingView
 

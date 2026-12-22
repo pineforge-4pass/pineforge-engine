@@ -325,7 +325,7 @@ void check_percentage_budget_rounding() {
     // Derived from rule 18 (machine play); no TradingView reading
     assert(host.answer == 500000001.0);
 
-    // Half the equity is 1000000001.625. Subtract the fee before rounding.
+    // Half the equity is 1000000001.625. Round it before the fee comes off.
     const auto quantity = [&](CommissionType kind, double fee, double step) {
         TickRoundingQueryHost host(QtyType::PERCENT_OF_EQUITY, 2000000003.25,
                                    50, 1, kind, fee, step);
@@ -333,20 +333,20 @@ void check_percentage_budget_rounding() {
         assert(host.last_error().empty() && host.calculations == 1);
         return host.answer;
     };
-    // expectation corrected: 1000000000 -> 1000000001, because 1000000000.5 rounds up.
-    assert(quantity(CommissionType::CASH_PER_ORDER, 1.125, 1) == 1000000001);
+    // expectation corrected: 1000000001 -> 1000000000, because 1000000002 - 1.125 is not rounded.
+    assert(quantity(CommissionType::CASH_PER_ORDER, 1.125, 1) == 1000000000);
     assert(quantity(CommissionType::CASH_PER_CONTRACT, 1, 1) == 500000001);
     assert(quantity(CommissionType::PERCENT, 0, 0) == 1000000002);
 
-    // expectation corrected: 50, 25 -> 12, -12 at +0.01, because the tickets
-    // leave +0.125 and -0.125. Cut 12.5 by magnitude; a negative price flips the sign.
+    // expectation corrected: 12, -12 -> 50, 25 at +0.01, because the tickets
+    // leave 0.5 and 0.25 of the rounded 1000000002; a negative price flips the sign.
     for (double price : {-0.01, 0.01}) {
         for (double ticket : {1000000001.5, 1000000001.75}) {
             TickRoundingQueryHost query(QtyType::PERCENT_OF_EQUITY, 1000000001.625, 100, price,
                                         CommissionType::CASH_PER_ORDER, ticket, 1);
             query.run(feed.data(), 1);
             assert(query.last_error().empty() && query.calculations == 1);
-            const double units = ticket == 1000000001.5 ? 12 : -12;
+            const double units = ticket == 1000000001.5 ? 50 : 25;
             assert(query.answer == (price > 0 ? units : -units));
         }
     }

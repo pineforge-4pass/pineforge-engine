@@ -46,13 +46,13 @@ void Run::reply(NativePathPhase next) {
 
 template<class LegAt>
 void Run::prices(double price, Machine::Visit visit, double end, LegAt leg_at) {
-    const auto leg = leg_at(end);
+    auto leg = leg_at(end);
     machine_.state_.here = leg.from;
     double first = end;
     if (leg.from != price && machine_.mark(leg.from) != end) {
         while (const auto level = machine_.next_to_tick(machine_.state().here, price, end)) {
             if (*level == end) break;
-            const auto crossing = leg_at(*level);
+            auto crossing = leg_at(*level);
             // Only complete legs trade here. Leave the first interior
             // crossing to the round that owns the rest of its leg.
             if (*level != crossing.to) {
@@ -92,13 +92,15 @@ void Run::through(double price) {
 
 void Run::pause_before_jump(double price) {
     reply(NativePathPhase::Close);
-    prices(price, Machine::Visit::Extreme);
+    prices(price, Machine::Visit::Point);
     kept_.called = host_.passed(price);
 }
 
 void Run::move(double price, NativePathPhase destination) {
     reply(destination);
-    move_after_reply(price);
+    // The close of a smaller bar is no extreme.
+    prices(price, destination == NativePathPhase::Close ? Machine::Visit::Point : Machine::Visit::Extreme);
+    point(price, false);
 }
 
 void Run::move_after_reply(double price) {
@@ -128,7 +130,7 @@ void Run::prices(Quote previous, Quote current) {
     for (int i = 0; i < count; ++i) {
         // Only the last destination is the quote, even if it repeats an extreme.
         const Machine::PriceLeg leg{machine_.state().here, machine_.mark(ends[i]),
-                                    i ? Passage::Continuous : Passage::Jump, count - i - 1};
+                                    i ? Passage::Continuous : Passage::Jump};
         prices(ends[i], Machine::Visit::Extreme, leg.to, [leg](double) { return leg; });
         host_.leaving(NativePathPhase::None);
     }
@@ -192,11 +194,17 @@ void Run::pass_prices(double last) {
     machine_.state_.here = last;
 }
 
-void Run::closing_print(double price) {
+void Run::closing_print(double price, std::optional<double> mark) {
     point(price, true);
-    if (!machine_.lots().empty()) machine_.stands(machine_.mark(price), 0);
-    deliver(machine_.immediate());
-    machine_.closing_look();
+    // Only the account looks when the calculation left nothing that could
+    // trade, start or move a trail at the close.
+    if (mark && machine_.inside_band(price, *mark)) {
+        machine_.look(*mark);
+    } else {
+        if (!machine_.lots().empty()) machine_.stands(machine_.mark(price), 0);
+        deliver(machine_.immediate());
+        machine_.closing_look();
+    }
     if (when_.on_close) deliver(machine_.on_close());
     // The last orders wait for the next opening. Only trades at that
     // opening can earn a calculation there.

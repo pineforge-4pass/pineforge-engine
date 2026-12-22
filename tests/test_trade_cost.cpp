@@ -1047,8 +1047,10 @@ struct LongRun final : Turns {
         const auto trades = closed_trade_count();
         if (!(pine_bar_index() % 2) || (trades != 200 && trades != 20000)) return;
         const auto& link = source::OrderLinkTest::active(link_);
-        std::size_t bytes = link.borrowed.resident_bytes(), spills = 0;
-        for (const auto& pool : {link.note_pool, link.order_pool, link.lot_pool, link.settlement_pool}) {
+        const std::array pools{link.note_pool, link.order_pool, link.settlement_pool};
+        std::size_t bytes = link.borrowed.resident_bytes()
+            + link.entry_lots.capacity() * sizeof(link.entry_lots[0]), spills = 0;
+        for (const auto& pool : pools) {
             const auto usage = pool->usage();
             bytes += usage.resident_bytes;
             spills += usage.spilled;
@@ -1057,9 +1059,9 @@ struct LongRun final : Turns {
         const auto& core = NativeExecutionConsumer::bound(*this).request_core();
         const auto peak = core.native_window_stats().journal;
         const auto sizes = detail::TradeLedgerStorageProbe::extents(trades_);
-        if (spills != 4 || !peak.rows || !peak.width || core.history_end() <= peak.rows
+        if (spills != pools.size() || !peak.rows || !peak.width || core.history_end() <= peak.rows
             || core.history_base() || !sizes[0] || !sizes[1]) {
-            std::cerr << "NOT COMPARED: pools spilled " << spills << "/4 journal base "
+            std::cerr << "NOT COMPARED: pools spilled " << spills << '/' << pools.size() << " journal base "
                       << core.history_base() << "/0 rows " << core.history_end() << " must exceed "
                       << peak.rows << " ledger extents " << sizes[0] << ',' << sizes[1]
                       << "/both positive\n";

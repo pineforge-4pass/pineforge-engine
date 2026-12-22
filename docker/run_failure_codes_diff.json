@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "0dc1a70c667c52a483a51f677977d134112b3ce2fa0c036a54f83ff9eada8b9d"
+    "catalogSha256": "c08dd81dc862a1396d624d297556a6b6a8d794abf040a741eecfe293687db6ac"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -39,6 +39,47 @@
     }
   ],
   "changed": [
+    {
+      "code": "pine_invalid_argument",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "args.rule.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "must_be_positive",
+            "must_not_be_na",
+            "unknown_option",
+            "unsupported_combination",
+            "requires_xloc_bar_index",
+            "unparseable"
+          ],
+          "after": [
+            "must_be_positive",
+            "must_not_be_na",
+            "unknown_option",
+            "unsupported_combination",
+            "requires_xloc_bar_index",
+            "unparseable",
+            "must_not_exceed_100"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "pine_map_capacity_exceeded",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "description",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": "A distinct map insertion exceeds that map's configured pair limit. Zero or omitted selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070.",
+          "after": "A distinct map insertion exceeds that map's pair limit: the number the caller set, else 50,000 in a converted script and none in a native host. Zero selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070."
+        }
+      ]
+    },
     {
       "code": "pine_matrix_error",
       "collection": "codes",
@@ -214,7 +255,8 @@
             "udt_objects",
             "drawing_ids",
             "live_drawings",
-            "array_elements"
+            "array_elements",
+            "string_length"
           ]
         },
         {
@@ -247,7 +289,34 @@
             "generic drawing ID domain exhausted",
             "The script keeps more than {max} live drawings of one type; the configured drawing capacity is exceeded.",
             "Matrix is too large. Maximum size of the matrix is {max} elements.",
-            "Array is too large. Maximum size is {max}."
+            "Array is too large. Maximum size is {max}.",
+            "String is too long {length}, max allowed length is {max}.",
+            "Cannot create a single string that repeats the `{text}` string {count} times. The resulting string exceeds the maximum allowed length of {max} characters."
+          ]
+        }
+      ]
+    },
+    {
+      "code": "pine_string_error",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "args.reason.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "substring_out_of_range",
+            "format_index_overflow",
+            "invalid_regex_pattern",
+            "regex_resource_limit"
+          ],
+          "after": [
+            "substring_out_of_range",
+            "format_index_overflow",
+            "invalid_regex_pattern",
+            "regex_resource_limit",
+            "format_pattern_invalid",
+            "format_argument_type"
           ]
         }
       ]

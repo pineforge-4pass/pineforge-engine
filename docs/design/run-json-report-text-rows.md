@@ -1,5 +1,7 @@
 # Report-text allocation and memory verification on Linux x86-64
 
+This page records an earlier step. A jailed run without a report descriptor now keeps no report text in memory: [report memory](../pages/memory-management.md#memory_sink) says how it writes its report.
+
 Run from the engine checkout on the verification box. These are commands
 and acceptance criteria; the measured numbers it records are in the last
 section.

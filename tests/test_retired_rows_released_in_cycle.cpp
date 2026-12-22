@@ -76,9 +76,9 @@ public:
             bool profit = false, loss = false;
             const auto& run = source::OrderLinkTest::active(link_);
             for (const auto& lot : run.machine.lots()) {
-                const auto owner = run.held.find(lot.number);
-                if (owner == run.held.end() || !owner->second.opening
-                    || owner->second.opening != add.entry_incarnation || lot.id != c_.entry(i)) continue;
+                const auto at = run.list_index(lot.number);
+                const auto opening = at ? run.entry_lots[*at].opening : 0;
+                if (!opening || opening != add.entry_incarnation || lot.id != c_.entry(i)) continue;
                 for (const auto& exit : lot.exits) {
                     if (exit.asleep || exit.terms.key != c_.exit(i)
                         || exit.terms.group.name != (c_.grouped ? "group" : "")) continue;

@@ -185,7 +185,7 @@ typedef struct pf_trade_s {
     int     is_long;        /**< 1 if long, 0 if short. */
     double  max_runup;      /**< Peak favorable whole-trade excursion, account currency, net of entry fees. */
     double  max_drawdown;   /**< Peak adverse whole-trade excursion, account currency, net of entry fees. */
-    double  qty;            /**< Filled quantity. */
+    double  qty;            /**< Filled quantity, below zero for a lot that units below zero opened. */
     double  commission;     /**< Paid fees in account currency: entry and exit for a
                              *   closed row, only the entry share for an open row. */
     int32_t entry_bar_index;/**< Script-bar index of the entry fill (0-based). */
@@ -622,8 +622,8 @@ PF_API void run_backtest(pf_strategy_t s,
  *                            Empty string → auto-detect from bar timestamps.
  *  @param script_tf          Script timeframe. Empty string → defaults to @p input_tf.
  *  @param bar_magnifier      0: off. Positive: on. Negative: as the script declares, else off.
- *  @param magnifier_samples  Sub-bar samples per parent bar (typical: 4).
- *  @param magnifier_dist     Sampling distribution (see #pf_magnifier_distribution_t).
+ *  @param magnifier_samples  Sub-bar samples per parent bar (typical: 4). Pine runs don't sample by it.
+ *  @param magnifier_dist     Sampling distribution (#pf_magnifier_distribution_t). The same for Pine.
  *  @param out                Output report. Free with #report_free. */
 PF_API void run_backtest_full(pf_strategy_t s,
                               pf_bar_t* bars,
@@ -678,8 +678,8 @@ PF_API void strategy_set_override(pf_strategy_t s,
 
 /** Toggle volume-weighted bar-magnifier sampling.
  *
- *  Has no effect unless the bar magnifier is enabled in
- *  #run_backtest_full. */
+ *  The engine keeps it but samples no bar by it: a Pine run walks each finer
+ *  bar's OHLC, and a native run's path is its spec's. */
 PF_API void strategy_set_magnifier_volume_weighted(pf_strategy_t s,
                                                    int on);
 
@@ -845,9 +845,9 @@ PF_API int strategy_stream_begin(pf_strategy_t s,
 PF_API int strategy_stream_api_version(void);
 
 /** One physical emulator lot action. is_long describes the position side:
- *  buy = is_entry == is_long. A reversal is exits followed by an entry.
- *  price/time are emulator reference values, not external broker fills.
- *  Strings are borrowed until the next stream mutation or queue clear. */
+ *  buy = is_entry == is_long, turned round for a quantity below zero. A reversal
+ *  is exits followed by an entry. price/time are emulator reference values, not external
+ *  broker fills. Strings are borrowed until the next stream mutation or queue clear. */
 typedef struct pf_stream_order_action {
     uint64_t sequence;
     int64_t timestamp_ms;
@@ -1015,8 +1015,8 @@ typedef struct pf_cache_policy_entry_v1 {
  *  values before returning and retains neither pointer.
  *  entry_count is a uint64_t count; entries may be NULL only when it is zero.
  *  Each successful replacement starts from internal defaults, then applies
- *  the entries. Omitted stores share the remaining total in proportion to
- *  their defaults after minimums, or use defaults when there is no total.
+ *  the entries. Omitted stores share the remaining total equally after their
+ *  minimums, none above its default, or use defaults when there is no total.
  *  Duplicate and unknown kinds fail. NULL/empty descriptors restore defaults.
  *  No entry limits logical records, retained history or backing extent. */
 typedef struct pf_cache_policy_v1 {
@@ -1136,20 +1136,20 @@ PF_API int  strategy_last_run_status(pf_strategy_t s);
  *  for a later plain historical replay must be explicitly turned back off.
  *  Effects when @p on is non-zero:
  *    1. In a chart callback during run(), `barstate.islast` is true exactly when `bar_index == last_bar_index`.
- *    2. Pine starts `session.islastbar_regular` and `session.islastbar`
- *       from the kernel's open-ended session close, so ending the batch
- *       does not by itself close the forming bar's session. For a regular
- *       intraday bar that opens at or after a dated symbol calendar
- *       interval's open and before its close (see
- *       #strategy_set_syminfo_metadata), Pine sets both flags to whether
- *       the bar's open plus one chart timeframe step reaches or passes the
- *       dated close. On an extended-hours chart, `session.islastbar` can
- *       also account for pre- and post-market bars. If the next retained
- *       input at or after the end of a regular closing bar's interval
- *       is post-market under the recurring session on the same local day,
- *       Pine clears `session.islastbar` on the regular bar and keeps
- *       `session.islastbar_regular` true. A later post-market bar can
- *       carry `session.islastbar` instead.
+ *    2. The session flags do not read this setting. `session.isfirstbar` is the first bar that came.
+ *       `session.islastbar` goes by the timetable: it is the bar that reaches the end of the day, on a
+ *       chart with early (pre-market) and late (post-market) bars the end of late trading; a day that
+ *       brings no bar there has none. A list of days (#strategy_add_syminfo_session_correction,
+ *       #strategy_add_syminfo_session_holiday or the symbol calendar of
+ *       #strategy_set_syminfo_metadata) gives the end of the days it names, and the usual hours give it
+ *       on the others. Without a list of days a run has no timetable of a single day: on a chart of the
+ *       usual hours the last bar before the next day is then the last one. No bar comes after the
+ *       forming bar, so that one is last only where it reaches the end of its day.
+ *       `session.islastbar_regular` keeps to the regular hours by the same rule; without a list it is on
+ *       the last regular bar of every day. A chart has early and late bars when "session_kind" is
+ *       "extended" (#strategy_set_syminfo_string), or once the run has shown one of them; a print at the
+ *       close is neither. docs/pages/live-surface.md adds the rules for several windows in a day and for
+ *       a print at the close.
  *    3. The flag leaves `bar_index` alone. Pine's `last_bar_index` is
  *       `bar_index_offset` plus `horizon_bars - 1` for a positive horizon,
  *       or plus the expected last script index otherwise. With a positive
@@ -1174,7 +1174,7 @@ PF_API int  strategy_last_run_status(pf_strategy_t s);
  *  another slot that day. When no successor is available, the open-ended
  *  close uses the next eligible input slot in the recurring session,
  *  skipping declared breaks. This fallback cannot see an early close
- *  absent from the session string.
+ *  absent from the session string. Pine's flags do not read these two facts on an intraday bar.
  *
  *  The dated Pine symbol calendar does not change the kernel's schedule
  *  or add bars. For the separate live probe protocol's input requirements,
@@ -1409,8 +1409,9 @@ PF_API int strategy_pending_orders_len(pf_strategy_t s);
  *  call, including during the sending calculation. Without a call the
  *  rate is NaN. `qty` gives working units, even on a close-only reversal.
  *  Below zero for an entry above `strategy.risk.max_position_size`: it
- *  sells that many units (a short entry buys them); its price is still
- *  met from the call's side.
+ *  keeps its side, its price is met from there, and it opens a lot of
+ *  that size, below zero. An exit on such a lot shows its units with
+ *  their sign.
  *  Exit prices with different working units occupy separate rows. Before
  *  a lot opens, an exit shows its absolute request or NaN for a share.
  *  `market_admission_observation_requested_quantity` holds the call's
@@ -1441,84 +1442,84 @@ typedef enum pf_fill_qty_partition_e {
     PF_FILL_QTY_PARTITION_AT_FILL                = 3
 } pf_fill_qty_partition_t;
 
-/** Engine-computed fill quantity of the @p index-th resting order (ABI v4
+/** What the @p index-th resting order opens when it fills (ABI v4
  *  live-runtime surface, task 8, spec 3.6): the standing order's units left
- *  to open after covering the opposite balance. The query ignores
- *  @p fill_price; a quote cannot resize the order. At execution, a market
- *  or stop fill adds slippage to the matched price for a buy or subtracts
- *  it for a sell, then rounds to the nearest tick (ties up). An entry with
- *  a limit leg fills at its limit or better without slippage. @p partition
- *  receives which sizing rule produced the value, a #pf_fill_qty_partition_t:
- *    - `0` EXPLICIT -- a script-supplied qty: for `strategy.entry` the
- *      fixed quantity cut down to whole steps, or the
- *      explicit percent/cash budget converted at the call. A market call uses
- *      its sending close; a resting stop uses its own price and the equity
- *      and FX available at the call. The magnified percent stop retains its
- *      fill-price basis. For an explicit transaction, @p qty is the part
- *      that would open after closing opposite lots.
- *    - `1` FROZEN_PLACEMENT -- a quantity fixed before the fill, never
- *      re-derived from the fill price: the default percent_of_equity /
- *      cash MARKET (or strategy.order) size frozen at the signal close
- *      (`frozen_default_qty`); a MARKET's frozen broker transaction (a
- *      finalized flat pair's `paired_flat_market_transaction_qty`; a
- *      same-bar-market member's `sbmt_tx_qty` from flat or as a kept
- *      over-cap add); or what one of the two MARKET reversal kernels
- *      opens -- a same-bar-market member against an opposite live position
- *      opens the remainder `sbmt_tx_qty - min(sbmt_tx_qty, live qty)`
- *      (the same-bar market reversal path), and the exact SHORT-seed
- *      collision's final short re-opens the residual
- *      `pyramid_entries[0].qty - pyramid_entries[1].qty` after closing both
- *      lots (the short-seed collision path). Both kernels are
- *      modelled; each reports `close_only` 1 when it opens nothing.
- *      With percent-of-equity default sizing, a `strategy.entry` placed flat
- *      with a stop price, no limit and no explicit qty reports its frozen qty
- *      (partition 1) if that qty and @p fill_price are finite and positive.
- *      With percent-of-equity default sizing, a `strategy.entry` with a limit
- *      price, no stop and no explicit qty that rests when placed reports its
- *      placement size, sized on its limit rounded to the tick (buy down, sell
- *      up), at any @p fill_price: at that limit on a touch, or at a gapped
- *      better open. One that is marketable when placed reports the size
- *      frozen at the signal close at any @p fill_price.
+ *  to open after covering the opposite balance. The order was sized at its
+ *  call. The query ignores @p fill_price; a quote cannot resize the order.
+ *  An entry and a plain order, alone or in an OCA group, are reported alike.
+ *
+ *  @p qty has no sign. All the units the order trades, the covering part
+ *  included, are the `qty` of #strategy_pending_order_get at the same index.
+ *  Where that one is below zero, the order trades the other way.
+ *
+ *  Which balance the order covers depends on when it trades:
+ *    - A market order covers the position it meets at its turn: the position
+ *      at the read, after every waiting market order and market close that
+ *      trades before it. The buys trade first, then the sells, and each side
+ *      goes in queue order. Under `close_entries_rule = "ANY"` a close counts
+ *      with the units it still has on each lot. Called again after the entry,
+ *      it can be left with none.
+ *    - An order with a limit or stop price covers the balance in the book: the
+ *      position after the market calls already made on this bar.
+ *
+ *  Some answers for a long of 1 held and a market `strategy.entry` short of 1:
+ *    - Alone the entry trades 2. It covers the 1 held, and @p qty is 1.
+ *    - Behind `strategy.close` or `strategy.close_all` it trades 1. The close
+ *      trades first and leaves nothing to cover, so @p qty is 1 as well.
+ *    - Behind a `strategy.exit` with a price it trades 2 and @p qty is 1: the
+ *      exit has not traded when the market orders take their turns.
+ *    - A second such entry, where `pyramiding` allows it, trades 1. The first
+ *      one has covered the 1 held, so @p qty of the second is 1.
+ *    - A market `strategy.order` that sells 1 instead only closes: @p qty is 0
+ *      and @p close_only is 1.
+ *    - Where the script allows no entry short, the entry trades only
+ *      the 1 it covers, with the same answer.
+ *
+ *  Two more:
+ *    - A long of 4 is held. A close of 1 and then a market entry short of 2
+ *      make the entry trade 5. It covers the 3 that are left; @p qty is 2.
+ *    - Nothing is held. A market entry short of 1 comes first, then one long
+ *      of 1, which trades 2. The buy goes first and the sell only reduces it:
+ *      for the short entry @p qty is 0 and @p close_only is 1.
+ *
+ *  @p close_only receives 1 when the fill would open nothing, which is exactly
+ *  when @p qty is 0. Otherwise it receives 0.
+ *
+ *  @p partition receives which sizing rule produced the size, a
+ *  #pf_fill_qty_partition_t. Every rule sizes the order at its call, and money
+ *  is turned into units at the `sizing_price` of #strategy_pending_order_get:
+ *    - `0` EXPLICIT -- the call named the quantity: units, cut down to whole
+ *      steps, or a percent of equity or an amount of cash where an entry gave
+ *      its own `qty_type`.
+ *    - `1` FROZEN_PLACEMENT -- the strategy's default size in the units it
+ *      gave at the call: a percent of equity or an amount of cash. A fixed
+ *      default belongs here too when a `strategy.entry` faced an opposite
+ *      balance at its call, since the units to cover it come on top.
  *    - `2` DEFAULT_STOP_PLACEMENT -- reserved for ABI compatibility;
  *      no current route in the native engine writes it.
- *    - `3` AT_FILL -- a fixed default size, not resized at the fill.
- *  @p close_only receives 1 when the kernel's close-only predicate fires -- the
- *  fill closes against the live opposite position and that predicate opens no
- *  leg of its own: the order's `affordability_close_only` (entry leg declined
- *  at placement), the fill's prior-cycle predicate for a priced entry together
- *  with the shapes it modelled from the fill (the same-bar close, sequential-pair,
- *  replacement and direction shapes, the frozen reversal, a host-sized order; a
- *  row still queued is judged on the live side and same-bar close as of the
- *  probe), the same-cycle frozen explicit-FIXED transaction the close consumes
- *  exactly, a finalized flat MARKET pair against an opposite position, or one of
- *  the two reversal kernels above opening nothing. Where the order was created
- *  FLAT the engine's close-only branch can open a remainder: a transaction larger
- *  than the live position still opens the remainder, so a consumer compares
- *  @p qty with the live position. A replaced default-percent short is dispatched
- *  with its `frozen_default_qty`: @p qty is that transaction, @p close_only 0.
- *  For an explicit `strategy.order` facing an opposite position, @p qty is
- *  the opening remainder and @p close_only is 1 if it only closes.
- *  @p qty reflects the book at the time of the read, after the market calls
- *  already made on this bar; a later fill can differ.
- *  Under ANY the book applies a named close to its own lot first, then
- *  to other lots if needed. A plain order, including one in an OCA cancel
- *  group, opens any units left after covering the opposite balance.
- *  A balance within the fill's quantity tolerance counts as flat.
- *  This report does not account for checks the fill makes at fill time against
- *  equity, price and margin (for example, an entry the account cannot afford
- *  in whole units). In those cases the fill can differ from the report.
- *  Not modelled: the fill-time money guards (whole-lot tie, low-value or fractional lot),
- *  affordability at the fill, the margin-call surplus, the close quantity a reversal keeps when a
- *  margin call was booked after the script, a refused signal price, an admission refusal, other
- *  competing fills (including other staged closes and conditional closes), and an entry that names
- *  its own quantity or a row whose request cannot be read (one held in the source's shadow queue),
- *  which is judged by the prior-cycle rule alone.
+ *    - `3` AT_FILL -- a fixed default size alone, not resized at the fill.
+ *
+ *  At execution, a market or stop fill adds slippage to the matched price for
+ *  a buy or subtracts it for a sell, then rounds to the nearest tick (ties
+ *  up). An entry with a limit leg fills at its limit or better without
+ *  slippage.
+ *
+ *  The answer is as of the read. A later call, cancellation or fill can change
+ *  it, also on the same bar, so ask again after each of them. Between two bars
+ *  it says what a waiting market order opens at the next open.
+ *
+ *  Not modelled, so in these cases the fill can differ from the report:
+ *    - the checks the fill makes against equity, price and margin (for
+ *      example, an entry the account cannot afford in whole units);
+ *    - a margin call, and the close that a risk limit sends;
+ *    - a priced order or exit that trades before this order does.
+ *
  *  Returns 0 on success; 1 -- with @p qty NaN, @p close_only 0,
- *  @p partition -1 (#PF_FILL_QTY_PARTITION_EXIT) -- when the order is an EXIT (its fill quantity is
- *  decided against the live position at the fill, not by a partition); -1
- *  with nothing written when @p s is NULL, @p index is out of range, or any
- *  out-pointer is NULL. Read-only: no historical run changes because a
- *  caller probed it. */
+ *  @p partition -1 (#PF_FILL_QTY_PARTITION_EXIT) -- when the order is an EXIT,
+ *  a close or a margin call (its fill quantity is decided against the live
+ *  position at the fill, not by a partition); -1 with nothing written when
+ *  @p s is NULL, @p index is out of range, or any out-pointer is NULL.
+ *  Read-only: no historical run changes because a caller probed it. */
 PF_API int strategy_pending_order_fill_qty(pf_strategy_t s, int index, double fill_price,
                                            double* qty, int* close_only, int* partition);
 /** 1 when the @p index-th resting order's entry-relative offsets
@@ -1553,8 +1554,8 @@ PF_API int strategy_pending_order_effective_levels(pf_strategy_t s, int index, d
 PF_API double strategy_trail_best_price(pf_strategy_t s);
 /** The live position's volume-weighted average entry price
  *  (`position_entry_price_`). NaN when @p s is NULL and NaN when the
- *  position is flat (the engine keeps 0 there; a live reader must not
- *  mistake it for a price). */
+ *  position is flat or its lots add up to 0 (the engine keeps 0 there; a
+ *  live reader must not mistake it for a price). */
 PF_API double strategy_position_avg_price(pf_strategy_t s);
 /** The live position's cycle id (`position_cycle_seq_`): 0 when flat, a
  *  fresh nonzero id per open or reversal, unchanged across same-direction
@@ -1568,8 +1569,8 @@ PF_API int64_t strategy_position_cycle_seq(pf_strategy_t s);
  *  run() or destruction of the handle.
  *  Returns NULL on a NULL @p s, out-of-range @p trade_index,
  *  or a policy-erased or released row. A released row records `engine_invariant`
- *  unless a run failure is already latched. If a close opens a lot on the other
- *  side, its entry id is the close's displayed name (see #strategy_closed_trade_exit_id). */
+ *  unless a run failure is already latched. A lot opened on the other side by a script's close,
+ *  a risk limit or filled order cap has that close's name (see #strategy_closed_trade_exit_id). */
 PF_API const char* strategy_closed_trade_entry_id(pf_strategy_t s, int trade_index);
 /** See #strategy_closed_trade_entry_id for the row-space/lifetime/NULL
  *  contract. Returns the closed trade's entry comment (`Trade::entry_comment`). */
@@ -1755,9 +1756,18 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  "session_kind" sets the chart's syminfo.session to "regular" (default)
  *  or "extended". Other values return -1. Set the trading hours separately
  *  with #strategy_set_syminfo_session. "pro_name" sets the full id of the pro_name listing of the chart's ticker (a host with the source layer keeps it; one without returns -1).
- *  When chart bars do not identify a break, "session_legs" retains the
- *  range ("leg") or trading day ("day", default) setting; other values
- *  return -1. In the session string, a comma starts a risk day; `U` continues it. */
+ *  "session_legs" takes "leg" or "day" (default) and changes no trade and no
+ *  script value; other values return -1. In the session string, a comma starts
+ *  a risk day, and `U` continues it.
+ *
+ *  "regular_hours" and "extended_hours" are the hours behind the words
+ *  "regular" and "extended" in time() and time_close(). Give both, whichever
+ *  kind the chart has: a word without hours of its own reads the chart's.
+ *  The hours hold from Monday to Friday unless the text names its days, and
+ *  not on a date of #strategy_add_syminfo_session_holiday. Write a day that
+ *  closes early into both texts as a dated part:
+ *  `0930-1600#20251128/0930-1300#20251129/0930-1600` closes at 13:00 on
+ *  28 November 2025. Hours that cannot be read refuse the run. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value);
 
@@ -1843,6 +1853,11 @@ PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key,
  *  setter; native confirmed-bar streams can declare a #pf_native_fx_curve_v1.
  *  An unused curve remains installed for a later run on the same handle.
  *
+ *  For TradingView's results give a Pine strategy one point for each daily bar
+ *  of the currency pair, at the time that bar ends, and only for bars that
+ *  began at or after the run's first bar. If none is left, give one point later
+ *  than the run: a conversion is na before the first point of a curve.
+ *
  *  @return 0 on success, -1 for a null strategy or invalid arrays. */
 PF_API int strategy_set_account_currency_fx_series(
     pf_strategy_t s, const int64_t* effective_from_ms,
@@ -1914,6 +1929,8 @@ PF_API int strategy_set_native_security_feed(pf_strategy_t s,
 #define PINEFORGE_HAS_SYMBOL_FACTS_V1 1
 /** Separate chart session kind and requested trading hours. */
 #define PINEFORGE_HAS_SESSION_KIND_V1 1
+/** The hours behind "regular" and "extended", of the chart and of a requested symbol. */
+#define PINEFORGE_HAS_SESSION_HOURS_V1 1
 /** Feature probe for #strategy_set_recorded_series. */
 #define PINEFORGE_HAS_RECORDED_SERIES_V1 1
 
@@ -1963,6 +1980,9 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
  *  @c "trading_hours" takes local hours such as "1700-1600" or "24x7".
  *  @c "session" supplies the kind for syminfo.session. Without trading hours
  *  the clock still reads "session": a kind alone means local midnight.
+ *  @c "regular_hours" and @c "extended_hours" take the hours behind the words
+ *  "regular" and "extended" of this symbol, written as the chart's are with
+ *  #strategy_set_syminfo_string. A request never reads the chart's.
  *  An unreadable schedule returns -1 and leaves the earlier facts in place.
  *  @c "session_corrections" appends a yyyymmdd=session row; @c "session_holidays" a yyyymmdd.
  *  @c "session_calendar" replaces this listing's trading days for every timeframe.
@@ -2360,6 +2380,15 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
     pf_strategy_t s, const char* key, const char* timeframe,
     const pf_bar_t* bars, const int64_t* close_ms, int n);
 
+/** Feature probe for the borrowed setter of the finer feed. */
+#define PINEFORGE_HAS_AUX_SECURITY_FEED_BORROWED_V1 1
+/** Install the feed of #strategy_set_aux_security_feed without copying it.
+ *  The engine reads the rows where they are: the caller keeps @p bars alive
+ *  and unchanged until the feed is replaced or cleared, or #strategy_free.
+ *  Validation and return values match #strategy_set_aux_security_feed. */
+PF_API int strategy_set_aux_security_feed_borrowed_v1(
+    pf_strategy_t s, const pf_bar_t* bars, int n, const char* input_tf);
+
 /** Exact C++ engine layout accepted by the live report accumulator.
  *  Bump whenever that layout changes, independently of #PF_ABI_VERSION. */
 /* Layout 25 includes the additional symbol metadata in the engine and native state; 26 adds the engine's host symbol-string virtual and the native run spec's unfilled order cap. */
@@ -2367,8 +2396,9 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 /* Layout 28 keeps live and projected lot balances in the order machine. */
 /* Layout 29 changed the sizes of BacktestEngine and NativeExecutionConsumer; 30 changes DrawingFile, DrawingLabelSource and DrawingSlot. */
 /* Layout 31 adds the run-memory stores to BacktestEngine. */
-/* Layout 32 passes the bar magnifier switch through the run virtuals as an int. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 32u
+/* Layout 32 passes the bar magnifier switch through the run virtuals as an int; 33 adds the regular and extended hours of a symbol. */
+/* It also keeps the bounds on a program's lists behind one pointer of NativeExecutionConsumer. */
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 33u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.
@@ -2402,20 +2432,43 @@ PF_API int pf_output_series_limit_set_checked(const int64_t* maximum,
  *  the default. No exception or allocation crosses the ABI. */
 PF_API int pf_output_series_limit_failure(int64_t* maximum);
 
-/** Set this module's map-pair creation policy on the calling thread.
- *  Call before strategy_create/strategy_create_checked (or C++ construction).
- *  NULL or 0 means unlimited, the default. A positive value is the maximum
- *  number of distinct pairs in EACH map; replacement never consumes a pair.
- *  Each host captures the policy and installs it during script preparation
- *  and callbacks, including maps first created on a later bar. Each map then
- *  retains its own limit through copy, clear and rollback.
- *  Restore NULL after the factory call; existing hosts keep their policy.
- *  Returns a pf_settings_status_t and follows the checked-settings buffer
- *  protocol. A negative maximum returns #PF_SETTINGS_INVALID_ARGUMENT
- *  atomically. A refused put raises RE10070 with maxSize/currSize/bar_index
- *  through the pine_map_capacity_exceeded run-failure catalog entry. */
+/** Set this module's map-pair creation policy on the calling thread, before
+ *  strategy_create/strategy_create_checked (or C++ construction). NULL means not
+ *  set, the start value: the kind of host decides. A converted script then ends
+ *  each map at 50,000 pairs; a native host has no limit. 0 means no limit. A
+ *  positive value is the maximum number of distinct pairs in EACH map;
+ *  replacement never consumes a pair. Each host captures the policy and installs
+ *  it during script preparation and callbacks, including maps first created on a
+ *  later bar. Each map then retains its own limit through copy, clear and
+ *  rollback. A state hash names the limit only when it isn't the default of the
+ *  kind of host. Restore NULL after the factory call; existing hosts keep their
+ *  policy. A call inside a callback has no defined effect. What a native host
+ *  makes while it answers the engine between callbacks has the thread's policy.
+ *  Returns a pf_settings_status_t by the checked-settings buffer protocol; a
+ *  negative maximum returns #PF_SETTINGS_INVALID_ARGUMENT atomically. A refused
+ *  put raises RE10070 with maxSize/currSize/bar_index (pine_map_capacity_exceeded). */
 PF_API int pf_map_pairs_limit_set_checked(const int64_t* maximum,
                                          char* error, size_t error_capacity);
+/** Set this module's array-element creation policy on the calling thread: the
+ *  maximum number of elements in EACH array. NULL, 0, the moment of the call
+ *  and the status codes are those of #pf_map_pairs_limit_set_checked. A
+ *  converted script then ends each array at 100,000 elements; a native host
+ *  has no limit. The script's generated code makes the check, before the
+ *  array takes memory. The containers of a C++ host aren't counted.
+ *  A refused call raises pine_runtime_limit with array_elements and the limit. */
+PF_API int pf_array_elements_limit_set_checked(const int64_t* maximum,
+                                              char* error, size_t error_capacity);
+/** Set this module's matrix-element creation policy on the calling thread: the
+ *  maximum number of cells in EACH matrix. NULL, 0, the moment of the call
+ *  and the status codes are those of #pf_map_pairs_limit_set_checked. A
+ *  converted script then ends each matrix at 100,000 cells; a native host has
+ *  no limit. Without a limit a side and a count still have to fit an int.
+ *  A refused call raises pine_runtime_limit with matrix_elements and the limit. */
+PF_API int pf_matrix_elements_limit_set_checked(const int64_t* maximum,
+                                               char* error, size_t error_capacity);
+/** Feature probe for the array and matrix setters, and for NULL as "not set"
+ *  apart from 0 in the map setter. */
+#define PINEFORGE_HAS_LIST_LIMITS_V1 1
 
 /** @ingroup pf_config
  *  Install the host's scalar account-currency rate: account-currency units per

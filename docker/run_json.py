@@ -21,8 +21,8 @@ Schema:
         "win_rate_pct": float,
         "net_pnl":      float,       # closed PnL less open entry fees
         "avg_trade":    float,       # net_pnl / closed count, or 0
-        "best_trade":   float,
-        "worst_trade":  float,
+        "best_trade":   float,       # null when no trade has closed
+        "worst_trade":  float,       # null when no trade has closed
         "max_drawdown": float,
         "bars_processed": int
       },
@@ -34,7 +34,7 @@ Schema:
           "exit_time":    int,       # unix ms
           "entry_price":  float,
           "exit_price":   float,
-          "qty":          float,
+          "qty":          float,     # below zero for a lot that units below zero opened
           "pnl":          float,
           "pnl_pct":      float,
           "max_runup":    float,
@@ -82,8 +82,8 @@ The latter is recorded as [name, value] pairs in setter order, including explici
 zeros; nonfinite doubles use their text spelling. An origin enables both warmup
 contexts; later raw settings win. Without these declarations the key is absent.
 
-applied_runtime also holds "symbol_feeds" when --symbol-feeds installed other
-symbols' bars for request.security (see load_symbol_feeds):
+applied_runtime also holds "list_limits" (see _list_limits) and, when --symbol-feeds
+installed other symbols' bars for request.security, "symbol_feeds" (see load_symbol_feeds):
     {"canonicalization": "pf-symbol-feed-barc-close-le-v1",
      "symbols": {"<symbol string>": {
          "facts": {"canonical": str, "type": str, ..., "mintick": float, "pointvalue": float},
@@ -2403,12 +2403,13 @@ class _WarningText:
 
     Future codes and their argument objects stay as they are. The items of a
     list among the arguments go to a column, each as the report writes it, so
-    such a list is never held as a whole.
+    such a list is never held as a whole. `new_column` gets the number of the
+    list, counted from 0.
     """
 
     def __init__(self, new_column):
         import codecs
-        self.new_column = new_column
+        self.new_column, self.lists = new_column, 0
         self.decode = codecs.getincrementaldecoder("utf-8")().decode
         self.scan = json.JSONDecoder().raw_decode
         # Non-finite numbers or excessive nesting must not break report encoding.
@@ -2511,7 +2512,8 @@ class _WarningText:
         def item():
             text = self.encode((yield from self._value()))
             if not args[name]:
-                args[name] = self.new_column()
+                args[name] = self.new_column(self.lists)
+                self.lists += 1
             args[name].append_ascii(text.encode("ascii"))
 
         yield from self._each("[]", item)
@@ -2522,7 +2524,7 @@ _WriteWarningsFn = ctypes.CFUNCTYPE(
     ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64)
 
 
-def _engine_warnings(lib, state, new_column) -> list:
+def _read_warnings(lib, state, new_column) -> list:
     """The run's warnings, read piece by piece where the library hands them out so."""
     write = getattr(lib, "strategy_write_run_warnings_v1", None)
     text, fault = _WarningText(new_column), None
@@ -2537,18 +2539,23 @@ def _engine_warnings(lib, state, new_column) -> list:
             return 1
         return 0
 
+    status = -1 if write is None else write(state, take, None)
+    if fault is not None:
+        raise fault
+    if status != 0:
+        # An older library, or the engine can't read its own file any more.
+        text = _WarningText(new_column)
+        text.take(lib.strategy_get_run_warnings(state))
+    text.take(None)
+    return text.warnings
+
+
+def _engine_warnings(lib, state, new_column) -> list:
+    """The run's warnings, or none when their text can't be read."""
     try:
-        status = -1 if write is None else write(state, take, None)
-        if fault is not None:
-            raise fault
-        if status != 0:
-            # An older library, or the engine can't read its own file any more.
-            text = _WarningText(new_column)
-            text.take(lib.strategy_get_run_warnings(state))
-        text.take(None)
+        return _read_warnings(lib, state, new_column)
     except (TypeError, ValueError, RecursionError):
         return []
-    return text.warnings
 
 
 def engine_failure_code(lib, strat):
@@ -3278,10 +3285,12 @@ def load_strategy(so_path: Path) -> ctypes.CDLL:
         lib.strategy_set_syminfo_metadata.argtypes = [
             ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double]
         lib.strategy_set_syminfo_metadata.restype = None
-    if hasattr(lib, "strategy_set_aux_security_feed"):
-        lib.strategy_set_aux_security_feed.argtypes = [
-            ctypes.c_void_p, ctypes.POINTER(BarC), ctypes.c_int, ctypes.c_char_p]
-        lib.strategy_set_aux_security_feed.restype = ctypes.c_int
+    for name in ("strategy_set_aux_security_feed", "strategy_set_aux_security_feed_borrowed_v1"):
+        if hasattr(lib, name):
+            setter = getattr(lib, name)
+            setter.argtypes = [
+                ctypes.c_void_p, ctypes.POINTER(BarC), ctypes.c_int, ctypes.c_char_p]
+            setter.restype = ctypes.c_int
     # Optional request feeds. install_symbol_feeds checks just the exports
     # needed by the index. The chart's own bars are always copied.
     if hasattr(lib, "strategy_set_native_security_feed"):
@@ -3741,7 +3750,8 @@ def apply_syminfo(lib, strat, syminfo_path):
     other setter and recorded as variable_tick_size; a malformed one, and a
     table the engine refuses, is symbol_metadata_rejected{field:
     price_tick_table}.
-    The catalog sets country, session_kind, tickerid and pro_name through the string setter.
+    The catalog sets country, session_kind, regular_hours, extended_hours, tickerid and
+    pro_name through the string setter.
     The runner sends numeric syminfo_metadata in order and optional overrides
     in _pineforge_runner_syminfo (runner-syminfo/v1). PINEFORGE_STRICT_METADATA
     makes missing optional exports errors instead of warnings.
@@ -3826,7 +3836,8 @@ def apply_syminfo(lib, strat, syminfo_path):
     runner = si.get("_pineforge_runner_syminfo")
     optional_missing = []
     optional_missing_exports = []
-    for key in ("country", "session_kind", "tickerid", "pro_name"):
+    for key in ("country", "session_kind", "regular_hours", "extended_hours",
+                "tickerid", "pro_name"):
         value = si.get(key)
         if value is None or (key != "session_kind" and not value):
             continue
@@ -3856,7 +3867,7 @@ def apply_syminfo(lib, strat, syminfo_path):
                     with suppress(UnicodeEncodeError):
                         calls.append((lib.strategy_set_syminfo_string,
                                       key.encode(), str(member).encode()))
-                        if key in ("country", "session_kind"):
+                        if key in ("country", "session_kind", "regular_hours", "extended_hours"):
                             applied[key] = str(member)
                 else:
                     optional_missing.append(str(key))
@@ -3917,8 +3928,8 @@ def apply_syminfo(lib, strat, syminfo_path):
         sys.stderr.flush()
     for call in calls:
         status = call[0](strat, *call[1:])
-        if status and call[1] == b"session_kind":
-            raise SyminfoError("the engine refused syminfo.session_kind",
+        if status and call[1] in (b"session_kind", b"regular_hours", b"extended_hours"):
+            raise SyminfoError(f"the engine refused syminfo.{call[1].decode()}",
                                "symbol_metadata_rejected", {"field": "session"})
     for key, install, args in date_calls:
         if install(strat, *args):
@@ -3986,7 +3997,10 @@ class _AuxSecurityFeed:
                        "source_values_sha256": feed_sha256}
 
     def install(self, lib, state):
-        if lib.strategy_set_aux_security_feed(state, self.bars, self.count, self.input_tf) != 0:
+        # self.bars outlives every state, so the rows are lent. An older library copies them.
+        lend = getattr(lib, "strategy_set_aux_security_feed_borrowed_v1", None)
+        setter = lend or lib.strategy_set_aux_security_feed
+        if setter(state, self.bars, self.count, self.input_tf) != 0:
             detail = (_c_text(lib.strategy_get_last_error(state))
                       if hasattr(lib, "strategy_get_last_error") else "")
             error = _request_invalid("engine rejected auxiliary request.security feed"
@@ -4011,14 +4025,15 @@ class _AuxSecurityFeed:
 
 SYMBOL_FEED_CANONICALIZATION = "pf-symbol-feed-barc-close-le-v1"
 _SYMBOL_FEED_HASH_PREFIX = b"pineforge:symbol-feed:barc-close-le:v1\0"
-_SYMBOL_FEED_RECORD = struct.Struct("<5dqq")
 # The requests manifest's timeframe spelling and caps (scripts/run_strategy.py).
 _SYMBOL_TF_RE = re.compile(r"(?:[1-9][0-9]{0,4}|[1-9][0-9]{0,3}[DWMS])")
 _SYMBOL_KEY_MAX = 256
+_SYMBOL_HOURS_MAX = 65536  # regular_hours and extended_hours may name many early closes
 _SYMBOL_STAMP_MAX = 2**53 - 1  # unix ms; the record is fingerprinted as a JSON number
 _SYMBOL_FACT_KEYS = (("tickerid", "canonical"), ("type", "type"), ("timezone", "timezone"),
                      ("country", "country"), ("session", "session"), ("currency", "currency"),
-                     ("trading_hours", "trading_hours"), ("pro_name", "pro_name"),
+                     ("trading_hours", "trading_hours"), ("regular_hours", "regular_hours"),
+                     ("extended_hours", "extended_hours"), ("pro_name", "pro_name"),
                      ("mintick", "mintick"), ("pointvalue", "pointvalue"))
 _SYMBOL_FEED_SETTERS = ("strategy_set_symbol_facts", "strategy_set_symbol_feed")
 
@@ -4051,17 +4066,17 @@ def _file_name_ok(name: str) -> bool:
     return True
 
 
-def _symbol_text(value, what: str) -> str:
+def _symbol_text(value, what: str, limit: int = _SYMBOL_KEY_MAX) -> str:
     try:
         if isinstance(value, str):
             value.encode("utf-8")
     except UnicodeEncodeError:
         value = None
-    if (not isinstance(value, str) or not value or len(value) > _SYMBOL_KEY_MAX
+    if (not isinstance(value, str) or not value or len(value) > limit
             or any(ord(ch) < 0x20 for ch in value)):
         raise SymbolFeedsError(
             f"--symbol-feeds: {what} must be a non-empty string of at most "
-            f"{_SYMBOL_KEY_MAX} characters without control characters, got {_shown(value)}",
+            f"{limit} characters without control characters, got {_shown(value)}",
             "symbol_text_invalid")
     return value
 
@@ -4099,6 +4114,15 @@ def _bar_close_ms(open_ms: int, tf: str) -> int:
         return None  # out of the calendar's range: refused by the caller
 
 
+def _add_symbol_rows(rows, bars, closes, hasher):
+    """Put a batch of (open, high, low, close, volume, timestamp, close time)
+    into both arrays and the hash, and empty it for the next rows."""
+    hasher.update(struct.pack("<" + "5dqq" * len(rows), *chain.from_iterable(rows)))
+    bars.add(struct.pack("5dq" * len(rows), *chain.from_iterable(row[:6] for row in rows)))
+    closes.add(struct.pack(f"{len(rows)}q", *(row[6] for row in rows)))
+    rows.clear()
+
+
 def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
     """One feed CSV -> ctypes bars and closes plus its record. Columns:
     timestamp (open, unix ms), open, high, low, close, optional volume (empty or
@@ -4119,6 +4143,7 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
         return None
 
     refusal = last = None
+    batch = []
     hasher = hashlib.sha256(_SYMBOL_FEED_HASH_PREFIX)
     try:
         with path.open("rb", buffering=0) as file:
@@ -4155,12 +4180,14 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
                     raise SymbolFeedsError(
                         f"{where} line {line}: a time must be unix milliseconds "
                         f"within +-{_SYMBOL_STAMP_MAX}", "feed_time_out_of_range")
-                if last and not refusal:
+                # In order, the bar before closes after its open and by this open.
+                if last and not last[1] < last[2] <= ts and not refusal:
                     refusal = misplaced(*last, line, ts)
                 last = line, ts, close
-                bars.add(_BAR_ROW.pack(o, h, l, c, v, ts))
-                closes.add(struct.pack("q", close))
-                hasher.update(_SYMBOL_FEED_RECORD.pack(o, h, l, c, v, ts, close))
+                batch.append((o, h, l, c, v, ts, close))
+                if len(batch) == _BAR_BULK_SLAB_ROWS:
+                    _add_symbol_rows(batch, bars, closes, hasher)
+            _add_symbol_rows(batch, bars, closes, hasher)
     except OSError as e:
         raise SymbolFeedsError(f"{where}: {e.strerror or e}", "feed_unreadable") from None
     except (UnicodeDecodeError, csv.Error) as e:
@@ -4225,7 +4252,9 @@ def _symbol_facts(doc, symbol: str) -> list:
                 raise SyminfoError(message, "symbol_metadata_rejected", {"field": "point_value"})
             facts.append((field, float(value)))
         else:
-            facts.append((field, _symbol_text(value, f"{symbol}: syminfo.{key}")))
+            hours = key in ("regular_hours", "extended_hours")
+            limit = _SYMBOL_HOURS_MAX if hours else _SYMBOL_KEY_MAX
+            facts.append((field, _symbol_text(value, f"{symbol}: syminfo.{key}", limit)))
     try:
         for field, date, session in _session_rows(si):
             facts.append((field, str(date) if session is None else f"{date}={session}"))
@@ -4905,7 +4934,7 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
     n = int(report.trades_len)
     trades = _JSONRecordArray(lambda: (trade_at(i) for i in range(n)), n, trade_at)
     closed, wins, losses = 0, 0, 0
-    best, worst = 0.0, 0.0
+    best, worst = math.nan, math.nan  # none before the first close
     cum, peak, max_dd = 0.0, 0.0, 0.0
     for i in range(n):
         p = float(report.trades[i].pnl)
@@ -4919,6 +4948,9 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
         cum += p
         peak = _extreme(max, peak, cum)
         max_dd = _extreme(min, max_dd, cum - peak)
+    if closed and math.isnan(worst):
+        # A missing profit has no sign left in its row; the engine counted it.
+        wins, losses = int(report.metrics.all.num_wins), int(report.metrics.all.num_losses)
 
     # Computed trading metrics (ABI v2): all/longs/shorts trade stats + the
     # equity-curve-derived block (sharpe/sortino/cagr/calmar/...). See the
@@ -4978,8 +5010,8 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
             "magnifier_sub_bars_total":     int(report.magnifier_sub_bars_total),
             "magnifier_sample_ticks_total": int(report.magnifier_sample_ticks_total),
             "bar_magnifier_enabled":        bool(report.bar_magnifier_enabled),
-            **_annualization_block(
-                equity_curve, metrics, trades, window_anchor, initial_capital),
+            **{k: v for k, v in (applied_runtime or {}).items() if k == "list_limits"},
+            **_annualization_block(equity_curve, metrics, trades, window_anchor, initial_capital),
         },
         "trades": trades,
         "metrics": metrics,
@@ -5007,7 +5039,8 @@ def _validate_report_result(out: dict, *, validate_summary: bool = True,
                 ("max_drawdown", "trades.max_drawdown"),
                 ("commission", "trades.commission"),
             ):
-                if trade[key] is not None and not math.isfinite(trade[key]):
+                # A calculated value may be missing, the units may not.
+                if (key == "qty" if trade[key] is None else not math.isfinite(trade[key])):
                     raise RunFailure(f"the report result {field} is not finite",
                                      "report_result_invalid",
                                      {"field": field, "reason": "nonfinite"})
@@ -5775,7 +5808,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             "magnifier_dist":     args.magnifier_dist.strip().lower() or "endpoints",
             "magnifier_volume_weighted": vw_on,
             "trade_start_ms":     None,
-            "chart_tz":           args.chart_tz or "",
+            "chart_tz":           args.chart_tz or "", **_list_limits(args, settings_receipt),
         }
         if syminfo_applied:
             applied_runtime["syminfo"] = syminfo_applied
@@ -5889,7 +5922,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         _free_after_report(buffer, lambda: _free_sink_run(lib, state, report, sink))
         if detach_error is not None and sys.exc_info()[1] is None:
             raise _typed_failure(detach_error) or detach_error
-    status = _write_report(buffer, phases)
+    status = _write_report(_fits_container(buffer), phases)
     if status:
         return status
     try:
@@ -6434,7 +6467,7 @@ def _main(argv, binary_inputs) -> int:
             "magnifier_dist":     args.magnifier_dist.strip().lower() or "endpoints",
             "magnifier_volume_weighted": vw_on,
             "trade_start_ms":     args.trade_start_ms,
-            "chart_tz":           args.chart_tz or "",
+            "chart_tz":           args.chart_tz or "", **_list_limits(args, settings_receipt),
         }
         if syminfo_applied:
             applied_runtime["syminfo"] = syminfo_applied
@@ -6536,7 +6569,7 @@ def _main(argv, binary_inputs) -> int:
                            lambda: _free_sink_run(lib, state, report, sink))
         if detach_error is not None and sys.exc_info()[1] is None:
             raise _typed_failure(detach_error) or detach_error
-    status = _write_report(buffer, phases)
+    status = _write_report(_fits_container(buffer), phases)
     if status:
         return status
     if phases is not None:
@@ -6659,11 +6692,11 @@ def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
     if not hasattr(lib, "strategy_get_run_warnings"):
         return
 
-    def new_column():
+    def new_column(number):
         # A long list waits beside the report's own file; the jailed and fd
-        # routes may not create one.
+        # routes may not create one, so there it stays with the engine.
         if args.profile == "jailed" or getattr(sink, "fd_mode", False):
-            return _JSONTextColumn(resources)
+            return _EngineList(lib, state, number)
         resources._window_budget = _artifact_windows(resources if sink is None else sink)
         return _JSONColumn(resources, args.spill_dir if sink is None else sink.directory)
 
@@ -7422,7 +7455,7 @@ class _ReportSink:
         try:
             if not self.named:
                 os.close(handle)  # the engine and every reader open the path themselves
-            descriptor = ReportSinkC(ctypes.sizeof(ReportSinkC), 1, os.fsencode(self.path),
+            descriptor = ReportSinkC(ctypes.sizeof(ReportSinkC), 1, os.fsencode(_own_file(self.path)),
                                      run_id.encode("utf-8"), os.fsencode(self.directory))
             if lib.strategy_set_report_sink_v1(state, ctypes.byref(descriptor)) != 0:
                 failure = run_failure(lib, state)
@@ -8020,16 +8053,16 @@ class _BoundedJSONFile:
         # Only the final disk block is padded. Truncation removes the padding
         # before any reader can publish it. A partial window stays available
         # for append, e.g. a flush before the trailer/last delimiter.
-        aligned = (self.used + 4095) & ~4095
+        aligned, done = (self.used + 4095) & ~4095, 0
         self.buffer[self.used:aligned] = b"\0" * (aligned - self.used)
-        while True:
-            written = self.libc.pwrite(self.file.fileno(), self.address, aligned, self.base)
-            if written >= 0 or ctypes.get_errno() != 4:  # EINTR
-                break
-        if written < 0:
-            self._io_error()
-        if written != aligned:
-            raise OSError("short report artifact write")
+        while done < aligned:
+            count = _may_write(aligned - done)  # all of it without --work-file-limit
+            written = self.libc.pwrite(self.file.fileno(), self.address + done, count, self.base + done)
+            if written < 0 and ctypes.get_errno() != 4:  # EINTR
+                self._io_error()
+            if 0 <= written != count:
+                raise OSError("short report artifact write")
+            done += max(written, 0)
         if aligned != self.used:
             os.ftruncate(self.file.fileno(), self.size)
         if self.used == self.window:
@@ -8424,19 +8457,32 @@ class _JSONColumn(_JSONRecordArray):
                              {"reason": "scratch_io"}) from error
 
 
-class _JSONTextColumn(_JSONColumn):
-    """A column that is only written out, for the routes that create no file."""
+class _EngineList(_JSONRecordArray):
+    """A list in the run's warnings, for the routes that create no file.
 
-    def __init__(self, resources):
-        _JSONRecordArray.__init__(self, None, 0)
-        self.file = resources.enter_context(
-            io.TextIOWrapper(io.BytesIO(), encoding="ascii", newline=""))
-        self.empty = True
+    Its rows stay in the engine's own file and are only counted here. write()
+    has the engine hand out the whole text once more, so the run must live
+    until the report is written.
+    """
 
-    def append_ascii(self, data, *, row_count=1):
-        self.file.buffer.write(data if self.empty else b"," + data)
-        self.empty = False
-        self.length += row_count
+    def __init__(self, lib, state, number, destination=None):
+        super().__init__(None, 0)
+        self.lib, self.state, self.number = lib, state, number
+        self.destination = destination
+
+    def append_ascii(self, data):
+        if self.destination is not None:
+            _write_json_ascii(self.destination, b"," + data if self.length else data)
+        self.length += 1
+
+    def write(self, destination):
+        def new_column(number):
+            return again if number == self.number else _EngineList(self.lib, self.state, number)
+
+        again = _EngineList(self.lib, self.state, self.number, destination)
+        _read_warnings(self.lib, self.state, new_column)
+        if again.length != self.length:
+            raise OSError("the run's warnings could not be read again")
 
 
 def _json_temporary(resources, directory, window=None):
@@ -8571,6 +8617,12 @@ def _stream_json_value(value, destination):
         while chunk := value.file.read(64 * 1024):
             destination.write(chunk)
         destination.write("]")
+    elif isinstance(value, _EngineList):
+        if isinstance(destination, _DroppedText):
+            return  # every row was encoded once when it was counted
+        destination.write("[")
+        value.write(destination)
+        destination.write("]")
     elif isinstance(value, _JSONEquityArray) and _BULK_E_ENABLED:
         _stream_equity_array(value, destination)
     elif isinstance(value, _JSONRecordArray):
@@ -8700,7 +8752,7 @@ class _DroppedText:
 class _DirectReport:
     """A proven document that is serialized while it goes to the report channel.
 
-    Its rows are read from the run's arrays, so close() frees the run, once.
+    Its rows are read from the run, so close() frees the run, once.
     """
 
     def __init__(self, document):
@@ -8738,23 +8790,33 @@ class _DirectReport:
 
 
 def _free_after_report(prepared, free):
-    """Free the run now, or after the last byte of a report that reads its arrays."""
+    """Free the run now, or after the last byte of a report that reads its rows."""
     if isinstance(prepared, _DirectReport):
         prepared.release = free
     else:
         free()
 
 
+def _holds_engine_list(document):
+    return any(isinstance(value, _EngineList)
+               for warning in document.get("diagnostics", {}).get("warnings", ())
+               for value in warning["args"].values())
+
+
 def _prepare_report_json(document, resources, args, sink):
     # The jailed and fd routes may not create a report file.
-    if args.profile == "jailed" and sink is None:
+    fd_mode = getattr(sink, "fd_mode", False)
+    if args.profile == "jailed" and sink is None or fd_mode and _holds_engine_list(document):
         # Serialize once without keeping the text: whatever refuses the document
-        # does it here, before the first byte. The rows stay in the run's arrays.
+        # does it here, before the first byte. The rows stay in the run.
         _stream_json(document, _DroppedText())
+        if fd_mode:
+            # The caller may read the rows of the run to their end before it reads the report.
+            sink.close()
         report = _DirectReport(document)
         resources.callback(report.close)
         return report
-    if getattr(sink, "fd_mode", False):
+    if fd_mode:
         # Only the bounded summary; the rows went to the descriptor.
         buffer = resources.enter_context(io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n"))
         _stream_json(document, buffer)
@@ -8860,8 +8922,9 @@ def _sink_summary(report, sink, *, records=None):
         "win_rate_pct": round((wins / closed * 100.0) if closed else 0.0, 4),
         "net_pnl": _num(report.net_profit),
         "avg_trade": _num(float(report.net_profit) / closed) if closed else 0.0,
-        "best_trade": _num(best),
-        "worst_trade": _num(worst),
+        # Without a closed trade there is no best and no worst one.
+        "best_trade": _num(best) if closed else None,
+        "worst_trade": _num(worst) if closed else None,
         "max_drawdown": _num(max_dd),
         "bars_processed": int(report.input_bars_processed),
     }
@@ -9703,7 +9766,7 @@ class _ReplayCapture:
                         and os.path.samefile(self.path, self.primary_path))):
                 raise _request_invalid("primary and replay sinks must be separate files", "arguments")
             if lib.strategy_set_report_replay_v1(
-                    state, os.fsencode(self.path), self.run_id.encode("utf-8")) != 0:
+                    state, os.fsencode(_own_file(self.path)), self.run_id.encode("utf-8")) != 0:
                 _check_bench_run(lib, state)
                 raise _engine_invariant("the fresh strategy refused report replay")
         except BaseException:
@@ -10245,11 +10308,11 @@ def _trade_start_ms(text):
     try:
         stamp = int(text)
     except ValueError:
-        pass
-    else:
-        if _INT64_MIN <= stamp < 1 << 63:
-            return stamp
-    raise argparse.ArgumentTypeError(f"invalid int value: {text!r}")
+        stamp = None
+    if stamp is not None and _INT64_MIN <= stamp < 1 << 63:
+        return stamp
+    raise argparse.ArgumentTypeError(
+        f"invalid int value: {text!r} (takes {_INT64_MIN} to {(1 << 63) - 1} milliseconds)")
 
 
 def _nonnegative_int64(text, description):
@@ -10262,6 +10325,14 @@ def _nonnegative_int64(text, description):
 
 def _output_series_count(text):
     return _nonnegative_int64(text, "series count")
+
+
+def _array_elements_count(text):
+    return _nonnegative_int64(text, "array-element count")
+
+
+def _matrix_elements_count(text):
+    return _nonnegative_int64(text, "matrix-element count")
 
 
 def _map_pairs_count(text):
@@ -10306,9 +10377,10 @@ def _parse_output_series_limit(parser, argv):
         help="Maximum declared output series (N >= 0); 0 or omitted means no limit.")
     parser.add_argument(
         "--limit-map-pairs", dest="max_map_pairs", type=_map_pairs_count,
-        default=None, metavar="N",
-        help="Maximum distinct pairs per map; 0 or omitted means no limit. "
-             "Use 50000 for TradingView parity.")
+        default=os.environ.get("PINEFORGE_LIMIT_MAP_PAIRS"), metavar="N",
+        help="Maximum distinct pairs per map; 0 means no limit. Defaults to "
+             "PINEFORGE_LIMIT_MAP_PAIRS, then 50000 for a converted script and no limit "
+             "for a native strategy.")
     parser.add_argument(
         "--limit-ta-lookback", dest="ta_lookback", type=_ta_lookback_count,
         default=os.environ.get("PINEFORGE_LIMIT_TA_LOOKBACK"), metavar="N",
@@ -10317,10 +10389,35 @@ def _parse_output_series_limit(parser, argv):
              "or unlimited without it.")
     previous = tuple(s for s in parser._option_string_actions if s.startswith("--"))
     parser.add_argument(
+        "--limit-array-elements", dest="max_array_elements", type=_array_elements_count,
+        default=os.environ.get("PINEFORGE_LIMIT_ARRAY_ELEMENTS"), metavar="N",
+        help="Maximum elements per array; 0 means no limit. Defaults to "
+             "PINEFORGE_LIMIT_ARRAY_ELEMENTS, then 100000 for a converted script and no limit "
+             "for a native strategy.")
+    parser.add_argument(
+        "--limit-matrix-elements", dest="max_matrix_elements", type=_matrix_elements_count,
+        default=os.environ.get("PINEFORGE_LIMIT_MATRIX_ELEMENTS"), metavar="N",
+        help="Maximum cells per matrix; 0 means no limit. Defaults to "
+             "PINEFORGE_LIMIT_MATRIX_ELEMENTS, then 100000 for a converted script and no limit "
+             "for a native strategy.")
+    parser.add_argument(
         "--memory-limit", type=_memory_bytes, metavar="BYTES",
         default=os.environ.get("PINEFORGE_MEMORY_LIMIT_BYTES"),
         help="Total run store bytes; overrides PINEFORGE_MEMORY_LIMIT_BYTES.")
-    return _parse_process_memory(parser, _legacy_abbreviations(argv, previous, previous + ("--memory-limit",)))
+    # A prefix that is unique without these three keeps its meaning.
+    every = tuple(s for s in parser._option_string_actions if s.startswith("--"))
+    return _parse_process_memory(parser, _legacy_abbreviations(argv, previous, every))
+
+
+def _list_limits(args, receipt):
+    """{"list_limits": {...}} with each bound on the run's own lists that is not its default,
+    0 for none; {} when all are. The strategy's settings receipt names them. A library
+    without a receipt has no defaults, so there it is each number given."""
+    limits = receipt.get("list_limits") if receipt is not None else {
+        name: getattr(args, "max_" + name)
+        for name in ("array_elements", "matrix_elements", "map_pairs")
+        if getattr(args, "max_" + name, None)}
+    return {"list_limits": limits} if limits else {}
 
 
 def _output_series_limit_functions(lib, maximum):
@@ -10371,37 +10468,44 @@ def _create_strategy_with_output_limit(lib, checked: bool, max_output_series=Non
         setter(None, error, len(error))
 
 
-def create_strategy(lib, checked: bool, max_output_series=None, max_map_pairs=None):
-    """Install map policy before construction, then restore the thread default."""
-    if max_map_pairs == 0:
-        max_map_pairs = None
-    name = "pf_map_pairs_limit_set_checked"
-    if not hasattr(lib, name):
-        if max_map_pairs is not None:
-            raise StrategyLibraryError(
-                f"the library lacks {name}; rebuild to configure map pairs",
-                {"reason": "symbol_missing", "missing": name})
-        return _create_strategy_with_output_limit(lib, checked, max_output_series)
-    setter = getattr(lib, name)
-    setter.argtypes = [ctypes.POINTER(ctypes.c_int64), ctypes.c_char_p, ctypes.c_size_t]
-    setter.restype = ctypes.c_int
-    maximum = None if max_map_pairs is None else ctypes.c_int64(max_map_pairs)
+def create_strategy(lib, checked: bool, max_output_series=None, max_map_pairs=None,
+                    max_array_elements=None, max_matrix_elements=None):
+    """Install the bounds on the strategy's own lists before construction, then take them back.
+    None leaves the default of the kind of strategy, 0 takes the bound away."""
     error = ctypes.create_string_buffer(_SETTINGS_ERROR_CAPACITY)
-    if setter(None if maximum is None else ctypes.byref(maximum),
-              error, len(error)) != PF_SETTINGS_OK:
-        raise _request_invalid(
-            "error: --limit-map-pairs: " + _c_text(error.value), "arguments")
+    setters = []
+    for words, name, maximum, missing in (
+            ("array elements", "pf_array_elements_limit_set_checked", max_array_elements, {}),
+            ("matrix elements", "pf_matrix_elements_limit_set_checked", max_matrix_elements, {}),
+            ("map pairs", "pf_map_pairs_limit_set_checked", max_map_pairs,
+             {"missing": "pf_map_pairs_limit_set_checked"})):
+        if hasattr(lib, name):
+            setter = getattr(lib, name)
+            setter.argtypes = [ctypes.POINTER(ctypes.c_int64), ctypes.c_char_p, ctypes.c_size_t]
+            setter.restype = ctypes.c_int
+            setters.append((setter, words, maximum))
+        elif maximum or maximum == 0 and words != "map pairs":  # maps have no end without a setter
+            raise StrategyLibraryError(
+                f"the library lacks {name}; rebuild to configure {words}",
+                {"reason": "symbol_missing", **missing})
     try:
+        for setter, words, maximum in setters:
+            setting = None if maximum is None else ctypes.byref(ctypes.c_int64(maximum))
+            if setter(setting, error, len(error)) != PF_SETTINGS_OK:
+                option = "--limit-" + words.replace(" ", "-")
+                raise _request_invalid(f"error: {option}: " + _c_text(error.value), "arguments")
         return _create_strategy_with_output_limit(lib, checked, max_output_series)
     finally:
-        # The native consumer and constructor-created maps retain the policy;
-        # callbacks reinstall that host's value before creating later maps.
-        setter(None, error, len(error))
+        # The run keeps the bounds it took at its birth and puts them in force
+        # around each call of the script.
+        for setter, _, _ in setters:
+            setter(None, error, len(error))
 
 
 def _create_strategy_with_ta_lookback(lib, checked, args):
     maximum = getattr(args, "ta_lookback", None)
-    options = (getattr(args, "max_output_series", None), getattr(args, "max_map_pairs", None))
+    options = tuple(getattr(args, name, None) for name in (
+        "max_output_series", "max_map_pairs", "max_array_elements", "max_matrix_elements"))
     name = "pf_ta_lookback_limit_set_checked"
     setter = getattr(lib, name, None)
     if setter is None:
@@ -10504,11 +10608,17 @@ def _strategy_load_path(so_path: Path) -> str:
 # caller makes, and its report goes out in pieces. So the area is a part of the number, and
 # the plan names the size that it should have as scratch_area_bytes.
 #
-# --work-file-limit hands the engine the most bytes that a run's work files may hold.
+# --work-file-limit hands the engine the most bytes that a run's work files may hold. The engine
+# sums only its own files, so this program sums all of them before it writes to one of its own.
 # --memory-record leaves one line about the run in a file, with or without a limit.
+#
+# --container-memory-limit is one number for a container whose files lie in its memory, or "auto"
+# for the limit that the system has set. The program and all files of the run share it, a report
+# that goes into a file among them, and what no run can do without comes first.
 
 _MEMORY_OPTIONS = ("--memory-plan", "--process-memory-limit", "--memory-record", "--chart-bars",
-                   "--aux-bars", "--work-file-limit")
+                   "--aux-bars", "--work-file-limit", "--container-memory-limit")
+_CONTAINER_GROUP = "/sys/fs/cgroup"  # where the system shows the limits of this container
 _MEBIBYTE = 1024 * 1024
 _STACK_BYTES = 8 * _MEBIBYTE  # the usual soft limit, counted whole
 # What the program holds at its start beside its files and its stack. Two starts differ by
@@ -10530,7 +10640,7 @@ _BAR_BYTES = 48
 _FEED_BAR_BYTES = 48 + 8
 _OWN_FEED_BAR_BYTES = 48 + 8 + 48
 _AUX_BAR_BYTES = 48 + 48
-_AUX_WINDOW_BYTES = 256 * 1024  # the engine's three windows on an auxiliary feed
+_AUX_WINDOW_BYTES = 256 * 1024  # the engine's windows beside an auxiliary feed
 # The closed profile's tables have two roots of 16 bytes for each bar of the chart, in whole pages
 # (docs/pages/scratch-tables.md). The engine counts the rest of them.
 _TABLE_BAR_BYTES = 2 * 16
@@ -10540,7 +10650,8 @@ _SYMBOL_BYTES = 384 * 1024
 _FEED_BYTES = 64 * 1024  # its names and record, and its two arrays rounded up to pages
 _MANY_BARS = 1 << 30  # from far fewer on, the engine's answer stays the same
 # What a container holds beside this program: the shell that waits and the system's own pages,
-# small files and the rounding of all files, and the second Python of a report channel.
+# small files and the rounding of all files, and the second Python of a report channel. The library
+# and the generated source lie there too.
 _CONTAINER_BYTES = 8 * _MEBIBYTE
 _SMALL_FILES_BYTES = 4 * _MEBIBYTE
 _CHANNEL_BYTES = 32 * _MEBIBYTE
@@ -10556,10 +10667,12 @@ _CHART_BAR_WORK_BYTES = 1856
 _CHART_BAR_REPORT_BYTES = 704
 _SERIES_REPORT_BYTES = 24
 _SERIES_WORK_BYTES = 3 * _SERIES_REPORT_BYTES
-# What a bar of another feed leaves in work files. The engine also copies an auxiliary feed there.
+# What a bar of another feed leaves in work files. Beside an auxiliary feed, which counts at least
+# as many bars as the chart, the numbers of the first and last row of each chart bar lie there.
 _FEED_BAR_ROOM_BYTES = 8
-_AUX_BAR_ROOM_BYTES = 8 + 48
+_AUX_BAR_ROOM_BYTES = 2 * 8
 _WORK_FILE_VARIABLE = "PINEFORGE_WORK_FILE_LIMIT_BYTES"
+_WORK_FILE_STEP_BYTES = 15 * 64 * 1024  # WorkFiles::step in include/pineforge/detail/work_files.hpp
 # The bits of open_places in src/memory_plan.hpp: where a run can go above the count.
 _OPEN_PLACES = {
     0: "exit names", 1: "exits on open lots", 2: "session texts", 3: "text patterns",
@@ -10608,8 +10721,15 @@ class _ProcessMemory:
         self.program = self.outside = self.engine = self.places = 0
         self.store_minimum = self.store_most = self.store_bytes = 0
         self.arena = self.report = self.windows = self.outputs = 0
-        self.warning_text = self.warning_rows = self.held_text = 0
+        self.warning_text = self.warning_rows = 0
+        self.makes_no_file = False
+        self.contained, self.container, self.file_share = False, None, None
+        self.usual_container = self.smallest_container = self.command_files = 0
+        self.made_area = self.named_area = 0
         self.host_limits, self.host_files = [], os.environ.get(_WORK_FILE_VARIABLE)
+        self.file_most = self.files_refused = None
+        self.named_files, self.files_before = [], {}
+        self.files_peak, self.files_unseen = 0, _WORK_FILE_STEP_BYTES  # the engine writes first
         return self
 
     def __exit__(self, kind, error, tb):
@@ -10749,10 +10869,12 @@ class _ProcessMemory:
             # is read in blocks of 4,096 rows, times included.
             self.outputs = (12 * len(_outputs_manifest(lib, state))
                             + (3 + self.series) * 128 * 1024 + _MEBIBYTE)
-        if args.report_sink_fd is not None:
+        # Where the run makes no file, the list of the warnings stays in the engine's.
+        self.makes_no_file = self.closed or args.report_sink_fd is not None
+        if args.report_sink_fd is not None and not self.warning_text:
             self.report = _MEBIBYTE  # a summary; the rows go to the descriptor
-        elif args.profile == "jailed":
-            # The rows stay in the run's arrays. One 1 MiB piece on its way out exists as text,
+        elif self.makes_no_file:
+            # The rows stay in the run. One 1 MiB piece on its way out exists as text,
             # encoded and once more as its unsent rest, beside a batch of 256 KiB, joined and in
             # parts, and up to 4,096 short texts.
             self.report = 4 * _MEBIBYTE
@@ -10762,17 +10884,16 @@ class _ProcessMemory:
             self.windows = budget.worst_case_bytes
             # One 1 MiB piece on its way out exists as bytes, as text and encoded.
             self.report = self.windows + 3 * _MEBIBYTE
-        # Where the run makes no file that list waits as text, with up to an eighth of free room.
-        # Beside a row descriptor the finished report is held once more as a whole.
-        copies = 2 if args.report_sink_fd is not None else 1 if self.closed else 0
-        self.held_text = copies * (self.warning_text + self.warning_text // 8)
         if args.report_sink_fd is not None or args.profile != "jailed" and args.metrics_only is None:
             self.report += _REPORT_WRITER_BYTES
         if args.generated_cpp is not None:
             with suppress(OSError):  # the fingerprint has its own answer for a missing file
                 self.report += 3 * os.path.getsize(args.generated_cpp)
+        for path in filter(None, (args.so, args.generated_cpp)):
+            with suppress(OSError):
+                self.command_files += os.path.getsize(path)
         arena = os.environ.get("PF_SCRATCH_ARENA_BYTES", "")
-        self.arena = int(arena) if arena.isascii() and arena.isdecimal() else 0
+        self.arena = self.made_area = int(arena) if arena.isascii() and arena.isdecimal() else 0
         if self.closed and not self.arena:  # a plan before the caller has made the area
             self.arena = self.scratch_area()
 
@@ -10800,7 +10921,7 @@ class _ProcessMemory:
     def counts(self):
         """(bytes for each one, how many) of everything that the number grows with."""
         tables = _TABLE_BAR_BYTES if self.closed else 0
-        return {"chart_bar_bytes": (_BAR_BYTES + tables + self.held_text, self.chart_rows),
+        return {"chart_bar_bytes": (_BAR_BYTES + tables, self.chart_rows),
                 "feed_bar_bytes": (_FEED_BAR_BYTES, sum(self.symbol_rows)),
                 "own_feed_bar_bytes": (_OWN_FEED_BAR_BYTES, self.own_rows),
                 "aux_bar_bytes": (_AUX_BAR_BYTES, self.aux_rows),
@@ -10839,9 +10960,10 @@ class _ProcessMemory:
 
     def work_bar(self):
         """What a bar of the chart leaves in the run's own files. The list of the warnings lies
-        there as the engine's rows and text, in a list file and in the finished report."""
+        there as the engine's rows and text and, where the run makes files for its report, in a
+        list file and in the finished report."""
         return (_CHART_BAR_WORK_BYTES + _SERIES_WORK_BYTES * self.series + self.warning_rows
-                + (0 if self.held_text else 2 * self.warning_text))
+                + (0 if self.makes_no_file else 2 * self.warning_text))
 
     def work_files(self):
         """What the run's own files may hold while it goes on."""
@@ -10851,7 +10973,8 @@ class _ProcessMemory:
 
     def file_limit(self):
         """All room for the run's own files. The report is written when the engine's files are
-        gone, so until then they can have its room too."""
+        gone, so until then they can have its room too. Beside a list that stays with the engine
+        both are there at once, each in its own room."""
         return _SMALL_FILES_BYTES + self.work_files() + self.report_bar() * self.chart_rows
 
     def scratch_area(self):
@@ -10872,16 +10995,112 @@ class _ProcessMemory:
 
     def beside_program(self):
         """What the container holds beside this program."""
-        return _CONTAINER_BYTES + _SMALL_FILES_BYTES + (_CHANNEL_BYTES if self.channel else 0)
+        return (_CONTAINER_BYTES + _SMALL_FILES_BYTES + self.command_files
+                + (_CHANNEL_BYTES if self.channel else 0))
+
+    def share_container(self):
+        """First comes what no run can do without: the program's smallest number, the bar files and
+        the small files, and what lies beside the program. When the rest is enough for all that a
+        plan names, the program and the files both get that and half of what is left over. When it
+        is not, both get half of the rest, and what one of them has more than its room goes to the
+        other."""
+        least, trades = self.minimum(), self.files() - self.bar_files
+        room = max(0, self.number - least)
+        # With what lifts the usual container to whole MiB, so that there both get their usual numbers.
+        taken = self.usual_container - self.number - trades
+        if self.closed:  # its work files lie in the area, which is a part of its number
+            self.arena = _LEAST_AREA_BYTES
+            trades, least = least - self.minimum(), self.minimum()
+        left = max(0, self.container - taken)
+        rest, planned = max(0, left - least), room + trades
+        program_gets = (room + (rest - planned) // 2 if rest >= planned
+                        else min(room, rest - min(trades, rest // 2)))
+        files_get = rest - program_gets
+        if self.closed:
+            # The largest area, in whole MiB, that fits with its spare.
+            self.arena += (files_get * 50 // 51 // _MEBIBYTE + 1) * _MEBIBYTE
+            while self.arena > _LEAST_AREA_BYTES and self.minimum() > least + files_get:
+                self.arena -= _MEBIBYTE
+            self.named_area, self.arena = self.arena, self.made_area or self.arena
+            self.number, least, files_get = self.total(), self.minimum(), 0
+        self.limit, self.file_share = left - files_get, _SMALL_FILES_BYTES + files_get
+        self.smallest_container = _whole_mebibytes(taken + least)
 
     def limit_work_files(self, most):
-        """The engine finds its limit as a plain number in the environment. It has to stand there
-        before the library is loaded."""
-        os.environ[_WORK_FILE_VARIABLE] = str(most)
+        """The engine finds its limit as a plain number in the environment, where a run starts. The
+        files of a closed run lie in its area. A file without a name that is open by now is the
+        host's."""
+        if not self.closed:
+            os.environ[_WORK_FILE_VARIABLE] = str(most)
+        if self.file_most is None:
+            self.files_before = self.open_files()
+        self.file_most = most
+
+    def open_files(self):
+        """The bytes in use of each work file: those open here that have no name any more, and the
+        sinks by their name. A memory file is none, it holds rows that count with the stores."""
+        found = []
+        for path in self.named_files:
+            with suppress(OSError):
+                found.append(os.stat(path))
+        for number in os.listdir("/dev/fd"):
+            with suppress(OSError):  # the one that the listing itself had open
+                file = os.fstat(int(number))
+                if not file.st_nlink and not os.path.realpath(f"/dev/fd/{number}").startswith("/memfd:"):
+                    found.append(file)
+        return {(file.st_dev, file.st_ino): file.st_blocks * 512
+                for file in found if stat.S_ISREG(file.st_mode)}
+
+    def admit(self, count):
+        """How much of a write to a file of this program may go in one piece. The run's files are
+        summed again before more than one step could have been added to them."""
+        count = min(count, _WORK_FILE_STEP_BYTES)
+        if self.files_refused is None and self.files_unseen + count > _WORK_FILE_STEP_BYTES:
+            self.sum_files(count)
+        self.refuse_files()
+        self.files_unseen += count
+        return count
+
+    def sum_files(self, requested, more=0, stage="assembly", artifact="json"):
+        """All files of the run as they stand, and what comes with them."""
+        used = more + sum(size for file, size in self.open_files().items() if file not in self.files_before)
+        self.files_peak, self.files_unseen = max(self.files_peak, used), 0
+        if used > self.file_most:
+            self.files_refused = {
+                "resource": "scratch_bytes", "stage": stage, "artifact": artifact,
+                "limit": self.file_most, "used": used, "requested": requested, "peak": self.files_peak}
+
+    def refuse_files(self):
+        if self.files_refused is not None:  # it stays: no later write of the run goes through
+            raise RunFailure(f"the run's work files need more than their limit of {self.file_most} bytes; "
+                             "raise --work-file-limit", "run_resource_quota_exceeded", self.files_refused)
+
+    def admit_report(self, report):
+        """Whether a report that goes into a file fits beside the files that still stand. Its size
+        is known before its first byte, and this program's own copy is one of those files."""
+        output = None
+        with suppress(AttributeError, OSError, TypeError, ValueError):  # no file of the system
+            output = os.fstat(sys.stdout.fileno() if _REPORT_OUTPUT is None else _REPORT_OUTPUT.fd)
+        if output is None or not stat.S_ISREG(output.st_mode):
+            return
+        size = _report_size(report)
+        self.sum_files(size, output.st_blocks * 512 + -(-size // 4096) * 4096, "publication", "stdout")
+        self.refuse_files()
 
     def share_out(self, args):
         """Give the stores half of what the limit leaves above the minimum, or all but the
-        script's 16 MiB when that is more, and refuse a limit below the minimum."""
+        script's 16 MiB when that is more, and refuse a limit below the minimum, or a container."""
+        if self.container is not None and self.container < self.smallest_container and not self.planning:
+            usual = max(self.usual_container, self.smallest_container)
+            raise RunFailure(
+                f"the container has {_in_mebibytes(self.container)}, and this run needs at least "
+                f"{_in_mebibytes(self.smallest_container)}: {self.named_parts(self.store_minimum)}, "
+                f"bar files {self.bar_files}, small files {_SMALL_FILES_BYTES}, beside the program "
+                f"{self.beside_program() - _SMALL_FILES_BYTES}; a container of {_in_mebibytes(usual)} "
+                f"has room for a closed trade on every bar; {self.advice()}",
+                "setting_rejected",
+                {"input": "container_memory_limit", "reason": "value_below_minimum",
+                 "minimum_bytes": str(self.smallest_container)})
         limit = self.number if self.limit is None else self.limit
         minimum = self.minimum()
         if limit < minimum and not self.planning:
@@ -10911,7 +11130,8 @@ class _ProcessMemory:
             try:
                 resource.setrlimit(name, (most, hard))
             except (OSError, ValueError) as error:
-                raise _request_invalid("error: --process-memory-limit: the system does not let "
+                option = "--container-memory-limit" if self.contained else "--process-memory-limit"
+                raise _request_invalid(f"error: {option}: the system does not let "
                                        f"this process limit itself: {error}", "arguments") from None
             self.host_limits.append((name, (soft, hard)))
 
@@ -10926,28 +11146,45 @@ class _ProcessMemory:
 
     def advice(self):
         places = self.not_in_full()
-        return "raise --process-memory-limit" + (f"; not counted in full: {places}" if places else "")
+        return (("give the run a larger container" if self.contained else "raise --process-memory-limit")
+                + (f"; not counted in full: {places}" if places else ""))
 
     def out_of_memory(self):
         """The sentence of a limited run whose memory ran out."""
-        return (f"the run needed more memory than its limit of {self.limit} bytes, shared out as "
+        its = (f"share of {_in_mebibytes(self.limit)} in a container of {_in_mebibytes(self.container)}"
+               if self.contained else f"limit of {self.limit} bytes")
+        return (f"the run needed more memory than its {its}, shared out as "
                 f"{self.named_parts(self.store_bytes)}; {self.advice()}")
+
+    def share_advice(self, told):
+        """The sentence about the limit for work files, for a run that has it from its container."""
+        option = "; raise --work-file-limit"  # nobody has set this one here
+        if not self.contained or option not in told:
+            return told
+        container, share = _in_mebibytes(self.container), _in_mebibytes(self.file_share)
+        return told.replace(option, (
+            f"; in a container of {container} a closed run has only {share} for files outside its area: "
+            "send its report into a pipe" if self.closed else
+            f"; their share of a container of {container} is {share}: give the run a larger container"))
 
     def line(self):
         """The plan. Its formula gives the numbers for any counts of bars, symbols and feeds: the
         fixed bytes, the counted ones and a fiftieth of these, and for a container whose files
         lie in memory the bytes of the files. In the closed profile the scratch area is one more
         count, and one number is for both kinds of container: only the bars are files there."""
-        files, around, places = self.files(), self.beside_program(), self.not_in_full()
-        container = _whole_mebibytes(self.number + around + files)
+        around, places = self.beside_program(), self.not_in_full()
         document = {"program_name": "run_json.py", **self.parts(), "stores": self.store_bytes,
                     "minimum_bytes": self.minimum(), "total_bytes": self.number,
-                    "files_bytes": files, "container_bytes": container,
-                    "container_disk_bytes": container if self.closed
+                    "files_bytes": self.files(), "container_bytes": self.usual_container,
+                    "container_disk_bytes": self.usual_container if self.closed
                     else _whole_mebibytes(self.number + around)}
         if self.closed:
-            document["scratch_area_bytes"] = self.scratch_area()
-        if self.limit is not None:
+            document["scratch_area_bytes"] = self.named_area or self.scratch_area()
+        if self.contained:  # what a container of this size leaves to its files and to the program
+            document["container_memory_limit"] = self.container
+            if not self.closed:
+                document["work_file_limit"] = self.file_share
+        if self.contained or self.limit is not None:
             document["process_memory_limit"] = self.limit
         document["open"] = {"engine": places} if places else {}
         fixed = self.number - self.counted() - self.counted() // 50
@@ -10964,6 +11201,82 @@ class _ProcessMemory:
 
 def _whole_mebibytes(size):
     return -(-size // _MEBIBYTE) * _MEBIBYTE
+
+
+def _in_mebibytes(size):
+    """For a sentence: a container is ordered in MiB."""
+    return f"{size // _MEBIBYTE} MiB ({size} bytes)"
+
+
+def _container_limit(root):
+    """The memory that the system gives this container, from the files under `root`, or None when
+    it has set no limit."""
+    for name in ("memory.max", "memory/memory.limit_in_bytes"):
+        try:
+            with open(os.path.join(root, name), encoding="ascii", errors="replace") as file:
+                text = file.readline().rstrip("\n")
+        except OSError:
+            continue
+        # The older file writes that there is no limit as the most whole pages that its number can hold.
+        most = ((1 << 63) - 1) // mmap.PAGESIZE * mmap.PAGESIZE
+        return int(text) if text.isdecimal() and int(text) < most else None
+    return None
+
+
+def _files_in_memory(directory):
+    """Whether files in this folder are memory. Without one it is the folder that a run takes by
+    itself. Below an overlay a folder does not say so, but the pages of a mapped file do: Linux
+    counts them as RssShmem then, and as RssFile on a disk. It can show them late, so up to 8 MiB
+    are mapped until it does. An error leaves the question open, and that counts as no."""
+    names, views = (b"RssShmem:", b"RssFile:"), []
+
+    def pages():
+        with open("/proc/self/status", "rb") as source:
+            sizes = {line.split()[0]: int(line.split()[1]) * 1024 for line in source
+                     if line.startswith(names)}
+        return [sizes[name] for name in names]
+
+    with suppress(Exception), tempfile.TemporaryFile(
+            dir=_disk_report_directory(directory), buffering=0) as file:
+        before = pages()
+        for size in range(_MEBIBYTE, 8 * _MEBIBYTE + 1, _MEBIBYTE):
+            file.write(bytes(_MEBIBYTE))  # first, so that a full disk is an error and no signal
+            views.append(mmap.mmap(file.fileno(), _MEBIBYTE, prot=mmap.PROT_READ,
+                                   offset=size - _MEBIBYTE))
+            views[-1][::mmap.PAGESIZE]  # one byte of every page
+            grown = [now - then for now, then in zip(pages(), before)]
+            # Less than half can be the program's own files, which are mapped too.
+            if 2 * max(grown) >= size:
+                return grown[0] > grown[1]
+    return False
+
+
+class _CountedText:
+    """Take the text of a document and keep only its size. No _DroppedText, for which lists that
+    were read before are not written at all."""
+    size = 0
+
+    def write(self, text):
+        self.size += len(text)
+        return len(text)
+
+
+def _report_size(report):
+    """The bytes of a finished report, whose text is ASCII."""
+    if isinstance(report, _DirectReport):
+        text = _CountedText()
+        _stream_json(report.document, text)
+        return text.size + 1  # with the end of its line
+    if isinstance(report, io.TextIOWrapper):
+        return report.buffer.getbuffer().nbytes
+    return report.size
+
+
+def _fits_container(report):
+    """A finished report on its way out. In a container it first has to fit into the share for files."""
+    if _PROCESS_MEMORY is not None and _PROCESS_MEMORY.contained:
+        _PROCESS_MEMORY.admit_report(report)
+    return report
 
 
 def _memory_status():
@@ -11100,12 +11413,61 @@ def _memory_probe(lib, args, inputs, overrides, volume_weighted, groups=()):
     return state
 
 
+def _given_container(args, planning):
+    """The memory of the container that --container-memory-limit names. A plan goes on where the
+    system has set no limit. A run is refused there, and where not all of its files would count."""
+    option = "--container-memory-limit"
+    for beside, reason in (
+            (args.process_memory_limit is not None or args.work_file_limit is not None,
+             "--process-memory-limit or --work-file-limit: it sets both"),
+            (not planning and isinstance(_REPORT_OUTPUT, _CandidateOutput),
+             "a report channel: it keeps files of its own"),
+            (not planning and args.profile != "jailed" and "PF_SCRATCH_ARENA_FD" in os.environ,
+             "a scratch area without --profile jailed: the engine does not count its files beside it"),
+            (not planning and os.environ.get("PF_RUN_QUOTA_MODE") == "managed",
+             "a quota of the host: the engine does not count its files beside it")):
+        if beside:
+            raise _request_invalid(f"error: {option} cannot be combined with {reason}",
+                                   "arguments", exit_status=2)
+    given = args.container_memory_limit
+    if given == "auto":
+        given = _container_limit(_CONTAINER_GROUP)
+        if given is None and not planning:
+            raise _request_invalid(
+                f"error: {option} auto: the system has set no memory limit for this container; write "
+                "its memory in bytes in place of auto", "arguments", exit_status=2)
+    return given
+
+
+def _look_at_files(args, limit):
+    """Where the files of a run are memory, a limit for the program alone can't keep the whole
+    inside, so it is refused. A run without a limit gets one line there when the system has set one
+    for its container. Only a run that could take --container-memory-limit is looked at."""
+    if (args.validate_window_only or args.profile == "jailed" or "PF_SCRATCH_ARENA_FD" in os.environ
+            or os.environ.get("PF_RUN_QUOTA_MODE") == "managed"
+            or isinstance(_REPORT_OUTPUT, _CandidateOutput)):
+        return
+    size = _container_limit(_CONTAINER_GROUP) if limit is None else None
+    if limit is None and size is None or not _files_in_memory(args.spill_dir):
+        return
+    if limit is not None:
+        raise _request_invalid(
+            "error: --process-memory-limit holds the program alone, and in "
+            f"{_disk_report_directory(args.spill_dir)} the files of this run are memory too; set "
+            "--container-memory-limit in its place", "arguments", exit_status=2)
+    print(f"run_json: the container has {_in_mebibytes(size)}, and the files of this run count in it, "
+          "because they are memory too; --container-memory-limit auto, or "
+          "PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto, keeps the run and its files inside",
+          file=sys.stderr)
+
+
 def _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples):
     """Count every part before a bar is read. A plan is complete here. A limit below the
     minimum is refused, a sufficient one is in force from here on. Returns at once when no
     option asks for the number."""
     planning = getattr(args, "memory_plan", False)
     limit = getattr(args, "process_memory_limit", None)
+    contained = getattr(args, "container_memory_limit", None) is not None
     work_files = getattr(args, "work_file_limit", None)
     memory = _PROCESS_MEMORY
     recorded = memory is not None and memory.record is not None
@@ -11114,17 +11476,21 @@ def _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples):
                                "area has a size of its own", "arguments", exit_status=2)
     if work_files not in (None, "auto"):
         memory.limit_work_files(work_files)
-    counted = limit is not None or work_files == "auto" or recorded
+    if not (planning or contained or work_files is not None):
+        _look_at_files(args, limit)
+    counted = limit is not None or contained or work_files == "auto" or recorded
     if not planning and (not counted or args.validate_window_only):
         return  # a validation runs no strategy
     for name in ("validate_window_only", "run_phase_fd"):
         if planning and getattr(args, name) not in (None, False):
             raise _request_invalid("error: --memory-plan cannot be combined with --"
                                    + name.replace("_", "-"), "arguments", exit_status=2)
-    limited = limit is not None and not planning
+    limited = (limit is not None or contained) and not planning
     memory.planning, memory.store_limit = planning, args.memory_limit
     memory.limit = None if limit == "auto" else limit
-    memory.closed = args.profile == "jailed"
+    memory.closed, memory.contained = args.profile == "jailed", contained
+    if contained:
+        memory.container = _given_container(args, planning)
     _load_late_parts(args, limited)
     groups = memory.count_files(args)
     if work_files == "auto":
@@ -11144,12 +11510,19 @@ def _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples):
     if work_files == "auto":  # once more: only the library names its recorded series
         memory.limit_work_files(memory.file_limit())
     memory.measure_program(limited)
+    if contained and memory.closed:  # its area follows from the container, not from what is there
+        memory.arena = memory.scratch_area()
     memory.number = memory.total()
+    memory.usual_container = _whole_mebibytes(memory.number + memory.beside_program() + memory.files())
+    if memory.container is not None:
+        memory.share_container()
     if limit == "auto":
         memory.limit = memory.number
     memory.share_out(args)
     if planning:
         raise _MemoryPlanned(memory.line())
+    if contained:
+        memory.limit_work_files(memory.file_share)
     if limited:
         memory.stop_at_limit()
 
@@ -11166,6 +11539,20 @@ def _noted_trades(document):
     if _PROCESS_MEMORY is not None and _PROCESS_MEMORY.record is not None:
         _PROCESS_MEMORY.trades = document["summary"]["total_trades"]
     return document
+
+
+def _own_file(path):
+    """The path of a report file, which counts with the run's work files."""
+    if _PROCESS_MEMORY is not None:
+        _PROCESS_MEMORY.named_files.append(path)
+    return path
+
+
+def _may_write(count):
+    """How many of these bytes may go into a work file in one piece."""
+    if _PROCESS_MEMORY is None or _PROCESS_MEMORY.file_most is None:
+        return count
+    return _PROCESS_MEMORY.admit(count)
 
 
 def _memory_limited():
@@ -11203,8 +11590,11 @@ def _memory_failure(failure):
         return memory.out_of_memory(), code, {}
     if (args or {}).get("reason") == "arena_exhausted":
         text += (f": the scratch area has {memory.arena} bytes, the memory plan of this run asks for "
-                 f"{memory.scratch_area()} (scratch_area_bytes)")
-    return text, code, args
+                 f"{memory.named_area or memory.scratch_area()} (scratch_area_bytes)")
+        if memory.contained:
+            text += (f" in a container of {_in_mebibytes(memory.container)}: "
+                     "give the run a larger container")
+    return memory.share_advice(text), code, args
 
 
 def _memory_main(argv, binary_inputs):
@@ -11221,6 +11611,8 @@ def _memory_main(argv, binary_inputs):
             raise
         _PROCESS_MEMORY.free_reserve()
         if not _memory_ran_out(error):
+            if isinstance(error, RunFailure):  # its text is all that it has in args
+                error.args = (_PROCESS_MEMORY.share_advice(str(error)),)
             raise
     if line is not None:
         return _write_report(line)
@@ -11258,6 +11650,13 @@ def _parse_process_memory(parser, argv):
         help="Most bytes that the run's work files may hold, or auto for the size that "
              "--memory-plan counts for them and for the report; not for --profile jailed; "
              "overrides PINEFORGE_WORK_FILE_LIMIT_BYTES.")
+    parser.add_argument(
+        "--container-memory-limit", type=_process_memory_limit, metavar="BYTES",
+        default=os.environ.get("PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES"),
+        help="The memory of the container that the run is in, or auto for the limit that the system "
+             "has set. The program and all its files share it, so this stands in place of "
+             "--process-memory-limit and --work-file-limit. Overrides "
+             "PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES.")
     argv = _legacy_abbreviations(argv, previous, previous + _MEMORY_OPTIONS)
     if _PROCESS_MEMORY is not None and _PROCESS_MEMORY.channel:
         argv = _without_options(argv, _PROCESS_MEMORY.channel)

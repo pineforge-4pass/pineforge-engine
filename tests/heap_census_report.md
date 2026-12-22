@@ -230,10 +230,10 @@ scripts/run_strategy.py:4486 for `strat.run`, and scripts/run_strategy.py:2496
 for the chart load inside `Strategy.run`.
 
 Symbol request feeds bypass `_load_bars`. The worker now wraps
-`_parse_requests_feed` (scripts/run_strategy.py:1755), mapping its returned bar,
+`_parse_requests_feed` (scripts/run_strategy.py:2184), mapping its returned bar,
 int64 close-time and double column arrays before `_read_probe_requests` stores
-them in the request dictionary at scripts/run_strategy.py:1893. The existing
-`_install_probe_requests` setter loop at scripts/run_strategy.py:2275 receives
+them in the request dictionary at scripts/run_strategy.py:2308. The existing
+`_install_probe_requests` setter loop at scripts/run_strategy.py:3017 receives
 those same mapped arrays. Counts, element types, full validated feed bytes and
 metadata are preserved; an engine-owned copy remains visible to Massif. No
 blanket admission for Python frames was introduced.

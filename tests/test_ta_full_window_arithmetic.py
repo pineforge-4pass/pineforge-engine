@@ -1,4 +1,4 @@
-"""Exercise the bounds and tie midpoint used by the indicator loops."""
+"""Exercise the bounds, the count and the tie midpoint used by the indicators."""
 from pathlib import Path
 import re
 import subprocess
@@ -21,13 +21,13 @@ def body(source, method):
     return one(r"(?m)^double " + re.escape(method) + r"\([^)]*\) \{(.*?)^\}", source)
 
 
-def traversal(method, first, last, window="buffer_"):
+def traversal(method, first, last):
     # Sample the bounds of the live loop, including the types of its indices.
     init, cond, step = one(r"\bfor \(([^;]+);([^;]+);([^{};]+?)\) \{", method)
     start = (one(r"\n\s*([\w: ]+\bstart\s*=[^;]+;)", method)
              if re.search(r"\bstart\b", init) else "")
     return f"""
-            constexpr Window {window}{{static_cast<std::size_t>(length_) + 1}};
+            constexpr Window buffer_{{static_cast<std::size_t>(length_) + 1}};
             {start}
             {init};
             if (i != {first} || !({cond})) return false;
@@ -41,9 +41,20 @@ def probe():
     oscillators = (SRC / "ta_oscillators.cpp").read_text()
     misc = (SRC / "ta_misc.cpp").read_text()
     cases = {}
+    # The two count their moves: the live count must reach the length and go past it.
+    header = (SRC.parent / "include/pineforge/ta.hpp").read_text()
+    moves = one(r"\n    ([\w ]+) moves_ = 0,", header)
+    move = one(r"\b(moves_ = src > previous_ \? [^:]+ : 0;)", header)
     for row in ("Rising::compute", "Falling::compute"):
-        helper = one(r"\breturn (directional_run)\(buffer_, length_,", body(oscillators, row))
-        cases[row] = traversal(body(oscillators, helper), 1, "INT_MAX", "values")
+        reached = "moves_" + one(r"\breturn run_\.compute\(-?src\)([^;]+);", body(oscillators, row))
+        cases[row] = f"""
+            constexpr double previous_ = 1, src = 2;
+            {moves} moves_ = INT_MAX - 1;
+            if ({reached}) return false;
+            {move}
+            if (!({reached})) return false;
+            {move}
+            return {reached};"""
     for row in ("PercentRank::compute", "PercentRank::recompute"):
         cases[row] = traversal(body(misc, row), 0, "INT_MAX - 1")
     rci = body(oscillators, "RCI::calculate")

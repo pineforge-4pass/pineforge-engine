@@ -57,20 +57,14 @@ void clipped_full_exit_keeps_its_kind() {
     CHECK(1461, row->quantity_intent_kind == 1U);
 }
 
-// #1462: the quantity intent reports the requested qty_percent, above 100 as
-// well as below: 150 percent of a held 4 is sized to the whole 4, and 50
-// percent of one lot on a one-unit step rounds to the whole lot.
+// #1462: the quantity intent reports the requested qty_percent: 50 percent of
+// one lot on a one-unit step rounds to the whole lot.
 void requested_percent_is_reported() {
     HeldExit over(Shape::OVER_FULL); over.run(kBars, 3, "1", "1");
-    CHECK(1462, over.last_error().empty());
-    const auto* above = find(over.rows, "X");
-    CHECK(1462, above != nullptr);
-    if (above) {
-        CHECK(1462, above->qty == 4.0);
-        CHECK(1462, above->quantity_intent_kind == 3U);
-        CHECK(1462, above->quantity_intent_numerator == 150.0);
-        CHECK(1462, above->quantity_intent_denominator == 100.0);
-    }
+    // expectation corrected: an exit of the whole 4 -> a stop, because a share above 100
+    // percent is recorded on TradingView now: it stops the run with RE10025.
+    CHECK(1462, over.last_error().find("It must not be above 100.") != std::string::npos);
+    CHECK(1462, find(over.rows, "X") == nullptr);
     HeldExit half(Shape::HALF_LOT); half.run(kBars, 3, "1", "1");
     CHECK(1462, half.last_error().empty());
     const auto* below = find(half.rows, "X");

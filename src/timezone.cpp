@@ -266,6 +266,7 @@ static const std::string& normalized_zone(const std::string& tz, std::string& no
 
     char posix_sign = (offset_sign == '+') ? '-' : '+';
     std::ostringstream out;
+    out.exceptions(std::ios_base::badbit); // else a failed allocation cuts the text short
     out << "UTC" << posix_sign << hours;
     if (minutes != 0) {
         out << ':' << (minutes < 10 ? "0" : "") << minutes;
@@ -344,6 +345,8 @@ ZoneRestoreScope::ZoneRestoreScope() noexcept : previous_(tl_zone_scope) {
 
 #ifndef NDEBUG
 thread_local std::uint64_t ZoneRestoreScope::calendar_lookups_for_test = 0;
+thread_local std::uint64_t ZoneRestoreScope::timeframes_read_for_test = 0;
+thread_local std::uint64_t ZoneRestoreScope::days_searched_for_test = 0;
 #endif
 
 std::uint64_t ZoneRestoreScope::calendar_generation() noexcept {

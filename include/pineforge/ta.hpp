@@ -1110,38 +1110,56 @@ public:
     }
 };
 
+// How many times in a row the value has risen from one call to the next; a tie or
+// a fall starts again at 0. A call without a value leaves the count as it is, and
+// so does the call right behind it. Falls are the rises of the mirrored value.
+class RisingRun {
+    double previous_ = na<double>(), saved_previous_ = na<double>();
+    long long moves_ = 0, saved_moves_ = 0;
+
+public:
+    long long compute(double src) {
+        saved_previous_ = previous_;
+        saved_moves_ = moves_;
+        if (!is_na(src) && !is_na(previous_)) moves_ = src > previous_ ? moves_ + 1 : 0;
+        previous_ = src;
+        return moves_;
+    }
+    long long recompute(double src) {
+        previous_ = saved_previous_;
+        moves_ = saved_moves_;
+        return compute(src);
+    }
+};
+
 // --- Rising ---
 
 class Rising {
     int length_;
-    detail::TaSamples buffer_;
-    ValidWindowBar bar_;
+    RisingRun run_;
 
 public:
     explicit Rising(int length);
     double compute(double src);
     double recompute(double src);
 public:
-    void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, buffer_);
-    }
+    // All retained fields are inline scalars (or scalar-only aggregates).
+    void observe_owned_storage(OwnedStorage&) const noexcept {}
 };
 
 // --- Falling ---
 
 class Falling {
     int length_;
-    detail::TaSamples buffer_;
-    ValidWindowBar bar_;
+    RisingRun run_;
 
 public:
     explicit Falling(int length);
     double compute(double src);
     double recompute(double src);
 public:
-    void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, buffer_);
-    }
+    // All retained fields are inline scalars (or scalar-only aggregates).
+    void observe_owned_storage(OwnedStorage&) const noexcept {}
 };
 
 // --- CCI (Commodity Channel Index) ---

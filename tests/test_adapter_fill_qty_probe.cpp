@@ -443,8 +443,10 @@ void test_short_seed_replay(QtyType sizing) {
     CHECK(final_short.index == -1 && final_short.rc == -1);
     CHECK(final_short.incarnation == 0 && std::isnan(final_short.qty));
     CHECK(f.filled_short != 0 && queued_short.incarnation == f.filled_short);
-    // On the seed side the queued Short reports the whole frozen transaction.
-    CHECK(queued_short.close_only == 0 && near(queued_short.qty, first + second - after));
+    // The C header reports the "units left to open after covering the opposite balance". The order page
+    // says "The buys fill, one after the other, then the sells.", so Short meets first + second.
+    // expectation corrected: first + second - after -> -after, because both long lots open before it.
+    CHECK(queued_short.close_only == (after == 0.0 ? 1 : 0) && near(queued_short.qty, -after));
     // Read the partition while queued and the actual split from that sell's journal event.
     CHECK(after <= 0.0 && near(-after, first - second));
     CHECK(queued_short.partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
@@ -1047,6 +1049,214 @@ void shape_own_quantity_order_behind_a_same_bar_close_opens() {
     check_reported_transaction(host.probe, fill);
 }
 
+// A waiting market order named Turn is asked in the calculation that sends it
+// and again before the next open. The C header promises the "units left to open
+// after covering the opposite balance"; both answers must be what the fill opens.
+// Recorded on TradingView (2026-12-13, the replay in test_close_first_fill_qty.cpp):
+// behind a full close of 5 an entry of 3 trades 3, closes nothing and opens 3.
+// The other rows are derived, with the arithmetic beside them.
+struct MarketTurn {
+    using Host = source::PineStrategyHost;
+    const char* name;
+    double held;            // against Turn's side; 0 starts flat
+    double closed, opened;  // what Turn's fill does
+    void (*calls)(Host& host, bool buy);
+    std::int32_t type = kEntryRow;
+    int pyramiding = 1;
+    bool any = false;
+    bool sell_only = false;
+};
+
+class MarketTurnReplay final : public PendingHost {
+public:
+    MarketTurnReplay(const MarketTurn& row, bool buy) : row_(row), buy_(buy) {
+        source::PineStrategyConfig config;
+        config.pyramiding = row.pyramiding;
+        config.close_entries_rule_any = row.any;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(0.01);
+    }
+    PendingProbe at_call;
+    BookedFill fill;
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0 && row_.held > 0)
+            strategy_entry("Held", !buy_, kNaN, kNaN, row_.held);
+        if (pine_bar_index() != 1) return;
+        row_.calls(*this, buy_);
+        at_call = probe_order(*this, "Turn", row_.type, 100.0);
+    }
+
+protected:
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext&) override {
+        if (event.request().label == "Turn" && fill.incarnation == 0)
+            fill.record(event, live_position_size());
+    }
+
+private:
+    MarketTurn row_;
+    bool buy_;
+};
+
+void a_market_order_reports_the_position_it_meets() {
+    using Host = MarketTurn::Host;
+    const MarketTurn rows[] = {
+        // The close takes the 1 held, so the entry meets 0 and opens its own 1.
+        {"close, entry", 1, 0, 1, [](Host& host, bool buy) {
+            host.strategy_close("Held");
+            host.strategy_entry("Turn", buy, kNaN, kNaN, 1);
+        }},
+        {"close_all, entry", 1, 0, 1, [](Host& host, bool buy) {
+            host.strategy_close_all();
+            host.strategy_entry("Turn", buy, kNaN, kNaN, 1);
+        }},
+        // The entry covers the 1 held and opens its own 1. The close finds nothing left.
+        {"entry, close", 1, 1, 1, [](Host& host, bool buy) {
+            host.strategy_entry("Turn", buy, kNaN, kNaN, 1);
+            host.strategy_close("Held");
+        }},
+        // 2 held - 2 closed = 0 left to cover, so all 3 open.
+        {"close, order", 2, 0, 3, [](Host& host, bool buy) {
+            host.strategy_close("Held");
+            host.strategy_order("Turn", buy, 3);
+        }, kOrderRow},
+        // First covers the 1 held and opens 1 on Turn's side. Turn adds its own 1.
+        {"reversal, second entry", 1, 0, 1, [](Host& host, bool buy) {
+            host.strategy_entry("First", buy, kNaN, kNaN, 1);
+            host.strategy_entry("Turn", buy, kNaN, kNaN, 1);
+        }, kEntryRow, 2},
+        // 4 held - 1 closed = 3 left to cover, and the entry opens its own 2.
+        {"part closed, entry", 4, 3, 2, [](Host& host, bool buy) {
+            host.strategy_close("Held", "", 1);
+            host.strategy_entry("Turn", buy, kNaN, kNaN, 2);
+        }},
+        // The close names no lot, so the entry still covers the 1 held.
+        {"close of no lot, entry", 1, 1, 1, [](Host& host, bool buy) {
+            host.strategy_close("Nobody");
+            host.strategy_entry("Turn", buy, kNaN, kNaN, 1);
+        }},
+        // The limit and the stop stand 10 away. Neither has traded at the open of 100.
+        {"priced exit, entry", 1, 1, 1, [](Host& host, bool buy) {
+            host.strategy_exit("Exit", "Held", buy ? 90 : 110, buy ? 110 : 90);
+            host.strategy_entry("Turn", buy, kNaN, kNaN, 1);
+        }},
+        // The cancellation puts the 1 held back into the book, so the entry is sized
+        // 1 + 1 = 2. The close still trades first, and both open.
+        {"close, cancel, entry", 1, 0, 2, [](Host& host, bool buy) {
+            host.strategy_exit("Exit", "Held", buy ? 90 : 110, buy ? 110 : 90);
+            host.strategy_close("Held");
+            host.strategy_cancel("Exit");
+            host.strategy_entry("Turn", buy, kNaN, kNaN, 1);
+        }},
+        // Under ANY the close is an exit of the lot instead of an order in the queue.
+        {"close under ANY, entry", 1, 0, 1, [](Host& host, bool buy) {
+            host.strategy_close("Held");
+            host.strategy_entry("Turn", buy, kNaN, kNaN, 1);
+        }, kEntryRow, 1, true},
+        // In the same recording, with a long held: closes called again after the entry
+        // leave no close any units, so the entry's 3 only reduce the 5 held.
+        {"closes again under ANY, entry", 5, 3, 0, [](Host& host, bool buy) {
+            host.strategy_close_all();
+            host.strategy_entry("Turn", buy, kNaN, kNaN, 3);
+            host.strategy_close("Held", "", kNaN, kNaN, false, 1);
+            host.strategy_close("Held", "", kNaN, kNaN, false, 2);
+        }, kEntryRow, 1, true},
+        // The order spends the lot in the book and puts the close to sleep. Only the
+        // order trades before the entry: 2 held - 1 = 1, which the entry's 1 covers.
+        {"close asleep under ANY, entry", 2, 1, 0, [](Host& host, bool buy) {
+            host.strategy_close("Held", "", 1);
+            host.strategy_order("Order", buy, 1);
+            host.strategy_entry("Turn", buy, kNaN, kNaN, 1);
+        }, kEntryRow, 1, true},
+        // "The buys fill, one after the other, then the sells." (docs/order-machine.md)
+        // Buy is called second and goes first: it covers Turn's 1 in the book and is
+        // sized 1 + 1 = 2. Turn's 1 then only reduces those 2.
+        {"sell, then a buy", 0, 1, 0, [](Host& host, bool buy) {
+            host.strategy_entry("Turn", buy, kNaN, kNaN, 1);
+            host.strategy_entry("Buy", !buy, kNaN, kNaN, 1);
+        }, kEntryRow, 1, false, true},
+    };
+    for (const auto& row : rows) {
+        for (const bool buy : {true, false}) {
+            if (buy && row.sell_only) continue;
+            // One run ends while Turn still waits. The other goes on to the open.
+            MarketTurnReplay waiting(row, buy), filled(row, buy);
+            waiting.run(kShapeBars, 2);
+            const auto before_open = probe_order(waiting, "Turn", row.type, 100.0);
+            filled.run(kShapeBars, 3);
+            const auto& fill = filled.fill;
+            const std::string shape = std::string(row.name) + (buy ? "/buy" : "/sell");
+            filled.at_call.print(shape.c_str(), "Turn at its call");
+            before_open.print(shape.c_str(), "Turn before the open");
+            std::fprintf(stderr, "%s fill: closed %.17g, opened %.17g, position after %.17g, errors '%s' '%s'\n",
+                         shape.c_str(), fill.closed, fill.opened, fill.after,
+                         waiting.last_error().c_str(), filled.last_error().c_str());
+            CHECK(waiting.last_error().empty() && filled.last_error().empty());
+            CHECK(near(fill.closed, row.closed) && near(std::abs(fill.opened), row.opened));
+            check_reported_transaction(filled.at_call, fill);
+            check_reported_transaction(before_open, fill);
+        }
+    }
+}
+
+// With calc_on_order_fills the calculation after Held's fill closes the 1 held
+// and enters the other way. The next one, on the same bar, finds that entry's 1
+// and turns it back. Each close trades first, so each entry opens its own 1.
+class TwoTurnsOnOneBar final : public PendingHost {
+public:
+    explicit TwoTurnsOnOneBar(bool buy) : buy_(buy) {
+        source::PineStrategyConfig config;
+        config.calc_on_order_fills = true;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(0.01);
+    }
+    PendingProbe probes[2];
+    BookedFill fills[2];
+    int asked = 0;
+    void on_source_bar(const Bar&) override {
+        if (!adapter_.fixture_coof_recalc_active()) {
+            if (pine_bar_index() == 0) strategy_entry(kIds[0], !buy_);
+        } else if (pine_bar_index() == 1 && asked < 2) {
+            strategy_close(kIds[asked]);
+            strategy_entry(kIds[asked + 1], asked == 0 ? buy_ : !buy_);
+            probes[asked] = probe_order(*this, kIds[asked + 1], kEntryRow, 100.0);
+            ++asked;
+        }
+    }
+
+protected:
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext&) override {
+        for (int i : {0, 1})
+            if (event.request().label == kIds[i + 1] && fills[i].incarnation == 0)
+                fills[i].record(event, live_position_size());
+    }
+
+private:
+    static constexpr const char* kIds[] = {"Held", "First", "Second"};
+    bool buy_;
+};
+
+void each_question_on_a_bar_is_answered_as_of_its_moment() {
+    const Bar bars[] = {
+        mk_bar(10, 100, 100, 100, 100, 60'000),
+        mk_bar(11, 100, 102, 98, 100, 60'000),
+        mk_bar(12, 100, 100, 100, 100, 60'000),
+    };
+    for (const bool buy : {true, false}) {
+        TwoTurnsOnOneBar host(buy);
+        host.run(bars, 3);
+        std::fprintf(stderr, "two turns on one bar%s: asked %d, error '%s'\n",
+                     buy ? "/buy" : "/sell", host.asked, host.last_error().c_str());
+        CHECK(host.last_error().empty() && host.asked == 2);
+        for (int i : {0, 1}) {
+            host.probes[i].print("two turns on one bar", i == 0 ? "First" : "Second");
+            CHECK(near(host.fills[i].closed, 0.0) && near(std::abs(host.fills[i].opened), 1.0));
+            check_reported_transaction(host.probes[i], host.fills[i]);
+        }
+    }
+}
+
 enum class Command { Order, CancelGroup, Entry, CashOrder };
 enum class NamedClose { None, Units, Percent, Full, HalfThenRest };
 
@@ -1621,6 +1831,9 @@ int main() {
     shape_own_quantity_oca_cancel_order_reports_its_close();
     shape_own_quantity_oca_cancel_order_crosses_the_short();
     shape_own_quantity_order_behind_a_same_bar_close_opens();
+    std::printf("-- a waiting market order reports the position it meets at its turn\n");
+    a_market_order_reports_the_position_it_meets();
+    each_question_on_a_bar_is_answered_as_of_its_moment();
     pending_reports_match_later_applied_events();
     pending_reports_at_the_close_boundary();
     std::printf("R5 B-ADAPTER fill-quantity probe: %d checks, %d failures\n", checks, failures);

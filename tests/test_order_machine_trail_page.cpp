@@ -552,8 +552,10 @@ void margin_numbers() {
             "cancelled order did not take its number");
 }
 
-// The older trail stops the descent at its start. The bid fills there,
-// so the low is a better price for the new lot alone.
+// Derived from the page. The older trail stops the descent at its start, 12, and the bid fills
+// there. The low, 12.25, is a better price for the new lot, but it goes no farther than that start
+// "measured the way the price moves" (docs/order-machine.md, "Trails"). So no trail looks at it.
+// expectation corrected: 12.25 -> 12, because farther counts along the way, not by the lot's side.
 void extreme_after_start() {
     Walk w;
     w.hold(14);
@@ -567,8 +569,8 @@ void extreme_after_start() {
     if (lots[1].opened_at != 12)
         throw std::runtime_error("NOT COMPARED: expected a fill at 12, got "
                                  + std::to_string(lots[1].opened_at));
-    require(lots[0].exits.at(0).trail.best == 14 && lots[1].exits.at(0).trail.best == 12.25,
-            "the low did not reach each trail after the start");
+    require(lots[0].exits.at(0).trail.best == 14 && lots[1].exits.at(0).trail.best == 12,
+            "a trail looked at a low that goes no farther than the start");
 }
 } // namespace
 

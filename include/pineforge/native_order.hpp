@@ -577,7 +577,7 @@ struct Request {
     Trigger trigger = Market{};
     Capacity capacity = ImmediateRemaining{};
     Owner owner = Independent{};
-    Group group = NoGroup{};
+    Group group = NoGroup{};  // A market request joins no group.
     TriggerAnchor anchor = Absolute{};
     // Lower market priorities run first across sides. Equal priorities
     // (including the default zeros) keep queue order.

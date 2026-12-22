@@ -89,8 +89,11 @@ using Scratch = std::remove_reference_t<
 // (tests/stream_engine_layout_pins.inc).
 // expectation corrected: 31 -> 32, because the run virtuals take the bar magnifier switch as an int
 // (tests/stream_engine_layout_pins.inc).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 32u,
-              "the 2.0.0 engine and consumer layouts require layout stamp 32");
+// expectation corrected: 32 -> 33, because SymInfo and NativeRunSpec keep a symbol's regular and
+// extended hours, and the consumer the bounds on a program's lists behind one pointer
+// (tests/stream_engine_layout_pins.inc).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 33u,
+              "the 2.0.0 engine and consumer layouts require layout stamp 33");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
@@ -225,8 +228,10 @@ int main() {
     // engine is 7336 B and the adapter starts at byte 7376 on the same build.
     // The run-memory stores grow the engine by 184 B more: the engine is 7520 B
     // and the adapter starts at byte 7560 on the same build.
+    // expectation corrected: 7560 -> 7624, because SymInfo gains the texts regular_hours and
+    // extended_hours, two strings of 32 B: the engine is 7584 B.
     pins_hold &= pin("PineStrategyHost::adapter_",
-                     member_offset(host, access(HostAdapter{})), 7560);
+                     member_offset(host, access(HostAdapter{})), 7624);
     return pins_hold ? 0 : 1;
 #else
     std::printf("abi pins skipped: not linux x86_64 libstdc++\n");

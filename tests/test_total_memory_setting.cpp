@@ -145,8 +145,11 @@ std::vector<Share> shares() {
     };
 }
 
-// Each store gets its smallest size and a share of the rest by its default
-// size, until it has its default. Bytes beyond that go to no other store.
+// Each store gets its smallest size and the same share of the rest, until it has
+// its default. What a small store leaves goes to the others.
+// expectation corrected: a share by default size -> equal shares, because beside the large
+// order stores the series history got less than 1 percent of the total, and a script that
+// reads a long window again on every bar went to the file each time.
 void check_split(std::uint64_t floor) {
     using S = detail::Store;
     const auto stores = shares();
@@ -167,22 +170,32 @@ void check_split(std::uint64_t floor) {
         const auto& memory = *engine.run_store->memory();
         const auto journal = memory.limit(S::journal);
         auto given = memory.limit(S::descriptors) + journal;
-        const auto rest = total - floor;
+        // The journal's fixed frames come out of the event store.
+        const auto held = [&](const Share& share) {
+            return memory.limit(share.store) + (share.store == S::events ? journal : 0);
+        };
+        std::uint64_t largest = 0; // of all shares
         for (const auto& share : stores) {
-            const auto part = share.least + rest / usual * share.usual
-                + rest % usual * share.usual / usual;
-            const auto expected = std::min<std::uint64_t>(part, std::max(share.usual, share.least));
-            const auto limit = memory.limit(share.store);
-            given += limit;
-            // The journal's fixed frames come out of the event store.
-            const auto held = limit + (share.store == S::events ? journal : 0);
-            require(held == expected,
+            given += memory.limit(share.store);
+            largest = std::max<std::uint64_t>(largest, held(share) - share.least);
+        }
+        bool whole = true;
+        for (const auto& share : stores) {
+            const auto has = held(share), most = std::max(share.usual, share.least);
+            whole &= has == most;
+            // Shares of what does not divide evenly differ by one byte.
+            require(share.least <= has && has <= most && (has == most || has - share.least + 1 >= largest),
                     "total=" + std::to_string(total) + " store=" +
                     std::to_string(static_cast<unsigned>(share.store)) + " limit=" +
-                    std::to_string(held) + "/" + std::to_string(expected) + " default=" +
+                    std::to_string(has) + " largest share=" + std::to_string(largest) + " default=" +
                     std::to_string(share.usual));
         }
-        require(given <= total, "total=" + std::to_string(total) + " given=" + std::to_string(given));
+        // The total is given away, unless every store has its default.
+        require(whole ? given <= total : given == total,
+                "total=" + std::to_string(total) + " given=" + std::to_string(given));
+        if (total == 64 * mib)
+            require(memory.limit(S::history) == CacheDefaults::default_history_owner_bytes,
+                    "history at 64 MiB=" + std::to_string(memory.limit(S::history)));
     }
 }
 

@@ -1,13 +1,16 @@
 #pragma once
 
 #include <pineforge/cache_policy.hpp>
+#include <pineforge/detail/list_limits.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/detail/script_store.hpp>
 #include <pineforge/run_failure.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -17,19 +20,36 @@
 
 namespace pineforge::detail {
 
-// The most cells a matrix can have, whatever their type.
-inline constexpr std::size_t kMatrixCells = 100000;
-
-[[noreturn, gnu::noinline, gnu::cold]] inline void matrix_too_large() {
+[[noreturn, gnu::noinline, gnu::cold]] inline void matrix_too_large(std::uint64_t most) {
     throw coded<std::overflow_error>(
-        RunFailureCode::pine_runtime_limit, {{"limit", "matrix_elements"}, {"max", kMatrixCells}},
-        "Matrix is too large. Maximum size of the matrix is " + std::to_string(kMatrixCells)
+        RunFailureCode::pine_runtime_limit, {{"limit", "matrix_elements"}, {"max", most}},
+        "Matrix is too large. Maximum size of the matrix is " + std::to_string(most)
             + " elements.");
 }
 
-// The cells of a shape, checked before any memory is taken for them.
+// The end that a refused side or count names. Both are ints, so without a
+// bound on cells the range of an int is what is left.
+inline int matrix_end() noexcept {
+    constexpr std::uint64_t widest = std::numeric_limits<int>::max();
+    const auto most = list_limits().matrix.maximum();
+    return static_cast<int>(most ? std::min(most, widest) : widest);
+}
+
+// The bytes of that many cells. One file has to hold them, so a matrix that
+// nothing else ends has its end there.
+inline std::size_t matrix_bytes(std::size_t count, std::size_t cell) {
+    constexpr std::uint64_t widest = std::numeric_limits<std::int64_t>::max();
+    if (count > widest / cell) matrix_too_large(widest / cell);
+    return count * cell;
+}
+
+// The cells of a shape, checked before any memory is taken for them. Its
+// sides are ints, so their product fits.
 inline std::size_t matrix_extent(std::size_t rows, std::size_t cols) {
-    if (rows && cols > kMatrixCells / rows) matrix_too_large();
+    constexpr std::size_t widest = std::numeric_limits<int>::max();
+    const auto most = list_limits().matrix.maximum();
+    if (most && rows && cols > most / rows) matrix_too_large(most);
+    if (rows > widest || cols > widest) matrix_too_large(matrix_end());
     return rows * cols;
 }
 
@@ -51,7 +71,7 @@ public:
     MatrixBuffer(std::size_t count, std::size_t limit,
                  const std::shared_ptr<ScriptCacheBudget>& budget, const MatrixBuffer* = nullptr) {
         if (!count) return;
-        const auto bytes = count * sizeof(T);
+        const auto bytes = matrix_bytes(count, sizeof(T));
         if constexpr (spillable) {
             if (count > limit || !charge_.acquire(budget, bytes)) {
                 ScratchFile::check_extent(bytes, 0);
@@ -112,6 +132,7 @@ public:
                  const MatrixBuffer* source = nullptr)
         : holder_(source ? source->holder_ : map_current_store()),
           store_(source ? source->store_ : &holder_->elements()), slots(*store_) {
+        (void)matrix_bytes(count, sizeof(T));
         slots.reserve(count);
     }
     MatrixBuffer(const MatrixBuffer&) = default;

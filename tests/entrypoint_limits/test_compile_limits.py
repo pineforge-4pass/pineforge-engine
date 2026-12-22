@@ -338,7 +338,9 @@ def test_absolute_wall_stop_reaps_detached_helpers_even_after_driver_exit(box, m
     assert_tree_gone(result)
 
 
-@pytest.mark.parametrize("cap", [1 << 30, 2 << 30])
+# Linking a library with debug information can take more than 1 GiB of address space.
+# The question here is whether a limit arrives, so both leave room for every build.
+@pytest.mark.parametrize("cap", [2 << 30, 3 << 30])
 def test_address_limit_is_read_back_in_driver_and_execed_helper(box, cap):
     result = box.run({ADDRESS: str(cap), "PF_ENTRYPOINT_FIXTURE_MODE": "limits"})
     assert result.returncode == 0, result.stderr

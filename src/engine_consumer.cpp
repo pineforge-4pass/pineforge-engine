@@ -6,6 +6,8 @@
 #include <pineforge/execution_consumer.hpp>
 #include <pineforge/native_host.hpp>
 
+#include <algorithm>
+#include <array>
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -33,7 +35,7 @@ struct StoreTable {
     StoreTable(const StoreTable&) = delete; // the fields point at the arguments and at callers
 
     std::array<Field, detail::StoreMemory::count> fields{};
-    std::size_t callers = 0, weight = 0;
+    std::size_t callers = 0;
     std::size_t minimum = 2 * TradeLedger::kResidentRows * TradeLedger::kRecordBytes;
     std::size_t sum = minimum; // every size together
     bool overflow = false;
@@ -119,7 +121,7 @@ StoreTable::StoreTable(
         if (key <= PF_CACHE_KIND_PROJECTION_EXIT_PAGES && named[key]) {
             floor = plan.limits[i] = *value;
             value = nullptr;
-        } else weight += *value;
+        }
         if (floor > most - minimum) overflow = true;
         else minimum += floor;
     }
@@ -146,22 +148,29 @@ std::unique_ptr<detail::MemoryPlan> distribute_memory(
         c.ta_history_pages.capacity_bytes = CacheDefaults::default_history_owner_bytes;
     StoreTable table(*plan, c, named);
     const auto& fields = table.fields;
-    const auto minimum = table.minimum, weight = table.weight;
+    const auto minimum = table.minimum;
     if (table.overflow)
         detail::reject_cache_policy("value_above_maximum", "combined cache sizes overflow");
     if (total < minimum)
         throw coded<std::invalid_argument>(RunFailureCode::setting_rejected,
             {{"input", "cache_policy"}, {"reason", "value_below_minimum"},
              {"minimum_bytes", std::to_string(minimum)}}, "total memory below required bytes");
-    const auto remaining = total - minimum;
-    // Divide first: only the remainder and the default (both below 2^32)
-    // are multiplied together. No store passes its default; the rest stays unused.
+    // Equal shares, the smallest store first: none passes its default, and what a small one
+    // leaves goes to the others. By default size the series history would get next to nothing
+    // beside order stores that most runs hardly fill, and it is read on every bar.
+    std::array<std::pair<std::size_t, std::size_t>, detail::StoreMemory::count> wants{};
+    std::size_t stores = 0;
     for (std::size_t i = 0; i < fields.size(); ++i) {
-        const auto [value, floor] = fields[i];
-        if (!value) continue;
-        const std::uint64_t original = *value;
-        plan->limits[i] = *value = std::min<std::uint64_t>(std::max<std::uint64_t>(original, floor),
-            floor + remaining / weight * original + remaining % weight * original / weight);
+        const auto& [value, floor] = fields[i];
+        if (value) wants[stores++] = {std::max(*value, floor) - floor, i};
+    }
+    std::sort(wants.begin(), wants.begin() + stores);
+    auto remaining = total - minimum;
+    for (std::size_t at = 0; at < stores; ++at) {
+        const auto [want, i] = wants[at];
+        const auto share = std::min(want, remaining / (stores - at));
+        remaining -= share;
+        plan->limits[i] = *fields[i].first = fields[i].second + share;
     }
     plan->native.caller_window_runs = table.callers / detail::StoreMemory::caller_bytes;
     plan->limits[static_cast<unsigned>(Store::journal)] = detail::StoreMemory::journal_minimum;
@@ -542,6 +551,10 @@ bool BacktestEngine::set_probe_suppress_tail_logic(bool) {
 // at begin).
 bool BacktestEngine::set_aux_security_feed(const Bar*, int, const std::string&) {
     guard_native_mutation("set_aux_security_feed");
+    return false;
+}
+bool BacktestEngine::set_aux_security_feed_borrowed(const Bar*, int, const std::string&) {
+    guard_native_mutation("set_aux_security_feed_borrowed");
     return false;
 }
 bool BacktestEngine::source_aux_security_feed_enabled() const { return false; }

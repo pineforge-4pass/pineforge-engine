@@ -178,8 +178,8 @@ session-aware chart-bar delivery. Confirmed count-1 daily and weekly bars are
 supported on daylight-saving calendars; openings follow the session calendar.
 Other counts and tick/clock delivery on those calendars are refused with
 "daily/weekly chart delivery on a daylight-saving calendar is not supported yet;
-only confirmed count-1 daily/weekly bars are supported." Exchange holidays and
-early closes are not covered by this change. Standard-offset changes can also
+only confirmed count-1 daily/weekly bars are supported." A day off that the run
+lists has no daily bar, a short day has one. Standard-offset changes can also
 make a chart unsupported. UTC daily and weekly charts are supported. Unsupported
 daily/weekly calendars are refused by name. This runner policy does not
 change the direct engine API's independently configured input clock.
@@ -202,9 +202,9 @@ for old-ledger delivery and external-position reconciliation. Script/input
   can trade at each state of the running chart.
 - A market order created at the preceding close fills at the first subsequent
   trade. Stops and limits follow the path between chart states described below.
-- #strategy_stream_advance_time materializes elapsed quiet in-session intervals
-  as zero-volume carry-forward bars. Intervals outside the configured syminfo
-  session are skipped, so closed markets do not acquire synthetic bars.
+- #strategy_stream_advance_time closes a bar whose time is over. Quiet time makes no bar, inside the
+  session or outside it: only a trade opens one. A confirmed bar is missing only where the session and
+  the run's lists of days off and short days have one, and the refusal names the first missing bar.
 
 ## One tick versus a contiguous replay
 

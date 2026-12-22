@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Reads the one-minute closes of as many other symbols as the test names, and the
 // daily close of its own. When the test asks for it, it adds to a list of its own
-// until no memory is left, or it ends the run with an error of its own.
+// until no memory is left, or it ends the run with an error of its own. Or it keeps
+// as many waiting orders and open lots as the test names, and an exit for each lot.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/log.hpp>
 #include <pineforge/run_failure.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <limits>
@@ -21,8 +23,11 @@ std::string given(const char* name) {
     const char* value = std::getenv(name);
     return value ? value : "";
 }
+int count(const char* name) { return given(name).empty() ? 0 : std::stoi(given(name)); }
 // The limit for work files as it stands when this library is loaded.
 const std::string work_limit = given("PINEFORGE_WORK_FILE_LIMIT_BYTES");
+const int waiting_orders = count("TEST_WAITING_ORDERS"), open_lots = count("TEST_OPEN_LOTS");
+const bool lot_exits = !given("TEST_LOT_EXITS").empty();
 
 class MemoryStrategy final : public pineforge::source::PineStrategyHost {
     std::vector<double> closes_; // of each other symbol, then the daily one
@@ -32,9 +37,27 @@ class MemoryStrategy final : public pineforge::source::PineStrategyHost {
     const std::size_t others_ = given("TEST_OTHER_SYMBOLS").empty() ? 0 : std::stoul(given("TEST_OTHER_SYMBOLS"));
     const bool daily_ = !given("TEST_DAILY_REQUEST").empty();
     const bool fails_ = !given("TEST_SCRIPT_ERROR").empty();
+    int placed_ = 0, bought_ = 0;
 
     void fill() { for (;;) list_.emplace_back(); }
     void fill_without_throwing() noexcept { fill(); }
+
+    // Each of the first 100 bars adds a hundredth of the orders and of the lots, under names
+    // made here. After that the oldest of each goes on every bar, and a new one comes.
+    // The quantity is small, so that the starting capital pays for all lots.
+    void keep_book(double price) {
+        const double unset = std::numeric_limits<double>::quiet_NaN(), quantity = .01;
+        const int parts = std::min(pine_bar_index() + 1, 100), gone = std::max(pine_bar_index() - 99, 0);
+        if (gone && waiting_orders) strategy_cancel("W" + std::to_string(gone - 1));
+        if (gone && open_lots) strategy_close("L" + std::to_string(gone - 1));
+        for (; waiting_orders && placed_ < waiting_orders / 100 * parts + gone; ++placed_)
+            strategy_entry("W" + std::to_string(placed_), true, price * .5, unset, quantity);
+        for (; open_lots && bought_ < open_lots / 100 * parts + gone; ++bought_) {
+            const std::string lot = std::to_string(bought_);
+            strategy_entry("L" + lot, true, unset, unset, quantity);
+            if (lot_exits) strategy_exit("X" + lot, "L" + lot, price * 10, price * .1);
+        }
+    }
 
 public:
     MemoryStrategy() {
@@ -56,7 +79,8 @@ public:
         if (complete) closes_.at(static_cast<std::size_t>(id)) = bar.close;
     }
 
-    void on_source_bar(const pineforge::Bar&) override {
+    void on_source_bar(const pineforge::Bar& bar) override {
+        if (waiting_orders || open_lots) return keep_book(bar.close);
         if (pine_bar_index() == 5) {
             if (fills_ == "throws") fill();
             if (fills_ == "noexcept") fill_without_throwing();
@@ -126,6 +150,14 @@ PF_API std::uint32_t strategy_order_shapes_api_version() { return 1; }
 PF_API int strategy_order_shapes_receipt(pf_strategy_t, char* json, std::size_t capacity,
                                          std::size_t* required, char* error, std::size_t size) {
     return settings::boundary(error, size, [&] {
+        if (waiting_orders || open_lots) // in a loop, with names made while it runs
+            return settings::receipt(
+                R"({"version":1,"calls":[)"
+                R"({"call":"cancel","id":"dynamic"},{"call":"close","id":"dynamic"},)"
+                R"({"call":"entry","id":"dynamic","comment":"absent","context":"repeatable"},)"
+                R"({"call":"entry","id":"dynamic","comment":"absent","context":"repeatable"},)"
+                R"({"call":"exit","id":"dynamic","from_entry":"dynamic","comment":"absent","context":"repeatable"}]})",
+                json, capacity, required);
         settings::receipt(R"({"version":1,"calls":[{"call":"entry","id":"literal","comment":"absent"},)"
                           R"({"call":"close_all"}]})", json, capacity, required);
     });

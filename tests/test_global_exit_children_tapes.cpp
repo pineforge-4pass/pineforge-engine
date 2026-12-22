@@ -18,12 +18,12 @@
  * the pin's own synthetic scripts, each exported twice byte-identical with
  * `lab tv --no-note`; schedules.inc is the schedule each strategy.pine
  * renders, which the host below replays through the Pine adapter over the
- * tape's bars (shared per feed window under bars/). On each of the 103
- * asserted tapes every row must be the engine's: ids, times, side, prices in
- * ticks, quantity, net profit at the report's precision and commission at
- * TradingView's ten significant digits. The 24 others are known divergences
- * (known_divergences.inc: the rule each needs and its first departure); they
- * run and report, and assert nothing.
+ * tape's bars (shared per feed window under bars/). On each asserted tape
+ * every row must be the engine's: ids, times, side, prices in ticks,
+ * quantity, net profit at the report's precision and commission at
+ * TradingView's ten significant digits. All 127 are asserted since engine
+ * 2.0.0. A tape listed in known_divergences.inc (the rule it needs and its
+ * first departure) would run and report, and assert nothing.
  *
  * The pinned rows hold scripts the pin does not reach -- a partial global
  * exit, a named and a global child at one point, a table past 32 buckets, a

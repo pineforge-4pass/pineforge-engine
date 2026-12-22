@@ -42,9 +42,16 @@ void operator delete(void* value) noexcept {
     std::free(header);
 }
 void* operator new[](std::size_t size) { return ::operator new(size); }
+// The nothrow forms are counted too, and their blocks carry the header that delete reads.
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+    try { return ::operator new(size); } catch (...) { return nullptr; }
+}
+void* operator new[](std::size_t size, const std::nothrow_t& tag) noexcept { return ::operator new(size, tag); }
 void operator delete[](void* value) noexcept { ::operator delete(value); }
 void operator delete(void* value, std::size_t) noexcept { ::operator delete(value); }
 void operator delete[](void* value, std::size_t) noexcept { ::operator delete(value); }
+void operator delete(void* value, const std::nothrow_t&) noexcept { ::operator delete(value); }
+void operator delete[](void* value, const std::nothrow_t&) noexcept { ::operator delete(value); }
 
 namespace {
 struct Sample { std::size_t calls, traffic, peak, cached; };

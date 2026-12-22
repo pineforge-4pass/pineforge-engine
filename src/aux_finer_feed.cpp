@@ -8,6 +8,7 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/timeframe.hpp>
 
+#include <algorithm>
 #include <limits>
 
 namespace pineforge {
@@ -28,20 +29,32 @@ int fixed_seconds(const std::string& timeframe) noexcept {
 
 }  // namespace
 
-detail::AuxBars detail::copy_aux_bars(const Bar* bars, std::size_t n,
-        const std::string& timeframe, std::size_t bytes, const std::string& directory,
-        ScratchIoPolicy io) {
-    AuxBars::Builder rows(n, bytes, directory, io);
+detail::AuxBars::AuxBars(const Bar* bars, std::size_t count, const std::string& timeframe,
+                         bool copy) : rows_(bars), count_(count) {
+    if (copy) {
+        copy_ = std::make_shared<const std::vector<Bar>>(bars, bars + count);
+        rows_ = copy_->data();
+    }
     BrokerStateHashSink f;
-    f.u(n);
-    for (std::size_t i = 0; i < n; ++i) {
+    f.u(count);
+    for (std::size_t i = 0; i < count; ++i) {
         const auto& bar = bars[i];
-        rows.append(bar);
         f.d(bar.open); f.d(bar.high); f.d(bar.low); f.d(bar.close);
         f.d(bar.volume); f.i(bar.timestamp);
     }
     f.s(timeframe);
-    return rows.finish(f.h);
+    digest_ = f.h;
+}
+
+std::size_t detail::AuxBars::lower_bound_time(std::int64_t time) const noexcept {
+    const auto first = std::lower_bound(rows_, rows_ + count_, time,
+        [](const Bar& bar, std::int64_t at) { return bar.timestamp < at; });
+    return static_cast<std::size_t>(first - rows_);
+}
+
+const std::vector<Bar>& detail::AuxBars::copied() const noexcept {
+    static const std::vector<Bar> none;
+    return copy_ ? *copy_ : none;
 }
 
 std::uint64_t detail::aux_digest(const AuxBars& bars, const AuxOffsets& starts,
@@ -122,19 +135,13 @@ const char* AuxFinerFeed::text(Refusal refusal) noexcept {
 
 AuxFinerFeed::Refusal AuxFinerFeed::install(const Bar* bars, int n,
                                             const std::string& timeframe) {
-    return install(bars, n, timeframe, CacheDefaults::NativeWindows{}.feed_window_bytes, {}, {});
-}
-
-AuxFinerFeed::Refusal AuxFinerFeed::install(const Bar* bars, int n,
-        const std::string& timeframe, std::size_t bytes, const std::string& directory,
-        ScratchIoPolicy io) {
     if (n <= 0 || bars == nullptr || timeframe.empty()) return Refusal::shape;
     const int seconds = fixed_seconds(timeframe);
     if (seconds <= 0) return Refusal::timeframe;
     for (int i = 1; i < n; ++i) {
         if (bars[i].timestamp <= bars[i - 1].timestamp) return Refusal::order;
     }
-    bars_ = detail::copy_aux_bars(bars, n, timeframe, bytes, directory, io);
+    bars_ = {bars, static_cast<std::size_t>(n), timeframe, true};
     timeframe_ = timeframe;
     seconds_ = seconds;
     clear_ranges();
@@ -142,7 +149,7 @@ AuxFinerFeed::Refusal AuxFinerFeed::install(const Bar* bars, int n,
 }
 
 void AuxFinerFeed::clear() noexcept {
-    bars_.clear();
+    bars_ = {};
     timeframe_.clear();
     seconds_ = 0;
     clear_ranges();
@@ -178,14 +185,6 @@ std::size_t AuxFinerFeed::Chart::slice_end(const detail::AuxBars& rows,
 AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
         const Bar* chart_bars, int n_chart, const std::string& chart_timeframe,
         const std::string& coarser_timeframe) {
-    return prepare_ranges(chart_bars, n_chart, chart_timeframe, coarser_timeframe,
-                          CacheDefaults::NativeWindows{}.feed_window_bytes, {}, {});
-}
-
-AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
-        const Bar* chart_bars, int n_chart, const std::string& chart_timeframe,
-        const std::string& coarser_timeframe, std::size_t,
-        const std::string&, ScratchIoPolicy) {
     clear_ranges();
     if (!enabled()) return Refusal::none;
     if (chart_bars == nullptr || n_chart <= 0) return Refusal::no_chart;

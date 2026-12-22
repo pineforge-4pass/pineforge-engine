@@ -327,17 +327,11 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
     }
 
     if (native_security_feeds_.empty()) return;
-    const detail::FeedColumn<Bar>* auxiliary = nullptr;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    if (source_aux_security_feed_enabled()) {
-        auxiliary = NativeExecutionConsumer::bound(*this).auxiliary_input();
-        if (!auxiliary) source_aux_security_input_view(input_bars, n_input);
-    }
+    if (source_aux_security_feed_enabled()) source_aux_security_input_view(input_bars, n_input);
 #endif
     if (input_bars == nullptr || n_input < 0) n_input = 0;
-    const detail::FeedTimes input = auxiliary ? detail::FeedTimes(*auxiliary)
-                                              : detail::FeedTimes(input_bars);
-    if (auxiliary) n_input = static_cast<int>(auxiliary->size());
+    const detail::FeedTimes input(input_bars);
     // Per feed: its stamps and, per stamp, the period's trade instant -- the
     // last input bar before the next stamp (the stamp itself when no input
     // bar lies in the period, e.g. beyond the chart), whose session-day is
@@ -587,15 +581,15 @@ void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
                                    report_scratch_directory(), daily_stamp_calendar_);
         return;
     }
-    // No "D" feed: on a two-leg session of the recorded window-grid list the
-    // chart's own bars date its trading days (a night leg before a weekend or
-    // a holiday belongs to the next trading day); every other session keeps
-    // the nominal calendar.
+    // No "D" feed: on a two-leg session the chart's own bars date its trading
+    // days (a night leg before a weekend or a holiday belongs to the next one);
+    // every other session keeps the nominal calendar. The last stamp ends the
+    // last day and opens none: a live run goes on there by its hours and lists.
     const auto stamps = internal::two_leg_trading_day_stamps(
         syminfo_.timezone, syminfo_.session, input_bars, n_input, report_scratch_directory());
-    if (!stamps.empty())
-        build_native_day_partition(chart_day_partition_, syminfo_.timezone, syminfo_.session,
-                                   stamps, input_bars, n_input, report_scratch_directory());
+    if (!stamps.empty() && build_native_day_partition(chart_day_partition_, syminfo_.timezone,
+            syminfo_.session, stamps, input_bars, n_input, report_scratch_directory()))
+        chart_day_partition_.last_bound = stamps.back();
 }
 
 

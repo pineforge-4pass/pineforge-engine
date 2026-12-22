@@ -45,50 +45,61 @@ struct Host final : source::PineStrategyHost {
     double last = 0;
 };
 
+const Bar* view(const Host& host, int count) {
+    const Bar* bars = nullptr;
+    int n = 0;
+    host.source_aux_security_input_view(bars, n);
+    CHECK(n == count);
+    return bars;
+}
+
 void installed() {
     scenario = "installed rows and chart offsets";
     constexpr int count = 500000;
+    constexpr std::size_t copy = count * sizeof(Bar);
     auto rows = minute_bars(origin_ms(), count);
     std::vector<Bar> chart;
     for (int i = 0; i < count; i += 5)
         chart.push_back(hand_aggregate(rows, i, 5, rows[i].timestamp));
-    Host host;
-    CHECK(retained([&] { CHECK(host.set_aux_security_feed(rows.data(), count, "1")); })
-          < 2 * window);
-    CHECK(retained([&] { host.prepare_aux_security_feed_ranges(chart.data(), count / 5, "5"); })
-          < 3 * window);
-    {
-        auto reference = std::make_unique<Host>();
-        CacheDefaults::NativeWindows limits;
-        limits.feed_window_bytes = rows.size() * sizeof(Bar);
-        CacheDefaults{}.apply_native(*reference, limits);
-        CHECK(reference->set_aux_security_feed(rows.data(), count, "1"));
-        reference->prepare_aux_security_feed_ranges(chart.data(), count / 5, "5");
-        CHECK(host.aux_security_digest_ == reference->aux_security_digest_);
+    // A lent feed is read where it lies. A copied one lies in memory once more, never in a file.
+    Host lent, host;
+    CHECK(retained([&] { CHECK(lent.set_aux_security_feed_borrowed(rows.data(), count, "1")); })
+          < window);
+    CHECK(view(lent, count) == rows.data());
+    const auto held = retained([&] { CHECK(host.set_aux_security_feed(rows.data(), count, "1")); });
+    CHECK(held >= copy && held < copy + window);
+    CHECK(view(host, count) != rows.data());
+    for (Host* one : {&lent, &host}) {
+        CHECK(retained([&] { one->prepare_aux_security_feed_ranges(chart.data(), count / 5, "5"); })
+              < 3 * window);
         for (auto i : {99999, 0, 8192, 511, 512, 8191}) {
-            CHECK(host.aux_security_chart_begin_[i] == static_cast<std::size_t>(i * 5));
-            CHECK(host.aux_security_chart_end_[i] == static_cast<std::size_t>(i * 5 + 5));
+            CHECK(one->aux_security_chart_begin_[i] == static_cast<std::size_t>(i * 5));
+            CHECK(one->aux_security_chart_end_[i] == static_cast<std::size_t>(i * 5 + 5));
         }
     }
-    host.release_aux_security_feed_ranges();
+    CHECK(lent.aux_security_digest_ == host.aux_security_digest_);
+    for (Host* one : {&lent, &host}) one->release_aux_security_feed_ranges();
     const double expected = rows[4999].close;
-    rows[4999].close = -1;
-    for (int run = 0; run != 2; ++run) {
-        host.seen = 0;
-        host.run(chart.data(), 1000, "5", "5");
-        CHECK(host.last_error().empty());
-        CHECK(host.seen == 5000 && host.last == expected);
-    }
+    const auto play = [&](Host& one) {
+        for (int run = 0; run != 2; ++run) {
+            one.seen = 0;
+            one.run(chart.data(), 1000, "5", "5");
+            CHECK(one.last_error().empty());
+            CHECK(one.seen == 5000 && one.last == expected);
+        }
+    };
+    play(lent);
+    rows[4999].close = -1;  // only the copy stands apart from the caller's rows
+    play(host);
     rows[4999].close = expected;
-    CHECK(retained([&] { CHECK(host.set_aux_security_finer_feed(rows.data(), count, "30S")); })
-          < 2 * window);
+    const auto second =
+        retained([&] { CHECK(host.set_aux_security_finer_feed(rows.data(), count, "30S")); });
+    CHECK(second >= copy && second < copy + window);
     CHECK(retained([&] { host.prepare_aux_security_feed_ranges(chart.data(), count / 5, "5"); })
           < 5 * window);
-    const Bar* borrowed = nullptr;
-    int n = 0;
-    host.source_aux_security_input_view(borrowed, n);
     host.release_aux_security_feed_ranges();
-    CHECK(n == count && borrowed && borrowed[4999].close == expected);
+    const Bar* kept = view(host, count);
+    CHECK(kept && kept[4999].close == expected);
 }
 
 void live() {

@@ -28,7 +28,7 @@ The entrypoint advertises JSON on stdout and logs on stderr, but accepts caller 
 | Unjailed with an older module lacking the sink API | Legacy full JSON from native report arrays | No native sink | `docker/run_json.py` |
 | Unjailed, `--report-sink PATH` | Summary projection with a sink reference | Caller-named, persistent sink-v1 path | `docker/run_json.py` |
 | Either profile, `--report-sink-fd N` | Summary JSON without trades, equity array or child-local sink path | Sink-v1 on inherited N; the Python owner closes N after capture | `docker/run_json.py` |
-| Jailed, no explicit fd sink | Full array report; no automatic native path sink | Resident UTF-8 JSON preparation | `docker/run_json.py` |
+| Jailed, no explicit fd sink | Full array report; no automatic native path sink | Proven once without keeping the text, then written in pieces of at most 1 MiB | `docker/run_json.py` |
 | Jailed with a path sink or spill directory | Failure JSON | Request refused | `docker/run_json.py` |
 | Either profile, explicit SUMMARY_ONLY or STREAMED | `report_mode_unsupported` failure with mode and `pineforge-report/v1` args | Refused before library load/execution; this ctypes host has no provider bridge | `docker/run_json.py` |
 | Selected-window execution | The corresponding full/path-summary/fd-summary projection above | Same sink selection; separate observed-phase handling | `docker/run_json.py` |
@@ -42,7 +42,7 @@ The log helpers write `[INFO]`, `[WARN]` and `[ERROR]` messages to `std::cerr`, 
 
 ### Publication, limits and existing failures
 
-Normal success is serialized completely before publication and native cleanup precedes `_write_report`. Jailed/fd mode uses `TextIOWrapper(BytesIO())`; other paths prepare a file before publication. The writer transfers up to 1 MiB per iteration, checks artifact-branch short writes, flushes, and returns 1 on a handled publication error without deliberately appending failure JSON to a success prefix. `_discard_stdout` then duplicates `/dev/null` over stdout; it is an error-discard operation, not pre-load strategy isolation. A subsequent completed-phase handoff can still fail after the full report has been written. (`docker/run_json.py`.)
+Normal success is proven or serialized completely before publication. A run with a sink on a descriptor uses `TextIOWrapper(BytesIO())`; a jailed run without a sink is serialized once without keeping the text and again while it is written, and its native cleanup follows the last byte; other paths prepare a file, and their native cleanup precedes `_write_report`. The writer transfers up to 1 MiB per iteration, checks artifact-branch short writes, flushes, and returns 1 on a handled publication error without deliberately appending failure JSON to a success prefix. `_discard_stdout` then duplicates `/dev/null` over stdout; it is an error-discard operation, not pre-load strategy isolation. A subsequent completed-phase handoff can still fail after the full report has been written. (`docker/run_json.py`.)
 
 The native writer bounds each sink line to 1 MiB including LF and exact JSON integers to ±(2^53−1). Its header, records and trailer are multiple JSON values, not one report document. The shown append/count checks do not impose a total-byte limit. Stream writes retry positive partial writes and EINTR, use `MSG_NOSIGNAL` for sockets, and wait on EAGAIN using `poll(..., -1)`. A blocking write also has no timeout in this loop. (`src/report_sink_writer.cpp`.)
 

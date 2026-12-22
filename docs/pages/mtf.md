@@ -8,7 +8,7 @@ paths, and they have different rules:
 
 | Surface | Pine call | Direction | Bars source |
 | --- | --- | --- | --- |
-| **Upward (HTF)** | `request.security(sym, "60", expr)` | target TF **coarser** than input | aggregated from input bars |
+| **Upward (HTF)** | `request.security(sym, "60", expr)` | target TF **coarser** than input | aggregated from input or auxiliary feed bars |
 | **Downward (LTF)** | `request.security_lower_tf(sym, "1", expr)` | target TF **finer** than the chart | chart symbol: input or auxiliary feed bars, **synthesized** from each bar's OHLC path when the target is finer than the source; another symbol: its **installed feed bars** inside each chart bar, in order (empty array if none) |
 | **Another symbol** | `request.security("TVC:DXY", "15", expr)` | any TF | **the other symbol's own bars**, installed before the run |
 
@@ -21,7 +21,8 @@ See @ref magnifier for the OHLC path used for fill
 resolution.
 
 **Limit.** A run attaches at most two auxiliary request feeds: the one set through
-`BacktestEngine::set_aux_security_feed` (C export `strategy_set_aux_security_feed`) and,
+`BacktestEngine::set_aux_security_feed` (C export `strategy_set_aux_security_feed`, or
+`strategy_set_aux_security_feed_borrowed_v1` to lend the bars instead of copying them) and,
 beside it, one strictly finer feed that divides it (C export
 `strategy_set_aux_security_finer_feed`) — a 5-second feed alongside a 1-minute feed. The
 second serves only the lookahead-off requests finer than the first feed and a whole
@@ -30,6 +31,27 @@ multiple of its own timeframe. A request finer than every attached feed has no l
 
 For the upward path and the chart-aggregation rules, see also
 @ref timeframes.
+
+A request can be longer than the chart's timeframe and no multiple of it, such
+as `"90"` on a 60-minute chart. Its periods can end inside a chart bar, so they
+are built from rows that are finer than the chart and divide the request (the
+run's input or an auxiliary feed), or read from a feed installed for that
+timeframe. With lookahead off, a chart bar sees the last period that has ended by
+the chart bar's end. With lookahead on, it sees the period that holds the chart
+bar's start. With trading hours, the periods begin anew at each day's first bar,
+and the short last one ends with the day. Without such rows the values stay those
+of whole bars, and a request with a fixed timeframe adds the run warning
+`request_timeframe_not_multiple`. Where an auxiliary feed covers only part of the
+chart, a chart bar outside it counts whole; with lookahead on, a request with a
+fixed timeframe keeps its last value there.
+
+Windows joined by `U` share one grid, and the break between them counts. So a
+requested bar can open in the break and trade only behind it. With an extended
+close before the break, `time_close` ends such a bar at that close, together with
+the bar before it: on `1000-1200E1000-1205U1245-1500` the `"60"` bars of 11:00 and
+of 12:00 both end at 12:05. With lookahead off, the chart bar that reaches this end
+shows the later one, with all of its trades. A stream shows it after the break,
+when these trades have arrived.
 
 ## Another symbol's bars
 
@@ -66,12 +88,63 @@ missing kind reads empty. Neither value comes from the chart.
 On the chart, set hours with `strategy_set_syminfo_session` and the kind
 with `strategy_set_syminfo_string(s, "session_kind", "extended")`.
 For `extended`, set the hours to cover the chart's full session, including
-the bars before and after regular hours. The engine then doesn't know the regular hours, so `"regular"` given to `time()` or `time_close()` lets every bar through. The default is `regular`. Set `extended` whenever the chart includes bars before
-the open or after the close: on a `regular` chart a requested daily value
-leaves such bars out. `PINEFORGE_HAS_SESSION_KIND_V1` covers both setters'
-new keys. In a requests manifest, add optional `tradingHours` text to
-`symbols[key].facts` alongside `type`, `timezone`, `session`, `currency`
-and `mintick`.
+the bars before and after regular hours. The engine then knows the regular
+hours only if you give them, as below; without them `"regular"` given to
+`time()` or `time_close()` lets every bar through. The default is `regular`.
+Set `extended` whenever the chart includes bars before the open or after the
+close: on a `regular` chart a requested daily value leaves such bars out.
+`PINEFORGE_HAS_SESSION_KIND_V1` covers both setters' new keys. In a requests
+manifest, add optional `tradingHours`, `regularHours` and `extendedHours`
+text to `symbols[key].facts` alongside `type`, `timezone`, `session`,
+`currency` and `mintick`.
+
+In `time` and `time_close`, the words `"regular"` and `"extended"` stand for
+hours of the symbol. Give both sets of hours, whichever kind the chart has:
+
+```c
+strategy_set_syminfo_string(s, "regular_hours", "0930-1600");    /* PINEFORGE_HAS_SESSION_HOURS_V1 */
+strategy_set_syminfo_string(s, "extended_hours", "0400-2000");
+```
+
+The hours hold from Monday to Friday unless the text names its days. A date
+given to `strategy_add_syminfo_session_holiday` has no session, unless a
+session correction makes it a trading date. The correction doesn't change
+these hours: write a day that closes early into both texts as a dated part.
+This text closes at 13:00 on 28 November 2025 and at 16:00 again from the next
+day on:
+
+```text
+0930-1600#20251128/0930-1300#20251129/0930-1600
+```
+
+`time("60", "regular")` and `time("D", "regular")` count from the opening of
+the regular hours and read na outside them. A week or a month reads the
+opening of its first session that takes place, on every bar, inside the hours
+or not. It begins when its first weekday opens, even if that day is a
+holiday, and then reads na until its first session opens. The same hours
+written in the call, as in `time("W", "0930-1600")`, know no holidays and no
+early closes.
+
+`"extended"` follows the same rules on a regular chart. On a chart whose own
+hours are the extended hours, hours and days read like a call without a
+session, while a week or a month still opens at its first session that takes
+place. Trading on a holiday belongs to the next trading date there, and opens
+its session (see @ref timeframes).
+
+On an intraday chart, `time_close("W", …)` of either word gives the opening of
+the next week's first session, not the end of this week's last one. A month
+closes the same way.
+
+A time zone in the call moves both words alike. Without its hours,
+`"regular"` reads the symbol's trading hours and `"extended"` reads like a
+call without a session.
+
+For a requested symbol, set the same two keys with
+`strategy_set_symbol_facts`, and its holidays with `session_holidays`. A
+request reads the hours of its own symbol, never those of the chart. The
+bundled runners take both keys as well: in the chart's `--syminfo` file, in a
+symbol's `syminfo` of the `--symbol-feeds` index, and in the
+`runtime_overrides` of `scripts/run_strategy.py`.
 
 On each chart bar the site sees the **last bar of the other symbol that has
 closed by the chart bar's close** (`lookahead_off`) or **that opened by the

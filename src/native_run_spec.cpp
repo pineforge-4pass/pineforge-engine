@@ -584,6 +584,8 @@ Result validate_values(const NativeRunSpec& spec, const NativeBarViews& views) n
         {spec.timezone, Field::Timezone, true},
         {spec.session, Field::Session, false},
         {spec.session_kind, Field::Session, false},
+        {spec.regular_hours, Field::Session, false},
+        {spec.extended_hours, Field::Session, false},
         {spec.chart_timezone, Field::ChartTimezone, false},
     };
     for (const auto& value : strings) {
@@ -811,8 +813,10 @@ NativeRunSpecValidation validate_run_spec_views(const NativeRunSpec& spec,
         if (!native_calendar::parse_session("", spec.timezone))
             return {Error::UnresolvedTimezone, active_field};
         active_field = Field::Session;
-        if (!native_calendar::parse_session(spec.session, spec.timezone))
-            return {Error::InvalidSession, active_field};
+        for (const auto* hours : {&spec.session, &spec.regular_hours, &spec.extended_hours}) {
+            if (!native_calendar::parse_session(*hours, spec.timezone))
+                return {Error::InvalidSession, active_field};
+        }
         active_field = Field::ChartTimezone;
         if (!spec.chart_timezone.empty()
             && !native_calendar::parse_session("", spec.chart_timezone))

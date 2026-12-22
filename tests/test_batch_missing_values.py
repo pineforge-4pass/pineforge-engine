@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """A calculated value too large for a double is null in the report; the run goes on."""
+import fcntl
 import hashlib
 import json
 import os
@@ -21,8 +22,9 @@ def load(data):
     return json.loads(data, parse_constant=refuse)
 
 
-def invoke(command, expected, **env):
-    result = subprocess.run(command, capture_output=True, env=dict(os.environ, **env))
+def invoke(command, expected, pass_fds=(), **env):
+    result = subprocess.run(command, capture_output=True, pass_fds=pass_fds,
+                            env=dict(os.environ, **env))
     if result.returncode != expected:
         raise AssertionError(f"NOT COMPARED: expected exit {expected}, got {result.returncode}: "
                              f"{result.stdout!r} {result.stderr!r}")
@@ -37,12 +39,14 @@ def check_report(report):
     assert trade["commission"] is None and trade["pnl"] is None, trade
     curve = report["equity_curve"]
     assert curve[0]["equity"] == 1000000 and curve[-1]["equity"] is None, curve
+    check_summary(report)
+
+
+def check_summary(report):
+    # The profit, 4 less two fees of 1e308, is a loss although its value is missing.
     summary = report["summary"]
     assert (summary["total_trades"], summary["wins"], summary["losses"]) == (1, 0, 1), summary
-    check_missing(summary)
-
-
-def check_missing(summary):
+    assert report["metrics"]["all"]["num_even"] == 0, report["metrics"]
     for key in ("net_pnl", "avg_trade", "best_trade", "worst_trade", "max_drawdown"):
         assert summary[key] is None, summary
 
@@ -82,14 +86,37 @@ os.execv(runner, [runner, *argv])
     check_report(load(result.stdout))
 
 
+def check_descriptor(command):
+    """A report sink descriptor gives no row back to the program; the summary stays the same."""
+    rows = invoke(command, 0)
+    # Each unit pays 1e306 when it is bought and when it is sold. 2 units earn 4 and
+    # pay 4e306; 100 units earn 200 and pay 2e308, too large for a double.
+    assert [trade["pnl"] for trade in rows["trades"]] == [-4e306, None], rows["trades"]
+    # docs/pages/report-schema.md: a sum that meets such a value is null as well.
+    assert rows["summary"]["best_trade"] is None, rows["summary"]
+    # The pipe holds the few rows unread. Its number is taken above the reserved 5.
+    reader, writer = os.pipe()
+    sink = fcntl.fcntl(writer, fcntl.F_DUPFD, 10)
+    streamed = invoke([*command, "--report-sink-fd", str(sink)], 0, pass_fds=(sink,))
+    for end in (reader, writer, sink):
+        os.close(end)
+    assert streamed["summary"] == rows["summary"], (streamed["summary"], rows["summary"])
+
+
 def run(case, runner, module, work):
     chart = work / "chart.csv"
-    chart.write_text(HEADER + "".join(bar(START + i * MINUTE, 100 + i) for i in range(6)),
+    bars = 10 if case == "descriptor" else 6
+    chart.write_text(HEADER + "".join(bar(START + i * MINUTE, 100 + i) for i in range(bars)),
                      encoding="utf-8")
     if case == "entrypoint":
         return entrypoint(runner, module, chart, work)
     options = ["--so", module, "--ohlcv", chart, "--input-tf", "1", "--script-tf", "1",
                "--spill-dir", work]
+    if case == "descriptor":
+        fee = json.dumps({"commission_type": "cash_per_contract", "commission_value": 1e306})
+        for host in ([runner], [sys.executable, "-B", RUN_JSON]):
+            check_descriptor([*host, *options, "--overrides", fee])
+        return
 
     refusals = {"units": "the report result trades.qty is not finite",
                 "cut": "EOF before trailer",
@@ -114,7 +141,7 @@ def run(case, runner, module, work):
     for key in ("summary", "trades", "metrics", "equity_curve", "replay"):
         assert program.get(key) == script.get(key), (key, program.get(key), script.get(key))
     if case == "metrics":
-        check_missing(program["summary"])
+        check_summary(program)
     else:
         check_report(program)
     if case == "replay":

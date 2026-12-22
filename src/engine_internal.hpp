@@ -312,6 +312,32 @@ void compute_report_metrics(pf_metrics_t& result,
                             const double* closing_equity = nullptr,
                             const metrics::FirstFill* fill = nullptr);
 
+// Several weeks as one period, in trading dates (days since 1970-01-01). Each
+// year counts its weeks from its first Monday. The days before that Monday
+// belong to the last period of the year before, which can hold fewer weeks.
+struct WeekPeriod {
+    int64_t first;  // its first Monday
+    int64_t last;   // its last Sunday
+};
+inline WeekPeriod week_period(int64_t date, int weeks) noexcept {
+    const auto first_monday = [](int64_t year) {
+        const int64_t january = native_calendar::native_civil_days(year, 1, 1);
+        return january + ((4 - january) % 7 + 7) % 7;  // day 4 was a Monday
+    };
+    const int64_t monday = date - ((date + 3) % 7 + 7) % 7;
+    const int64_t year = native_calendar::native_civil_date(monday).year;
+    const int64_t width = int64_t{7} * weeks;
+    const int64_t first = monday - (monday - first_monday(year)) % width;
+    return {first, std::min(first + width, first_monday(year + 1)) - 1};
+}
+// The same weeks as their caller counts them. Day -3 is Monday, 1969-12-29. One
+// week is the same in both counts.
+inline WeekPeriod week_period(int64_t date, int weeks, WeekCount count) noexcept {
+    if (count == WeekCount::each_year && weeks > 1) return week_period(date, weeks);
+    const int64_t width = int64_t{7} * weeks;
+    const int64_t first = date - ((date + 3) % width + width) % width;
+    return {first, first + width - 1};
+}
 
 }  // namespace internal
 }  // namespace pineforge

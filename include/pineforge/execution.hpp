@@ -68,8 +68,8 @@ enum class Status {
 
 struct Result {
     Status status = Status::NoEffect;
-    // Aggregate projections of the physical effects; the lot/trade roster is
-    // authoritative. Opening units are signed; closing units are nonnegative.
+    // Aggregate projections of the physical effects; the lot/trade roster is authoritative.
+    // Opening units are signed. Closing units are below zero only with lots below zero.
     double closed_units = 0.0;
     double opened_units = 0.0;
     // This execution's current ticket and committed-row references. Zero when

@@ -51,7 +51,8 @@ ENGINE_ENVIRONMENT = (
     "PINEFORGE_BAR_MAGNIFIER", "PINEFORGE_MAGNIFIER_SAMPLES", "PINEFORGE_MAGNIFIER_DIST",
     "PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED", "PINEFORGE_SYMINFO", "PINEFORGE_SYMBOL_FEEDS",
     "PINEFORGE_MAX_SYMBOL_FEEDS", "PINEFORGE_MAX_INVENTORY_BYTES", "PINEFORGE_TV_COMPAT",
-    "PINEFORGE_LIMIT_TA_LOOKBACK",
+    "PINEFORGE_LIMIT_TA_LOOKBACK", "PINEFORGE_LIMIT_ARRAY_ELEMENTS",
+    "PINEFORGE_LIMIT_MATRIX_ELEMENTS", "PINEFORGE_LIMIT_MAP_PAIRS",
     "PINEFORGE_TRADE_START_MS", "PINEFORGE_CHART_TZ", "PINEFORGE_BENCH",
     "PINEFORGE_WARMUP", "PINEFORGE_REPEATS", "PINEFORGE_REPORT_POLICY",
     "PINEFORGE_WINDOW_START_MS", "PINEFORGE_WINDOW_END_MS", "PINEFORGE_PREROLL_BARS",
@@ -78,6 +79,9 @@ ALL_OPTIONS = {
     "PINEFORGE_MAX_INVENTORY_BYTES": "0",
     "PINEFORGE_TV_COMPAT": "true",
     "PINEFORGE_LIMIT_TA_LOOKBACK": "15001",
+    "PINEFORGE_LIMIT_ARRAY_ELEMENTS": "60000",
+    "PINEFORGE_LIMIT_MATRIX_ELEMENTS": "0",
+    "PINEFORGE_LIMIT_MAP_PAIRS": "0",
     "PINEFORGE_TRADE_START_MS": "60000",
     "PINEFORGE_CHART_TZ": "UTC",
     "PINEFORGE_BENCH": "true",
@@ -329,9 +333,9 @@ def test_manifest_argv_is_the_full_run_argv(tmp_path, shape, options):
     full_work = str(Path(full["argv"][full["argv"].index("--so") + 1]).parent)
     assert full_work != str(box.work)
     assert phase["argv"] == document["argv"]
-    assert phase["environment"].get("PINEFORGE_LIMIT_TA_LOOKBACK") == extra.get(
-        "PINEFORGE_LIMIT_TA_LOOKBACK")
-    for name in ("PINEFORGE_RUN_JSON_PROFILE", "PINEFORGE_STRICT_METADATA"):
+    for name in ("PINEFORGE_LIMIT_TA_LOOKBACK", "PINEFORGE_LIMIT_ARRAY_ELEMENTS",
+                 "PINEFORGE_LIMIT_MATRIX_ELEMENTS", "PINEFORGE_LIMIT_MAP_PAIRS",
+                 "PINEFORGE_RUN_JSON_PROFILE", "PINEFORGE_STRICT_METADATA"):
         assert phase["environment"].get(name) == extra.get(name)
     assert document["cwd"] == str(box.root)
     assert normalize_work(full, full_work) == normalize_work(phase, str(box.work))
@@ -537,6 +541,33 @@ def test_full_run_is_unchanged(tmp_path, mode, engine_status, base_entrypoint_so
     # The paired build stops before this same failing or successful executable.
     assert_build(box.run({"STUB_ENGINE_STATUS": str(engine_status)}, build=True), box)
     assert len(box.records()) == 2
+
+
+@pytest.mark.parametrize("newer,older,said", [
+    ("536870912", "", True), ("", "536870912", True), ("1073741823", "", True),
+    ("1073741824", "", False), ("max", "", False), ("", "9223372036854771712", False), ("", "", False),
+], ids=["newer-file", "older-file", "below", "enough", "no-limit", "older-no-limit", "no-file"])
+def test_a_small_container_is_told_what_compiling_takes(tmp_path, newer, older, said):
+    box = Box(tmp_path)
+    # The script reads the container's limit with cat. This one answers in its place, or fails like it.
+    reader = box.bin / "cat"
+    reader.write_text('#!/bin/sh\n'
+                      'case "$1" in\n'
+                      '    /sys/fs/cgroup/memory.max) answer="$STUB_NEWER" ;;\n'
+                      '    /sys/fs/cgroup/memory/memory.limit_in_bytes) answer="$STUB_OLDER" ;;\n'
+                      '    *) exit 9 ;;\n'
+                      'esac\n'
+                      '[ -n "$answer" ] && echo "$answer"\n')
+    reader.chmod(0o755)
+    # Whatever the size is, the strategy is compiled and the run gives its report.
+    result = assert_full_control(box, {"STUB_NEWER": newer, "STUB_OLDER": older})
+    lines = result.stderr.decode().splitlines()
+    told = [line for line in lines if "MiB" in line]
+    assert len(told) == (1 if said else 0), lines
+    if said:
+        assert lines.index(told[0]) < lines.index("[pineforge] compiling strategy.cpp ..."), lines
+        assert f"{int(newer or older) // 1048576} MiB" in told[0]
+        assert "700 to 850 MB" in told[0] and "PINEFORGE_BUILD_ONLY=1" in told[0]
 
 
 def test_status_mapping_is_documented_not_hidden(tmp_path):

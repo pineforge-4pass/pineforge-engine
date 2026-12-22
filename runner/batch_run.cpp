@@ -82,8 +82,13 @@ void install(Run& r, const Options& o, const Inputs& inputs, bool checked) {
         auto lookback = o.lookback;
         if (ta && o.compat && !lookback) lookback = 15000;
         Limit history(ta, lookback, "--limit-ta-lookback");
-        Limit maps(PF_BATCH_OPTION(lib, pf_map_pairs_limit_set_checked),
-                   o.map_limit == 0 ? std::nullopt : o.map_limit, "--limit-map-pairs");
+        Limit arrays(PF_BATCH_OPTION(lib, pf_array_elements_limit_set_checked),
+                     o.array_limit, "--limit-array-elements");
+        Limit matrices(PF_BATCH_OPTION(lib, pf_matrix_elements_limit_set_checked),
+                       o.matrix_limit, "--limit-matrix-elements");
+        // Without this setter a library's maps have no end, which is what a 0 asks for.
+        const auto pairs = PF_BATCH_OPTION(lib, pf_map_pairs_limit_set_checked);
+        Limit maps(pairs, !pairs && o.map_limit == 0 ? std::nullopt : o.map_limit, "--limit-map-pairs");
         Limit series(PF_BATCH_OPTION(lib, pf_output_series_limit_set_checked),
                      o.series_limit == 0 ? std::nullopt : o.series_limit, "--limit-output-series");
         Buffer error{};
@@ -131,11 +136,16 @@ void install(Run& r, const Options& o, const Inputs& inputs, bool checked) {
     if (auto fn = PF_BATCH_OPTION(lib, strategy_set_magnifier_volume_weighted); fn && o.weighted)
         fn(r.state, 1);
     const auto& aux = inputs.aux_security;
-    if (aux.count && PF_BATCH_API(lib, strategy_set_aux_security_feed)(
-            r.state, aux.data(), aux.count, o.aux_input_tf.c_str())) {
-        const Failure refused("engine rejected auxiliary request.security feed",
-                              "security_feed_refused", object({{"reason","aux_feed_shape"}}));
-        check_engine_status(lib, r.state, &refused);
+    if (aux.count) {
+        // The rows live in the inputs until the run ends. Lent, no bar is held twice. A library
+        // from before this function copies them.
+        const auto lend = PF_BATCH_OPTION(lib, strategy_set_aux_security_feed_borrowed_v1);
+        const auto install = lend ? lend : PF_BATCH_API(lib, strategy_set_aux_security_feed);
+        if (install(r.state, aux.data(), aux.count, o.aux_input_tf.c_str())) {
+            const Failure refused("engine rejected auxiliary request.security feed",
+                                  "security_feed_refused", object({{"reason","aux_feed_shape"}}));
+            check_engine_status(lib, r.state, &refused);
+        }
     }
     if (o.outputs && PF_BATCH_API(lib,strategy_outputs_set_enabled)(r.state,1)) {
         r.check_status();
@@ -177,8 +187,9 @@ void configure(Run& r, const Options& o, const Inputs& inputs, bool checked, boo
 EngineMemory ask_engine(const Library& lib, const Options& o, bool checked, int64_t bars) {
     auto plan = PF_BATCH_OPTION(lib, strategy_memory_plan_v1);
     const auto set = PF_BATCH_OPTION(lib, strategy_set_report_sink_v1);
-    if (!(plan && set) && (o.limited() || !o.memory_plan))
-        throw Failure(string(o.limited() ? "the process memory limit" : "the memory record") + " requires " +
+    if (!(plan && set) && (o.process_limited() || !o.memory_plan))
+        throw Failure(string(o.contained() ? "--container-memory-limit" :
+                             o.limited() ? "the process memory limit" : "the memory record") + " requires " +
                       (plan ? "strategy_set_report_sink_v1" : "strategy_memory_plan_v1"),
                       "strategy_library_incompatible", object({{"reason","setter_missing"}}));
     // Without a sink the engine keeps the report rows, and they have no upper number.
@@ -224,11 +235,13 @@ EngineMemory ask_engine(const Library& lib, const Options& o, bool checked, int6
     return memory;
 }
 
-// Puts the limit for work files where the engine reads it.
+// Puts the limit for work files where the engine reads it, and keeps it for the program's own.
 void hand_over_work_limit(const Options& o, const std::optional<BarFiles>& files, std::uint64_t series) {
     if (!o.work_limited()) return;
-    const auto bytes = std::to_string(o.work_limit_auto ? files->file_limit(series) : *o.work_limit);
-    check(!::setenv(work_limit_variable, bytes.c_str(), 1), "cannot hand over the limit for work files");
+    const auto bytes = o.work_limit_auto ? files->file_limit(series) : *o.work_limit;
+    check(!::setenv(work_limit_variable, std::to_string(bytes).c_str(), 1),
+          "cannot hand over the limit for work files");
+    limit_own_files(bytes);
 }
 
 // What the list in the run's warnings takes for each bar. The question reads only.
@@ -374,7 +387,9 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     // To count the memory of a run the library is loaded first and the bars come later.
     const bool counted = o.counted();
     if (counted) steady_allocator();
-    Inputs inputs;
+    // The report gets these, the library and the run when it still has to read from the engine.
+    const auto kept_inputs = std::make_shared<Inputs>();
+    Inputs& inputs = *kept_inputs;
     std::optional<BarFiles> files;
     if (!o.capabilities) {
         admit_request(o, inputs, window);
@@ -391,7 +406,8 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
             throw Failure("cannot load the strategy library: SHA-256 mismatch",
                           "strategy_library_incompatible", object({{"reason","load_failed"}}));
     }
-    Library lib(o.so);
+    const auto kept_library = std::make_shared<Library>(o.so);
+    const Library& lib = *kept_library;
     const int abi = PF_BATCH_API(lib, pf_abi_version)();
     if (abi != PF_ABI_VERSION)
         throw Failure("pineforge ABI mismatch: .so reports " + std::to_string(abi) +
@@ -481,6 +497,12 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
             memory->hold(o.output);
             o.memory_limit = memory->stores();
         }
+        if (o.contained()) {
+            // The engine reads this where the run starts. The files of a closed run lie in its area.
+            if (o.jailed) limit_own_files(memory->file_share());
+            else o.work_limit = memory->file_share();
+            hand_over_work_limit(o, files, 0);
+        }
         auto early = prepare_inputs(o,inputs,phases,window);
         if (early) return std::move(*early);
     }
@@ -510,7 +532,8 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
             if (o.jailed || !trial.capture.primary.empty()) trial.check_status();
         }
     }
-    Run run(lib);
+    const auto kept_run = std::make_shared<Run>(lib);
+    Run& run = *kept_run;
     configure(run, o, inputs, checked, true);
     // Only the loaded library knows how many series it records and what its warnings take.
     if (o.work_limit_auto) {
@@ -581,6 +604,11 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
             auto fn = std::exchange(registration.observe,nullptr);
             check(!fn(run.state,nullptr), "observer removal failed");
         }
+        if (!result.warnings.empty() && result.warnings.front().needs_run()) {
+            // The caller may read the rows of the run to their end before it reads the report.
+            run.capture.writer.reset();
+            result.run = {kept_inputs, kept_library, kept_run};
+        }
         return result;
     } catch (const Failure& e) {
         if (phases.entered >= 3 && e.code == "out_of_memory") throw post_failure("resource");
@@ -598,12 +626,17 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
 Report execute(Options& o, Clock& clock, Phases& phases, Window& window) {
     std::optional<ProcessMemory> memory;
     try {
-        return produce(o, clock, phases, window, memory);
+        auto report = produce(o, clock, phases, window, memory);
+        // Its size is known before its first byte, and the files that the run needed no more are gone.
+        if (o.contained() && !o.memory_plan) admit_report(o.output, report.bytes());
+        return report;
     } catch (const std::bad_alloc&) {
         if (!memory || !memory->held()) throw;
     } catch (const Failure& error) {
         if (memory && o.jailed && error.args.get("reason").value == "arena_exhausted")
             throw Failure(error.what() + memory->area_advice(), error.code, error.args, error.status);
+        if (memory && o.contained() && error.code == "run_resource_quota_exceeded")
+            throw Failure(memory->share_advice(error.what()), error.code, error.args, error.status);
         if (!memory || !memory->held() || error.code != "out_of_memory") throw;
     }
     // The run met the limit. All it held is free again.

@@ -106,7 +106,9 @@ void PineStrategyHost::strategy_exit_with_leg_comments(
         double trail_points, double trail_offset, double trail_price, double qty_percent,
         const std::string& comment, double qty, const std::string& oca_name,
         double profit_ticks, double loss_ticks, const std::optional<std::string>& comment_profit,
-        const std::optional<std::string>& comment_loss, const std::optional<std::string>& comment_trailing) {
+        const std::optional<std::string>& comment_loss, const std::optional<std::string>& comment_trailing,
+        const std::string& alert_message, const std::string& alert_profit,
+        const std::string& alert_loss, const std::string& alert_trailing) {
     if (detail::capture_pre_roll_command(*this, current_bar_.timestamp, config_, [&] {
             return detail::IntentExit{id, from_entry, limit_price, stop_price, trail_points,
                                       trail_offset, trail_price, qty_percent, comment, qty,
@@ -119,10 +121,12 @@ void PineStrategyHost::strategy_exit_with_leg_comments(
     if (!link_.has_exit_target(from_entry)) return;
     admit_strategy_exit(id, from_entry, limit_price, stop_price, trail_points, trail_offset,
                         trail_price, qty_percent, comment, qty, oca_name, profit_ticks,
-                        loss_ticks, comment_profit, comment_loss, comment_trailing);
+                        loss_ticks, comment_profit, comment_loss, comment_trailing,
+                        alert_message, alert_profit, alert_loss, alert_trailing);
     send_exit(id, from_entry, limit_price, stop_price, trail_points, trail_offset, trail_price,
               qty_percent, comment, qty, oca_name, profit_ticks, loss_ticks,
-              comment_profit, comment_loss, comment_trailing);
+              comment_profit, comment_loss, comment_trailing,
+              alert_message, alert_profit, alert_loss, alert_trailing);
 }
 
 void PineStrategyHost::send_exit(
@@ -130,10 +134,13 @@ void PineStrategyHost::send_exit(
         double trail_points, double trail_offset, double trail_price, double qty_percent,
         const std::string& comment, double qty, const std::string& oca_name,
         double profit_ticks, double loss_ticks, const std::optional<std::string>& comment_profit,
-        const std::optional<std::string>& comment_loss, const std::optional<std::string>& comment_trailing) {
+        const std::optional<std::string>& comment_loss, const std::optional<std::string>& comment_trailing,
+        const std::string& alert_message, const std::string& alert_profit,
+        const std::string& alert_loss, const std::string& alert_trailing) {
     link_.exit_on_target({id, from_entry, qty, qty_percent, limit_price, stop_price, trail_price,
                           profit_ticks, loss_ticks, trail_points, trail_offset, oca_name, comment,
-                          comment_profit, comment_loss, comment_trailing});
+                          comment_profit, comment_loss, comment_trailing,
+                          alert_message, alert_profit, alert_loss, alert_trailing});
 }
 
 void PineStrategyHost::strategy_exit_cancel_bracket(const std::string& exit_id,
@@ -155,7 +162,7 @@ void PineStrategyHost::withdraw_exit(const std::string& exit_id, const std::stri
                                      const std::string& comment) {
     constexpr double none = std::numeric_limits<double>::quiet_NaN();
     send_exit(exit_id, from_entry, none, none, none, none, none, none, comment, none,
-              {}, none, none, std::nullopt, std::nullopt, std::nullopt);
+              {}, none, none, std::nullopt, std::nullopt, std::nullopt, {}, {}, {}, {});
 }
 
 void PineStrategyHost::strategy_cancel(const std::string& id) {

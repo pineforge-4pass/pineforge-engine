@@ -103,6 +103,7 @@ struct Case {
     std::vector<Closed> closed;
     std::uint64_t fills; // orders that traded
     int held; // at the end
+    int losing_days = 0; // strategy.risk.max_cons_loss_days, 0 for no such limit
 };
 
 struct LossBook final : source::PineStrategyHost {
@@ -121,6 +122,7 @@ struct LossBook final : source::PineStrategyHost {
         set_syminfo_pointvalue(1);
         set_syminfo_timezone("UTC");
         set_pine_risk_max_intraday_loss(test.limit, false);
+        if (test.losing_days) set_pine_risk_max_cons_loss_days(test.losing_days);
     }
 
     void on_source_bar(const Bar&) override { script(*this, pine_bar_index()); }
@@ -168,7 +170,37 @@ void three_entries(LossBook& book, int bar) {
         book.strategy_entry("C", is_long, none, none, 1);
 }
 
+// A trades at the first bar's close. At the second one's strategy.close ends units of it at once.
+// The entry B, called beside it, trades with the other orders of that close.
+template<bool is_long, int units, bool enters>
+void close_at_once(LossBook& book, int bar) {
+    if (bar == 0) book.strategy_entry("A", is_long, none, none, 4);
+    if (bar != 1) return;
+    book.strategy_close("A", "", units, none, true);
+    if (enters) book.strategy_entry("B", is_long, none, none, 1);
+}
+
 const Case cases[] = {
+    // Day 2 begins with a gain of 4 * 12 = 48. The look after A's last unit no longer sees the gain
+    // and not yet the result, so 48 are lost there. Nothing is held at the look that follows, so the
+    // limit sends no close, and B stays. Recorded on TradingView in this shape.
+    {"all closed at once, then an entry at the same close, long", 40, Mode::OnClose, 0,
+     {flat(day1, 0, 100), flat(day2, 0, 112), flat(day2, 1, 112), flat(day2, 2, 111)},
+     close_at_once<true, 4, true>, {{"A", by_close, 4, 1, 100, 112}}, 3, 1},
+    {"all closed at once, then an entry at the same close, short", 40, Mode::OnClose, 0,
+     {flat(day1, 0, 100), flat(day2, 0, 88), flat(day2, 1, 88), flat(day2, 2, 89)},
+     close_at_once<false, 4, true>, {{"A", by_close, 4, 1, 100, 88, false}}, 3, -1},
+
+    // One unit's gain of 12 is lost at the look after it, and three are still held. The limit's close
+    // is made there and trades with the other orders of this close. Recorded on TradingView for the
+    // drawdown and the daily loss; the limit on filled orders follows the same rule.
+    {"one closed at once, the limit takes the rest at that close, long", 11, Mode::OnClose, 0,
+     {flat(day1, 0, 100), flat(day2, 0, 112), flat(day2, 1, 115)}, close_at_once<true, 1, false>,
+     {{"A", by_close, 1, 1, 100, 112}, {"A", by_limit, 3, 1, 100, 112}}, 3, 0},
+    {"one closed at once, the limit takes the rest at that close, short", 11, Mode::OnClose, 0,
+     {flat(day1, 0, 100), flat(day2, 0, 88), flat(day2, 1, 85)}, close_at_once<false, 1, false>,
+     {{"A", by_close, 1, 1, 100, 88, false}, {"A", by_limit, 3, 1, 100, 88, false}}, 3, 0},
+
     // The look after the cut sees a loss of 10. With the cut's own costs it is 20,
     // but the cut has traded at the close, so the close is no new price.
     {"cut at a close, then a new day", 17, Mode::OnClose, 0,
@@ -180,6 +212,12 @@ const Case cases[] = {
     {"cut at a close with slippage, then a new day", 17, Mode::OnClose, 1,
      {flat(day1, 0, 100), flat(day1, 1, 100), flat(day2, 0, 100)}, cut_half,
      {{"held", "cut", 2, 1, 101, 99}, {"held", by_limit, 2, 2, 101, 99}}, 3, 0},
+
+    // That day is a lost one, too. Both limits' closes trade at the next open, and the second one
+    // turns the position. Recorded on TradingView for the drawdown, derived for this one.
+    {"cut at a close with slippage on a lost day", 17, Mode::OnClose, 1,
+     {flat(day1, 0, 100), flat(day1, 1, 100), flat(day2, 0, 100)}, cut_half,
+     {{"held", "cut", 2, 1, 101, 99}, {"held", by_limit, 2, 2, 101, 99}}, 4, -2, 1},
 
     // The same two in one day. The next open repeats the close.
     {"cut at a close with slippage, then the same day", 17, Mode::OnClose, 1,

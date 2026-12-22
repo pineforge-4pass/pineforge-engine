@@ -41,6 +41,15 @@ TRADE_FLOATS = ("entry_price", "exit_price", "qty", "pnl", "pnl_pct", "max_runup
                 "max_drawdown", "commission")
 
 
+def assert_units_refused(status, text, stderr):
+    # expectation corrected: a row with null -> report_result_invalid, because
+    # docs/pages/report-schema.md says "A trade's `qty` is not a calculated value".
+    document = json.loads(text)
+    assert status == 1 and stderr == "" and "summary" not in document
+    assert (document["code"], document["args"]) == (
+        "report_result_invalid", {"field": "trades.qty", "reason": "nonfinite"})
+
+
 def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode() + b"\n"
 
@@ -358,6 +367,9 @@ def test_incomplete_or_mismatched_receipt_never_emits_success(tmp_path, monkeypa
 @pytest.mark.parametrize("field", TRADE_FLOATS)
 def test_null_trade_double_keeps_the_row(tmp_path, monkeypatch, field):
     status, text, stderr, _ = invoke(tmp_path, monkeypatch, library=SinkLibrary(bad_field=field))
+    if field == "qty":
+        assert_units_refused(status, text, stderr)
+        return
     assert status == 0 and stderr == ""  # moved: an overflow carries on and prints absent
     document = json.loads(text)
     assert len(document["trades"]) == 3 and document["trades"][-1][field] is None

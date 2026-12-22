@@ -14,8 +14,10 @@
 //
 // Residency. The layer owns no per-object directory: lookup misses use lower_bound
 // over the ScratchStore index. Two fixed eight-slot inline tables cache decoded
-// headers and verified integer chunk handles (384 bytes per Store). Every put,
-// erase and rollback attempt clears both tables; no cache-page pointer is kept.
+// headers and verified integer chunk handles (384 bytes per Store). A put that
+// succeeds notes what it wrote and keeps the rest, because a record keeps its
+// handle for as long as it lives. Every erase, rollback attempt and failure
+// clears both tables; no cache-page pointer is kept.
 // The only heap storage is the fixed ScratchStore workspace, one chunk buffer and
 // a fixed Tx-handle pool, all sized at open. Comparison buffers are inline.
 // Finished handles can retain the pool after the store is destroyed; no handle
@@ -591,14 +593,21 @@ void StoreImpl::load_chunk(Id id, std::uint64_t chunk,
 
 void StoreImpl::put_chunk(Id id, std::uint64_t chunk, const std::byte* value,
                           std::size_t length) {
-  // Upsert can move blobs or partially fail. No old result survives either.
-  invalidate_read_cache();
   encode_key(id, chunk);
   ScratchSpanSource key(
       ScratchBytes{key_buffer_, static_cast<std::size_t>(kKeyBytes)});
   ScratchSpanSource value_source(ScratchBytes{value, length});
   ScratchHandle result = scratch_no_handle;
+  // A put that fails clears both tables on its way out.
   take(store_->put(key, value_source, result), "put");
+  // A record keeps its handle for as long as it lives, wherever its bytes
+  // move. So every earlier lookup stays right, and this one is known now.
+  read_cache_.chunks[(id ^ chunk) % kStoreReadCacheSlots] =
+      LookupEntry{id, chunk, result};
+  if (chunk == 0) {
+    const Header header{load_be64(value), load_be64(value + 8)};
+    read_cache_.headers[id % kStoreReadCacheSlots] = HeaderEntry{id, header};
+  }
 }
 
 void StoreImpl::erase_chunk(Id id, std::uint64_t chunk) {

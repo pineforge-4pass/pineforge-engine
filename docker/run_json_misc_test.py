@@ -108,7 +108,11 @@ def test_missing_optional_export_names_are_in_the_published_catalog(missing):
 
 @pytest.mark.parametrize("has_setter", [False, True], ids=["legacy", "current"])
 @pytest.mark.parametrize("maximum", [None, 0, 17], ids=["omitted", "zero", "positive"])
-def test_map_limit_at_strategy_construction(has_setter, maximum):
+@pytest.mark.parametrize("setting,export", [
+    ("max_array_elements", "pf_array_elements_limit_set_checked"),
+    ("max_matrix_elements", "pf_matrix_elements_limit_set_checked"),
+    ("max_map_pairs", _MAP_EXPORT)], ids=["array", "matrix", "map"])
+def test_list_limit_at_strategy_construction(has_setter, maximum, setting, export):
     applied = []
 
     def set_limit(pointer, error, capacity):
@@ -116,37 +120,48 @@ def test_map_limit_at_strategy_construction(has_setter, maximum):
                        if pointer is not None else None)
         return run_json.PF_SETTINGS_OK
 
-    lib = fake_lib(impl={_MAP_EXPORT: set_limit} if has_setter else {})
-    if maximum and not has_setter:
+    lib = fake_lib(impl={export: set_limit} if has_setter else {})
+    # Without its setter a library's arrays and matrices keep their end. Its maps have none.
+    if not has_setter and (maximum or maximum == 0 and export != _MAP_EXPORT):
         with pytest.raises(run_json.StrategyLibraryError) as refusal:
-            run_json.create_strategy(lib, False, max_map_pairs=maximum)
-        assert refusal.value.code_args == {"reason": "symbol_missing", "missing": _MAP_EXPORT}
+            run_json.create_strategy(lib, False, **{setting: maximum})
+        assert export in str(refusal.value)
+        assert refusal.value.code_args == {
+            "reason": "symbol_missing", **({"missing": export} if export == _MAP_EXPORT else {})}
+        assert catalogued(refusal.value.code, refusal.value.code_args)
         assert lib.names() == []
     else:
-        assert run_json.create_strategy(lib, False, max_map_pairs=maximum) == 7
-        assert lib.names() == ([_MAP_EXPORT, "strategy_create", _MAP_EXPORT]
+        assert run_json.create_strategy(lib, False, **{setting: maximum}) == 7
+        assert lib.names() == ([export, "strategy_create", export]
                                if has_setter else ["strategy_create"])
-        assert applied == ([maximum or None, None] if has_setter else [])
+        # expectation corrected: None -> 0 for the map's zero, because 0 takes a bound away
+        # and only a missing number leaves the default (docs/pages/memory-management.md).
+        assert applied == ([maximum, None] if has_setter else [])
 
 
-@pytest.mark.parametrize("option,label", [("limit-output-series", "series count"),
-                                           ("limit-map-pairs", "map-pair count")])
+# The arguments of the failure name an option of their closed list, and "arguments" for the others.
+@pytest.mark.parametrize("option,label,named", [
+    ("limit-output-series", "series count", "limit_output_series"),
+    ("limit-array-elements", "array-element count", "arguments"),
+    ("limit-matrix-elements", "matrix-element count", "arguments"),
+    ("limit-map-pairs", "map-pair count", "limit_map_pairs")])
 @pytest.mark.parametrize("value", ["1.25", str(1 << 63), "9" * 5000],
                          ids=["fraction", "overflow", "long-decimal"])
-def test_bad_decimal_limit_names_the_option_and_exits_two(capsys, option, label, value):
+def test_bad_decimal_limit_names_the_option_and_exits_two(capsys, option, label, named, value):
     with pytest.raises(SystemExit) as stop:
         run_json.main(["--so", "unused.so", "--ohlcv", "unused.csv", "--" + option, value])
     out, err = capsys.readouterr()
     assert stop.value.code == 2
     document = json.loads(out)
     assert document["code"] == "run_request_invalid"
-    assert document["args"] == {"option": option.replace("-", "_")}
+    assert document["args"] == {"option": named}
     assert catalogued(document["code"], document["args"])
     assert f"argument --{option}: expected a nonnegative int64 {label}" in document["error"]
     assert err.endswith(document["error"] + "\n")
 
 
-@pytest.mark.parametrize("convert", [run_json._output_series_count, run_json._map_pairs_count])
+@pytest.mark.parametrize("convert", [run_json._output_series_count, run_json._array_elements_count,
+                                     run_json._matrix_elements_count, run_json._map_pairs_count])
 def test_decimal_limits_use_the_value_after_leading_zeroes(convert):
     for text, expected in (("0", 0), ("37", 37), ("0" * 5000 + str(2**63 - 1), 2**63 - 1)):
         assert convert(text) == expected

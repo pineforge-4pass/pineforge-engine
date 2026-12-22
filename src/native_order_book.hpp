@@ -342,6 +342,22 @@ struct WorkingRequestCore::BookSpill {
         index_failed();
         return false;
     }
+    // The first record of each list, kept beside the index. A print asks these
+    // four; only a list whose first record has left is read again.
+    struct FirstLevel {
+        bool known = false;
+        bool any = false;
+        LevelKey key{};
+        uint64_t incarnation = 0;
+    };
+    std::array<FirstLevel, 4> first_levels{};
+
+    void bind_index(detail::CommandScratchStore* store) noexcept {
+        level_index = store;
+        first_levels = {};
+        // Every list of an empty index is known to be empty.
+        for (auto& first : first_levels) first.known = store && store->record_count() == 0;
+    }
     bool index_put(const LevelKey& key, uint64_t incarnation) noexcept {
         if (poison || !level_index) return false;
         IndexValue value{};
@@ -349,9 +365,12 @@ struct WorkingRequestCore::BookSpill {
         const detail::ScratchSpanSource key_source({key.data(), key.size()});
         const detail::ScratchSpanSource value_source({value.data(), value.size()});
         detail::ScratchHandle handle = detail::scratch_no_handle;
-        return index_ok(level_index->begin())
-            && index_ok(level_index->put(key_source, value_source, handle))
-            && index_ok(level_index->commit(detail::ScratchDurability::buffered));
+        if (!index_ok(level_index->begin())
+            || !index_ok(level_index->put(key_source, value_source, handle))
+            || !index_ok(level_index->commit(detail::ScratchDurability::buffered))) return false;
+        auto& first = first_levels[std::to_integer<unsigned>(key[0])];
+        if (first.known && (!first.any || key < first.key)) first = {true, true, key, incarnation};
+        return true;
     }
     bool index_record(detail::ScratchHandle handle, LevelKey& key,
                       IndexValue& value) noexcept {
@@ -365,6 +384,27 @@ struct WorkingRequestCore::BookSpill {
                                           {key.data(), key.size()}))
             && index_ok(level_index->read(handle, detail::ScratchField::value, 0,
                                           {value.data(), value.size()}));
+    }
+    // Makes the first record of a list known. False when the index failed.
+    bool read_first(unsigned list) noexcept {
+        if (first_levels[list].known) return true;
+        const std::byte prefix = static_cast<std::byte>(list);
+        const detail::ScratchSpanSource probe({&prefix, 1});
+        detail::ScratchHandle handle = detail::scratch_no_handle;
+        const auto status = level_index->lower_bound(probe, handle);
+        unsigned found = static_cast<unsigned>(first_levels.size());
+        if (status != detail::ScratchStatus::end) {
+            LevelKey key{};
+            IndexValue value{};
+            if (!index_ok(status) || !index_record(handle, key, value)) return false;
+            found = std::to_integer<unsigned>(key[0]);
+            if (found >= first_levels.size()) { index_failed(); return false; }
+            first_levels[found] = {true, true, key, load_be(value.data())};
+        }
+        // List prefixes increase in index order. The lists before the one
+        // that was found are empty; past the last key all of them are.
+        for (; list < found; ++list) first_levels[list] = {true, false, {}, 0};
+        return true;
     }
     void erase_index(const WorkingRequestCore& core, const LiveRequest& row) noexcept {
         if (poison || !level_index) return;
@@ -384,7 +424,10 @@ struct WorkingRequestCore::BookSpill {
         }
         if (!index_ok(level_index->begin())) return;
         if (!index_ok(level_index->erase(handle))) return;
-        (void)index_ok(level_index->commit(detail::ScratchDurability::buffered));
+        if (!index_ok(level_index->commit(detail::ScratchDurability::buffered))) return;
+        auto& first = first_levels[std::to_integer<unsigned>(key[0])];
+        assert(!first.known || (first.any && !(key < first.key)));
+        if (first.key == key) first.known = false;
     }
 
     static bool join(WorkingRequestCore& core, const RequestHandle& handle,
@@ -437,25 +480,13 @@ struct WorkingRequestCore::BookSpill {
                           const Reach& reachable, const native_matching::GridThreshold& grid) {
         if (!fast_path_ok(core, context)) return 0;
         uint64_t woken = 0;
-        for (unsigned list = 0; list != 4; ++list) {
+        for (unsigned list = 0; list != first_levels.size(); ++list) {
             if (!class_permitted(core, context, list / 2)) continue;
-            const std::byte prefix = static_cast<std::byte>(list);
-            const detail::ScratchSpanSource probe({&prefix, 1});
-            while (fast_path_ok(core, context)) {
-                detail::ScratchHandle handle = detail::scratch_no_handle;
-                const auto status = level_index->lower_bound(probe, handle);
-                // List prefixes increase in index order. Past the last key
-                // there cannot be a candidate in any later list either.
-                if (status == detail::ScratchStatus::end) return woken;
-                if (!index_ok(status)) return woken;
-                if (handle == detail::scratch_no_handle) break;
-                LevelKey key{};
-                IndexValue value{};
-                if (!index_record(handle, key, value)) return woken;
-                if (key[0] != prefix) break;
-                if (!reached_key(reachable, key, grid)) break;
-                const uint64_t priority = load_be(key.data() + 9);
-                const uint64_t incarnation = load_be(value.data());
+            while (fast_path_ok(core, context) && read_first(list)) {
+                const auto& first = first_levels[list];
+                if (!first.any || !reached_key(reachable, first.key, grid)) break;
+                const uint64_t priority = load_be(first.key.data() + 9);
+                const uint64_t incarnation = first.incarnation;
                 const std::size_t at = book_position<true>(core.live_, priority);
                 if (at != core.live_.size()) {
                     if (core.live_[at].handle().incarnation != incarnation

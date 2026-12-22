@@ -87,7 +87,7 @@ public:
     void account_print(double price);
     void rest(); // consume the first leg even when the host does not calculate
     void calculate(double price);
-    void closing_print(double price);
+    void closing_print(double price, std::optional<double> mark = {}); // the mark of a quiet close
 
     // A calculation at an intermediate print needs the ordinary walk.
     bool quiet_prices(const Machine::Prints& prices, Machine::Prints& marks);

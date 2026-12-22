@@ -75,6 +75,17 @@ class _FakeLibrary:
         return self.finer_result
 
 
+class _LendingLibrary(_FakeLibrary):
+    """A library that can read the first feed where the caller holds it."""
+
+    def strategy_set_aux_security_feed(self, *_args):
+        raise AssertionError("the bars must be lent, not copied")
+
+    def strategy_set_aux_security_feed_borrowed_v1(self, state, bars, count,
+                                                   input_tf):
+        return super().strategy_set_aux_security_feed(state, bars, count, input_tf)
+
+
 class _FeatureAbsentLibrary(_FakeLibrary):
     strategy_set_aux_security_feed = None
 
@@ -181,24 +192,25 @@ class AuxSecurityRunnerTests(unittest.TestCase):
             aux = root / "aux.csv"
             _write_bars(chart, [100.0, 200.0])
             _write_bars(aux, [10.0, 11.0, 12.0])
-            fake = _FakeLibrary()
 
-            report = _strategy(fake).run(
-                chart, input_tf="1D", script_tf="1D",
-                aux_security_ohlcv_csv=aux,
-                aux_security_input_tf="1")
+            for fake in (_FakeLibrary(), _LendingLibrary()):
+                with self.subTest(library=type(fake).__name__):
+                    report = _strategy(fake).run(
+                        chart, input_tf="1D", script_tf="1D",
+                        aux_security_ohlcv_csv=aux,
+                        aux_security_input_tf="1")
 
-            self.assertEqual(fake.events[1],
-                             ("aux", 3, "1", [10.0, 11.0, 12.0]))
-            self.assertEqual(fake.events[2],
-                             ("run", 2, [100.0, 200.0]))
-            self.assertEqual(report["aux_security_input_tf"], "1")
-            self.assertEqual(report["aux_security_ohlcv_csv"],
-                             str(aux.resolve()))
-            self.assertEqual(
-                len(report["aux_security_source_file_sha256"]), 64)
-            self.assertEqual(
-                len(report["aux_security_source_feed_sha256"]), 64)
+                    self.assertEqual(fake.events[1],
+                                     ("aux", 3, "1", [10.0, 11.0, 12.0]))
+                    self.assertEqual(fake.events[2],
+                                     ("run", 2, [100.0, 200.0]))
+                    self.assertEqual(report["aux_security_input_tf"], "1")
+                    self.assertEqual(report["aux_security_ohlcv_csv"],
+                                     str(aux.resolve()))
+                    self.assertEqual(
+                        len(report["aux_security_source_file_sha256"]), 64)
+                    self.assertEqual(
+                        len(report["aux_security_source_feed_sha256"]), 64)
 
     def test_requested_aux_feed_requires_export_and_runtime_symbol(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

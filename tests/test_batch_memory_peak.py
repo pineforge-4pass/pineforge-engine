@@ -52,17 +52,19 @@ def measured(command, work, limit):
 
 
 def compare_peaks(command, work, runs=2, room=256 * 1024):
-    wanted, peaks = None, {}
+    wanted, peaks = None, {limit: [] for limit in (None, *LIMITS)}
     for limit in (None, *LIMITS) * runs:
         report, peak, _ = measured(command, work, limit)
         wanted = wanted or report
         assert report == wanted, f"another report with limit {limit}"
-        peaks[limit] = min(peak, peaks.get(limit, peak))
+        peaks[limit].append(peak)
     sizes = {trade["qty"] for trade in wanted["trades"]}
     assert len(wanted["trades"]) > BARS // 200 and len(sizes) > 2, (
         f"NOT COMPARED: {len(wanted['trades'])} trades of the sizes {sizes}")
     print("peaks in bytes:", peaks)
-    above = {limit: peak - peaks[None] for limit, peak in peaks.items()}
+    # The middle one counts: a single small run without a limit makes no other one too large.
+    middle = {limit: statistics.median(taken) for limit, taken in peaks.items()}
+    above = {limit: peak - middle[None] for limit, peak in middle.items()}
     # A limit makes no run larger; 256 KiB are left for the system's rough count of pages.
     # expectation corrected: 1,000,000 -> 256 KiB, because a list on disk that grows is no
     # longer in memory twice.

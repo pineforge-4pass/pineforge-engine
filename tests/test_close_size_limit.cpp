@@ -17,6 +17,7 @@ using namespace pineforge;
 using Host = source::PineStrategyHost;
 
 constexpr double omitted = std::numeric_limits<double>::quiet_NaN();
+constexpr double infinite = std::numeric_limits<double>::infinity();
 constexpr double price = 100;
 constexpr double bound = 1'000'000'000'000;
 constexpr double lot = 800'000'000'000; // two of them hold 1,600,000,000,000
@@ -57,6 +58,20 @@ const Row rows[] = {
     {"close for each lot", 2, lot, [](Host& host) { host.strategy_close("a", "", bound + 1); },
      "strategy.close", 0, true},
     {"exit", 2, lot, [](Host& host) { send_exit(host, "x", bound + 1, 1000); }, "strategy.exit"},
+    // Recorded on TradingView: a size below 0 stops a close under ANY. Under FIFO it
+    // loses its sign, and in an exit under either rule.
+    {"close below 0 for each lot", 2, lot, [](Host& host) { host.strategy_close("a", "", -1); },
+     "strategy.close", 0, true},
+    {"close below 0", 2, lot, [](Host& host) { host.strategy_close("a", "", -bound); }, nullptr, bound},
+    {"exit below 0", 2, lot, [](Host& host) { send_exit(host, "x", -1, 1000); }},
+    {"exit below 0 for each lot", 2, lot, [](Host& host) { send_exit(host, "x", -1, 1000); },
+     nullptr, 0, true},
+    // Recorded on TradingView: an infinite size counts as none given, so everything
+    // closes. Each lot trades its own 800,000,000,000 units, 1,600,000,000,000 in all.
+    {"close of an infinite size for each lot", 2, lot,
+     [](Host& host) { host.strategy_close("a", "", infinite); }, nullptr, 2 * lot, true},
+    {"close of a size of minus infinity for each lot", 2, lot,
+     [](Host& host) { host.strategy_close("a", "", -infinite); }, nullptr, 2 * lot, true},
     // Neither of these exits makes an order. One has no price. The other finds
     // both lots taken by the exit before it.
     {"exit without a price", 2, lot, [](Host& host) { send_exit(host, "x", bound + 1, omitted); }},

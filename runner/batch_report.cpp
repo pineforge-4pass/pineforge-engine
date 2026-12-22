@@ -38,6 +38,22 @@ Value stats(const pf_equity_stats_t& s) {
 }
 #undef FIELD
 
+// The bounds on the run's own lists that aren't its defaults, 0 for none. Null when
+// all are. The settings receipt names them. A library without a receipt has no
+// defaults, so there it is each number given.
+Value list_limits(const Options& o, const Run& run) {
+    if (!run.settings.null()) return run.settings.get("list_limits");
+    const std::pair<const char*, std::optional<int64_t>> numbers[] = {
+        {"array_elements",o.array_limit},{"matrix_elements",o.matrix_limit},{"map_pairs",o.map_limit}};
+    Value given;
+    for (const auto& [kind, number] : numbers) {
+        if (!number.value_or(0)) continue;
+        if (given.null()) given = object();
+        given[kind] = *number;
+    }
+    return given;
+}
+
 Value runtime(const Options& o, const Inputs& in, const Run& run) {
     const auto& r = run.report;
     auto result = object({{"input_tf",o.input_tf},{"script_tf",o.script_tf},
@@ -46,6 +62,7 @@ Value runtime(const Options& o, const Inputs& in, const Run& run) {
         {"bar_magnifier",*o.magnify},{"magnifier_samples",o.samples},{"magnifier_dist",o.distribution},
         {"magnifier_volume_weighted",o.weighted},{"trade_start_ms",o.start ? Value(*o.start) : Value{}},
         {"chart_tz",o.zone}});
+    if (auto limits = list_limits(o, run); !limits.null()) result["list_limits"] = std::move(limits);
     if (!run.info.keys.empty()) result["syminfo"] = run.info;
     if (!in.feed_record.null()) result["symbol_feeds"] = in.feed_record;
     if (!in.own_feeds.empty()) result["own_feeds"] = in.own_feed_record;
@@ -83,12 +100,16 @@ void annualization(Value& diag, const Run& run, const Rows& rows, bool selected)
 }
 
 // Reads the text of the run warnings in pieces of any size. A list in the arguments of a
-// warning can have an item for every bar, so its items go to a column, one at a time. The
-// rest of the text is short and stays here, with the number of its column in each list.
+// warning can have an item for every bar, so its items are handed on, one at a time, with the
+// number of their list. The rest of the text is short and stays here, with that number in the
+// place of the items.
 class WarningText {
-    const string& directory_;
+public:
+    using Keep = std::function<void(std::size_t list, const string& row)>;
+private:
+    const Keep& keep_;
     string rest_, item_;
-    vector<Column> columns_;
+    std::size_t lists_ = 0;
     int depth_ = 0;
     bool quoted_ = false, escaped_ = false, listed_ = false, filled_ = false, readable_ = true;
     std::exception_ptr fault_;
@@ -107,14 +128,12 @@ class WarningText {
         }
         item_.clear();
         if (!filled_) {
-            rest_ += std::to_string(columns_.size());
-            columns_.emplace_back(directory_);
+            rest_ += std::to_string(lists_++);
             filled_ = true;
         }
-        columns_.back().append(row);
+        keep_(lists_ - 1, row);
     }
-public:
-    explicit WarningText(const string& directory) : directory_(directory) {}
+    explicit WarningText(const Keep& keep) : keep_(keep) {}
 
     void take(string_view piece) {
         for (const char c : piece) {
@@ -153,10 +172,24 @@ public:
         }
         return self.fault_ || !self.readable_ ? 1 : 0;
     }
-    // The warnings as the report has them. The columns go to `lists` in the order of their
-    // places, and a line feed holds each place.
-    Value warnings(vector<Column>& lists) {
-        if (fault_) std::rethrow_exception(fault_);
+public:
+    // The text that the run has now. `keep` gets every row of a list in it.
+    static WarningText read(const Run& run, const Keep& keep) {
+        if (auto write = PF_BATCH_OPTION(run.lib, strategy_write_run_warnings_v1)) {
+            WarningText text(keep);
+            const int status = write(run.state, piece, &text);
+            if (text.fault_) std::rethrow_exception(text.fault_);
+            if (status != -1) return text;
+            // The engine could not read its file. The function below says so from now on.
+        }
+        WarningText text(keep);
+        if (auto get = PF_BATCH_OPTION(run.lib, strategy_get_run_warnings))
+            if (const auto* whole = get(run.state)) text.take(whole);
+        return text;
+    }
+    // The warnings as the report has them. A line feed holds the place of each list, and
+    // `lists` gets their numbers in the order of the places.
+    Value warnings(vector<std::size_t>& lists) const {
         Value result = array(), raw;
         try {
             if (readable_) raw = parse(rest_);
@@ -166,8 +199,7 @@ public:
             for (auto& list : w["args"].items) {
                 if (list.kind != Value::Kind::Array || list.items.empty()) continue;
                 auto& place = list.items.front().value;
-                lists.push_back(std::move(columns_[std::stoul(place)]));
-                lists.back().rewind();
+                lists.push_back(std::stoul(place));
                 place = "\n";
             }
             result.items.push_back(object({{"args",w.at("args")},{"code",w.at("code")}}));
@@ -175,16 +207,25 @@ public:
         return result;
     }
 };
+// Without a directory the run may make no file, so the engine reads the rows again.
+Column warning_column(const Run& run, const string& directory, std::size_t list) {
+    if (!directory.empty()) return Column(directory);
+    return Column([&run, list](const std::function<void(string_view)>& take) {
+        WarningText::read(run, [&](std::size_t number, const string& row) { if (number == list) take(row); });
+    });
+}
 Value run_warnings(const Run& run, const string& directory, vector<Column>& lists) {
-    if (auto write = PF_BATCH_OPTION(run.lib, strategy_write_run_warnings_v1)) {
-        WarningText text(directory);
-        if (write(run.state, WarningText::piece, &text) != -1) return text.warnings(lists);
-        // The engine could not read its file. The function below says so from now on.
+    vector<Column> columns;
+    vector<std::size_t> places;
+    auto result = WarningText::read(run, [&](std::size_t list, const string& row) {
+        if (list == columns.size()) columns.push_back(warning_column(run, directory, list));
+        columns[list].append(row);
+    }).warnings(places);
+    for (const auto list : places) {
+        lists.push_back(std::move(columns[list]));
+        lists.back().rewind();
     }
-    WarningText text(directory);
-    if (auto read = PF_BATCH_OPTION(run.lib, strategy_get_run_warnings))
-        if (const auto* whole = read(run.state)) text.take(whole);
-    return text.warnings(lists);
+    return result;
 }
 Value diagnostics(const Options& o, const Run& run, const Rows& rows, const Value& samples,
                   const string& directory) {
@@ -193,6 +234,7 @@ Value diagnostics(const Options& o, const Run& run, const Rows& rows, const Valu
         {"script_bars_processed",r.script_bars_processed},{"magnifier_sub_bars_total",r.magnifier_sub_bars_total},
         {"magnifier_sample_ticks_total",r.magnifier_sample_ticks_total},
         {"bar_magnifier_enabled",bool(r.bar_magnifier_enabled)}});
+    if (auto limits = list_limits(o, run); !limits.null()) d["list_limits"] = std::move(limits);
     annualization(d, run, rows, o.selected);
     if (auto fn = PF_BATCH_OPTION(run.lib, pf_report_scratch_arena_stats); fn && o.metrics.empty()) {
         std::uint64_t high{}, capacity{};
@@ -411,8 +453,9 @@ Value Rows::summary(const pf_report_t& r) const {
     return object({{"total_trades",closed},{"wins",wins},{"losses",losses},
         {"win_rate_pct",round4(closed ? double(wins)/closed*100.0 : 0.0)},
         {"net_pnl",reported(r.net_profit)},{"avg_trade",reported(closed ? r.net_profit/closed : 0.0)},
-        {"best_trade",reported(best)},{"worst_trade",reported(worst)},{"max_drawdown",reported(drawdown)},
-        {"bars_processed",r.input_bars_processed}});
+        // Without a closed trade there is no best and no worst one.
+        {"best_trade",closed ? reported(best) : Value{}},{"worst_trade",closed ? reported(worst) : Value{}},
+        {"max_drawdown",reported(drawdown)},{"bars_processed",r.input_bars_processed}});
 }
 
 Report assemble(const Options& o, const Inputs& inputs, const Run& run, double elapsed,
@@ -453,6 +496,11 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
     if (o.metrics.empty()) doc["elapsed_seconds"] = round4(elapsed);
     doc["summary"] = rows.summary(run.report);
     doc["diagnostics"] = diagnostics(o,run,rows,samples,directory);
+    // The window's own block already counts the chart rows cut before it.
+    if (const int dropped = inputs.aux_security.dropped) {
+        doc["diagnostics"]["dropped_input_rows"] = dropped;
+        doc["diagnostics"]["dropped_input_rows_reason"] = "after_window_end";
+    }
     if (outputs) outputs->finish();
     auto fp = fingerprint(o,inputs,run,applied);
     if (o.selected) check_window(inputs.window,applied,fp,rows);

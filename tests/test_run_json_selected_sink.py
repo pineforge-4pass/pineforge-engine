@@ -426,6 +426,9 @@ def test_absent_anchor_keeps_the_selected_curve(tmp_path, monkeypatch):
 def test_selected_sink_null_trade_keeps_the_row(tmp_path, monkeypatch, field):
     status, text, stderr, library, writers = invoke(
         tmp_path, monkeypatch, library=SelectedSinkLibrary(selected.full_plan(), bad_field=field))
+    if field == "qty":
+        sinks.assert_units_refused(status, text, stderr)
+        return
     assert library.installed and status == 0 and stderr == ""  # moved: an overflow carries on and prints absent
     document = json.loads(text)
     assert len(document["trades"]) == len(library.pnls) and document["trades"][-1][field] is None

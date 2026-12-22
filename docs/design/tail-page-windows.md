@@ -58,7 +58,7 @@ removed it. The cache policy still reserves `retained_sequence_pages` with
 its 64 KiB payload default; the adapter allocates no pages for it.
 
 `ScratchCurveWindow` rounds its payload allowance down to complete 24-byte point pages.
-Backing misses adjacent to the previous lookup fill aligned blocks of up to 2,730 points; other backing misses read one point. Zero, a sub-point allowance and
+Backing misses adjacent to the previous lookup fill aligned blocks of up to 2,730 points, and the next points of that walk come from the block without a cache lookup; other backing misses read one point. Zero, a sub-point allowance and
 optional-allocation failure bypass. A returned point is a copy, so callers
 can retain it across later reads. A failed read publishes no successful tag
 and can be retried after backing repair; unrelated valid lines remain valid.

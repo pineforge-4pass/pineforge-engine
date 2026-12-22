@@ -118,7 +118,7 @@ OrderLink::Snapshot OrderLink::snapshot() const {
         run.fill_bar_opens.snapshot(host_.report_scratch_directory(), host_.scratch_io_policy_for_run()),
         run.fill_bar_digest, run.exit_intent_digest,
         run.bar, run.so_far, run.rate,
-        run.held, run.entry_lots,
+        run.entry_lots,
         run.openings,
         run.last_opening, run.closed,
         host_.pyramid_entries_, host_.position_side_, host_.position_entry_price_, host_.position_qty_,
@@ -147,9 +147,7 @@ void OrderLink::Run::restore(Snapshot& saved) {
     // publication and its short-lived tables must use that same backing.
     order_pool = saved.pending_children.items.pool();
     note_pool = saved.notes.pool();
-    lot_pool = saved.entry_lots.pool();
     opening_starts = memlink_a::Activations(order_pool);
-    remaining_steps = order_machine::storage::Rows<order_machine::Steps>(lot_pool);
     machine.accepted_orders = std::move(saved.accepted_orders);
     pending_children = std::move(saved.pending_children);
     borrowed.restore(*note_pool, saved.borrowed);
@@ -162,7 +160,6 @@ void OrderLink::Run::restore(Snapshot& saved) {
     bar = saved.bar;
     so_far = saved.so_far;
     rate = saved.rate;
-    held = std::move(saved.held);
     entry_lots = std::move(saved.entry_lots);
     openings = std::move(saved.openings);
     last_opening = saved.last_opening;
@@ -251,11 +248,11 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
                               host.qty_step_ == 0 ? order_action::SizeStep{} : market.step)),
       terms(order_machine::Terms{config.initial_capital, settings.point_value, 1, 1,
                                  fee_kind(config.commission_type), config.commission_value,
-                                 !settings.close_by_id}
+                                 !settings.close_by_id}.limit_free_side(free_limit(market))
                 .declare_margins(settings.margin_long, settings.margin_short, 100)),
       account(market, terms),
-      // A stopped call keeps its claim.
-      // Ask again when a new lot or a moving trail makes an order.
+      // A stopped call keeps its claim without an order.
+      // Every look at its lot asks again.
       machine(order_pool, market, rank_id, this, [this] { return risk.call_steps(); }, pricing.declared),
       walk(machine, {config.calc_on_order_fills, config.calc_on_every_history_tick,
                      config.process_orders_on_close}, *this),
@@ -287,11 +284,15 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
             if (note.partition != PF_FILL_QTY_PARTITION_EXPLICIT
                 && settings.size_kind != pine::orders::SizeKind::Units)
                 origin.frozen_units = own;
-            // Earlier closes have spent part of the book. Projected
-            // openings have no held lot to carry into this call.
-            order_machine::Steps carried = 0;
-            for (const auto& lot : machine.book())
-                if (lot.lot) carried += lot.steps;
+            // Earlier closes have spent part of the book. Projected openings
+            // stand behind the held lots and carry nothing into this call.
+            const auto& book = machine.book();
+            auto carried = book.total_steps();
+            for (auto i = book.size(); i-- > 0;) {
+                const auto last = book[i];
+                if (last.lot) break;
+                carried -= last.steps;
+            }
             origin.carry = order_action::step_units(std::abs(carried), market.step);
             origin.calculation = machine.calculation;
         } else {
@@ -327,8 +328,8 @@ void OrderLink::start(double open, Stamp stamp) {
             auto call = run.close_for(pine::orders::Risk::Reason::LosingDays);
             run.machine.offset_holding(*call);
         }
+        run.risk.new_day();
     }
-    run.send_account_close(run.risk.opening(new_day));
     run.bar = stamp;
     run.source_time_ms = stamp.time_ms;
     run.source_index = 0;
@@ -404,8 +405,8 @@ void OrderLink::walk_piece(const Bar& piece, std::size_t index, const Calculate&
         move(piece.close, calculate, NativePathPhase::Close);
 }
 
-bool OrderLink::Run::quiet_piece(const Bar& piece, bool high_first) {
-    if (closing || !children.empty() || !pending_children.empty()) return false;
+std::optional<double> OrderLink::Run::quiet_piece(const Bar& piece, bool high_first) {
+    if (closing || !children.empty() || !pending_children.empty()) return {};
     const order_machine::Machine::Prints prices{piece.open, high_first ? piece.high : piece.low,
                                               high_first ? piece.low : piece.high, piece.close};
     order_machine::Machine::Prints marks;
@@ -413,7 +414,7 @@ bool OrderLink::Run::quiet_piece(const Bar& piece, bool high_first) {
     const bool position = !account.state().lots.empty();
     const double last = account.state().last;
     if (!walk.quiet_prices(prices, marks) || !account.values(marks, values)
-        || !risk.quiet(values, position, last)) return false;
+        || !risk.quiet(values, position, last)) return {};
 
     // Keep the operands in path order. A peak must precede the low it
     // measures, and equal prices still give four distinct visits.
@@ -431,7 +432,7 @@ bool OrderLink::Run::quiet_piece(const Bar& piece, bool high_first) {
     here = so_far.close = destination = piece.close;
     at_point = false;
     phase = NativePathPhase::Close;
-    return true;
+    return marks.back();
 }
 
 void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
@@ -464,19 +465,20 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     // waiting orders, then the first piece opens with what the look
     // and the calculation at the chart open sent.
     if (bar.open != piece_at(0).open) open(bar.open, calculate);
-    bool quiet = false;
+    std::optional<double> quiet;
     for (std::size_t i = 0; i < count; ++i) {
         const Bar piece = piece_at(i);
         run_->source_time_ms = piece.timestamp;
         run_->source_index = first ? static_cast<int>(i) : 0;
-        quiet = band && (i || steady) && run_->quiet_piece(piece, driver.path_high_first(piece));
+        quiet = {};
+        if (band && (i || steady)) quiet = run_->quiet_piece(piece, driver.path_high_first(piece));
         if (!quiet) walk_piece(piece, i, calculate);
     }
     const double last = piece_at(count - 1).close;
     if (quiet) {
         if (last != bar.close) return jump_to_close(bar.close, at_close);
         Run::ScriptScope script(*run_, at_close);
-        run_->walk.closing_print(last);
+        run_->walk.closing_print(last, quiet);
         return finish_bar();
     }
     if (last == bar.close) return close_bar(last, at_close);
@@ -518,21 +520,33 @@ pine::orders::Moment OrderLink::Run::moment() const {
 void OrderLink::Run::update_open_excursions() {
     // The account has booked the whole round. Its surviving lots are in
     // opening order, but the host can still hold a lot a later fill closes.
+    // So a lot stands no nearer to the front of the list than in the account.
     const auto& lots = account.state().lots;
-    auto lot = lots.begin();
-    for (auto& entry : host.pyramid_entries_) {
-        if (lot == lots.end()) break;
-        const auto known = openings.find(lot->number);
-        if (!known) break;
-        if (*known != entry.entry_incarnation) continue;
+    const auto listed = std::min(entry_lots.size(), host.pyramid_entries_.size());
+    // The entries hold money at the rate of the reading.
+    auto next = std::exchange(read_rate, rate) == rate ? account.unread() : 0;
+    for (auto i = next; i < listed && next < lots.size(); ++i) {
+        count_work(&order_action::TradeWork::listed);
+        const auto& lot = lots[next];
+        if (lot.number != entry_lots[i].ticket) continue;
+        auto& entry = host.pyramid_entries_[i];
         // The host stores points times units, without any fee.
+        // Units below zero gain where a unit loses.
         const double units = entry.qty / (settings.point_value * rate);
-        entry.max_runup = lot->best * units;
-        entry.max_drawdown = std::max(0.0, -lot->worst * units);
-        entry.sampled_max_runup = lot->run_up_percent;
-        entry.sampled_max_drawdown = lot->drawdown_percent;
-        ++lot;
+        entry.max_runup = units < 0 ? std::max(0.0, lot.worst * units) : lot.best * units;
+        entry.max_drawdown = std::max(0.0, -(units < 0 ? lot.best : lot.worst) * units);
+        entry.sampled_max_runup = lot.run_up_percent;
+        entry.sampled_max_drawdown = lot.drawdown_percent;
+        ++next;
     }
+    account.read_to(next);
+}
+
+const order_machine::Account::Lot* OrderLink::Run::account_lot(std::size_t index) const {
+    const auto& lots = account.state().lots;
+    for (auto i = std::min(index + 1, lots.size()); i-- > 0;)
+        if (lots[i].number == entry_lots[index].ticket) return &lots[i];
+    return nullptr;
 }
 
 int OrderLink::source_index() const {
@@ -548,7 +562,10 @@ NativePathPhase OrderLink::calculation_phase() const {
 }
 
 void OrderLink::Run::calculate(double price, bool at_close) {
-    machine.retire([this](order_machine::Ticket ticket) { return held.count(ticket); });
+    machine.retire([this](order_machine::Ticket ticket) {
+        const auto opening = openings.find(ticket);
+        return opening && opening->place;
+    });
     here = price;
     closing = at_close;
     update_open_excursions();
@@ -567,11 +584,11 @@ void OrderLink::Run::calculate(double price, bool at_close) {
 }
 
 std::optional<pine::orders::Call> OrderLink::Run::close_for(pine::orders::Risk::Reason reason) {
-    using Risk = pine::orders::Risk;
-    if (reason == Risk::Reason::None) return {};
-    const auto ref = note(Note::Limit, {}, limit_comment(reason),
-                          PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT, reason);
-    return Risk::close(reason, ref);
+    if (reason == RiskReason::None) return {};
+    auto call = pine::orders::Risk::close(reason, 0);
+    call.lot_id = limit_comment(reason); // A lot this close opens answers to the name it shows.
+    call.ref = note(Note::Limit, {}, call.lot_id, PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT, reason);
+    return call;
 }
 
 order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
@@ -586,11 +603,16 @@ order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
             margin_decision = {equity, required};
     };
     // The host receives the whole round later, in settlement order.
-    return account.booked(lot, waiting, before_lot,
+    auto due = account.booked(lot, waiting, before_lot,
         [this](order_machine::Account::Balance balance) {
             host.observe_lot(balance.settled, balance.outstanding, balance.open);
         },
         [this](const order_machine::Account::Closed& cut) { rows.push_back(cut); });
+    // A new lot is the last one its fill books, and its exits are made next. If
+    // the fill has ended units, a drawdown it has reached gives them no order.
+    if (lot.opened)
+        risk.look_drawdown(lot.units() != lot.whole, account.equity(account.state().last));
+    return due;
 }
 
 void OrderLink::Run::traded(const order_machine::Fill& fill) {
@@ -603,7 +625,8 @@ void OrderLink::Run::traded(const order_machine::Fill& fill) {
                 arm.cover, arm.index, arm.leg, arm.level, arm.place));
         }
     }
-    risk.count_fill(fill.taken.size(), account.equity(account.state().last));
+    // The new lot of a turn has asked for the drawdown already. The count comes behind its exits.
+    risk.count_fill(fill.opened ? 0 : fill.taken.size(), account.equity(account.state().last));
 }
 
 order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiting) {
@@ -615,25 +638,21 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     const bool has_position = !account.state().lots.empty();
     if (has_position)
         host.observe_equity(balance.settled, balance.outstanding, balance.open);
-    // The daily loss is looked at when the price changes, and after a fill. The
-    // booked price of a fill, slippage included, is such a price, so a halt at
-    // that same price brings no new one. The look after a fill doesn't see the
-    // result and fee of its last lot yet. The margin call looks at every halt
-    // and after every lot.
+    // The account has one price: that of its last look, or the booked price of
+    // a fill since then. The daily loss is asked each time this price changes
+    // while units are held, at the day's first look, and after every single lot
+    // of a fill. The look after a fill doesn't see the result and fee of its
+    // last lot yet. The margin call looks at every halt and after every lot.
     if (new_price && has_position)
         risk.look_loss(equity);
     risk.mark_day(equity);
     here = machine.state().here;
     // A fill that took units has tested the drawdown itself, without the fees of
     // later fills. A limit reached since the last look sends its one order here,
-    // for all that is held now. The account takes the balance at its turn.
-    if (auto call = close_for(risk.passed(equity, closing, has_position, due, machine)))
+    // for all that is held now. A later fill doesn't change its size.
+    if (auto call = close_for(risk.passed(equity, has_position, due, machine)))
         due.close = machine.balance_close(*call);
     return std::move(due);
-}
-
-void OrderLink::Run::send_account_close(pine::orders::Risk::Reason reason) {
-    if (auto call = close_for(reason)) machine.account_close(std::move(*call));
 }
 
 bool OrderLink::Run::passed(double price) {
@@ -653,15 +672,6 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
     deliver(fill, machine.sender(fill));
     // A terminal match also ends any pending legs that did not win a price.
     pending_children.erase_parent(parent);
-
-    // Both books can be ahead of delivery. Keep the selection until every
-    // account cut and grouped child has been published, then keep only
-    // tickets that still belong to at least one book.
-    if (fill.taken.empty() || !rows.empty() || !children.empty()) return;
-    order_machine::storage::Index<> live(machine.match_pool());
-    for (const auto& lot : machine.lots()) live.insert(lot.number);
-    for (const auto& lot : account.state().lots) live.insert(lot.number);
-    openings.erase_if([&](auto ticket) { return !live.count(ticket); });
 }
 
 void OrderLink::Run::deliver(const order_machine::Fill& fill, pine::orders::Sender sender) {
@@ -685,14 +695,21 @@ void OrderLink::Run::deliver(const order_machine::Fill& fill, pine::orders::Send
         if (consumer.running() && match.definition) consumer.publish_refused_match(host, match);
         return;
     }
-    if (!child || held.size() < 2) return book_fill(fill, sender);
+    if (!child || entry_lots.size() < 2) return book_fill(fill, sender);
 
+    const auto known = child_rows;
     auto left = fill.steps;
     while (left > 0 && child_rows < rows.size())
-        left -= std::abs(rows[child_rows++].steps);
-    if (left != 0) broken("Exit quantity disagrees with the account's closed rows");
+        left -= rows[child_rows++].units();
+    if (left != 0) {
+        // Beside a lot below zero the list can have less to end than this
+        // exit's own lot. Then the exit is no part of a group.
+        child_rows = known;
+        finish_children();
+        return book_fill(fill, sender);
+    }
     children.push_back({fill, sender});
-    if (child_rows == rows.size() || children.size() == held.size()) finish_children();
+    if (child_rows == rows.size() || children.size() == entry_lots.size()) finish_children();
 }
 
 void OrderLink::Run::finish_children() {
@@ -707,7 +724,6 @@ void OrderLink::Run::finish_children() {
 void OrderLink::Run::book_fill(const order_machine::Fill& fill, pine::orders::Sender sender) {
     const auto before = closed;
     auto event = settle(fill, sender);
-    if (fill.opened) openings.assign(fill.lot, last_opening);
 
     const auto end = host.closed_trade_count();
     event.closed_trade_count = closed - before;
@@ -761,12 +777,19 @@ std::optional<double> OrderLink::liquidation_tick() const {
 }
 
 ClosedLotExcursion OrderLink::excursion(std::uint64_t opening, double units, double) const {
-    for (const auto& lot : run_->account.state().lots) {
+    // A report asks for the open lots in their order. Look on from the last one.
+    const auto& rows = run_->entry_lots;
+    auto& next = run_->next_excursion;
+    for (std::size_t tried = 0; tried < rows.size(); ++tried) {
+        count_work(&order_action::TradeWork::listed);
+        if (next >= rows.size()) next = 0;
+        const auto index = next++;
+        if (rows[index].opening != opening) continue;
         // The account books a whole round before the host's first fill of it.
-        const auto known = run_->openings.find(lot.number);
-        if (!known || *known != opening) continue;
-        const double per_unit = lot.entry_fee(1);
-        return {lot.run_up(units, per_unit), std::abs(lot.drawdown(units, per_unit))};
+        const auto* lot = run_->account_lot(index);
+        if (!lot) break;
+        const double per_unit = lot->entry_fee(1);
+        return {lot->run_up(units, per_unit), std::abs(lot->drawdown(units, per_unit))};
     }
     return {};
 }
@@ -853,6 +876,10 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
             f.d(figures.equity); f.d(figures.required);
         }
         if (order.first_leg == order_machine::Passage::Continuous) f.s("resting-limit/v1");
+        if (order.lowered) {
+            f.s("order-called/v1");
+            f.i(order.called());
+        }
         // Merely asking for a receipt, including an invalid edit, adds no bytes.
         const auto* receipt = run.machine.receipt<PineCancellationReceipt>(order);
         if (receipt && !receipt->empty()) {
@@ -880,6 +907,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     for (const auto& lot : state.lots) {
         f.u(lot.number); f.s(lot.id); f.u(run.machine.sender(lot).ref);
         f.i(lot.steps); f.i(lot.size); f.d(lot.opened_at);
+        if (lot.below) f.s("lot-below-zero/v1");
         const auto& done = run.machine.done(lot);
         f.u(done.size());
         for (const auto& id : done) f.s(id);
@@ -905,11 +933,13 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     f.u(account_lots.size());
     for (const auto& lot : account_lots) {
         f.u(lot.number);
-        f.commission(lot.fee, order_machine::book_units(std::abs(lot.steps), run.market.step));
+        f.commission(lot.fee, order_machine::book_units(lot.units(), run.market.step));
+        if (lot.below) f.s("lot-below-zero/v1");
     }
     f.u(state.book.size());
     for (const auto& lot : state.book) {
         f.s(lot.id); f.i(lot.steps); f.u(lot.lot);
+        if (lot.below) f.s("lot-below-zero/v1");
     }
     run.name_hash.apply(f, state.seen,
         [](BrokerStateHashSink& hash, const std::string& id) { hash.s(id); });
@@ -945,13 +975,14 @@ void OrderLink::end() {
     const auto closed = host_.closed_trade_count() - host_.direct_trade_count();
     const auto& open = host_.pyramid_entries_;
     const auto& lots = run.account.state().lots;
+    const auto& rows = run.entry_lots;
     std::size_t unknown = closed > run.closed ? closed - run.closed : 0;
     for (std::size_t i = 0; i < open.size(); ++i) {
         // The same lot size can round differently at the fill and at run end.
-        const bool ours = i < lots.size() &&
-            run.openings.at(lots[i].number) == open[i].entry_incarnation &&
+        const bool ours = i < std::min(lots.size(), rows.size()) &&
+            rows[i].ticket == lots[i].number && rows[i].opening == open[i].entry_incarnation &&
             order_action::quantity_count(open[i].qty) == order_action::quantity_count(
-                order_machine::book_units(std::abs(lots[i].steps), run.market.step));
+                order_machine::book_units(lots[i].units(), run.market.step));
         unknown += !ours;
     }
     if (unknown || closed != run.closed || open.size() != lots.size())

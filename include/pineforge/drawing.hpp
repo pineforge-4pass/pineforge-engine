@@ -19,7 +19,8 @@
 // The arenas are also part of the generated script state that calc_on_order_fills
 // checkpoints by value -- a fill recalculation's drawing edits roll
 // back with the script's variables. Legacy arenas spill their shared blocks
-// when they outgrow the cache. Explicitly configured slot arenas share a
+// when they outgrow the cache; those made with StandingDrawings keep only
+// what the script has not removed. Explicitly configured slot arenas share a
 // complete occupied value and stage mutations before publication. Both
 // restore logical IDs together with the arena value.
 //
@@ -639,13 +640,14 @@ class DrawingPages {
         if (!file_.unique()) file_ = std::make_shared<DrawingFile>(file_);
     }
     Fields lookup(Index index, std::uint32_t id) const {
-        auto offset = index.root;
-        for (unsigned level = index.levels; level-- > 0;) {
+        Fields fields{};
+        // An ID without a row reads as a drawing that is not alive.
+        auto offset = std::uint64_t{id} >> (4 * index.levels) ? 0 : index.root;
+        for (unsigned level = index.levels; offset && level-- > 0;) {
             const auto pos = offset + digit(id, level) * sizeof(offset);
             file_->read(pos, &offset, sizeof(offset));
         }
-        Fields fields{};
-        file_->read(offset, &fields, sizeof(fields));
+        if (offset) file_->read(offset, &fields, sizeof(fields));
         return fields;
     }
     Index replace(Index index, std::uint32_t id, const Fields& fields) {
@@ -760,6 +762,17 @@ inline DrawingBoundConfig drawing_bound(
     return {slot_bound, pending_creation_slots};
 }
 
+// Makes an arena that keeps only the drawings that stand, however many:
+// `DrawingArena<LineRec> lines{StandingDrawings{}}`. IDs, order and getters are
+// those of the other arenas, but nothing is left of a removed drawing. So this
+// is for a program that never copies a removed drawing and never asks a
+// removed linefill for its lines. A copy of a removed drawing ends with an
+// error here, and the lines of a removed linefill are na.
+#define PINEFORGE_HAS_STANDING_DRAWINGS_V1 1
+struct StandingDrawings {
+    explicit StandingDrawings() = default;
+};
+
 namespace detail {
 
 // Drawings are collected in batches. Up to kDrawingObservedSlack objects
@@ -772,9 +785,279 @@ inline constexpr std::int32_t kDrawingObservedSlack = kDrawingCollectionBatch - 
 inline constexpr std::int32_t kDrawingDefaultCount = 56 - kDrawingCollectionBatch;
 inline constexpr std::int32_t kDrawingLinefillObservedBound = 10;
 
+// The drawings that stand, by ID. A removed one leaves at once, and a block of
+// 32 goes with its last one: a script that draws anew on every bar of a long
+// run needs room for what stands, not for all it ever drew. The newest blocks
+// lie in a ring, because a script touches them most. An older block with a
+// drawing left waits in a 32-way tree over the block numbers. Copies share
+// blocks and nodes, and a write makes its own ones first, as in
+// DrawingRecordStore. Each block and node pays for itself in the script's
+// budget, so what copies share is paid for once.
+template<class Rec>
+class StandingDrawingRecords {
+    static_assert(std::is_nothrow_move_constructible_v<Rec>);
+    static constexpr unsigned kBits = 5;
+    static constexpr std::uint32_t kWidth = std::uint32_t{1} << kBits;
+    static constexpr std::uint32_t kMask = kWidth - 1;
+    static constexpr std::uint32_t kRing = 8;      // blocks
+    static constexpr unsigned kLevels = 6;         // of the tree, for every ID
+    static constexpr std::size_t kTextStep = 512;  // texts are paid for in steps
+    static constexpr std::size_t kShared = 2 * sizeof(void*);  // a shared object's counts
+    using Budget = std::shared_ptr<ScriptCacheBudget>;
+
+    static std::uint32_t bit(std::uint32_t at) noexcept { return std::uint32_t{1} << at; }
+    static std::uint32_t digit(std::uint32_t number, unsigned level) noexcept {
+        return (number >> (level * kBits)) & kMask;
+    }
+    static std::size_t steps(std::size_t bytes) noexcept {
+        return (bytes + kTextStep - 1) / kTextStep * kTextStep;
+    }
+    // What a record keeps outside of itself.
+    static std::size_t text_bytes(const Rec& rec) noexcept {
+        if constexpr (std::is_same_v<Rec, LabelRec>) {
+            const auto room = rec.text.capacity();
+            return room > std::string{}.capacity() ? room + 1 : 0;
+        } else return 0;
+    }
+
+    struct Block {
+        union Slot {
+            Rec rec;
+            Slot() noexcept {}
+            ~Slot() {}
+        };
+        ScriptCacheCharge charge;
+        std::size_t text = 0;        // text_bytes() of its records
+        std::uint32_t standing = 0;  // a bit for each slot that holds a record
+        Slot slots[kWidth];
+
+        Block() noexcept {}
+        // The destructor clears a copy that ends halfway.
+        Block(const Block& other, const Budget& budget) : Block() {
+            charge.pin(budget, other.charge.bytes());
+            for (std::uint32_t at = 0; at < kWidth; ++at) {
+                if (!other.stands(at)) continue;
+                ::new (&slots[at].rec) Rec(other.slots[at].rec);
+                standing |= bit(at);
+                text += text_bytes(slots[at].rec);
+            }
+        }
+        Block(const Block&) = delete;
+        Block& operator=(const Block&) = delete;
+        ~Block() {
+            if constexpr (!std::is_trivially_destructible_v<Rec>)
+                for (std::uint32_t at = 0; at < kWidth; ++at)
+                    if (stands(at)) slots[at].rec.~Rec();
+        }
+        bool stands(std::uint32_t at) const noexcept { return standing & bit(at); }
+    };
+    struct Node {
+        ScriptCacheCharge charge;
+        std::array<std::shared_ptr<void>, kWidth> kids{};  // Nodes, and Blocks at the lowest level
+
+        explicit Node(const Budget& budget) noexcept { charge.pin(budget, kNodeBytes); }
+        Node(const Node& other, const Budget& budget) noexcept : kids(other.kids) {
+            charge.pin(budget, kNodeBytes);
+        }
+        bool empty() const noexcept {
+            for (const auto& kid : kids)
+                if (kid) return false;
+            return true;
+        }
+    };
+    // A block pays for its drawings' places in the arena's order too.
+    static constexpr std::size_t kBlockBytes =
+        sizeof(Block) + kShared + kWidth * sizeof(std::int32_t);
+    static constexpr std::size_t kNodeBytes = sizeof(Node) + kShared;
+
+    Budget budget_;
+    std::array<std::shared_ptr<void>, kRing> ring_;  // Blocks, at their number modulo kRing
+    std::shared_ptr<void> root_;  // a Node, or null while no older block has a drawing left
+    unsigned levels_ = 0;         // nodes on the way from root_ to a block
+    std::uint32_t size_ = 0;      // IDs issued
+    // A copy may share blocks and nodes with this store, as in DrawingRecordStore.
+    mutable std::atomic<bool> shared_{false};
+
+    // What `place` holds, for writing: itself while nothing else holds it, else
+    // a copy in its place. For the fence see DrawingRecordStore::own().
+    template<class T>
+    T& own(std::shared_ptr<void>& place) {
+        if (shared_.load(std::memory_order_relaxed)) {
+            if (place.use_count() != 1)
+                place = std::make_shared<T>(*static_cast<const T*>(place.get()), budget_);
+            else std::atomic_thread_fence(std::memory_order_acquire);
+        }
+        return *static_cast<T*>(place.get());
+    }
+    std::uint32_t newest() const noexcept { return (size_ - 1) >> kBits; }
+    bool in_ring(std::uint32_t number) const noexcept { return newest() - number < kRing; }
+    // Null when nothing stands in it any more.
+    const Block* block_at(std::uint32_t number) const noexcept {
+        if (in_ring(number)) return static_cast<const Block*>(ring_[number % kRing].get());
+        if (number >> (levels_ * kBits)) return nullptr;
+        const void* at = root_.get();
+        for (auto level = levels_; at && level-- > 0;)
+            at = static_cast<const Node*>(at)->kids[digit(number, level)].get();
+        return static_cast<const Block*>(at);
+    }
+    // The block of a drawing that stands, for writing.
+    Block& own_block(std::uint32_t number) {
+        if (in_ring(number)) return own<Block>(ring_[number % kRing]);
+        auto* place = &root_;
+        for (auto level = levels_; level-- > 0;)
+            place = &own<Node>(*place).kids[digit(number, level)];
+        return own<Block>(*place);
+    }
+    // Takes a block that leaves the ring. A refused allocation can leave an
+    // empty node behind, but every drawing stays where it was.
+    void keep(std::uint32_t number, std::shared_ptr<void>& block) {
+        while (levels_ == 0 || number >> (levels_ * kBits)) {
+            if (root_) {
+                auto above = std::make_shared<Node>(budget_);
+                above->kids[0] = std::move(root_);
+                root_ = std::move(above);
+            }
+            ++levels_;
+        }
+        auto* place = &root_;
+        for (auto level = levels_; level-- > 0;) {
+            if (!*place) *place = std::make_shared<Node>(budget_);
+            place = &own<Node>(*place).kids[digit(number, level)];
+        }
+        *place = std::move(block);
+    }
+    // Takes a block out of the tree, and every node that this leaves empty.
+    // own_block() has made the whole way to it this store's own.
+    void drop(std::uint32_t number) noexcept {
+        std::array<Node*, kLevels> way{};
+        auto* node = static_cast<Node*>(root_.get());
+        for (auto level = levels_; level-- > 0;) {
+            way[level] = node;
+            if (level) node = static_cast<Node*>(node->kids[digit(number, level)].get());
+        }
+        for (unsigned level = 0; level < levels_; ++level) {
+            way[level]->kids[digit(number, level)].reset();
+            if (!way[level]->empty()) return;
+        }
+        root_.reset();
+        levels_ = 0;
+    }
+    // Pays for all texts of a block. False: the budget has no room for them.
+    bool pay(Block& block, std::size_t text) {
+        const auto paid = block.charge.bytes() - kBlockBytes;
+        if (text > paid && !block.charge.acquire(budget_, steps(text - paid))) return false;
+        block.text = text;
+        const auto needed = kBlockBytes + steps(text);
+        if (block.charge.bytes() >= needed + 4096) block.charge.pin(budget_, needed);
+        return true;
+    }
+    template<class Visit>
+    static void visit(const Block& block, std::uint32_t number, Visit& apply) {
+        for (std::uint32_t at = 0; at < kWidth; ++at)
+            if (block.stands(at)) apply((number << kBits) | at, block.slots[at].rec);
+    }
+    template<class Visit>
+    static void walk(const void* place, unsigned levels, std::uint32_t number, Visit& apply) {
+        if (levels == 0) return visit(*static_cast<const Block*>(place), number, apply);
+        const auto& kids = static_cast<const Node*>(place)->kids;
+        for (std::uint32_t at = 0; at < kWidth; ++at)
+            if (kids[at]) walk(kids[at].get(), levels - 1, (number << kBits) | at, apply);
+    }
+
+public:
+    explicit StandingDrawingRecords(const Budget& budget) noexcept : budget_(budget) {}
+    StandingDrawingRecords(const StandingDrawingRecords& other) noexcept
+        : budget_(other.budget_), ring_(other.ring_), root_(other.root_),
+          levels_(other.levels_), size_(other.size_), shared_(true) {
+        other.shared_.store(true, std::memory_order_relaxed);
+    }
+    StandingDrawingRecords& operator=(const StandingDrawingRecords&) = delete;
+    // A moved-from store is empty and keeps its budget.
+    StandingDrawingRecords(StandingDrawingRecords&& other) noexcept
+        : budget_(other.budget_), ring_(std::move(other.ring_)), root_(std::move(other.root_)),
+          levels_(std::exchange(other.levels_, 0)), size_(std::exchange(other.size_, 0)),
+          shared_(other.shared_.exchange(false, std::memory_order_relaxed)) {}
+    StandingDrawingRecords& operator=(StandingDrawingRecords&& other) noexcept {
+        if (this != &other) {
+            budget_ = other.budget_;
+            ring_ = std::move(other.ring_);
+            root_ = std::move(other.root_);
+            levels_ = std::exchange(other.levels_, 0);
+            size_ = std::exchange(other.size_, 0);
+            shared_.store(other.shared_.exchange(false, std::memory_order_relaxed),
+                          std::memory_order_relaxed);
+        }
+        return *this;
+    }
+
+    // Null when the drawing does not stand.
+    const Rec* find(std::uint32_t id) const noexcept {
+        if (id >= size_) return nullptr;
+        const auto* block = block_at(id >> kBits);
+        return block && block->stands(id & kMask) ? &block->slots[id & kMask].rec : nullptr;
+    }
+    // Gives `rec` the next ID. False when the budget has no room for it. Then
+    // nothing has changed, and `rec` still has its value.
+    bool push(Rec& rec) {
+        const auto number = size_ >> kBits, at = size_ & kMask;
+        const auto more = text_bytes(rec);
+        auto& place = ring_[number % kRing];
+        if (at == 0) {
+            ScriptCacheCharge charge;
+            if (!charge.acquire(budget_, kBlockBytes + steps(more))) return false;
+            auto fresh = std::make_shared<Block>();
+            fresh->charge = std::move(charge);
+            // The ring comes around: what still stands here goes into the tree.
+            if (place && static_cast<const Block*>(place.get())->standing)
+                keep(number - kRing, place);
+            place = std::move(fresh);
+        }
+        auto& block = own<Block>(place);
+        if (!pay(block, block.text + more)) return false;
+        ::new (&block.slots[at].rec) Rec(std::move(rec));
+        block.standing |= bit(at);
+        ++size_;
+        return true;
+    }
+    void forget(std::uint32_t id) {
+        if (!find(id)) return;
+        const auto number = id >> kBits;
+        auto& block = own_block(number);
+        auto& rec = block.slots[id & kMask].rec;
+        (void)pay(block, block.text - text_bytes(rec));
+        rec.~Rec();
+        block.standing &= ~bit(id & kMask);
+        if (block.standing || number == newest()) return;  // the newest one takes the next drawing
+        if (in_ring(number)) ring_[number % kRing].reset();
+        else drop(number);
+    }
+    // Changes a drawing that stands. False when the budget has no room for its
+    // new text: it has changed all the same, and this store has to be given up.
+    template<class Edit>
+    bool edit(std::uint32_t id, Edit&& apply) {
+        auto& block = own_block(id >> kBits);
+        auto& rec = block.slots[id & kMask].rec;
+        const auto before = text_bytes(rec);
+        apply(rec);
+        if constexpr (std::is_same_v<Rec, LabelRec>)  // a short text would keep a long one's buffer
+            if (rec.text.size() <= std::string{}.capacity()) rec.text.shrink_to_fit();
+        return pay(block, block.text - before + text_bytes(rec));
+    }
+    // Every drawing that stands, in the order of the IDs.
+    template<class Visit>
+    void each(Visit apply) const {
+        if (size_ == 0) return;
+        if (root_) walk(root_.get(), levels_, 0, apply);
+        for (std::uint32_t number = newest() < kRing ? 0 : newest() - kRing + 1;
+             number <= newest(); ++number)
+            if (const auto* block = block_at(number)) visit(*block, number, apply);
+    }
+};
+
 // Resident records keep the original block sharing and allocation guarantees.
 // Once the window fills, the logical IDs and the existing collection order
-// continue unchanged over a shared, versioned scratch image.
+// continue unchanged over a shared, versioned scratch image. With
+// StandingDrawings neither of them holds a removed drawing for the script.
 template<class Rec>
 class LegacyDrawingRecords {
     static std::size_t bytes(const Rec& value) noexcept {
@@ -823,16 +1106,20 @@ class LegacyDrawingRecords {
     std::shared_ptr<ScriptCacheBudget> budget_ = script_cache_slot();
     ScriptCacheCharge charge_;
     DrawingRecordStore<Rec> memory_;
+    // In the place of memory_ with StandingDrawings, until the budget is full.
+    std::optional<StandingDrawingRecords<Rec>> standing_;
     std::optional<DrawingPages<Rec>> pages_;
     std::int32_t count_ = 0;
+    bool forgets_ = false;  // made with StandingDrawings
     // Only a direct C++ borrow creates a table. Const callers may race to
-    // create it; it stays put until an exclusive move or replacement.
+    // create it; it stays put until an exclusive move or replacement, so its
+    // readers need no lock.
     mutable std::mutex pins_mutex_;
     mutable std::shared_ptr<Pins> pins_;
+    mutable std::atomic<Pins*> table_{nullptr};
 
-    Pins* table() const {
-        std::lock_guard<std::mutex> lock(pins_mutex_);
-        return pins_.get();
+    Pins* table() const noexcept {
+        return table_.load(std::memory_order_acquire);
     }
     void spill(const DrawingRecordStore<Rec>& source) {
         DrawingPages<Rec> next;
@@ -841,7 +1128,31 @@ class LegacyDrawingRecords {
         memory_ = DrawingRecordStore<Rec>();
         charge_.reset();
     }
+    // Every drawing that stands goes to the versioned file, under its own ID.
+    void spill_standing() {
+        DrawingPages<Rec> next;
+        standing_->each([&](std::uint32_t id, const Rec& value) { next.write(id, value); });
+        pages_.emplace(std::move(next));
+        standing_.reset();
+    }
+    // What a move leaves behind.
+    void start_over() noexcept {
+        pages_.reset();
+        if (forgets_ && !standing_) standing_.emplace(budget_);
+    }
+    // False where a borrow outlived all that was kept of its drawing. There
+    // is nothing to write it back to.
+    bool remains(std::uint32_t id) const {
+        if (standing_) return standing_->find(id) != nullptr;
+        return !forgets_ || pages_->alive(id);
+    }
+    // The caller still has the value when a file fails.
     void save(std::uint32_t id, Rec&& value) {
+        if (standing_) {
+            Rec next(value);
+            if (!standing_->edit(id, [&](Rec& rec) { rec = std::move(next); })) spill_standing();
+            return;
+        }
         if (!pages_) {
             auto& target = memory_.write(id);
             const auto before = bytes(target), after = bytes(value);
@@ -855,7 +1166,15 @@ class LegacyDrawingRecords {
         pages_->write(id, value);
     }
     Rec load_unpinned(std::uint32_t id, ScriptCacheCharge& pin) const {
-        if (pages_) return pages_->read(id, pin, budget_);
+        if (standing_) {
+            if (const auto* record = standing_->find(id)) return *record;
+            return drawing_missing_value<Rec>();
+        }
+        if (pages_) {
+            auto record = pages_->read(id, pin, budget_);
+            if (forgets_ && !record.alive) return drawing_missing_value<Rec>();
+            return record;
+        }
         const auto& record = memory_.read(id);
         pin.pin(budget_, bytes(record));
         return record;
@@ -863,7 +1182,10 @@ class LegacyDrawingRecords {
     std::shared_ptr<Rec> borrow(std::uint32_t id, bool writable) const {
         {
             std::lock_guard<std::mutex> lock(pins_mutex_);
-            if (!pins_) pins_ = std::make_shared<Pins>(budget_);
+            if (!pins_) {
+                pins_ = std::make_shared<Pins>(budget_);
+                table_.store(pins_.get(), std::memory_order_release);
+            }
         }
         auto lease = std::make_shared<Lease>(pins_, id);
         std::lock_guard<std::mutex> lock(pins_->mutex);
@@ -888,9 +1210,15 @@ class LegacyDrawingRecords {
     }
 public:
     LegacyDrawingRecords() = default;
+    explicit LegacyDrawingRecords(StandingDrawings) : forgets_(true) {
+        static_assert(is_builtin_drawing_record_v<Rec>,
+                      "arenas of standing drawings are only available for drawing records");
+        standing_.emplace(budget_);
+    }
     LegacyDrawingRecords(const LegacyDrawingRecords& other)
-        : budget_(other.budget_), pages_(other.pages_), count_(other.count_) {
-        if (count_ && !pages_) {
+        : budget_(other.budget_), standing_(other.standing_), pages_(other.pages_),
+          count_(other.count_), forgets_(other.forgets_) {
+        if (count_ && !pages_ && !standing_) {
             if (charge_.acquire(budget_, other.charge_.bytes())) memory_ = other.memory_;
             else spill(other.memory_);
         }
@@ -899,7 +1227,7 @@ public:
         if (!source) return;
         std::lock_guard<std::mutex> lock(source->mutex);
         for (auto& [id, pin] : source->records) {
-            if (!pin->writable) continue;
+            if (!pin->writable || !remains(id)) continue;
             pin->account(budget_);
             if (pages_) pages_->write(id, pin->value);
             else {
@@ -911,22 +1239,29 @@ public:
     }
     LegacyDrawingRecords(LegacyDrawingRecords&& other) noexcept
         : budget_(other.budget_), charge_(std::move(other.charge_)),
-          memory_(std::move(other.memory_)), pages_(std::move(other.pages_)),
-          count_(std::exchange(other.count_, 0)), pins_(std::move(other.pins_)) {
-        other.pages_.reset();
+          memory_(std::move(other.memory_)), standing_(std::move(other.standing_)),
+          pages_(std::move(other.pages_)), count_(std::exchange(other.count_, 0)),
+          forgets_(other.forgets_), pins_(std::move(other.pins_)), table_(pins_.get()) {
+        other.table_.store(nullptr, std::memory_order_relaxed);
+        other.start_over();
     }
     LegacyDrawingRecords& operator=(LegacyDrawingRecords&& other) noexcept {
         if (this != &other) {
             budget_ = other.budget_;
             charge_ = std::move(other.charge_);
             memory_ = std::move(other.memory_);
+            standing_ = std::move(other.standing_);
             pages_ = std::move(other.pages_);
-            other.pages_.reset();
             count_ = std::exchange(other.count_, 0);
+            forgets_ = other.forgets_;
             pins_ = std::move(other.pins_);
+            table_.store(pins_.get(), std::memory_order_relaxed);
+            other.table_.store(nullptr, std::memory_order_relaxed);
+            other.start_over();
         }
         return *this;
     }
+    bool forgets() const noexcept { return forgets_; }
     std::int32_t size() const noexcept { return count_; }
     std::size_t spilled() const noexcept { return pages_ ? count_ : 0; }
     std::uint64_t archive_bytes() const { return pages_ ? pages_->storage_bytes() : 0; }
@@ -944,7 +1279,7 @@ public:
                 ++it;
                 continue;
             }
-            save(it->first, std::move(pin.value));
+            if (remains(it->first)) save(it->first, std::move(pin.value));
             it = records.erase(it);
         }
         pins_->pending = false;
@@ -957,6 +1292,10 @@ public:
                 it->second->account(budget_);
                 return it->second->value.alive;
             }
+        }
+        if (standing_) {
+            const auto* record = standing_->find(id);
+            return record && record->alive;
         }
         return pages_ ? pages_->alive(id) : memory_.read(id).alive;
     }
@@ -999,13 +1338,19 @@ public:
                 return;
             }
         }
+        if (standing_) {
+            if (standing_->find(id) && !standing_->edit(id, std::forward<Edit>(apply)))
+                spill_standing();
+            return;
+        }
         ScriptCacheCharge pin;
         Rec next = load_unpinned(id, pin);
         apply(next);
         save(id, std::move(next));
     }
     void erase(std::uint32_t id) {
-        if (pages_) pages_->retire(id);
+        if (standing_) standing_->forget(id);
+        else if (pages_) pages_->retire(id);
         else memory_.write(id).alive = false;
         retire_pin(id);
     }
@@ -1018,9 +1363,16 @@ public:
     }
     void append(Rec&& value, const std::deque<std::int32_t>& order,
                 std::size_t retire, int declared) {
-        const auto limit = std::is_same_v<Rec, LinefillRec>
-            ? std::int64_t{kDrawingLinefillObservedBound}
-            : std::int64_t{std::max(0, declared)} + kDrawingCollectionBatch;
+        if (standing_) {
+            // Such an arena has no count, so a new drawing retires none.
+            if (standing_->push(value)) {
+                ++count_;
+                return;
+            }
+            spill_standing();
+        }
+        // Linefills have no count of their own to declare: the arena's stands for it.
+        const auto limit = std::int64_t{std::max(0, declared)} + kDrawingCollectionBatch;
         const auto previous = charge_.bytes();
         if (!pages_ && (count_ >= limit || !charge_.acquire(budget_, bytes(value))))
             spill(memory_);
@@ -1388,6 +1740,8 @@ class DrawingArena {
     // untouched (tests/test_drawing_slot_atomicity.cpp).
 public:
     explicit DrawingArena(int cap = detail::kDrawingDefaultCount) : cap_(cap) {}
+    explicit DrawingArena(StandingDrawings tag)
+        : recs_(tag), cap_(std::numeric_limits<int>::max()) {}
     explicit DrawingArena(DrawingBoundConfig config)
         : cap_(config.slot_bound), bound_config_(config) {
         static_assert(detail::is_builtin_drawing_record_v<Rec>,
@@ -1583,8 +1937,15 @@ public:
             }
             recs_.erase(id);
         } else recs_.write(static_cast<std::uint32_t>(id)).alive = false;
-        const auto it = std::find(order_.begin(), order_.end(), id);
-        if (it != order_.end()) order_.erase(it);
+        // IDs rise in the order, and a script mostly removes its oldest or its
+        // newest drawing.
+        if (order_.empty()) return;
+        if (order_.front() == id) order_.pop_front();
+        else if (order_.back() == id) order_.pop_back();
+        else {
+            const auto it = std::lower_bound(order_.begin(), order_.end(), id);
+            if (it != order_.end() && *it == id) order_.erase(it);
+        }
     }
 
     bool alive(int32_t id) const {
@@ -1693,9 +2054,11 @@ struct DrawingBuiltinAccess {
             return slot < 0
                 || !a.bound_->slots.read(static_cast<std::uint32_t>(slot)).value->alive;
         }
-        // A resident linefill is never missing; another kind is once not alive.
-        if constexpr (std::is_same_v<Rec, LinefillRec>) return false;
-        else return !a.alive(h.id);
+        // A resident linefill is missing only where nothing is left of it;
+        // another kind is once not alive.
+        if constexpr (std::is_same_v<Rec, LinefillRec>)
+            if (!a.recs_.forgets()) return false;
+        return !a.alive(h.id);
     }
 
     template <class Rec, class Handle>
@@ -1719,7 +2082,12 @@ struct DrawingBuiltinAccess {
     template <class Rec, class Handle>
     static bool can_copy(DrawingArena<Rec>& a, Handle h) {
         a.flush_borrows();
-        return a.access_status(h.id) != DrawingAccessStatus::invalid;
+        if (a.access_status(h.id) == DrawingAccessStatus::invalid) return false;
+        if (a.recs_.forgets() && !a.alive(h.id))
+            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                          "nothing is left of a removed drawing to copy in an arena "
+                                          "of standing drawings");
+        return true;
     }
 
     // An issued ID names its fields even when it no longer occupies a slot.

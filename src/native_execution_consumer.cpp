@@ -482,6 +482,8 @@ struct OrderReadback {
     internal::RowPrefix<Earlier> receipts;
     std::size_t retired_receipts = 0;
     static constexpr std::size_t block_rows = 4096 / sizeof(Earlier);
+    // Without a limit too, no more of them stay in memory than events of the journal.
+    static constexpr std::size_t most_rows = 2048;
 
     std::size_t size() const noexcept { return receipts.disk_rows() + earlier.size(); }
     void clear() noexcept {
@@ -490,7 +492,7 @@ struct OrderReadback {
         retired_receipts = 0;
     }
     void remember(Earlier row, std::size_t bytes, const std::string& directory, ScratchIoPolicy io) {
-        const auto limit = bytes / sizeof(Earlier);
+        const auto limit = std::min(bytes / sizeof(Earlier), most_rows);
         if (earlier.size() == limit) {
             if (!limit) {
                 receipts.append(&row, 1, directory, io);
@@ -591,7 +593,6 @@ struct NativeExecutionWindows {
     NativeRows<ProjectionRange> ranges;
     NativeRows<NativeTimeframeText> feeds;
     NativeRowPrefix series;
-    const FeedColumn<Bar>* auxiliary_input = nullptr;
     NativeRowPrefix auxiliary;
     std::size_t auxiliary_base = 0;
     std::int64_t last_auxiliary_ms = 0;
@@ -2748,7 +2749,7 @@ bool NativeExecutionConsumer::prepare_public_begin(
     if (!host) return true;
     preparing_begin_ = true;
     try {
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         const int before_first_bar = -1;
         detail::MapBarContextScope map_bar(&before_first_bar);
         host->prepare_native_begin(args);
@@ -3056,8 +3057,8 @@ std::uint64_t NativeExecutionConsumer::continuation_prefix(std::size_t deferred)
         f.s("batch-script-tail/v1");
         f.b(batch_script_tail_);
     }
-    // Only explicit creation policies add fields to the continuation fold.
-    if (map_pair_limit_ != 0) { f.s("map-pair-limit/v1"); f.u(map_pair_limit_); }
+    // Only creation policies that aren't the default add fields to the continuation fold.
+    list_limits_->fold(f);
     if (ta_lookback_limit_ != 0) {
         f.s("ta-lookback-limit/v1");
         f.i(ta_lookback_limit_);
@@ -3737,6 +3738,8 @@ bool NativeExecutionConsumer::apply_spec(NativeStrategyHost& engine, const Nativ
     engine.syminfo_.timezone = spec.timezone;
     engine.syminfo_.session = spec.session;
     engine.syminfo_.session_kind = spec.session_kind;
+    engine.syminfo_.regular_hours = spec.regular_hours;
+    engine.syminfo_.extended_hours = spec.extended_hours;
     engine.chart_timezone_ = spec.chart_timezone;
     engine.slippage_ = 0;
     auto parsed_session = native_calendar::parse_session(spec.session, spec.timezone);
@@ -3843,6 +3846,8 @@ bool NativeExecutionConsumer::projection_ok(const NativeStrategyHost& engine) co
         {&SymInfo::timezone, &NativeRunSpec::timezone},
         {&SymInfo::session, &NativeRunSpec::session},
         {&SymInfo::session_kind, &NativeRunSpec::session_kind},
+        {&SymInfo::regular_hours, &NativeRunSpec::regular_hours},
+        {&SymInfo::extended_hours, &NativeRunSpec::extended_hours},
     };
     for (const Text& text : kSymbolTexts) {
         if (!same_text(engine.syminfo_.*text.first, spec->*text.second)) return false;
@@ -4376,7 +4381,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
         in_callback_ = true;
         in_run_begin_ = true;
         try {
-            detail::MapPairLimitScope map_policy(map_pair_limit_);
+            detail::ListLimitsScope list_policy(*list_limits_);
             const int before_first_bar = -1;
             detail::MapBarContextScope map_bar(&before_first_bar);
             host->on_native_run_begin();
@@ -4723,10 +4728,11 @@ NativeEventRetention NativeExecutionConsumer::retention() const noexcept {
 }
 
 // Close the window at each script bar (each driver point under stress), up to
-// the host's acknowledgement, or everything for a callback-only host. Queued
-// applied notifications, including the current one, pin their causes; the core
-// also pins live deferred chains. Event and group-receipt folds run at commit,
-// before this retires either journal rows or their group-effect keys.
+// the host's acknowledgement, or everything for a callback-only host. An order
+// reader keeps every row above its own mark. Queued applied notifications,
+// including the current one, pin their causes; the core also pins live
+// deferred chains. Event and group-receipt folds run at commit, before this
+// retires either journal rows or their group-effect keys.
 void NativeExecutionConsumer::retire_journal() noexcept {
     if (retention() != NativeEventRetention::Window || failed()) return;
     uint64_t through = events_acknowledged_ ? acknowledged_through_
@@ -4744,7 +4750,17 @@ void NativeExecutionConsumer::retire_journal() noexcept {
     // Without an order reader, only the journal's own readers pin its rows.
     if (windows) {
         auto& reader = windows->order_reader;
-        if (reader.acknowledged) reader.retired = *reader.acknowledged;
+        if (reader.acknowledged) {
+            // The host may have read further. Every row above the order reader's
+            // mark stays, and so do the rows that a waiting placement precedes.
+            reader.retired = *reader.acknowledged;
+            through = std::min(through, reader.retired);
+            if (!reader.pending.empty())
+                through = std::min(through, reader.pending.front().call.acceptance_ordinal - 1);
+        }
+        // Nothing more can go before the next acknowledgement. The walk below would
+        // read all rows since the last one again, at every bar.
+        if (through <= requests_.retired_through()) return;
         // A moved receipt and the commands it passed share one journal span.
         // Keep that span until the last of those commands has been read.
         try {
@@ -9299,7 +9315,7 @@ void NativeExecutionConsumer::invoke_recalculation(
     MatchBookSpillScope candidate_free(*this, true);
     try {
         const NativeDecisionContext presented = callback_context_;
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         last_place_before_calculation_ = requests_.last_incarnation();
         host->on_native_recalculate(bar, presented, reason, cause);
@@ -9360,7 +9376,7 @@ void NativeExecutionConsumer::invoke_sub_bar_callback(
     const uint64_t ordinal = callback_context_.coordinate.ordinal;
     try {
         const NativeDecisionContext presented = callback_context_;
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         host->on_native_sub_bar(sub, presented);
     } catch (const std::bad_alloc& e) {
@@ -9713,7 +9729,7 @@ void NativeExecutionConsumer::invoke_applied_callback(
     CohortLotsWrite lots_write(*this); try {
         enter_point_frame(engine, notification.point, CallbackPhase::Applied);
         const auto presented = callback_context_;
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         action(presented);
         finish_callback(engine, notification.ordinal);
@@ -9915,7 +9931,7 @@ void NativeExecutionConsumer::invoke_print_end(NativeStrategyHost& engine) {
     enter_point_frame(engine, point, CallbackPhase::Applied);
     try {
         const auto presented = callback_context_;
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         host->on_native_print_end(presented);
     } catch (const std::bad_alloc& e) {
@@ -9987,7 +10003,7 @@ void NativeExecutionConsumer::invoke_bar_open_callback(
     callback_phase_ = CallbackPhase::PreOpen;
     try {
         const NativeDecisionContext presented = callback_context_;
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         host->on_native_bar_open(open_view, presented);
     } catch (const std::exception& e) {
@@ -10029,7 +10045,7 @@ bool NativeExecutionConsumer::invoke_input_callback(
     input_callback_bar_ = bar;
     in_callback_ = true;
     try {
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         host->on_native_input(bar, context);
     } catch (const std::exception& e) {
@@ -10073,7 +10089,7 @@ bool NativeExecutionConsumer::invoke_tick_callback(
     in_callback_ = true;
     callback_phase_ = CallbackPhase::Tick;
     try {
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         host->on_native_tick(bar, presented);
     } catch (const std::bad_alloc& e) {
@@ -10147,7 +10163,7 @@ void NativeExecutionConsumer::invoke_callback(NativeStrategyHost& engine, const 
         const NativeDecisionContext presented = callback_context_;
         // Every calculation routes here; the default recalculation hook
         // forwards to on_native_bar for hosts using the ordinary cadence.
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         last_place_before_calculation_ = requests_.last_incarnation();
         host->on_native_recalculate(bar, presented, NativeCalculationReason::BarClose,
@@ -11396,15 +11412,6 @@ bool NativeExecutionConsumer::contribute_input(
 // period partition, so a session with no stamp of its own folds into the next
 // trade date's bar.
 
-void NativeExecutionConsumer::bind_auxiliary_input(const detail::FeedColumn<Bar>& input) {
-    requests_.instance_->windows->auxiliary_input = &input;
-}
-
-const detail::FeedColumn<Bar>* NativeExecutionConsumer::auxiliary_input() const noexcept {
-    return requests_.instance_ && requests_.instance_->windows
-        ? requests_.instance_->windows->auxiliary_input : nullptr;
-}
-
 void NativeExecutionConsumer::forget_subscription_feed(const std::string& timeframe) noexcept {
     if (!requests_.instance_ || !requests_.instance_->windows) return;
     bool found = false;
@@ -12118,14 +12125,14 @@ bool NativeExecutionConsumer::project_timeframe_subscription(
 bool NativeExecutionConsumer::pump_timeframe_subscriptions(
         NativeStrategyHost& engine, const Bar& bar, int index,
         const native_calendar::NativeInterval& input_interval) {
-    // barmerge.gaps_on for one series: the input delivered nothing of its
-    // own, so the series has no value on it -- on the pull side
-    // (native_series_bar answers nullopt) and on the push side
-    // (clear_security, the counterpart of the evaluate_security the step
-    // dispatches: a bare host's is the base no-op, a source host's reaches
-    // the generated clear_security() of the same sec_id, exactly where the
-    // Pine source host's own step clears a gaps_on site). gaps_off leaves
-    // the delivered bucket standing, which is every established run.
+    detail::ListLimitsScope list_policy(*list_limits_);
+    // barmerge.gaps_on for one series: the input delivered nothing of its own,
+    // so the series has no value on it -- on the pull side (native_series_bar
+    // answers nullopt) and on the push side (clear_security, the counterpart of
+    // the evaluate_security the step dispatches: a bare host's is the base no-op,
+    // a source host's reaches the generated clear_security() of the same sec_id,
+    // exactly where the Pine source host's own step clears a gaps_on site).
+    // gaps_off leaves the delivered bucket standing, which is every established run.
     const auto clear_if_gapped = [&engine](TimeframeSubscription& subscription) {
         if (subscription.gaps) subscription.latest.reset();
         if (subscription.gaps) engine.clear_security(subscription.sec_id);
@@ -12284,7 +12291,7 @@ bool NativeExecutionConsumer::invoke_timeframe_callback(
     if (host == nullptr) return true;
     in_callback_ = true;
     try {
-        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::ListLimitsScope list_policy(*list_limits_);
         detail::MapBarContextScope map_bar(&engine.bar_index_);
         host->on_native_timeframe_bar(bucket, context);
     } catch (const std::exception& e) {
@@ -12402,7 +12409,9 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         if (previous
             && native_confirmed_bar_label_admitted(*previous, last_accepted_input_->open_ms)
             && previous->last_traded_close_ms > previous->eligible_open_ms) {
-            calendar_successor = previous->next_input_open_ms;
+            calendar_successor = native_calendar::next_open_with_bars(
+                calendar_, engine.syminfo_, input_tf_, previous->next_input_open_ms,
+                last_accepted_input_->open_ms, bar.timestamp, calendar_memo_);
             std::optional<native_calendar::NativeInterval> candidate;
             if (*calendar_successor > last_accepted_input_->open_ms
                 && bar.timestamp == *calendar_successor) {
@@ -12414,9 +12423,9 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                 || candidate->open_ms <= previous->open_ms
                 || candidate->last_traded_close_ms <= candidate->eligible_open_ms) {
                 processing_input_ = false;
-                present_refusal(engine,
-                    "native confirmed bar timestamp is out of order or off the input grid",
-                    RunFailureCode::stream_input_rejected);
+                present_refusal(engine, native_calendar::gap_text("native confirmed bar timestamp is out of order "
+                    "or off the input grid", calendar_, *calendar_successor < bar.timestamp ? calendar_successor
+                        : std::nullopt).c_str(), RunFailureCode::stream_input_rejected);
                 return false;
             }
         }
@@ -12460,15 +12469,12 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
             return false;
         }
         for (std::int64_t missing = expected; missing < bar.timestamp;) {
-            if (native_calendar::in_session(calendar_, missing, calendar_memo_)) {
-                // Of the nights beside a weekend, one without any bar was closed.
-                const auto night = native_calendar::weekend_night(calendar_, missing, calendar_memo_);
-                if (!night || night->open_ms <= previous || bar.timestamp < night->close_ms) {
-                    processing_input_ = false;
-                    present_refusal(engine, "native stream has an in-session gap",
-                                    RunFailureCode::stream_input_rejected);
-                    return false;
-                }
+            if (!native_calendar::closed_until(calendar_, engine.syminfo_, missing, previous,
+                                               bar.timestamp, calendar_memo_)) {
+                processing_input_ = false;
+                present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap",
+                                    calendar_, missing).c_str(), RunFailureCode::stream_input_rejected);
+                return false;
             }
             if (missing > std::numeric_limits<std::int64_t>::max() - step) {
                 processing_input_ = false;
@@ -12529,13 +12535,12 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                 }
                 const int64_t step = unit_ms * count;
                 expected_label = last_accepted_input_->open_ms + step;
-                // A raw label partition has no calendar successor, so its
-                // grid steps over the slots the calendar declares closed, as
-                // next_input_open_ms skips declared closed time: the night
-                // after an RTH 15:45 is skipped to Tue 09:30, while a missing
-                // in-session slot is still the gap refused below.
+                // A raw label partition has no calendar successor, so its grid steps
+                // over the slots at which no bar is due: the night after an RTH 15:45
+                // is skipped to Tue 09:30. A bar that is due is the gap refused below.
                 while (expected_label < bar.timestamp
-                       && !native_calendar::in_session(calendar_, expected_label, calendar_memo_)) {
+                       && native_calendar::closed_until(calendar_, engine.syminfo_, expected_label,
+                              last_accepted_input_->open_ms, bar.timestamp, calendar_memo_)) {
                     if (expected_label > std::numeric_limits<int64_t>::max() - step) {
                         processing_input_ = false;
                         present_refusal(engine, "native confirmed bar timestamp overflows",
@@ -12545,8 +12550,8 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                     expected_label += step;
                 }
             }
-            expected_label = native_calendar::next_open_with_bars(
-                calendar_, input_tf_, expected_label, bar.timestamp, calendar_memo_);
+            expected_label = native_calendar::next_open_with_bars(calendar_, engine.syminfo_, input_tf_,
+                expected_label, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_);
             // A calendar successor can be spelled at either of its admitted
             // opens. The raw fallback above still requires its exact label.
             const bool clipped_successor = !uses_raw_label_partition()
@@ -12555,8 +12560,10 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                 && interval->eligible_open_ms == expected_label;
             if (bar.timestamp != expected_label && !clipped_successor) {
                 processing_input_ = false;
-                present_refusal(engine, "native stream has an in-session gap",
-                                RunFailureCode::stream_input_rejected);
+                const auto missing = native_calendar::missing_bar(calendar_, engine.syminfo_, input_tf_,
+                    last_accepted_input_->open_ms, bar.timestamp, calendar_memo_);
+                present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap",
+                                    calendar_, missing).c_str(), RunFailureCode::stream_input_rejected);
                 return false;
             }
         }
@@ -16417,6 +16424,10 @@ void NativeExecutionConsumer::finish_streamed_trade_metrics(
 }
 
 void NativeExecutionConsumer::ReportTradeSummary::fold(const TradeC& row) noexcept {
+    // An extreme over a missing value, or over a sum too large for a double, is missing.
+    const auto extreme = [](double a, double b, double chosen) {
+        return std::isfinite(a) && std::isfinite(b) ? chosen : std::numeric_limits<double>::quiet_NaN();
+    };
     ++value.count_t;
     if (row.open_at_end) {
         ++value.open_count;
@@ -16426,17 +16437,17 @@ void NativeExecutionConsumer::ReportTradeSummary::fold(const TradeC& row) noexce
             value.best_trade = value.worst_trade = row.pnl;
             has_trade = true;
         } else {
-            if (row.pnl > value.best_trade) value.best_trade = row.pnl;
-            if (row.pnl < value.worst_trade) value.worst_trade = row.pnl;
+            value.best_trade = extreme(value.best_trade, row.pnl, std::max(value.best_trade, row.pnl));
+            value.worst_trade = extreme(value.worst_trade, row.pnl, std::min(value.worst_trade, row.pnl));
         }
         if (row.pnl > 0.0) ++value.wins;
         else if (row.pnl < 0.0) ++value.losses;
     }
     // Keep the exact Python left-fold order over ORIGINAL report P&Ls.
     cumulative += row.pnl;
-    if (cumulative > peak) peak = cumulative;
+    peak = extreme(peak, cumulative, std::max(peak, cumulative));
     const double drawdown = cumulative - peak;
-    if (drawdown < value.max_drawdown) value.max_drawdown = drawdown;
+    value.max_drawdown = extreme(value.max_drawdown, drawdown, std::min(value.max_drawdown, drawdown));
 }
 
 pf_report_sink_summary_v1 NativeExecutionConsumer::finish_report_sink_summary(
@@ -16580,6 +16591,7 @@ ScriptBucketCursor::Flags ScriptBucketCursor::next(const Bar& bar) {
     const bool complete = aggregate.is_complete
         && includes_open(source_, first_ms_, aggregate.bar.timestamp);
     last_.complete = complete ? 1U : 0U;
+    const native_calendar::CalendarUse use(calendar_, session_, timezone_);
     last_.boundary = complete
         && (source_ ? aggregator_.period_changes(aggregate.bar.timestamp, bar.timestamp)
                     : tf_change(aggregate.bar.timestamp, bar.timestamp,

@@ -391,7 +391,7 @@ struct MapHeader {
     std::uint64_t capacity;
     std::uint64_t max_pairs;   // zero: no admission limit
     std::uint32_t bucket_bits;
-    std::uint32_t reserved;
+    std::uint32_t named;       // nonzero: max_pairs isn't the default, so a state hash names it
 };
 static_assert(sizeof(MapHeader) == 64, "map header is 64 bytes");
 
@@ -748,18 +748,18 @@ public:
     }
 
     [[nodiscard]] static PineMap new_() {
-        return new_(detail::map_pair_limit());
+        return new_(detail::list_limits().map.maximum(), detail::list_limits().map.named());
     }
-
     // Explicit per-map override; zero is unlimited. The default overload takes
     // the current run's creation policy once, never at each subsequent put.
-    [[nodiscard]] static PineMap new_(std::uint64_t maximum) {
+    [[nodiscard]] static PineMap new_(std::uint64_t maximum) { return new_(maximum, maximum != 0); }
+    [[nodiscard]] static PineMap new_(std::uint64_t maximum, bool named) {
         auto storage = std::make_shared<Storage>();
         storage->holder = detail::map_current_store();
         std::lock_guard<std::recursive_mutex> lock(storage->holder->mutex);
         if constexpr (kHeapValue) storage->heap_values.emplace(storage->holder->elements());
         auto tx = storage->store().scope();
-        create_objects(*storage, maximum);
+        create_objects(*storage, maximum, named);
         tx.commit();
         return PineMap(std::move(storage));
     }
@@ -931,7 +931,7 @@ public:
         }
         // Keep the default map's canonical fold byte-identical. An explicit
         // policy changes future admission and therefore participates in state.
-        if (header.max_pairs != 0) {
+        if (header.named != 0) {
             sink.u(UINT64_C(0x6d61702d6c696d31));
             sink.u(header.max_pairs);
         }
@@ -1059,7 +1059,7 @@ public:
         std::lock_guard<std::recursive_mutex> lock(source.holder->mutex);
         auto tx = source.store().scope();
         const detail::MapHeader header = load_header(source);
-        create_objects(*storage, header.max_pairs);
+        create_objects(*storage, header.max_pairs, header.named != 0);
         resize_exact(*storage, storage->entries.id, arena_bytes(header.capacity));
         copy_range(source.store(), source.entries.id, storage->entries.id,
                    kHeaderBytes + static_cast<std::uint64_t>(header.high_water) * kSlotBytes);
@@ -1139,13 +1139,13 @@ private:
     explicit PineMap(std::shared_ptr<Storage> storage)
         : storage_(std::move(storage)) {}
 
-    static void create_objects(Storage& storage, std::uint64_t maximum) {
+    static void create_objects(Storage& storage, std::uint64_t maximum, bool named) {
         detail::o1::Store& store = storage.store();
         storage.entries.id = store.create(kHeaderBytes, 8);
         storage.index.id = store.create(sizeof(std::uint64_t), 8);
         detail::MapHeader header{};
-        header.max_pairs = maximum;
-        if (maximum != 0) save_header(storage, header);
+        header.max_pairs = maximum; header.named = named;
+        if (maximum != 0 || named) save_header(storage, header);
         // Zero capacity and one implicit-zero bucket until the first put.
     }
 

@@ -380,7 +380,8 @@ lifecycle checks remain generic and still run before physical effects.
 
 For a source order, `OrderLink::Run::settle` translates the machine's fill
 into the closing rows, surviving lots, opening, fee and execution context.
-It passes that stage to `settle_source_staged_execution`. This commits the
+A fill that only opens leaves the standing lots in place and stages none.
+The link passes that stage to `settle_source_staged_execution`. This commits the
 financial effects without sampling each cut again: the submitting account
 already observes the cuts as they happen. The link labels the newly committed
 rows using `first_trade_index` and `closed_trade_count` from the result.

@@ -20,7 +20,7 @@ struct EntryValue {
     void add(double price, double units) { weighted += units * price; }
 
     double average(double units) const {
-        return units > 0.0 ? weighted / units : 0.0;
+        return units > 0.0 || units < 0.0 ? weighted / units : 0.0;
     }
 };
 
@@ -66,6 +66,21 @@ struct Terms {
     // Without a declaration the share is the number.
     struct Declared { double number, unit; };
     std::optional<Declared> declared_long = {}, declared_short = {};
+
+    // The highest price on a side without a margin while the other side has one.
+    // By default there is none.
+    double free_limit = std::numeric_limits<double>::infinity();
+
+    Terms& limit_free_side(double price) {
+        free_limit = price;
+        return *this;
+    }
+
+    double free_side_limit(Steps position) const {
+        const double own = position > 0 ? long_margin : short_margin;
+        const double other = position > 0 ? short_margin : long_margin;
+        return own == 0 && other > 0 ? free_limit : std::numeric_limits<double>::infinity();
+    }
 
     // Both shares follow from the declared numbers.
     Terms& declare_margins(double longs, double shorts, double unit) {
@@ -196,6 +211,9 @@ public:
         double run_up, drawdown;
         // Each slice takes the lot's percentages through its own fill.
         double run_up_percent, drawdown_percent;
+        Side side = Side::Buy; // of the lot, which the steps alone can't tell
+
+        Steps units() const { return along(side, steps); }
     };
 
     // Closed cuts: drain at each settle. Deliver to the caller's sink or
@@ -218,18 +236,26 @@ public:
         double best = 0, worst = std::numeric_limits<double>::infinity();
         // The largest return and loss need not occur at the cash extremes.
         double run_up_percent = 0, drawdown_percent = 0;
+        bool below = false; // as on the machine's lot
+        // The lowest and the highest price of its looks at the present rate.
+        // Neither exists before the first one.
+        double lowest = std::numeric_limits<double>::infinity();
+        double highest = -std::numeric_limits<double>::infinity();
+
+        Side side() const { return lot_side(steps, below); }
+        Steps units() const { return along(side(), steps); }
 
         double entry_fee(double units) const {
             return order_action::commission_share(fee, units);
         }
 
         // Both a close and a mark use the money observed along the path.
-        // Losses carry a minus sign.
+        // Losses carry a minus sign. Units below zero gain where a unit loses.
         double run_up(double units, double per_unit) const {
-            return order_action::runup_after_fee(best, per_unit, units);
+            return order_action::runup_after_fee(units < 0 ? worst : best, per_unit, units);
         }
         double drawdown(double units, double per_unit) const {
-            return -order_action::drawdown_after_fee(-worst, per_unit, units);
+            return -order_action::drawdown_after_fee(units < 0 ? -best : -worst, per_unit, units);
         }
     };
 
@@ -249,8 +275,15 @@ public:
     }
     void restore(State state) {
         state_ = std::move(state);
+        counted_rate_ = std::numeric_limits<double>::quiet_NaN();
+        unread_ = 0;
         rebuild_basis();
     }
+
+    // For a reader that keeps the lots' best and worst results: every lot in
+    // front of this place still has the units and results of the last reading.
+    std::size_t unread() const noexcept { return unread_; }
+    void read_to(std::size_t place) noexcept { unread_ = place; }
 
     // A direct trade and a settled cut use the same two sums. Even at
     // the same price the next order must see the new balance.
@@ -275,6 +308,10 @@ private:
     Terms terms_;
     double rate_ = 1;
     State state_;
+    // The rate at which the lots saw their lowest and highest price. A look at
+    // another rate, or the first one behind a restore, starts both anew.
+    double counted_rate_ = std::numeric_limits<double>::quiet_NaN();
+    std::size_t unread_ = 0; // derived from the lots, outside saved State
     // A price belongs to one revision of the book. Discard it on a write,
     // including a fee or profit posted after a lot observer has run.
     struct Mark {
@@ -297,6 +334,8 @@ private:
     } basis_;
     void rebuild_basis();
     storage::Rows<Closed> settled_;
+    // Between the two postings of one fill: what this list has left to open.
+    std::optional<Steps> left_;
 };
 
 } // namespace pineforge::order_machine

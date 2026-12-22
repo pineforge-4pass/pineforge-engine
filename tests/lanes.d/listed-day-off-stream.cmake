@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_listed_day_off_stream)
+pineforge_add_unit_test(test_listed_day_off_stream)

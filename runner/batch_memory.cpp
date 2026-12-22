@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <new>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -32,7 +33,8 @@ constexpr std::uint64_t stack_bytes = 8 * mib;
 // gives the same report, but it can take many times as long.
 constexpr std::uint64_t script_room = 16 * mib, store_room = 48 * mib;
 // What a container holds beside the program: the shell that waits for it and the
-// system's own pages. A report channel adds the program that watches the run.
+// system's own pages. A report channel adds the program that watches the run. The
+// files that the command names lie there too.
 constexpr std::uint64_t container_bytes = 8 * mib, channel_bytes = 32 * mib;
 // The size of one bar in a binary file, and so of one that is only counted.
 constexpr std::uint64_t bar_file_bytes = sizeof(pf_bar_t);
@@ -40,16 +42,17 @@ constexpr std::uint64_t bar_file_bytes = sizeof(pf_bar_t);
 // Work files: 128 for the bar and 768 for the trade, in the engine's file of
 // report rows and in its own lists. The report: 64 for the row of the bar and 640
 // for the trade. The program's own lists for the report are made before it is
-// there, and the engine's files are gone when it is written. So both numbers
-// together hold all files at every moment.
+// there, and the engine's files are gone when it is written, unless the program
+// makes no lists. So both numbers together hold all files at every moment.
 constexpr std::uint64_t chart_work_bytes = 128 + 768, chart_report_bytes = 64 + 640;
 // The same for each recorded series: the text of one value with its comma, twice
 // in work files and once in the report.
 constexpr std::uint64_t series_work_bytes = 2 * 24, series_report_bytes = 24;
 // Beside a bar of any other file: its close time, which has a file of its own.
 constexpr std::uint64_t feed_room_bytes = sizeof(int64_t);
-// The engine also copies the rows of an auxiliary feed into a work file.
-constexpr std::uint64_t aux_room_bytes = sizeof(pf_bar_t) + feed_room_bytes;
+// Beside an auxiliary feed, which counts at least as many bars as the chart, the numbers of
+// the first and last row of each chart bar lie in files.
+constexpr std::uint64_t aux_room_bytes = 2 * sizeof(std::size_t);
 // Small files, and the rest of the last block of every file.
 constexpr std::uint64_t small_files_bytes = 4 * mib;
 // The smallest scratch area of a jailed run. Every work file takes a whole MiB of it
@@ -61,7 +64,7 @@ constexpr std::uint64_t spare_bytes = 2 * mib, spare_divisor = 50;
 constexpr std::uint64_t reserve = 512 * kib;
 // The longest line of a CSV file that is counted.
 constexpr std::uint64_t longest_line = 64 * kib;
-// The windows of the three columns of a finer feed, in the engine and in the
+// The windows of the two columns beside a finer feed, in the engine and in the
 // script, and the lists that name the feeds.
 constexpr std::uint64_t finer_feed_bytes = 512 * kib;
 // A byte of JSON text takes up to 16 bytes as values, and a report holds the
@@ -228,16 +231,20 @@ struct MemoryRecord {
     int file() const { return ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666); }
 } memory_record;
 
-// The most memory that this process ever had, as the system counts it.
-void read_peak(char (&peak)[24]) {
+// A size of this process in bytes, as the system counts it. Nothing is allocated for it.
+std::optional<std::uint64_t> status_bytes(const char* name) {
     char status[4096];
     const int file = ::open("/proc/self/status", O_RDONLY | O_CLOEXEC);
     const auto size = file < 0 ? -1 : ::read(file, status, sizeof status - 1);
     if (file >= 0) ::close(file);
     status[size < 0 ? 0 : size] = 0;
-    constexpr char name[] = "VmHWM:";
-    if (const auto* line = std::strstr(status, name))
-        std::snprintf(peak, sizeof peak, "%llu", std::strtoull(line + sizeof name - 1, nullptr, 10) * 1024);
+    const auto* line = std::strstr(status, name);
+    if (!line) return std::nullopt;
+    return std::strtoull(line + std::strlen(name), nullptr, 10) * kib;
+}
+// The most memory that this process ever had.
+void read_peak(char (&peak)[24]) {
+    if (const auto bytes = status_bytes("VmHWM:")) std::snprintf(peak, sizeof peak, "%" PRIu64, *bytes);
 }
 
 // An allocation that fails in code that may not throw reaches no handler. Its
@@ -258,6 +265,60 @@ void write_last_word() {
     last_word.next();
 }
 } // namespace
+
+std::optional<std::uint64_t> container_limit(const string& root) {
+    // The older file writes that there is no limit as the most whole pages that its number can hold.
+    const auto page = static_cast<std::uint64_t>(::getpagesize());
+    for (const auto* name : {"/memory.max", "/memory/memory.limit_in_bytes"}) {
+        std::ifstream file(root + name);
+        if (!file) continue;
+        string text;
+        std::getline(file, text);
+        std::uint64_t bytes = 0;
+        const auto end = text.data() + text.size();
+        const auto read = std::from_chars(text.data(), end, bytes);
+        if (read.ec != std::errc{} || read.ptr != end || bytes >= INT64_MAX / page * page) return std::nullopt;
+        return bytes;
+    }
+    return std::nullopt;
+}
+
+string in_mib(std::uint64_t bytes) {
+    return std::to_string(bytes / mib) + " MiB (" + std::to_string(bytes) + " bytes)";
+}
+
+// Below an overlay a folder does not say that it is memory, but the pages of a mapped file do:
+// Linux counts them as RssShmem then, and as RssFile on a disk. It can show them late, so up to
+// 8 MiB are mapped until it does.
+bool files_in_memory(const string& directory) {
+    const auto shared = status_bytes("RssShmem:"), usual = status_bytes("RssFile:");
+    auto name = directory + "/pineforge-batch-XXXXXX";
+    const int file = shared && usual ? ::mkstemp(name.data()) : -1;
+    if (file < 0) return false;
+    ::unlink(name.c_str());
+    // Where the caller limits the size of files, a write fails here as on a full disk.
+    const auto former = std::signal(SIGXFSZ, SIG_IGN);
+    const auto page = static_cast<std::size_t>(::getpagesize());
+    const string block(mib, '\0');
+    vector<void*> views;
+    bool in_memory = false;
+    while (views.size() < 8 && ::write(file, block.data(), mib) == static_cast<ssize_t>(mib)) {
+        auto* view = ::mmap(nullptr, mib, PROT_READ, MAP_SHARED, file, static_cast<off_t>(views.size() * mib));
+        if (view == MAP_FAILED) break;
+        views.push_back(view);
+        for (std::size_t at = 0; at < mib; at += page) (void)static_cast<const volatile char*>(view)[at];
+        const auto memory = static_cast<std::int64_t>(status_bytes("RssShmem:").value_or(0) - *shared);
+        const auto disk = static_cast<std::int64_t>(status_bytes("RssFile:").value_or(0) - *usual);
+        // Less than half can be the program's own files, which are mapped too.
+        if (2 * std::max(memory, disk) < static_cast<std::int64_t>(views.size() * mib)) continue;
+        in_memory = memory > disk;
+        break;
+    }
+    for (auto* view : views) ::munmap(view, mib);
+    ::close(file);
+    std::signal(SIGXFSZ, former);
+    return in_memory;
+}
 
 void open_memory_record(const string& path) {
     memory_record.path = path;
@@ -297,13 +358,13 @@ void ProcessMemory::note() const {
     auto feeds_of = array();
     for (const auto rows : symbol_bars) feeds_of.items.emplace_back(rows);
     memory_record.sizes = "{\"version\":1,\"number_bytes\":" + known(number()) + ",\"limit_bytes\":" +
-        (limited_ ? std::to_string(limit()) : "null") + ",\"peak_bytes\":";
+        (knows_limit() ? std::to_string(limit()) : "null") + ",\"peak_bytes\":";
     memory_record.bars = ",\"chart_bars\":" + std::to_string(counts[chart_bars]) +
         ",\"feed_bars\":" + feeds_of.dump() + ",\"trades\":";
     memory_record.open = ",\"open_places\":" + known(open_) + ",\"code\":";
 }
 
-BarFiles::BarFiles(const Options& o, const Inputs& in) : lists_in_memory(o.jailed || o.rows_out) {
+BarFiles::BarFiles(const Options& o, const Inputs& in) : makes_no_file(o.jailed || o.rows_out) {
     const auto add = [&](Count kind, const FileSize& file) {
         counts[kind] += file.rows;
         file_bytes += file.bytes;
@@ -346,7 +407,7 @@ BarFiles::BarFiles(const Options& o, const Inputs& in) : lists_in_memory(o.jaile
 void BarFiles::add_warnings(const pf_memory_plan_v1& plan) {
     warning_text = plan.chart_bar_text_bytes;
     // The engine keeps the row and its text, and the list for the report is the text once more.
-    warning_work = plan.chart_bar_row_bytes + (lists_in_memory ? 0 : warning_text);
+    warning_work = plan.chart_bar_row_bytes + (makes_no_file ? 0 : warning_text);
 }
 std::uint64_t BarFiles::chart_work(std::uint64_t series) const {
     return chart_work_bytes + series * series_work_bytes + warning_work;
@@ -371,8 +432,9 @@ std::uint64_t BarFiles::area(std::uint64_t series) const {
 
 ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles& bar_files, bool checked)
     : BarFiles(bar_files), limit_(o.process_limit), store_limit_(o.memory_limit), made_area_(o.area),
-      limited_(o.limited()), recorded_(o.outputs), channel_(o.channel), jailed_(o.jailed),
-      keeps_text_(o.keeps_text()) {
+      container_limit_(o.container_limit), named_files_(size_of(o.so) + size_of(o.cpp)),
+      limited_(o.limited()), contained_(o.contained()), recorded_(o.outputs), channel_(o.channel),
+      jailed_(o.jailed), keeps_text_(o.keeps_text()) {
     const auto settings = o.inputs.dump().size() + o.overrides.dump().size();
     const auto now = mapped();
     const auto all = now.data + now.other, files = program_files();
@@ -421,14 +483,13 @@ void ProcessMemory::add(const EngineMemory& asked) {
     if (!asked.plans.empty()) add_warnings(asked.plans.back());
     if (recorded_) parts_[outputs].fixed = recorded_lists(series_, keeps_text_);
     if (keeps_text_) {
-        // The rows of the bars and of the trades, with the last piece of both texts.
+        // The rows of the bars and of the trades, with the last piece of both texts. The list
+        // of the warnings does not wait here.
         parts_[report].fixed += 2 * Column::piece_bytes;
-        parts_[report].each[chart_bars] = chart_report(series_);
-    } else if (lists_in_memory) {
-        // Those rows go out at once, so only the list of the warnings waits.
-        parts_[report].each[chart_bars] = warning_text;
+        parts_[report].each[chart_bars] = chart_report(series_) - warning_text;
     }
-    if (lists_in_memory && warning_text) parts_[report].fixed += Column::piece_bytes; // its last piece
+    // One piece of that list on its way out of the engine's file.
+    if (makes_no_file && warning_text) parts_[report].fixed += Column::piece_bytes;
     // An area that the caller has made counts with its own size.
     if (made_area_ || jailed_) counts[area_bytes] = made_area_.value_or(area(series_));
     if (asked.plans.empty()) return;
@@ -442,6 +503,48 @@ void ProcessMemory::add(const EngineMemory& asked) {
         open_ |= plan.open_places;
     }
     plan_ = asked.plans.back();
+    // The area of a run in its container counts below, where the container is shared out.
+    if (contained_ && jailed_) counts[area_bytes] = area(series_);
+    usual_container_ = container(files());
+    if (container_limit_) share_container();
+}
+
+// First comes what no run can do without: the program's smallest number, the bar files and the
+// small files, and what lies beside the program. When the rest is enough for all that a plan
+// names, the program and the files both get that and half of what is left over. When it is not,
+// both get half of the rest, and what one of them has more than its room goes to the other.
+void ProcessMemory::share_container() {
+    const auto all = sum({number(), container_share(), files()});
+    // With what lifts the usual container to whole MiB, so that there both get their usual numbers.
+    const auto taken = sum({container_share(), file_bytes, (mib - all % mib) % mib});
+    const auto room = number() > minimum() ? number() - minimum() : 0;
+    auto least = minimum(), trades = files() - file_bytes;
+    if (jailed_) {
+        // A closed run has its work files in the area, which is a part of its number.
+        counts[area_bytes] = least_area_bytes;
+        trades = least - minimum();
+        least = minimum();
+    }
+    const auto left = *container_limit_ > taken ? *container_limit_ - taken : 0;
+    const auto rest = left > least ? left - least : 0, planned = sum({room, trades});
+    const auto program_gets = rest >= planned ? room + (rest - planned) / 2
+                                              : std::min(room, rest - std::min(trades, rest / 2));
+    const auto files_get = rest - program_gets;
+    file_share_ = small_files_bytes;
+    if (jailed_) {
+        // The largest area, in whole MiB, that fits with its spare.
+        auto& size = counts[area_bytes];
+        size += (product(files_get, spare_divisor) / (spare_divisor + 1) / mib + 1) * mib;
+        while (size > least_area_bytes && minimum() > least + files_get) size -= mib;
+        named_area_ = size;
+        size = made_area_.value_or(size);
+        least = minimum();
+        limit_ = left;
+    } else {
+        file_share_ += files_get;
+        limit_ = left - files_get;
+    }
+    smallest_container_ = sum({taken, least, mib - 1}) / mib * mib;
 }
 
 std::uint64_t ProcessMemory::counted(const Part& part) const {
@@ -479,10 +582,11 @@ std::uint64_t ProcessMemory::store_share() const {
 }
 std::uint64_t ProcessMemory::number() const { return sum({others(), store_share()}); }
 std::uint64_t ProcessMemory::container_share() const {
-    return container_bytes + small_files_bytes + (channel_ ? channel_bytes : 0);
+    return container_bytes + small_files_bytes + named_files_ + (channel_ ? channel_bytes : 0);
 }
 std::uint64_t ProcessMemory::files() const {
-    // A jailed run has its work files in the area and the text of the report in memory.
+    // A jailed run has its work files in the area, and the text of the report in memory or,
+    // for the list of the warnings, in the area too.
     if (jailed_) return file_bytes;
     return sum({file_bytes, work_bytes(series_), product(chart_report(series_), counts[chart_bars])});
 }
@@ -523,10 +627,15 @@ Value ProcessMemory::document() const {
     doc["files_bytes"] = files();
     // For a machine where all these files lie in memory, and for one with a disk. A
     // jailed run writes nothing to a disk, so both numbers are the same.
-    doc["container_bytes"] = known(container(files()));
-    doc["container_disk_bytes"] = known(container(jailed_ ? files() : 0));
-    if (jailed_) doc["scratch_area_bytes"] = area(series_);
-    if (limited_) doc["process_memory_limit"] = limit();
+    doc["container_bytes"] = known(usual_container_);
+    doc["container_disk_bytes"] = known(jailed_ ? usual_container_ : container(0));
+    if (jailed_) doc["scratch_area_bytes"] = named_area_ ? named_area_ : area(series_);
+    // What a container of this size leaves to the program and to its files.
+    if (contained_) {
+        doc["container_memory_limit"] = container_limit_ ? Value(*container_limit_) : Value{};
+        if (!jailed_) doc["work_file_limit"] = knows_limit() ? Value(file_share_) : Value{};
+    }
+    if (limited_) doc["process_memory_limit"] = knows_limit() ? Value(limit()) : Value{};
     if (!plan_) {
         doc["open"] = Value{};
         doc["formula"] = Value{};
@@ -544,8 +653,9 @@ Value ProcessMemory::document() const {
     // place of fixed_bytes and are raised to whole MiB. The first one has the files on top.
     // work files = work_file_fixed_bytes and the work and room bytes of each bar. A jailed run
     // has them in its area: scratch_area_least_bytes, or the work files raised to whole MiB when
-    // that is more. Its n has the area on top, and the text of the report is in chart_bar_bytes.
-    // Both its numbers of a container have only the bar files on top.
+    // that is more. Its n has the area on top, and the text of the report is in chart_bar_bytes,
+    // without the list of the warnings. Both its numbers of a container have only the bar files
+    // on top.
     const auto each = [&](Count kind) {
         std::uint64_t bytes = 0;
         for (const auto& part : parts_) bytes += part.each[kind];
@@ -573,10 +683,22 @@ string ProcessMemory::parts(std::uint64_t stores) const {
     return text + "spare " + std::to_string(spare()) + ", stores " + std::to_string(stores);
 }
 string ProcessMemory::advice() const {
-    return "; raise --process-memory-limit" + (open_ ? "; not counted in full: " + open_places() : "");
+    return (contained_ ? "; give the run a larger container" : "; raise --process-memory-limit") +
+        (open_ ? "; not counted in full: " + open_places() : string());
 }
 
 void ProcessMemory::admit() const {
+    if (contained_) {
+        if (*container_limit_ >= smallest_container_) return;
+        throw Failure("the container has " + in_mib(*container_limit_) + ", and this run needs at least " +
+                      in_mib(smallest_container_) + ": " + parts(smallest_stores_) + ", bar files " +
+                      std::to_string(file_bytes) + ", small files " + std::to_string(small_files_bytes) +
+                      ", beside the program " + std::to_string(container_share() - small_files_bytes) +
+                      "; a container of " + in_mib(std::max(usual_container_, smallest_container_)) +
+                      " has room for a closed trade on every bar" + advice(), "setting_rejected",
+                      object({{"input","container_memory_limit"},{"reason","value_below_minimum"},
+                              {"minimum_bytes",std::to_string(smallest_container_)}}));
+    }
     if (limit() >= minimum()) return;
     const auto smallest = std::to_string(minimum());
     throw Failure("the process memory limit of " + std::to_string(limit()) + " bytes is below the " + smallest +
@@ -596,8 +718,10 @@ void ProcessMemory::hold(int output) {
     held_ = true;
 }
 string ProcessMemory::exhausted() const {
-    return "the run needed more memory than its process memory limit of " + std::to_string(limit()) +
-        " bytes, which was divided into " + parts(stores()) + advice();
+    return "the run needed more memory than its " +
+        (contained_ ? "share of " + in_mib(limit()) + " in a container of " + in_mib(*container_limit_)
+                    : "process memory limit of " + std::to_string(limit()) + " bytes") +
+        ", which was divided into " + parts(stores()) + advice();
 }
 Failure ProcessMemory::failure() const {
     struct rlimit data{};
@@ -608,7 +732,20 @@ Failure ProcessMemory::failure() const {
     return Failure(exhausted(), "out_of_memory");
 }
 string ProcessMemory::area_advice() const {
-    return "; for these files --memory-plan names an area of scratch_area_bytes: " + std::to_string(area(series_));
+    return "; for these files --memory-plan names an area of scratch_area_bytes: " +
+        (contained_ ? std::to_string(named_area_) + " in a container of " + in_mib(*container_limit_) +
+                          ": give the run a larger container"
+                    : std::to_string(area(series_)));
+}
+string ProcessMemory::share_advice(string told) const {
+    // Nobody has set this option here.
+    constexpr string_view option = "; raise --work-file-limit";
+    if (const auto at = told.find(option); at != told.npos) told.erase(at, option.size());
+    const auto container = in_mib(*container_limit_), share = in_mib(file_share_);
+    return told + (jailed_ ? "; in a container of " + container + " a closed run has only " + share +
+                                 " for files outside its area: send its report into a pipe"
+                           : "; their share of a container of " + container + " is " + share +
+                                 ": give the run a larger container");
 }
 
 void steady_allocator() {

@@ -105,6 +105,7 @@ def emitted_schema(root: Path) -> dict:
     report.metrics = namespace["MetricsC"]()
     for name, kind in namespace["TradeC"]._fields_:
         setattr(report.trades[0], name, 1.0 if kind is ctypes.c_double else 1)
+    report.trades[0].open_at_end = 0  # only a closed trade gives a best and a worst one
     for name, kind in namespace["EquityPointC"]._fields_:
         setattr(report.equity_curve[0], name, 1.0 if kind is ctypes.c_double else 1)
     for block, kind in namespace["MetricsC"]._fields_:
@@ -144,7 +145,6 @@ def emitted_schema(root: Path) -> dict:
     report.equity_curve[0].open_profit = float("nan")
     # moved: an overflow carries on and prints absent
     report.net_profit = float("nan")
-    report.trades[0].open_at_end = 0
     for name, kind in namespace["TradeC"]._fields_:
         if kind is ctypes.c_double:
             setattr(report.trades[0], name, float("nan"))

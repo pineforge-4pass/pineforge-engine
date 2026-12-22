@@ -20,7 +20,9 @@
  * partition with the stored one on:
  *   - bucket_open_ms, bar_label_ms and period_changes at every bar, one
  *     millisecond either side of it, at every period's open, between opens,
- *     before the first, and after the last period's nominal close;
+ *     before the first, and up to 400 days after the last one planned.
+ *     expectation corrected: there a plain day -> the period of the year's
+ *     count, because a live run goes on after the years it was planned with;
  *   - the same questions asked from the last instant back, and in a fixed
  *     shuffle: a source that only worked forward would fail them;
  *   - the bucket in progress, the completed bucket and the sub-bar count of
@@ -64,6 +66,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -107,9 +110,11 @@ constexpr std::int64_t kDay = 24 * kHour;
 //
 // Count trading dates from the year's start. The first held observation
 // supplies each date's stamp; a projected date uses its own session.
+// The table ended with the year after the last held date, as the plan does.
+// For the questions after that it takes `years_after` years.
 std::vector<std::int64_t> reference_multi_day_stamps(
         int days, const Bar* chart, int n_chart, bool daily_chart, const std::vector<Bar>& aux,
-        const std::string& tz, const std::string& session, bool exchange_calendar) {
+        const std::string& tz, const std::string& session, bool exchange_calendar, int years_after) {
     namespace cal = native_calendar;
     const auto calendar = cal::parse_session(session, tz);
     if (!calendar || days < 2) return {};
@@ -143,10 +148,10 @@ std::vector<std::int64_t> reference_multi_day_stamps(
         return every_day || (weekday >= 1 && weekday <= 5);
     };
     // The bar-opening dates of every year from the first held date's through
-    // the year after the last's, whose first trading date opens a bar.
+    // the years after the last's, whose first trading dates open a bar.
     std::vector<std::int64_t> opens;
     const std::int64_t first_year = cal::native_civil_date(first).year;
-    const std::int64_t last_year = cal::native_civil_date(last).year + 1;
+    const std::int64_t last_year = cal::native_civil_date(last).year + years_after;
     for (std::int64_t year = first_year; year <= last_year; ++year) {
         const std::int64_t end = cal::native_civil_days(year + 1, 1, 1);
         std::int64_t count = 0;
@@ -158,7 +163,7 @@ std::vector<std::int64_t> reference_multi_day_stamps(
     auto begin = std::upper_bound(opens.begin(), opens.end(), first);
     if (begin == opens.begin()) return {};
     --begin;
-    // Through the next year's bars too, on the weekday rule: a stream's bars
+    // Through the next years' bars too, on the weekday rule: a stream's bars
     // after the held ones.
     std::vector<std::int64_t> stamps;
     for (auto it = begin; it != opens.end(); ++it) {
@@ -423,9 +428,15 @@ Partition make_partition(const Scenario& sc, int days, bool exchange) {
     return source::make_multi_day_period_source(feeds_of(sc, days, exchange));
 }
 
-std::vector<std::int64_t> reference_of(const Scenario& sc, int days, bool exchange) {
+// probe_points asks up to 400 days after the last stamp planned: the third year
+// after the last held date.
+constexpr int kYearsAfter = 3;
+
+std::vector<std::int64_t> reference_of(const Scenario& sc, int days, bool exchange,
+                                       int years_after = 1) {
     return reference_multi_day_stamps(days, sc.chart.data(), static_cast<int>(sc.chart.size()),
-                                      sc.daily_chart, sc.aux, sc.tz, sc.session, exchange);
+                                      sc.daily_chart, sc.aux, sc.tz, sc.session, exchange,
+                                      years_after);
 }
 
 // The stored table, installed the way the host installed it.
@@ -562,7 +573,8 @@ void run_scenario(const Scenario& sc, int days, bool exchange, bool expect_parti
         CHECK_CTX(installed.has_native_periods(), ctx + " has native periods");
     }
 
-    const TimeframeAggregator ref = stored_partition(sc, days, stamps);
+    const TimeframeAggregator ref =
+        stored_partition(sc, days, reference_of(sc, days, exchange, kYearsAfter));
     const std::int64_t last_bound = session_period_close_ms(
         stamps.back(), sc.tz, sc.session, CalendarPeriod::DAY);
     std::vector<std::int64_t> points = probe_points(sc, stamps, last_bound);
@@ -855,15 +867,18 @@ void compare_extended_date_order(const Scenario& sc) {
             CHECK_CTX(partition->last_stamp() == stamps.back(), ctx + " final reference stamp");
             // Every reference stamp, including all periods before and after
             // each decrease, must actually be emitted by the source.
+            // expectation corrected: the final flag of the table's last stamp,
+            // set -> not set, because the source goes on after the plan's end.
             for (std::size_t i = 0; i < stamps.size(); ++i) {
                 std::int64_t actual = 0;
                 bool last = false;
                 CHECK_CTX(partition->stamp_at(stamps[i], actual, last), ctx + " stamp exists");
                 CHECK_CTX(actual == stamps[i], ctx + " exact reference stamp " + std::to_string(i));
-                CHECK_CTX(last == (i + 1 == stamps.size()), ctx + " final-stamp flag");
+                CHECK_CTX(!last, ctx + " final-stamp flag");
             }
         }
-        const TimeframeAggregator ref = stored_partition(sc, days, stamps);
+        const TimeframeAggregator ref =
+            stored_partition(sc, days, reference_of(sc, days, exchange, kYearsAfter));
         const TimeframeAggregator made = generated_partition(sc, days, partition);
         CHECK_CTX(made.has_native_periods(), ctx + " host-style source install");
         const std::int64_t bound = session_period_close_ms(
@@ -1228,6 +1243,50 @@ void test_no_partition_where_the_table_was_empty() {
     }
 }
 
+// The source goes on after the plan, but not after the last trading date there is:
+// the hours end with January, whose 21st date opens the final period of two.
+void test_hours_that_end_leave_a_final_period() {
+    std::printf("test_hours_that_end_leave_a_final_period\n");
+    Scenario sc;
+    sc.name = "hours-end";
+    sc.tz = "UTC";
+    sc.session = "0930-1600:23456#20110201/x";
+    sc.input_tf = "1D";
+    sc.daily_chart = true;
+    for (std::int64_t day = civil(2011, 1, 3); day < civil(2011, 2, 1); ++day) {
+        if (weekday_of(day) % 6 == 0) continue;  // a Sunday or a Saturday
+        sc.chart.push_back(bar_at(day * kDay + 9 * kHour + 30 * kMinute, sc.chart.size()));
+    }
+    const Partition partition = make_partition(sc, 2, false);
+    CHECK(sc.chart.size() == 21 && partition != nullptr);
+    if (!partition) return;
+    std::int64_t stamp = 0;
+    bool last = false;
+    CHECK(partition->stamp_at(civil(2040, 1, 1) * kDay, stamp, last));
+    CHECK(last && stamp == sc.chart.back().timestamp);
+}
+
+// The calendar names the years 1 to 9999. The smallest and the largest time lie in
+// no period, and a source says so at once: it has not begun to walk.
+void test_no_period_outside_the_calendar() {
+    std::printf("test_no_period_outside_the_calendar\n");
+    for (const Scenario& sc : {crypto_daily("ordered", civil(2020, 1, 1), 40),
+                               date_order_fixture("rescanned", true, false)}) {
+        const Partition partition = make_partition(sc, 2, false);
+        CHECK_CTX(partition != nullptr, sc.name);
+        if (!partition) return;
+        for (const std::int64_t ms : {std::numeric_limits<std::int64_t>::min(),
+                                      std::numeric_limits<std::int64_t>::max()}) {
+            std::int64_t open = 0, next = 0;
+            bool last = false;
+            const bool none = !partition->stamp_at(ms, open, last)
+                && !partition->period_bounds(ms, open, next) && partition->stamps_held() == 0;
+            CHECK_CTX(none, sc.name + (ms < 0 ? ", the smallest time" : ", the largest time"));
+            if (!none) return;  // Each further question could walk eight thousand years.
+        }
+    }
+}
+
 // ─── The aggregator's side of the contract ───────────────────────────────────
 
 void test_installs_replace_each_other() {
@@ -1247,7 +1306,8 @@ void test_installs_replace_each_other() {
     CHECK(agg.set_native_period_source(partition));
     CHECK(agg.has_native_periods());
     CHECK(agg.native_period_stamps_held() <= source::kMultiDayWindow);
-    const TimeframeAggregator ref = stored_partition(sc, 3, stamps);
+    const TimeframeAggregator ref =
+        stored_partition(sc, 3, reference_of(sc, 3, false, kYearsAfter));
     const std::int64_t last_bound =
         session_period_close_ms(stamps.back(), sc.tz, sc.session, CalendarPeriod::DAY);
     for (const std::int64_t p : every_nth(probe_points(sc, stamps, last_bound), 400))
@@ -1578,6 +1638,8 @@ int main(int argc, char** argv) {
         {"partition", test_all_day_session_spellings},
         {"partition", test_held_days_advance_one_observation},
         {"partition", test_no_partition_where_the_table_was_empty},
+        {"partition", test_hours_that_end_leave_a_final_period},
+        {"partition", test_no_period_outside_the_calendar},
         {"partition", test_installs_replace_each_other},
         {"partition", test_state_does_not_grow_with_days},
         {"partition", test_generation_ignores_the_chart_partition},

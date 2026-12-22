@@ -137,7 +137,8 @@ public:
         const auto& run = source::OrderLinkTest::active(link_);
         const auto& s = run.machine.state();
         require(s.seen.size() <= 5 && s.seen_at.size() == s.seen.size()
-                && s.lots.size() == run.held.size() && s.lots.size() == run.entry_lots.size(),
+                && s.lots.size() == run.entry_lots.size()
+                && run.openings.size() <= s.lots.size() + run.entry_lots.size(),
                 "turn retained stale tickets or duplicated an id");
         for (const auto& lot : s.lots) {
             require((lot.steps > 0) == (position > 0.0) && lot.exits.size() <= 1,
@@ -147,7 +148,7 @@ public:
         // disappeared from the link. Their storage policy cannot steer fills.
         auto& table = cohorts_;
         for (const auto& old : previous_) {
-            if (run.held.count(old.number)) continue;
+            if (run.list_index(old.number)) continue;
             ++retired;
             auto row = table.emplace(old.id, {}).first;
             auto& facts = row->second;

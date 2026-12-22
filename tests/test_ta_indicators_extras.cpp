@@ -668,7 +668,7 @@ static void test_rising_falling() {
     CHECK(near(rising.compute(2.0), 0.0));  // still building window
     CHECK(near(rising.compute(3.0), 1.0));
     CHECK(near(rising.compute(2.5), 0.0));  // dropped → not strictly rising
-    // NaN input → 0
+    // An na keeps the count, which the drop has set to 0.
     CHECK(near(rising.compute(na<double>()), 0.0));
     // expectation corrected: 1 -> 0, because {3, 2.5, 10} is not rising.
     // Recorded on TradingView (TA reading).

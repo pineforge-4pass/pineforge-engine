@@ -1,0 +1,475 @@
+// SPDX-License-Identifier: Apache-2.0
+// Above the limit on the position an entry has units below zero. They are no sale: the order
+// keeps its side and its name and opens a lot of that size, below zero, and the older lots stay
+// as they are. An order of the other side ends such a lot in its turn and has more left after it.
+// An exit makes its order with the lot's units, sign and all, so on such a lot the position grows.
+// Sizes and trades are recorded on TradingView where no comment says derived. All prices are
+// made up, and the short side mirrors the long side.
+#include <pineforge/order_machine.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <limits>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+using namespace pineforge;
+using order_machine::Side;
+using order_machine::Steps;
+
+constexpr double none = std::numeric_limits<double>::quiet_NaN();
+int failures = 0;
+
+void expect(const std::string& where, const std::string& expected, const std::string& got) {
+    if (got == expected) return;
+    ++failures;
+    std::fprintf(stderr, "%s\n  expected: %s\n  got:      %s\n", where.c_str(), expected.c_str(),
+                 got.c_str());
+}
+
+std::string number_text(double value) {
+    char text[32];
+    std::snprintf(text, sizeof text, "%g", value + 0.0); // a zero has no sign
+    return text;
+}
+
+template<class Numbers>
+std::string list_text(const Numbers& numbers) {
+    std::string text;
+    for (const auto value : numbers) text += ' ' + number_text(static_cast<double>(value));
+    return text.empty() ? " none" : text;
+}
+
+const char* side_text(bool buy) { return buy ? ", long" : ", short"; }
+
+// One order that meets lots of one side. All units count on that side.
+struct Loop {
+    const char* name;
+    std::vector<Steps> lots;
+    bool other_side; // the order's
+    Steps units;     // on the order's own side
+    std::vector<Steps> taken; // from each lot, in turn
+    std::vector<Steps> left;  // every lot after the fill
+};
+
+void loop(const Loop& row, bool buy) {
+    order_machine::Machine book({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+    book.jump(100);
+    const auto trade = [&](bool buys, Steps units) {
+        book.start();
+        auto order = book.quote({"order", "lot"}, buys ? Side::Buy : Side::Sell, 1, {});
+        order.order.steps = units; // quote() itself takes no units below zero
+        book.place(std::move(order));
+        const auto fills = book.jump(100);
+        return fills.empty() ? order_machine::Fill{} : fills.front();
+    };
+    for (const Steps units : row.lots) trade(buy, units);
+    const auto fill = trade(buy != row.other_side, row.units);
+    std::vector<Steps> taken, left;
+    for (const auto& cut : fill.taken) taken.push_back(cut.steps);
+    for (const auto& lot : book.lots()) left.push_back(buy ? lot.steps : -lot.steps);
+    const std::string where = std::string(row.name) + side_text(buy);
+    expect(where + ": units taken", list_text(row.taken), list_text(taken));
+    expect(where + ": lots left", list_text(row.left), list_text(left));
+}
+
+// What the script reads at a bar's close. Units count on the side of the first order.
+struct Reading {
+    double position;
+    int closed;               // trades
+    std::vector<double> open; // the size of each open trade; a sign below zero is derived
+    double net, equity;       // equity less the capital at the start
+};
+
+std::string held_text(double position, const std::vector<double>& open) {
+    return "position " + number_text(position) + ", open" + list_text(open);
+}
+
+std::string reading_text(const Reading& at) {
+    return held_text(at.position, at.open) + ", closed trades " + number_text(at.closed)
+        + ", net profit " + number_text(at.net) + ", equity " + number_text(at.equity);
+}
+
+// The open trades' result as one number, and the result of each.
+std::string money_text(double open_profit, double equity, const std::vector<double>& each) {
+    return "open profit " + number_text(open_profit) + ", equity " + number_text(equity)
+        + ", each" + list_text(each);
+}
+
+struct Script final : source::PineStrategyHost {
+    using Calls = std::function<void(Script&, int bar)>;
+    const bool buy;
+    const Calls calls;                          // at each bar's close
+    std::vector<std::string> seen, held, money; // just before them
+
+    Script(bool by_id, bool buy, Calls calls, CommissionType fee = CommissionType::PERCENT,
+           double fee_value = 0)
+        : buy(buy), calls(std::move(calls)) {
+        source::PineStrategyConfig config;
+        config.pyramiding = 5;
+        config.close_entries_rule_any = by_id;
+        config.commission_type = static_cast<int>(fee);
+        config.commission_value = fee_value;
+        configure_pine_strategy(config);
+    }
+
+    double mirrored(double price) const { return buy ? price : 200 - price; }
+
+    void on_source_bar(const Bar& bar) override {
+        set_pine_risk_max_position_size(10);
+        const double sign = buy ? 1 : -1;
+        const double together = open_profit(bar.close);
+        Reading now{sign * signed_position_size(), trade_count(), {}, net_profit(),
+                    current_equity() + together - 1'000'000};
+        std::vector<double> each;
+        for (int i = 0; i < position_entry_count_; ++i) {
+            now.open.push_back(sign * open_trade_size(i));
+            each.push_back(open_trade_profit(i));
+        }
+        seen.push_back(reading_text(now));
+        held.push_back(held_text(now.position, now.open));
+        money.push_back(money_text(together, now.equity, each));
+        // A sum of zero has no average, even with lots still open.
+        if (std::isnan(position_avg_price()) != (now.position == 0))
+            for (auto* texts : {&seen, &held, &money}) texts->back() += ", wrong average";
+        calls(*this, pine_bar_index());
+    }
+
+    // An exit on A with a profit and a loss, both in ticks of 0.01.
+    void exit_a(double profit, double loss) {
+        strategy_exit("X", "A", none, none, none, none, none, none, {}, none, {}, profit, loss);
+    }
+
+    double most_held() const { return max_contracts_held_all(); }
+
+    std::string closed_trades() const {
+        std::string text;
+        for (int i = 0; i < trade_count(); ++i) {
+            const Trade trade = get_trade(i);
+            text += trade.entry_id + (trade.is_long == buy ? " " : " on the other side ")
+                + number_text(trade.qty) + " from " + number_text(mirrored(trade.entry_price))
+                + " to " + number_text(mirrored(trade.exit_price)) + ": " + number_text(trade.pnl)
+                + "; ";
+        }
+        return text;
+    }
+
+    std::vector<double> closed_sizes() const {
+        std::vector<double> sizes;
+        for (int i = 0; i < trade_count(); ++i)
+            sizes.push_back(buy ? closed_trade_size(i) : -closed_trade_size(i));
+        return sizes;
+    }
+
+    std::vector<double> closed_fees() const {
+        std::vector<double> fees;
+        for (int i = 0; i < trade_count(); ++i) fees.push_back(closed_trade_commission(i));
+        return fees;
+    }
+};
+
+struct Move {
+    double open, other, close; // other: the farthest price between them
+};
+
+std::string at_bar(const std::vector<std::string>& texts, std::size_t bar) {
+    return bar < texts.size() ? texts[bar] : std::string("nothing");
+}
+
+void play(Script& script, const std::vector<Move>& moves, const std::vector<Reading>& expected,
+          const std::string& where) {
+    std::vector<Bar> bars;
+    for (const Move& move : moves) {
+        const double open = script.mirrored(move.open), other = script.mirrored(move.other),
+                     close = script.mirrored(move.close);
+        bars.push_back({open, std::max({open, other, close}), std::min({open, other, close}), close,
+                        1, 1'704'067'200'000LL + static_cast<long long>(bars.size()) * 60'000LL});
+    }
+    SymInfo symbol;
+    symbol.qty_step = 1;
+    script.run(bars.data(), static_cast<int>(bars.size()), "1", "1", InputsMap{}, symbol);
+    expect(where + ": error", "", script.last_error());
+    for (std::size_t i = 0; i < expected.size(); ++i)
+        expect(where + ": bar " + std::to_string(i), reading_text(expected[i]),
+               at_bar(script.seen, i));
+}
+
+enum class Act {
+    close_a, close_b, close_all, exit_a, half_a, one_a, half_and_rest, exit_b, exit_all, sale, open_c,
+    close_c_and_sale
+};
+
+void act(Script& s, Act what) {
+    const double passed = s.mirrored(90); // the price is beyond this level: an exit fills at once
+    switch (what) {
+    case Act::close_a: return s.strategy_close("A");
+    case Act::close_b: return s.strategy_close("B");
+    case Act::close_all: return s.strategy_close_all();
+    case Act::exit_a: return s.strategy_exit("X", "A", passed, none);
+    case Act::half_a: return s.strategy_exit("X", "A", passed, none, none, none, none, 50);
+    case Act::one_a: return s.strategy_exit("X", "A", passed, none, none, none, none, none, {}, 1);
+    case Act::half_and_rest:
+        s.strategy_exit("X", "A", passed, none, none, none, none, 50);
+        return s.strategy_exit("Y", "A", passed, none);
+    case Act::exit_b: return s.strategy_exit("X", "B", passed, none);
+    case Act::exit_all: return s.strategy_exit("X", "", passed, none);
+    case Act::sale: return s.strategy_order("OUT", !s.buy, 12);
+    case Act::open_c: return s.strategy_order("C", s.buy, 12);
+    case Act::close_c_and_sale:
+        s.strategy_close("C");
+        return s.strategy_order("OUT", !s.buy, 5);
+    }
+}
+
+// 12 of B and -2 of A are open, so 10 are held. Then the calls, one on each bar.
+struct Ending {
+    const char* name;
+    bool by_id; // the rule for closes: ANY, or FIFO
+    std::vector<Act> acts;
+    // Two bars after the last call. The sizes follow from the recorded position and count of
+    // open trades. Under FIFO this list ends its oldest lot first, whatever lot an exit is for.
+    double position;
+    std::vector<double> open;
+};
+
+void ending(const Ending& row, bool buy) {
+    Script script(row.by_id, buy, [&row](Script& s, int bar) {
+        if (bar == 0) s.strategy_order("B", s.buy, 12);
+        if (bar == 1) s.strategy_entry("A", s.buy, none, none, 5);
+        if (bar >= 2 && bar < 2 + static_cast<int>(row.acts.size())) act(s, row.acts[bar - 2]);
+    });
+    const std::string where = std::string(row.by_id ? "ANY" : "FIFO") + side_text(buy) + ", " + row.name;
+    const std::size_t last = row.acts.size() + 3;
+    play(script, std::vector<Move>(last + 1, {100, 100, 100}), {}, where);
+    expect(where, held_text(row.position, row.open), at_bar(script.held, last));
+}
+
+// With 10 held the open profit and the equity show the sum of the open lots. At a sum of zero they
+// show nothing of the lots still open, while each lot keeps its own result. The price moves on for
+// two closes there.
+void open_result(bool buy) {
+    Script script(false, buy, [](Script& s, int bar) {
+        if (bar == 0) s.strategy_order("B", s.buy, 12);
+        if (bar == 1) s.strategy_entry("A", s.buy, none, none, 5);
+        if (bar == 2) s.strategy_close_all();
+    });
+    const std::string where = std::string("open result") + side_text(buy);
+    // B opens at 100 and A at 98. At 103 a gain of 30 is booked on 10 of B.
+    play(script, {{100, 100, 100}, {100, 100, 98}, {98, 98, 101}, {103, 103, 104}, {104, 104, 96}},
+         {}, where);
+    expect(where + ", 12 and -2", money_text(6, 6, {12, -6}), at_bar(script.money, 2));
+    expect(where + ", 2 and -2", money_text(0, 30, {8, -12}), at_bar(script.money, 3));
+    expect(where + ", 2 and -2 a bar later", money_text(0, 30, {-8, 4}), at_bar(script.money, 4));
+}
+
+// A fill lowers the others of its reduce group by its units, with their sign. 12 of B are held.
+// A gets -2 units, fills first and leaves 10. That makes 7 of the 5 units of Z.
+void reduce_group(bool buy) {
+    Script script(false, buy, [](Script& s, int bar) {
+        if (bar == 0) s.strategy_order("B", s.buy, 12);
+        if (bar != 1) return;
+        const int reduce = 2; // the kind of the group
+        s.strategy_order("Z", s.buy, 5, s.mirrored(91), none, "G", reduce);
+        s.strategy_entry("A", s.buy, s.mirrored(97), none, 5, "", "G", reduce);
+    });
+    play(script, {{100, 100, 100}, {100, 100, 100}, {100, 100, 97}, {97, 97, 91}},
+         {{0, 0, {}, 0, 0}, {12, 0, {12}, 0, 0}, {10, 0, {12, -2}, 0, -36},
+          {17, 0, {12, -2, 7}, 0, -96}},
+         std::string("reduce group") + side_text(buy));
+}
+
+enum class Kind { market, limit, stop };
+enum class Also { nothing, exit, close, close_all };
+
+std::string name(bool by_id, bool buy, Also also) {
+    const char* const calls[] = {"", ", an exit on A", ", a close of A", ", a close of all lots"};
+    return std::string(by_id ? "ANY" : "FIFO") + side_text(buy) + calls[static_cast<int>(also)];
+}
+
+struct Rest {
+    std::vector<Reading> bars; // from bar 3 on
+    const char* closed;        // trades
+    std::vector<double> sizes; // derived: a script reads the sign that the list of trades has
+};
+
+// 12 are held under a limit of 10, so the entry's 5 units come out as -2.
+// Recorded under FIFO without an exit. The rest is derived from the endings in main(): an exit on
+// A sells its -2 units, and so does a close of A under ANY. Under FIFO a close of A does nothing.
+void cycle(bool by_id, bool buy, Kind kind, Also also) {
+    // At the call the price stands at 98, above it for the limit, below it for the stop.
+    const double before = kind == Kind::market ? 98 : kind == Kind::limit ? 100 : 96;
+    Script script(by_id, buy, [=](Script& s, int bar) {
+        const double level = s.mirrored(98);
+        if (bar >= 2 && also == Also::close) s.strategy_close("A");
+        if (bar == 0) s.strategy_order("B", buy, 12);
+        if (bar == 1) {
+            s.strategy_entry("A", buy, kind == Kind::limit ? level : none,
+                             kind == Kind::stop ? level : none, 5);
+            if (also == Also::exit) s.exit_a(200, 100); // its profit is passed at the open of bar 3
+        }
+        if (bar == 2) s.strategy_order("LOG", buy, 1);
+        if (bar == 3) s.strategy_close_all();
+        if (bar == 4) s.strategy_order("B", !buy, 12);
+    });
+    const bool a_ends = also == Also::exit || (by_id && also == Also::close);
+    const Rest fifo{{{11, 0, {12, -2, 1}, 0, 6}, {0, 1, {1, -2, 1}, 33, 33}, {-12, 4, {-12}, 28, 28}},
+                    "B 11 from 100 to 103: 33; B 1 from 100 to 105: 5; A -2 from 98 to 105: -14; "
+                    "LOG 1 from 101 to 105: 4; ",
+                    {11, 1, -2, 1}};
+    // The sale of -2 meets B first and makes 14 of its 12.
+    const Rest fifo_exit{{{13, 1, {14, -2, 1}, -2, 6}, {0, 2, {1, -2, 1}, 37, 37},
+                          {-12, 5, {-12}, 32, 32}},
+                         "B -2 from 100 to 101: -2; B 13 from 100 to 103: 39; B 1 from 100 to 105: 5; "
+                         "A -2 from 98 to 105: -14; LOG 1 from 101 to 105: 4; ",
+                         {-2, 13, 1, -2, 1}};
+    // The close of all lots has an order for each, and nothing is left open.
+    const Rest any{{{11, 0, {12, -2, 1}, 0, 6}, {0, 3, {}, 28, 28}, {-12, 3, {-12}, 28, 28}},
+                   "A -2 from 98 to 103: -10; B 12 from 100 to 103: 36; LOG 1 from 101 to 103: 2; ",
+                   {-2, 12, 1}};
+    const Rest any_ended{{{13, 1, {12, 1}, -6, 6}, {0, 3, {}, 32, 32}, {-12, 3, {-12}, 32, 32}},
+                         "A -2 from 98 to 101: -6; B 12 from 100 to 103: 36; LOG 1 from 101 to 103: 2; ",
+                         {-2, 12, 1}};
+    const Rest& rest = by_id ? (a_ends ? any_ended : any) : (a_ends ? fifo_exit : fifo);
+    std::vector<Reading> expected{{0, 0, {}, 0, 0},
+                                  {12, 0, {12}, 0, 12 * (before - 100)},
+                                  {10, 0, {12, -2}, 0, -24}};
+    expected.insert(expected.end(), rest.bars.begin(), rest.bars.end());
+    const char* const kinds[] = {", at market", ", as a limit", ", as a stop"};
+    const std::string where = name(by_id, buy, also) + kinds[static_cast<int>(kind)];
+    play(script,
+         {{100, 100, 100}, {100, 100, before}, {before, before, 98}, {101, 96, 101},
+          {103, 103, 103}, {105, 105, 105}},
+         expected, where);
+    expect(where + ": closed trades", rest.closed, script.closed_trades());
+    expect(where + ": closed sizes", list_text(rest.sizes), list_text(script.closed_sizes()));
+    // The largest position is the one after the end of A, not the 12 of the first order.
+    if (a_ends) expect(where + ": most held", "13", number_text(script.most_held()));
+}
+
+struct Fee {
+    const char* name;
+    CommissionType kind;
+    double first, both, all; // paid for B, then with A, then with their closes
+    std::vector<double> trades; // A, then B
+};
+
+// 12 of B and -2 of A at a price of 100. An order of units below zero gets a fee by units back.
+// Recorded for a fee per contract. In percent it follows from the same sum. A fee per order has no
+// units, so A pays it (derived).
+void fees(const Fee& row, bool buy) {
+    Script script(true, buy, [](Script& s, int bar) {
+        if (bar == 0) s.strategy_order("B", s.buy, 12);
+        if (bar == 1) s.strategy_entry("A", s.buy, none, none, 5);
+        if (bar == 2) s.strategy_close_all();
+    }, row.kind, 0.5);
+    const std::string where = std::string("fees") + side_text(buy) + row.name;
+    play(script, std::vector<Move>(4, {100, 100, 100}),
+         {{0, 0, {}, 0, 0},
+          {12, 0, {12}, -row.first, -row.first},
+          {10, 0, {12, -2}, -row.both, -row.both},
+          {0, 2, {}, -row.all, -row.all}},
+         where);
+    expect(where + ": of each trade", list_text(row.trades), list_text(script.closed_fees()));
+}
+
+// The 12 are gone when the price comes to A, so its lot of -2 is alone.
+// Recorded under FIFO: a close buys 2, and both lots stay open at 0. From docs/order-machine.md:
+// under ANY no close trades there, and under either rule no exit does, with both of its prices
+// reached on bar 4.
+void alone(bool by_id, bool buy, Also also) {
+    Script script(by_id, buy, [=](Script& s, int bar) {
+        if (bar == 0) s.strategy_order("B", buy, 12);
+        if (bar == 1) {
+            s.strategy_entry("A", buy, s.mirrored(95), none, 5);
+            if (also == Also::exit) s.exit_a(100, 100);
+            s.strategy_order("OUT", !buy, 12);
+        }
+        if (bar >= 3 && also == Also::close) s.strategy_close("A");
+        if (bar >= 3 && also == Also::close_all) s.strategy_close_all();
+    });
+    const bool bought = !by_id && also != Also::exit;
+    const double position = bought ? 0 : -2;
+    const std::vector<double> open = bought ? std::vector<double>{-2, 2} : std::vector<double>{-2};
+    play(script,
+         {{100, 100, 100}, {100, 100, 100}, {100, 100, 100}, {100, 100, 95}, {96, 94, 96},
+          {99, 99, 99}},
+         {{0, 0, {}, 0, 0},
+          {12, 0, {12}, 0, 0},
+          {0, 1, {}, 0, 0},
+          {-2, 1, {-2}, 0, 0},
+          {position, 1, open, 0, bought ? 0.0 : -2.0},
+          {position, 1, open, 0, bought ? 0.0 : -8.0}},
+         name(by_id, buy, also) + ", A alone");
+}
+} // namespace
+
+int main() {
+    const Loop loops[] = {
+        {"-2 on the side of a lot of 12", {12}, false, -2, {}, {12, -2}},
+        {"-14 on the other side of a lot of -14", {-14}, true, -14, {-14}, {}},
+        {"5 on the other side of lots of -1 and 1", {-1, 1}, true, 5, {-1, 1}, {-5}},
+    };
+    const Ending endings[] = {
+        // As the position sees them, the units of A are not above zero. Nothing is sold.
+        {"a close of A", false, {Act::close_a}, 10, {12, -2}},
+        // A sale of -2 that meets B first.
+        {"an exit on A", false, {Act::exit_a}, 12, {14, -2}},
+        // A sale of 10, which is all that is held.
+        {"a close of B", false, {Act::close_b}, 0, {2, -2}},
+        {"a close of all lots", false, {Act::close_all}, 0, {2, -2}},
+        {"an exit on B", false, {Act::exit_b}, 0, {2, -2}},
+        // A sale of 10 for B and one of -2 for A.
+        {"an exit on every lot", false, {Act::exit_all}, 2, {4, -2}},
+        // The position is -2 after the sale, so the close buys 2.
+        {"a sale of 12, then a close of A", false, {Act::sale, Act::close_a}, 0, {-2, 2}},
+        {"a sale of 12, then a close of all lots", false, {Act::sale, Act::close_all}, 0, {-2, 2}},
+        // Derived. After the sale -2 of A and 12 of C are open, so the close of C sells 10. The list
+        // ends A and C with it, while the exits still count -2 of A and 2 of C. The next sale at
+        // the same price ends these two there, and in the list it only opens a lot.
+        {"a close of C and a sale at one price", false, {Act::sale, Act::open_c, Act::close_c_and_sale},
+         -5, {-5}},
+        // Each lot gets an order of its own. The one of A sells -2 and ends it.
+        {"a close of A", true, {Act::close_a}, 12, {12}},
+        {"an exit on A", true, {Act::exit_a}, 12, {12}},
+        {"a close of B", true, {Act::close_b}, 0, {2, -2}},
+        // Derived: the same order for each lot.
+        {"an exit on B", true, {Act::exit_b}, 0, {2, -2}},
+        {"an exit on every lot", true, {Act::exit_all}, 2, {2}},
+        {"a close of all lots", true, {Act::close_all}, 0, {}},
+        // Recorded for ANY: the smaller of what an exit asks and what the lot has, both with their
+        // sign. Half of A and one unit ask for 1, and A has -2, so A goes whole. The exit for the
+        // rest finds nothing left. FIFO is derived.
+        {"an exit on half of A", true, {Act::half_a}, 12, {12}},
+        {"an exit on one unit of A", true, {Act::one_a}, 12, {12}},
+        {"an exit on half of A and one on the rest", true, {Act::half_and_rest}, 12, {12}},
+        {"an exit on half of A", false, {Act::half_a}, 12, {14, -2}},
+        {"an exit on one unit of A", false, {Act::one_a}, 12, {14, -2}},
+        {"an exit on half of A and one on the rest", false, {Act::half_and_rest}, 12, {14, -2}},
+    };
+    const Fee fee_rows[] = {
+        {", per contract", CommissionType::CASH_PER_CONTRACT, 6, 5, 10, {-2, 12}},
+        {", in percent", CommissionType::PERCENT, 6, 5, 10, {-2, 12}},
+        {", per order", CommissionType::CASH_PER_ORDER, 0.5, 1, 2, {1, 1}},
+    };
+    for (const bool buy : {true, false}) {
+        for (const Loop& row : loops) loop(row, buy);
+        for (const Ending& row : endings) ending(row, buy);
+        for (const Fee& row : fee_rows) fees(row, buy);
+        open_result(buy);
+        reduce_group(buy);
+        for (const bool by_id : {false, true}) {
+            for (const Kind kind : {Kind::market, Kind::limit, Kind::stop})
+                for (const Also also : {Also::nothing, Also::exit, Also::close})
+                    cycle(by_id, buy, kind, also);
+            for (const Also also : {Also::exit, Also::close, Also::close_all})
+                alone(by_id, buy, also);
+        }
+    }
+    if (!failures) std::puts("PASS");
+    return failures ? 1 : 0;
+}

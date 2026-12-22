@@ -856,6 +856,8 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.timezone = timezone;
     spec.session = session;
     spec.session_kind = staged.syminfo.session_kind;
+    spec.regular_hours = staged.syminfo.regular_hours;
+    spec.extended_hours = staged.syminfo.extended_hours;
     spec.chart_timezone = staged.chart_timezone;
     spec.initial_capital = config.initial_capital;
     spec.point_value = staged.syminfo.pointvalue;
@@ -2474,7 +2476,7 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
 }
 
 std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::string& session,
-                                         const std::string& timezone, DayCursor* cursor) {
+                                         const std::string& timezone, DayCursor* cursor, bool own_date) {
     // Hours of a single date say themselves where its sessions begin.
     const auto listed = internal::TradingCalendarScope::corrected_day(timestamp, timezone, session);
     if (listed && listed->session_open) return *listed->session_open;
@@ -2518,6 +2520,21 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
     std::int64_t until = timestamp;
     const auto cycle = cursor ? internal::session_trading_day_index(timestamp, timezone, session, until)
                               : internal::session_trading_day_index(timestamp, timezone, session);
+    if (own_date) {
+        // Hours within one date have no evening before it. A bar ahead of the
+        // opening counts for the date it trades on.
+        const auto date = exchange_day_key(timestamp, timezone);
+        const auto& hours = schedule->on_day(date);
+        if (date > cycle && !hours.windows().empty() && !native_calendar::extends_past_midnight(hours)) {
+            const auto opens = wall_minute_ms(date * (kSecPerDay / 60) + hours.origin_minutes(), timezone);
+            if (timestamp < opens) {
+                const auto key = session_day_key(opens, session, timezone, cursor);
+                // Every bar up to the opening has this key.
+                if (cursor && cursor->from == opens) cursor->from = timestamp;
+                return key;
+            }
+        }
+    }
     auto day = cycle;
     if (!schedule->every_schedule([](const auto& hours) { return !native_calendar::splits_overnight(hours); })) {
         auto& memo = native_calendar::window_calendar_memo(*schedule);
@@ -2531,8 +2548,8 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
         }
     } else if (listed && calendar->windows().size() > 1 && !session_grid_policy::has_restart(*calendar)
                && native_calendar::extends_past_midnight(*calendar)) {
-        // Joined by U over a night, trading on a holiday goes on in the evening
-        // of the next trading date, as TradingView's session.isfirstbar shows.
+        // Joined by U over a night, trading on a holiday goes on in the evening of the
+        // next trading date. On TradingView the first flag and the fill limit do so.
         day = listed->date - internal::session_trading_date_shift_days(session);
     }
     // Only a comma starts another day for the daily limits.

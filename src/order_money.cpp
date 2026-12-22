@@ -33,10 +33,13 @@ struct BookMark {
     double open, fees, units;
 
     double equity(double closed) const { return closed + (open - fees); }
-    // Round the requirement only: what is missing keeps every digit.
+    // Round the requirement only: what is missing keeps every digit. The
+    // cut moves it by half a unit at most, so with a whole unit to spare
+    // nothing is missing either way, and no more than that is read.
     double shortage(double price, const Terms& terms, double fx, double fraction,
                     double equity) const {
-        return money_round(units * price * terms.point_value * fx * fraction) - equity;
+        const double required = units * price * terms.point_value * fx * fraction;
+        return (required + 1 <= equity ? required : money_round(required)) - equity;
     }
 };
 
@@ -60,7 +63,7 @@ std::optional<LiquidationBasis> liquidation_basis(const Basis& basis, const Term
     if (!basis.position || !(rate > 0) || !std::isfinite(rate)) return std::nullopt;
 
     const double direction = std::copysign(1.0, basis.position);
-    return LiquidationBasis{closed - basis.fees, basis.entries.weighted,
+    return LiquidationBasis{closed - basis.fees, direction * basis.entries.weighted,
                             std::abs(basis.signed_units), direction, fraction - direction};
 }
 
@@ -123,13 +126,19 @@ Due assess(const BookMark& book, const Market& market, const SizeStep& grid, con
         constexpr Steps maximum = std::numeric_limits<Steps>::max();
         waiting = !std::isfinite(restore) || cut >= static_cast<double>(maximum)
             ? maximum : static_cast<Steps>(cut);
+        // Count at most what is held at this look.
+        waiting = std::min(waiting, held);
         return {waiting, ceiling(equity), true};
     }
     return {waiting, ceiling(equity)};
 }
 
+// The side of the order behind a posting.
+Side order_side(const Booked& lot) { return lot.opened ? lot.side() : other_side(lot.side()); }
+
 } // namespace
 
+// A fee by units keeps their sign: an order of units below zero gets it back.
 order_action::CommissionBasis order_ticket(const Terms& terms, double rate, double price, double units) {
     return order_action::commission_basis(commission(terms, rate, price, units), units);
 }
@@ -153,12 +162,13 @@ double booked_average(EntryValue entries, double units, std::size_t count,
         if (qty) entries.add(at, qty);
     }
     if (opening) entries.add(price, opening);
-    return entries.average(std::abs(units));
+    return entries.average(units);
 }
 
+// The size counts on the lot's own side.
 void Account::BookBasis::add(const Lot& lot, double size) {
     position += lot.steps;
-    entries.add(lot.price, size);
+    entries.add(lot.price, along(lot.side(), size));
     fees += lot.entry_fee(size);
 }
 
@@ -174,7 +184,7 @@ void Account::rebuild_basis() {
     const auto& step = market_.step;
     basis_ = {};
     for (const auto& lot : state_.lots)
-        basis_.add(lot, step_units(std::abs(lot.steps), step));
+        basis_.add(lot, step_units(lot.units(), step));
     basis_.finish(step);
 }
 
@@ -254,7 +264,9 @@ double Account::available_at_call(Side side, Steps held, double price, double fu
 
 double Account::price_ceiling(double funds, double fx, Side side, Steps net) const {
     const Steps direction = side == Side::Buy ? 1 : -1;
-    return highest(funds, margin(terms_, fx, net < 0 ? -direction : direction), std::abs(net), market_);
+    const Steps open = net < 0 ? -direction : direction;
+    const double limit = highest(funds, margin(terms_, fx, open), std::abs(net), market_);
+    return net ? std::min(limit, terms_.free_side_limit(open)) : limit;
 }
 
 Allowed Account::asked(const Asked& call, Steps available) {
@@ -268,9 +280,13 @@ Allowed Account::asked(const Asked& call, Steps available) {
     const Steps opposite = std::max<Steps>(0, -along);
 
     const double here = mark(call.here, market_);
-    const double funds = equity(here);
+    double funds = equity(here);
     // With nonpositive funds a free side keeps the whole request, including a reversal.
-    if (funds <= 0 && !rate) return {call.units};
+    // What it opens needs no money, but a price within its side's limit (derived).
+    if (funds <= 0 && !rate) {
+        if (call.units <= opposite) return {call.units};
+        funds = std::numeric_limits<double>::infinity();
+    }
 
     const Steps same = std::max<Steps>(0, along);
     const auto cost = [&](Steps steps, double factor) {
@@ -321,7 +337,7 @@ void Account::count_percent(Lot& lot, double value) const {
     // Both amounts use this look's rate. Spread the booked fee over the
     // original units so selling part of the lot cannot change the quotient.
     const double units = lot.fee.count / order_action::scaled_quantity_count(1);
-    const double fee = units > 0 ? lot.fee.amount / units : 0;
+    const double fee = units ? lot.fee.amount / units : 0;
     // The cost keeps its sign: on a negative one a loss is a rise.
     const double cost = lot.price * terms_.point_value * rate_ + fee;
     if (cost == 0) return;
@@ -331,11 +347,14 @@ void Account::count_percent(Lot& lot, double value) const {
 }
 
 void Account::count(Lot& lot, double price) {
-    const double move = (price - lot.price) * (lot.steps > 0 ? 1 : -1);
+    if (auto* work = order_action::TradeWork::active) ++work->lot_looks;
+    const double move = along(lot.side(), price - lot.price);
     const double value = move * terms_.point_value * rate_;
     lot.best = std::max(lot.best, value);
     lot.worst = std::min(lot.worst, value);
     count_percent(lot, value);
+    // Where nobody reads, the mark stays at the first lot.
+    if (unread_) unread_ = std::min(unread_, static_cast<std::size_t>(&lot - state_.lots.data()));
 }
 
 void Account::observe_lot(Ticket owner, double price) {
@@ -343,9 +362,27 @@ void Account::observe_lot(Ticket owner, double price) {
         if (lot.number == owner) return count(lot, mark(price, market_));
 }
 
+// A look goes to every lot held, so an older lot has seen each price that a
+// younger one has seen. The lots that a price can still move are the youngest.
+// Every step from the price to the percentage keeps the order of two prices, or
+// turns it for all of them alike. So nothing between two prices that a lot has
+// been counted at can pass what it has kept from those two.
 void Account::count(double price) {
     forget_equity();
-    for (auto& lot : state_.lots) count(lot, price);
+    auto& lots = state_.lots;
+    if (rate_ != counted_rate_) {
+        for (auto& lot : lots) {
+            lot.lowest = std::numeric_limits<double>::infinity();
+            lot.highest = -lot.lowest;
+        }
+        counted_rate_ = rate_;
+    }
+    for (auto lot = lots.rbegin(); lot != lots.rend(); ++lot) {
+        if (lot->lowest <= price && price <= lot->highest) break;
+        lot->lowest = std::min(lot->lowest, price);
+        lot->highest = std::max(lot->highest, price);
+        count(*lot, price);
+    }
     state_.last = price;
 }
 
@@ -374,14 +411,21 @@ std::vector<Account::Closed> Account::closed() {
 Due Account::booked(const Booked& lot, Steps waiting, const ObserveEquity& observe,
                     const ObserveLot& after_lot, const ObserveCut& settle) {
     if (!terms_.oldest_first) return book_cuts(lot, waiting, observe, after_lot, settle);
-    return book_lots(lot, waiting, market_.step, observe, after_lot, settle, [&](const auto& close) {
+    return book_lots(lot, waiting, market_.step, observe, after_lot, settle,
+                     [&](const auto& close, const auto& open) {
+        // The oldest lot goes first here, so this list can end other lots than
+        // the machine. The first posting of a fill brings the whole order. What
+        // it has left opens a lot: with the posting of the opening, if one follows.
         auto& lots = state_.lots;
-        Steps left = std::abs(lot.steps);
-        while (left) {
-            const Steps units = std::min(left, std::abs(lots.front().steps));
+        const Side side = order_side(lot);
+        Steps left = left_ ? *std::exchange(left_, std::nullopt) : lot.units() + lot.rest;
+        while (left && !lots.empty() && lots.front().side() != side) {
+            const Steps units = std::min(left, lots.front().units());
             close(lots.begin(), units);
-            left -= units;
+            left = difference(left, units);
         }
+        if (lot.rest) left_ = left;
+        else if (left) open(left);
     });
 }
 
@@ -393,7 +437,9 @@ Due Account::book_cuts(const Booked& lot, Steps waiting, const ObserveEquity& ob
 Due AccountTurn::book_cuts(Account& account, const Booked& lot, Steps waiting, const SizeStep& grid,
                            const Account::ObserveEquity& observe, const Account::ObserveLot& after_lot,
                            const Account::ObserveCut& settle) {
-    return account.book_lots(lot, waiting, grid, observe, after_lot, settle, [&](const auto& close) {
+    return account.book_lots(lot, waiting, grid, observe, after_lot, settle,
+                             [&](const auto& close, const auto& open) {
+        if (lot.opened) return open(lot.units());
         auto& lots = account.state_.lots;
         for (const auto& cut : lot.taken) {
             const auto held = std::find_if(lots.begin(), lots.end(),
@@ -423,14 +469,18 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid, c
         return assess(book, market_, grid, terms_, rate_, price, pending,
                       book.equity(closed_equity()), paid, quote_limit, observe);
     };
-    if (lot.opened) {
-        const double size = units_for(std::abs(lot.steps));
+    Due due{waiting};
+    const auto open = [&](Steps units) {
+        const double size = units_for(units);
         forget_equity();
-        lots.push_back({lot.lot, lot.steps, price, {}});
+        lots.push_back({lot.opened ? lot.lot : lot.place, along(order_side(lot), units), price, {}});
+        lots.back().below = units < 0;
         const double prior_fees = basis_.fees;
         basis_.add(lots.back(), size);
         basis_.finish(step);
-        const Due due = assess_lots(waiting, 0);
+        auto next = assess_lots(due.steps, 0);
+        next.sent |= due.sent;
+        due = next;
         forget_equity();
         lots.back().fee = ticket.portion(size);
         // Margin saw the new lot before its fee. It is last in the same sum.
@@ -438,22 +488,18 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid, c
         const double charged = fee.share_for_count(fee.count);
         basis_.fees = prior_fees + charged;
         if (after_lot) after_lot({closed_equity(), book.fees + charged, book.open});
-        return due;
-    }
-
-    Due due{waiting};
+    };
     const auto close = [&](auto held, Steps units) {
-        const Steps steps = lot.steps > 0 ? units : -units;
+        const Side side = held->side();
         const double size = units_for(units);
-        const auto before = std::abs(held->steps);
+        const Steps before = held->units(), after = difference(before, units);
         const double paid = order_action::released_entry_fee(held->fee,
-            before == units ? size : step_units(before, step),
-            step_units(std::abs(held->steps - steps), step));
+            before == units ? size : step_units(before, step), step_units(after, step));
         // The trade quotes its own share. Only the account uses the
         // difference between the charges before and after this cut.
         const auto entry = held->fee.portion(size);
         const double entry_fee = entry.amount;
-        const double profit = position_profit(held->price, price, steps > 0 ? size : -size,
+        const double profit = position_profit(held->price, price, along(side, size),
                                               terms_.point_value, rate_);
         const double exit_fee = closing_charge(ticket, size, {}, rate_, price);
         const double net = order_action::after_fees(profit, paid, exit_fee);
@@ -461,12 +507,19 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid, c
         const double entry_unit = entry.count == unit_count ? entry_fee : held->fee.share_for_count(unit_count);
         // The slice ends at this fill. Only its opening fee counts in the
         // money extrema. The rest of the lot keeps both pairs of extrema.
-        settle({held->number, steps, held->price, price, entry_fee, exit_fee,
+        settle({held->number, along(side, units), held->price, price, entry_fee, exit_fee,
                 order_action::after_fees(profit, entry_fee, exit_fee),
                 held->run_up(size, entry_unit), held->drawdown(size, entry_unit),
-                held->run_up_percent, held->drawdown_percent});
-        held->steps -= steps;
-        if (!held->steps) lots.erase(held);
+                held->run_up_percent, held->drawdown_percent, side});
+        held->steps = along(side, after);
+        held->below = after < 0;
+        const auto place = static_cast<std::size_t>(held - lots.begin());
+        if (after) {
+            unread_ = std::min(unread_, place);
+        } else {
+            lots.erase(held);
+            unread_ -= place < unread_;
+        }
         rebuild_basis();
 
         // Margin sees earlier trades and this slice's opening fee.
@@ -479,7 +532,7 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid, c
         // Posting the slice changes settled equity, not the surviving lots.
         if (after_lot) after_lot({closed_equity(), book.fees, book.open});
     };
-    spend(close);
+    spend(close, open);
     return due;
 }
 

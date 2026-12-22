@@ -73,6 +73,8 @@ void BacktestEngine::dispatch_security_eval(SecurityEvalState& state,
     // pump's runtime block when it has one (the per-pump state cache).
     AmbientBarContextScope bar_scope(NativeExecutionConsumer::bound(*this).pump_ambient(),
                                      static_cast<long long>(bar_index), 0);
+    // The host answers for the clock of this bar while its expression runs.
+    const RequestedBarScope requested(*this, state, bar_index, bar.timestamp);
     evaluate_security(state.sec_id, bar, publish);
 }
 
@@ -80,14 +82,18 @@ void BacktestEngine::dispatch_security_eval(SecurityEvalState& state,
 bool BacktestEngine::native_fixed_security_clock(const SecurityEvalState& state) const {
     if (state.native_feed_index < 0 || !state.aggregator.supports_fixed_completion())
         return false;
-    const auto requested = internal::tf_to_clock_seconds(state.tf);
-    const auto input = internal::tf_to_clock_seconds(state.evaluator_input_tf);
-    if (input > 0 && requested % input != 0) return true;
+    const auto requested = state.aggregator.target_seconds();
+    if (requested % state.aggregator.input_seconds() != 0) return true;
     // Fine input can divide the request while its observable chart does not.
     // Ordinary divisible and calendar subscriptions keep their old step.
-    const auto view = NativeExecutionConsumer::bound(*this).view();
-    const auto chart = native_calendar::parse_timeframe(
-        view.spec ? view.spec->script_tf : script_tf_);
+    const auto& consumer = NativeExecutionConsumer::bound(*this);
+    const auto* chart = consumer.running_chart_timeframe();
+    std::optional<native_calendar::Timeframe> read;
+    if (!chart) {
+        const auto view = consumer.view();
+        read = native_calendar::parse_timeframe(view.spec ? view.spec->script_tf : script_tf_);
+        if (read) chart = &*read;
+    }
     if (!chart || !chart->is_fixed()) return false;
     const auto chart_seconds = static_cast<std::int64_t>(chart->count())
         * (chart->unit() == native_calendar::TimeframeUnit::Minute ? 60 : 1);
@@ -104,14 +110,17 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         const Bar& bar, const std::string& input, const std::string& target,
         std::optional<int64_t> next, std::optional<int64_t> caller_close,
         bool confirmed, const SessionDates& dates,
-        const std::string& timezone, const std::string& session) {
+        const std::string& timezone, const std::string& session, bool open_is_held,
+        internal::KeptPeriods* kept) {
     // An intraday chart contributes whole bars to a request in days.
     // Finer observations inherit their caller's open, even at the final
     // traded instant of a clipped bar. Extended charts retain their own
     // pre- and post-market observations.
-    if (aggregator.calendar_period() == CalendarPeriod::DAY && tf_is_intraday(script_tf_)) {
-        const auto width = internal::tf_to_clock_seconds(script_tf_) * int64_t{1000};
-        const auto step = internal::tf_to_clock_seconds(input) * int64_t{1000};
+    if (!open_is_held && aggregator.calendar_period() == CalendarPeriod::DAY
+        && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay) {
+        const auto width = script_tf_seconds_ * int64_t{1000};
+        const auto& frame = aggregator.request_frames(target, input).input;
+        const auto step = frame ? native_calendar::fixed_bucket_ms(*frame) : 0;
         std::optional<int64_t> open = bar.timestamp;
         if (step > 0 && step < width) {
             if (caller_close) {
@@ -128,20 +137,33 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         if (open && !TradingCalendarScope::holds_chart_open(*open, timezone, session))
             return {aggregator.current(), false, 0};
     }
-    if (!dates.empty() && aggregator.is_active()) {
-        const auto requested = native_calendar::parse_timeframe(target);
-        const auto period = requested
-            ? dated_period(dates, bar.timestamp, *requested, timezone, session) : std::nullopt;
+    // The listed day of the input is looked up once for all the questions below.
+    const auto* day = dates.empty() || !aggregator.is_active() ? nullptr
+        : kept ? kept->day_of(dates, bar.timestamp) : dated_session(dates, bar.timestamp);
+    if (day) {
+        const auto& frames = aggregator.request_frames(target, input);
+        const auto& requested = frames.target;
+        // A kept grid answers until the calendar can say something else.
+        const auto period_at = [&](internal::BarGrid* grid, const native_calendar::Timeframe& tf,
+                                   int64_t ms) -> std::optional<SessionPeriod> {
+            if (grid && grid->holds(ms)) return grid->at(ms);
+            return dated_period(dates, *day, ms, tf, timezone, session, grid);
+        };
+        auto* const periods = kept ? &kept->target : nullptr;
+        const auto period = requested ? period_at(periods, *requested, bar.timestamp) : std::nullopt;
         if (period) {
-            const auto step = native_calendar::parse_timeframe(input);
-            const auto child = step
-                ? dated_period(dates, bar.timestamp, *step, timezone, session) : std::nullopt;
+            // While the next bar opens before the end of the period and of the
+            // listed day, a bar can only merge: its horizon is that opening.
+            MergeRange merges;
+            if (periods && periods->holds(bar.timestamp) && frames.input && frames.input->is_fixed())
+                merges.until = std::min({period->close, periods->until, day->second});
+            const auto child = frames.input
+                ? period_at(kept ? &kept->input : nullptr, *frames.input, bar.timestamp) : std::nullopt;
             if (child) {
                 // The caller may close beyond its final print. Do not spend
                 // that close while another input before it is still to come.
                 auto horizon = caller_close ? std::max(child->close, *caller_close) : child->close;
-                const auto* day = dated_session(dates, bar.timestamp);
-                if (day && day->second == period->close && child->close < day->second
+                if (day->second == period->close && child->close < day->second
                     && day->second - child->close < child->close - child->open
                     && (!next || *next >= day->second)) {
                     // This was the last whole slot. A print in the clipped
@@ -155,22 +177,43 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
                     if (horizon >= period->close && requested->unit() == native_calendar::TimeframeUnit::Day
                         && caller_close && *next < *caller_close) {
                         horizon = bar.timestamp;
-                    } else if (horizon >= period->close && (!day || *next < day->second)) {
-                        const auto after = dated_period(dates, *next, *requested, timezone, session);
+                    } else if (horizon >= period->close && *next < day->second) {
+                        // It lies in the same listed day.
+                        const auto after = period_at(periods, *requested, *next);
                         if (after && after->open == period->open
                             && (requested->unit() != native_calendar::TimeframeUnit::Day
                                 || TradingCalendarScope::holds_chart_open(*next, timezone, session)))
                             horizon = bar.timestamp;
                     }
                 }
-                return aggregator.feed(bar, *period, horizon);
+                auto result = aggregator.feed(bar, *period, horizon);
+                result.merges = merges;
+                return result;
             }
         }
     }
-    if (aggregator.calendar_period() == CalendarPeriod::NONE)
-        return aggregator.feed(bar, next, caller_close, NativeCloseConfirmation{confirmed});
-    return aggregator.feed(bar, next, caller_close, input, target,
-        aggregator.native_period_confirmation(target, input, confirmed));
+    // A list of trading days is a timetable: it ends the days it names, and the
+    // usual hours end the others. Bars that stop before that close leave the day
+    // open, and so the week or the month that ends with it.
+    if (next && lists_trading_days() && feed_defines_sessions(dates)) {
+        const auto step = internal::tf_to_clock_seconds(input) * int64_t{1000};
+        bool ahead = false;
+        if (step > 0 && *next - step > bar.timestamp) {
+            // A finer input stands for the chart bar that holds it.
+            auto end = caller_close.value_or(bar.timestamp + step);
+            if (const auto chart = NativeExecutionConsumer::bound(*this).script_calendar_interval(bar.timestamp))
+                end = std::max(end, chart->last_traded_close_ms);
+            ahead = aggregator.close_ahead(bar.timestamp, end);
+        }
+        aggregator.set_early_close_completes(!ahead);
+    }
+    auto result = aggregator.calendar_period() == CalendarPeriod::NONE
+        ? aggregator.feed(bar, next, caller_close, NativeCloseConfirmation{confirmed})
+        : aggregator.feed(bar, next, caller_close, input, target,
+                          aggregator.native_period_confirmation(target, input, confirmed));
+    // Between the listed days the next input can lie on one of them, and is asked for there.
+    if (!dates.empty()) result.merges = {};
+    return result;
 }
 
 void BacktestEngine::feed_security_eval_state(
@@ -202,7 +245,9 @@ AggregatedBar BacktestEngine::aggregate_security_input(
     // An input on a finer feed cannot confirm the chart's own end.
     if (confirmed && state.aggregator.supports_fixed_completion())
         confirmed = script_tf_seconds_ > 0
-            && (feed_tf == script_tf_ || internal::tf_to_clock_seconds(feed_tf) == script_tf_seconds_);
+            && (feed_tf == script_tf_ || (feed_tf == state.evaluator_input_tf ? state.aggregator.input_seconds()
+                                                                              : internal::tf_to_clock_seconds(feed_tf))
+                                         == script_tf_seconds_);
     // A directly subscribed series runs outside the host's calculation
     // scope. Its own symbol supplies the schedule, not any enclosing run.
     const TradingCalendarScope trading_days(nullptr, &daily_stamp_calendar_, &syminfo_);

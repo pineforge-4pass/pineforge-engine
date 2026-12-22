@@ -464,7 +464,9 @@ Bars load_aux_security_bars(const string& path, std::optional<int64_t> before_ms
         const auto last = std::remove_if(first, first + bars.count, [&](const pf_bar_t& row) {
             return row.timestamp >= *before_ms;
         });
-        bars.count = static_cast<int>(last - first);
+        const int kept = static_cast<int>(last - first);
+        bars.dropped = bars.count - kept;
+        bars.count = kept;
     }
     if (!bars.count)
         throw Failure("--aux-security-feed: " + path + ": no bars", "security_feed_refused",

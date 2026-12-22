@@ -125,6 +125,12 @@ private:
 
 enum class ReportJsonlMode { Off, Delta, Full, DeltaV2 };
 
+// How far a strategy's own arrays, matrices and maps may grow: 0 for no end, unset for the
+// default of its kind of host.
+struct ListEnds {
+    std::optional<std::int64_t> array, matrix, map;
+};
+
 struct Config {
     std::string strategy, warmup, feed = "-", ledger, webhook, mode = "", input_tf, script_tf,
                                   symbol, name = "strategy";
@@ -139,6 +145,7 @@ struct Config {
     std::optional<pineforge::native_calendar::Timeframe> input_clock;
     std::optional<pineforge::native_calendar::SessionCalendar> input_calendar;
     mutable pineforge::native_calendar::SessionDayMemo input_calendar_memo;
+    pineforge::SymInfo input_symbol;  // the hours of that calendar, and the dates that the run lists
     std::uint64_t from_input = 0, max_events = 0, max_attempts = 8;
     std::uint64_t checkpoint_interval = kDefaultReportCheckpointInterval;
     std::uint64_t status_interval = 1, max_ledger_bytes = 0, feed_idle_timeout = 15, feed_message_timeout = 15;
@@ -153,6 +160,7 @@ struct Config {
     bool check = false, allow_http = false, ledger_unbounded = false, order_events = false, feed_complete = false;
     ReportJsonlMode report_jsonl = ReportJsonlMode::Off;
     std::optional<std::int64_t> max_output_series;
+    ListEnds list_ends;
     std::optional<std::uint64_t> memory_limit;
     // The whole process. Auto: the number that the run names for itself.
     std::optional<std::uint64_t> process_limit;
@@ -170,6 +178,8 @@ void help() {
                  "         --input TITLE=VALUE --override KEY=VALUE (repeatable)\n"
                  "         --syminfo KEY=VALUE --chart-timezone UTC\n"
                  "         --limit-output-series N (N >= 0; 0 or absent = unlimited)\n"
+                 "         --limit-array-elements N --limit-matrix-elements N --limit-map-pairs N\n"
+                 "           (the strategy's own lists; N >= 0; 0 = no end; absent = the script's defaults)\n"
                  "         --memory-limit BYTES (overrides PINEFORGE_MEMORY_LIMIT_BYTES)\n"
                  "         --memory-plan (print the memory this run needs as JSON; start nothing)\n"
                  "         --process-memory-limit BYTES|auto (whole process; the plan's minimum_bytes are possible, but slow;\n"
@@ -252,6 +262,11 @@ std::uint64_t memory_bytes(std::string_view value,
         throw std::runtime_error(refusal);
     return bytes;
 }
+std::int64_t list_end(const std::string& option, const std::string& value) {
+    const auto end = Json::number(value).integer<std::int64_t>();
+    if (end < 0) throw std::runtime_error(option.substr(2) + " must not be negative");
+    return end;
+}
 void set_process_limit(Config& c, const std::string& option, std::string_view value) {
     c.process_limit_auto = value == "auto";
     if (!c.process_limit_auto)
@@ -265,9 +280,6 @@ void require_countable(const Config& c) {
         throw std::runtime_error(option + " cannot be combined with --native-event-retention " +
             (*c.native_event_retention == pineforge::NativeEventRetention::Full ? "full" : "commands") +
             ": the events that it keeps grow with the inputs");
-    if (c.order_events && c.native_config.empty())
-        throw std::runtime_error(option + " cannot be combined with --order-events without --native-config: "
-                                          "the events that it keeps grow with the inputs");
 }
 Config args(int argc, char **argv) {
     Config c;
@@ -375,6 +387,12 @@ Config args(int argc, char **argv) {
             if (*c.max_output_series < 0)
                 throw std::runtime_error("max-output-series must not be negative");
         }
+        else if (a == "--limit-array-elements")
+            c.list_ends.array = list_end(a, v);
+        else if (a == "--limit-matrix-elements")
+            c.list_ends.matrix = list_end(a, v);
+        else if (a == "--limit-map-pairs")
+            c.list_ends.map = list_end(a, v);
         else if (a == "--ratio-interval") {
             c.ratio_interval = unsigned_arg(v);
             if (!c.ratio_interval) throw std::runtime_error("ratio-interval must be positive");
@@ -587,6 +605,26 @@ public:
     }
 };
 
+// One end of ListEnds. The strategy takes it when it is made.
+class ListEndScope {
+    decltype(&pf_map_pairs_limit_set_checked) setter_;
+public:
+    ListEndScope(void* library, const char* setter, const char* option,
+                 const std::optional<std::int64_t>& end)
+        : setter_(pineforge::runner::lookup<decltype(setter_)>(library, setter)) {
+        if (!setter_ && end)
+            throw std::runtime_error(std::string(option) + ": the strategy lacks " + setter + "; rebuild");
+        char error[512]{};
+        if (setter_ && setter_(end ? &*end : nullptr, error, sizeof(error)) != PF_SETTINGS_OK)
+            throw std::runtime_error(std::string(option) + " refused: " + error);
+    }
+    ListEndScope(const ListEndScope&) = delete;
+    ListEndScope& operator=(const ListEndScope&) = delete;
+    ~ListEndScope() {
+        if (setter_) setter_(nullptr, nullptr, 0);
+    }
+};
+
 class Strategy {
     void *library_ = nullptr;
     decltype(&strategy_stream_begin) begin_ = nullptr;
@@ -696,7 +734,7 @@ class Strategy {
         return plan;
     }
     void load(const std::string &path, const std::optional<std::int64_t>& maximum,
-              const std::optional<std::uint64_t>& memory_limit) {
+              const ListEnds& ends, const std::optional<std::uint64_t>& memory_limit) {
         library_ = dlopen(fs::absolute(path).c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!library_)
             throw std::runtime_error("cannot load compiled strategy library");
@@ -758,6 +796,12 @@ class Strategy {
                              "close-only eligibility cannot be proved (legacy behavior retained)\n";
             }
             OutputSeriesLimitScope series_limit(library_, maximum);
+            const ListEndScope arrays(library_, "pf_array_elements_limit_set_checked",
+                                      "--limit-array-elements", ends.array);
+            const ListEndScope matrices(library_, "pf_matrix_elements_limit_set_checked",
+                                        "--limit-matrix-elements", ends.matrix);
+            const ListEndScope maps(library_, "pf_map_pairs_limit_set_checked",
+                                    "--limit-map-pairs", ends.map);
             auto settings_version = optional_symbol<decltype(&strategy_settings_api_version)>(
                 "strategy_settings_api_version");
             if (settings_version) {
@@ -1054,9 +1098,12 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         b.volume = j.at("v").real();
         // The engine's calendar answers here as it did for the warmup.
         if (chart_delivery(c)
-            && !pineforge::native_calendar::follows_without_gap(
-                *c.input_calendar, *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo))
-            throw InputGap("input bar cadence must follow the configured input timeframe and session calendar");
+            && !pineforge::native_calendar::follows_without_gap(*c.input_calendar, c.input_symbol, *c.input_clock,
+                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo))
+            throw InputGap(pineforge::native_calendar::gap_text(
+                "input bar cadence must follow the configured input timeframe and session calendar",
+                *c.input_calendar, pineforge::native_calendar::missing_bar(*c.input_calendar, c.input_symbol,
+                    *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo)));
         s.check(s.bar(s.state, &b));
         cursor.bar_timestamp = b.timestamp;
     } else if (type == "time") {
@@ -1170,7 +1217,7 @@ std::vector<PreparedFillAction> prepared_fill_actions(Strategy &s, const Config 
     for (int i = 0; i < n; ++i) {
         pf_stream_order_action_t a{};
         s.check(s.get(s.state, i, &a));
-        if (!a.sequence || a.quantity <= 0 || a.timestamp_ms < 0)
+        if (!a.sequence || a.quantity == 0 || a.timestamp_ms < 0)
             throw std::runtime_error("invalid native order action");
         std::string id = sha256_hex(deployment + ":" + std::to_string(a.sequence));
         Json payload = Json::object(
@@ -1188,11 +1235,12 @@ std::vector<PreparedFillAction> prepared_fill_actions(Strategy &s, const Config 
               Json::object(
                   {{"id", Json::string(a.order_id ? a.order_id : "")},
                    {"comment", Json::string(a.comment ? a.comment : "")},
-                   {"action", Json::string((a.is_entry ? a.is_long : !a.is_long) ? "buy" : "sell")},
+                   // Units below zero trade as many the other way.
+                   {"action", Json::string((a.is_entry == a.is_long) == (a.quantity > 0) ? "buy" : "sell")},
                    {"leg", Json::string(a.is_entry ? "entry" : "exit")},
-                   {"contracts", real(a.quantity)},
+                   {"contracts", real(std::abs(a.quantity))},
                    {"price", real(a.price)},
-                   {"reduce_only", Json::boolean(!a.is_entry)},
+                   {"reduce_only", Json::boolean(!a.is_entry && a.quantity > 0)},
                    {"entry_incarnation", num(a.entry_incarnation)}})}});
         const std::string kind = a.is_entry ? "entry" : "exit";
         const std::string side = a.is_long ? "long" : "short";
@@ -1380,6 +1428,19 @@ bool admit_memory(const Config& c, Strategy& strategy, std::size_t receivers,
     return true;
 }
 
+// The hours and the listed dates that the checks of the input bars read. The
+// strategy has taken these rows before, so their form is right.
+pineforge::SymInfo listed_dates(const Config& config) {
+    pineforge::SymInfo symbol;
+    symbol.timezone = config.input_calendar->timezone();
+    symbol.session = config.input_calendar->literal();
+    for (const auto& [key, value] : config.syminfo) {
+        const auto date = pineforge::parse_session_date(std::string_view(value).substr(0, 8));
+        if (key == "session_corrections") symbol.session_corrections.emplace_back(date, value.substr(9));
+        if (key == "session_holidays") symbol.session_holidays.push_back(date);
+    }
+    return symbol;
+}
 int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) {
     c.routing = c.routes_path.empty()
         ? single_target(c.webhook, c.secret_env, c.allow_http)
@@ -1418,7 +1479,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
     WarmupFile original;
     if (!counted) original = read_warmup(c.warmup, MAX_ARTIFACT, !pine_minute_input(c));
     ArtifactDigests artifacts{original.sha256, file_sha256(c.strategy, MAX_ARTIFACT)};
-    strategy.load(c.strategy, c.max_output_series, c.memory_limit);
+    strategy.load(c.strategy, c.max_output_series, c.list_ends, c.memory_limit);
     if (file_sha256(c.strategy, MAX_ARTIFACT) != artifacts.library)
         throw std::runtime_error("strategy library changed during initialization");
     // Known at load, so refuse before the run rather than after its stop is recorded.
@@ -1444,6 +1505,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
             throw std::runtime_error("input timeframe or session calendar is invalid");
     }
     if (!counted) strategy.configure(c);
+    if (chart_delivery(c)) c.input_symbol = listed_dates(c);
     // The events of a limited run may not grow with its inputs.
     if (counted && c.native.present) c.native_event_retention = pineforge::NativeEventRetention::Window;
     // The v1 native configuration keeps the kernel's whole event record: a row
@@ -1461,16 +1523,11 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
         std::cerr << "pineforge-live: warning: --native-event-retention is not applied to this module: "
                      "no current engine layout stamp (strategy_stream_engine_layout_version); "
                      "keeping the whole event record and TEXT checkpoint storage\n";
+    // --order-events needs no more than a converted strategy keeps by itself:
+    // the reader's own mark holds every row that it has not read.
     if (apply_event_retention)
         pineforge::keep_live_event_window(*static_cast<pineforge::BacktestEngine*>(strategy.state),
                                           *c.native_event_retention);
-    else if (c.order_events && !c.native.present)
-        // PineStrategyHost projects Window retention and acknowledges command
-        // events inside on_native_bar() before retire_journal() runs; keep the
-        // command journal intact so OrderEventTracker::drain() observes every
-        // open/intrabar event after stream_push_bar() returns.
-        pineforge::keep_live_event_window(*static_cast<pineforge::BacktestEngine*>(strategy.state),
-                                          pineforge::NativeEventRetention::Commands);
     const auto settings_receipt = strategy.effective_settings();
     const auto capabilities_receipt = strategy.capabilities();
     const auto confirmed_bar_receipt = strategy.capabilities(true);
@@ -1524,8 +1581,11 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
             strategy.apply_limit_fill_penetration(0u);
         }
     }
-    if (chart_delivery(c))
+    if (chart_delivery(c)) {
+        clock.session_corrections = c.input_symbol.session_corrections;
+        clock.session_holidays = c.input_symbol.session_holidays;
         require_native_warmup(clock, warmup);
+    }
     std::string deployment =
         c.native.present
             ? native_identity(c.native, c.mode, c.name, c.webhook, artifacts)

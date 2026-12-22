@@ -82,7 +82,7 @@ public:
         // One fill reaches the limit. The account look blocks further
         // orders without increasing the count a second time.
         order_machine::Due margin{};
-        risk.passed(1000, false, false, margin, book.machine);
+        risk.passed(1000, false, margin, book.machine);
         CHECK(risk.fills() == 1 && risk.fills_reached());
         CHECK(broker_state_hash() != counted);
 

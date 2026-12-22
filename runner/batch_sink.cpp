@@ -1,13 +1,66 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
 #include <cerrno>
+#include <dirent.h>
 #include <filesystem>
 #include <limits>
 #include <new>
+#include <set>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace pineforge::batch {
 namespace {
+// A block counts with its first byte.
+std::uint64_t blocks(std::uint64_t bytes) { return (bytes + 4095) / 4096 * 4096; }
+// All files of a run share one limit. The strategy library counts only those that it opens, so
+// the program adds up all of them before it writes on into a file of its own.
+struct WorkFiles {
+    // The sum is taken again before more than this could have been added to it.
+    static constexpr std::uint64_t step = 15 * 64 * 1024;
+    std::optional<std::uint64_t> limit;
+    std::set<std::pair<dev_t, ino_t>> callers; // open before the run
+    std::array<string, 2> sinks;               // the files of the library that have a path
+    std::uint64_t unseen = step, peak = 0;
+
+    static void each_open(const std::function<void(const struct stat&)>& take) {
+        const std::unique_ptr<DIR, void (*)(DIR*)> list(::opendir("/dev/fd"), [](DIR* open) { ::closedir(open); });
+        check(bool(list), "cannot list the open files");
+        while (const auto* entry = ::readdir(list.get())) {
+            // What the library keeps in a file in memory counts as memory.
+            std::array<char, 7> name{};
+            if (::readlinkat(::dirfd(list.get()), entry->d_name, name.data(), name.size()) == 7 &&
+                string_view(name.data(), 7) == "/memfd:") continue;
+            struct stat file{};
+            if (!::fstat(std::atoi(entry->d_name), &file) && S_ISREG(file.st_mode)) take(file);
+        }
+    }
+    void admit(std::uint64_t blocks, std::size_t requested) {
+        if (unseen + blocks > step) look(requested);
+        unseen += blocks;
+    }
+    // `used` comes with what counts beside the files that are found here.
+    void look(std::uint64_t requested, std::uint64_t used = 0, const char* artifact = "json",
+              const char* stage = "assembly") {
+        // What still waits in a buffer is in no file yet.
+        check(!std::fflush(nullptr), "report column write failed");
+        for (const auto& path : sinks) {
+            struct stat file{};
+            if (!::stat(path.c_str(), &file)) used += file.st_blocks * 512;
+        }
+        auto seen = callers;
+        each_open([&](const struct stat& file) {
+            if (!file.st_nlink && seen.emplace(file.st_dev, file.st_ino).second) used += file.st_blocks * 512;
+        });
+        peak = std::max(peak, used);
+        if (used > *limit)
+            throw Failure("the run's work files need more than their limit of " + std::to_string(*limit) +
+                          " bytes; raise --work-file-limit", "run_resource_quota_exceeded",
+                          object({{"artifact",artifact},{"limit",*limit},{"peak",peak},{"requested",requested},
+                                  {"resource","scratch_bytes"},{"stage",stage},{"used",used}}));
+        unseen = 0;
+    }
+} work_files;
 // An extreme over a missing value, or over a sum too large for a double, is missing.
 double extreme(double a, double b, double chosen) {
     return std::isfinite(a) && std::isfinite(b) ? chosen : std::numeric_limits<double>::quiet_NaN();
@@ -18,6 +71,17 @@ int temporary(const string& dir, string& path) {
     if (fd < 0) throw Failure("report sink open failed", "report_sink_failed", object({{"reason","sink_io"}}));
     return fd;
 }
+}
+
+void limit_own_files(std::uint64_t bytes) {
+    if (!work_files.limit)
+        WorkFiles::each_open([](const struct stat& file) { work_files.callers.emplace(file.st_dev, file.st_ino); });
+    work_files.limit = bytes;
+}
+void admit_report(int fd, std::uint64_t bytes) {
+    struct stat file{};
+    if (::fstat(fd, &file) || !S_ISREG(file.st_mode)) return;
+    work_files.look(bytes, file.st_blocks * 512 + blocks(bytes), "stdout", "publication");
 }
 
 Column::Column(const string& dir) {
@@ -34,6 +98,11 @@ Column::Column(const string& dir) {
     }
 }
 void Column::append(string_view row) {
+    if (again_) {
+        bytes_ += row.size() + 1;
+        ++size;
+        return;
+    }
     if (!file_) {
         const auto length = row.size() + 1;
         if (pieces_.empty() || pieces_.back().capacity() - pieces_.back().size() < length) {
@@ -50,6 +119,11 @@ void Column::append(string_view row) {
         return;
     }
     auto f = file_.get();
+    if (work_files.limit) {
+        const auto length = row.size() + 1;
+        work_files.admit(blocks(bytes_ + length) - blocks(bytes_), length);
+        bytes_ += length;
+    }
     if (std::fwrite(row.data(), 1, row.size(), f) != row.size() || std::fputc('\n', f) == EOF)
         throw std::runtime_error("report column write failed");
     ++size;
@@ -67,6 +141,20 @@ Value Column::read() {
     return parse({line, static_cast<std::size_t>(n-1)}, true);
 }
 void Column::publish(int fd) {
+    if (again_) {
+        string piece;
+        std::size_t rows = 0;
+        again_([&](string_view row) {
+            if (rows++) piece += ',';
+            piece += row;
+            if (piece.size() < piece_bytes) return;
+            write_all(fd, piece);
+            piece.clear();
+        });
+        check(rows == size, "column read failed");
+        write_all(fd, piece);
+        return;
+    }
     if (!file_) {
         for (const auto& piece : pieces_) write_all(fd,piece);
         return;
@@ -82,6 +170,19 @@ void Column::publish(int fd) {
         write_all(fd, {data.data(),n});
     }
     check(!std::ferror(file_.get()) && (size == 0 || pending), "column read failed");
+}
+std::uint64_t Column::published() const {
+    if (file_ || again_) return size ? bytes_ - 1 : 0; // nothing stands behind the last row
+    std::uint64_t bytes = 0;
+    for (const auto& piece : pieces_) bytes += piece.size();
+    return bytes;
+}
+std::uint64_t Report::bytes() const {
+    std::uint64_t total = start.size() - warnings.size() + end.size();
+    for (const auto& list : warnings) total += list.published();
+    if (!middle.empty()) total += trades.published() + middle.size() + equity.published();
+    for (const auto& [list, after] : lists) total += list.published() + after.size();
+    return total;
 }
 void Report::publish(int fd) {
     string_view rest = start;
@@ -184,6 +285,7 @@ void Capture::configure(const Options& o, const Library& lib, pf_strategy_t stat
         check(!PF_BATCH_API(lib, strategy_set_report_replay_v1)(state, companion.c_str(), o.identity.c_str()),
               "the fresh strategy refused report replay");
     }
+    work_files.sinks = {primary, companion};
 }
 
 void Rows::trade(Value row) {
@@ -312,15 +414,15 @@ void Rows::load(const Capture& capture, const Options& o, const Library& lib,
               n['E'] == receipt.count_e && n['T'] == receipt.count_t && n['O'] == receipt.count_o &&
               n['V'] == receipt.count_v && n['K'] == receipt.count_k && n['X'] == receipt.count_x &&
               n['H'] == receipt.count_h, "report sink receipt mismatch");
-        if (std::isnan(worst)) {
-            // A missing profit has no sign left in its row; the engine counted it.
-            wins = r.metrics.all.num_wins;
-            losses = r.metrics.all.num_losses;
-        }
         if (replay) check(replay->binding == digest.value, "replay companion binding mismatch");
         if (!o.sink.empty())
             reference = object({{"path",o.sink},{"schema",wire.header.at("schema")},{"version",1},
                                 {"run_id",o.identity},{"counts",wire.trailer.at("counts")},{"sha256",digest}});
+    }
+    if (std::isnan(worst)) {
+        // A missing profit has no sign left in its row; the engine counted it.
+        wins = r.metrics.all.num_wins;
+        losses = r.metrics.all.num_losses;
     }
     if (replay)
         check(report.trades.size == replay->trades.size && report.equity.size == replay->equity.size,

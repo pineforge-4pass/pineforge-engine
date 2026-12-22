@@ -130,7 +130,8 @@ class TextNumbers {
     }
     void grow() {
         const auto n = slots_.size();
-        if (n > std::numeric_limits<std::size_t>::max() / 2)
+        // A leg keeps the number of its comment in 32 bits.
+        if (n > std::numeric_limits<std::uint32_t>::max() / 2)
             throw coded<std::length_error>(RunFailureCode::engine_invariant, {},
                                            "comment index capacity exhausted");
         store::Rows<Slot> next(slots_.pool());
@@ -188,7 +189,8 @@ public:
     std::size_t size() const { return numbers_.size(); }
     std::string_view operator[](std::size_t i) const {
         bytes_.release_pages();
-        return bytes_.get(numbers_.at(i));
+        // The upper half of a leg's number names no text.
+        return bytes_.get(numbers_.at(static_cast<std::uint32_t>(i)));
     }
     std::string_view at(std::size_t i) const { return (*this)[i]; }
 };
@@ -418,6 +420,11 @@ public:
         if (auto n = legs_.places.find(place)) return legs_.rows[n - 1].incarnation;
         return place;
     }
+    // The units that a waiting order was placed with. Its turn can have less left.
+    std::optional<double> placed_units(Ticket place) const {
+        const auto n = parents_.places.find(place);
+        return n ? std::optional{parents_.rows[n - 1].signed_units} : std::nullopt;
+    }
     void set(const Record& row) {
         (row.parent ? legs_ : parents_).set(row);
     }
@@ -455,7 +462,10 @@ public:
         }
         set(row);
     }
-    void retire(const order_machine::Machine& machine, Ticket previous, std::size_t added) {
+    // In the same book as at the last look no leg has moved, come or gone.
+    // True if this one looks the legs up again.
+    bool retire(const order_machine::Machine& machine, Ticket previous, std::size_t added,
+                bool same_book = false) {
         const auto before = machine.orders().size() - added;
         if (before != queued_ || (previous != through_ && machine.has_waiting_call())) {
             reconcile(parents_, [&](auto mark) {
@@ -466,7 +476,9 @@ public:
         // An amendment or moving trail can give a working leg a new
         // place without editing the queue. A cancellation can also
         // retire a leg without issuing a ticket or removing a parent.
-        if (revision_ != machine.order_revision() || machine.state().tail - through_ != added) {
+        const bool look = !same_book
+            && (revision_ != machine.order_revision() || machine.state().tail - through_ != added);
+        if (look) {
             reconcile(legs_, [&](auto mark) {
                 for (const auto& lot : machine.lots())
                     for (const auto& exit : lot.exits)
@@ -475,6 +487,7 @@ public:
         }
         queued_ = machine.orders().size();
         revision_ = machine.order_revision();
+        return look;
     }
     std::size_t parents() const { return parents_.rows.size(); }
     bool lost_pairs(std::size_t old_parents, std::size_t old_covers) const {

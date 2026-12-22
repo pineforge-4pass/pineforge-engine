@@ -259,12 +259,11 @@ bool over_a_holiday(const std::string& row, const Hours& hours, int start, int a
     return ok;
 }
 
-// A bar before the regular opening belongs to the day of a date with hours of
-// its own: one fill at 08:15 and one at 09:45 reach the limit of two.
-bool early_bars_of_a_short_day() {
-    constexpr char row[] = "early bars of a short day";
+// A bar before the regular opening belongs to the day of its own date: one fill
+// at 08:15 and one at 09:45 reach the limit of two.
+bool early_bars(const char* row, const Hours& hours) {
     constexpr int early = 8 * 60, opening = 9 * 60 + 30;
-    Chart chart({"0930-1600", {{wednesday17, "0930-1300"}}});
+    Chart chart(hours);
     chart.set_pine_risk_max_intraday_filled_orders(2);
     chart.add(wednesday + early, 100, Buy);
     chart.add(wednesday + early + 15, 100);
@@ -316,13 +315,20 @@ int main() {
                          sunday + night, monday + night, true);
     ok &= over_a_holiday("a Monday that is only off", {long_monday, {{monday15}}},
                          night, monday + night, true);
-    // Derived as well: a session days before its trading date.
+    // Joined by U over a night, the evening after the holiday goes on with its
+    // session. The flag and the filled orders were recorded on TradingView, the
+    // other limits are derived.
+    ok &= over_a_holiday("a holiday by day, joined by U", {"1830-0315U1015-1430", {{monday15}}},
+                         monday + morning, monday + night, false);
+    // Derived too: a session days before its trading date.
     ok &= over_a_holiday("Friday and Monday off, Tuesday begins on Thursday",
                          {long_monday, {{friday12}, {monday15}, {tuesday16, "1830F5-0000F4,1015-1700"}}},
                          thursday_before + night, tuesday + morning, true);
     ok &= over_a_holiday("a Monday that is off and has hours",
                          {long_monday, {{monday15}, {monday15, "1830F3-0315F2"}}},
                          night, monday + night, true);
-    ok &= early_bars_of_a_short_day();
+    ok &= early_bars("early bars of a short day", {"0930-1600", {{wednesday17, "0930-1300"}}});
+    ok &= early_bars("early bars of an ordinary day", "0930-1600");
+    ok &= early_bars("early bars, hours by weekday", "0930-1600:2356|0930-1300:4");
     return ok ? 0 : 1;
 }

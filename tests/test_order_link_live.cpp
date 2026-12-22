@@ -1529,14 +1529,136 @@ void market_at_next_state() {
     s.trade(2, 105);
     const auto stamp = s.trade(2, 103);
     expect_count("fills before the next state", before, s.actions());
-    // 105 extends the range. The next state is 103, so before its calculation
-    // the buy takes 0 to 1 or the close takes 1 to 0, both at 103.
+    // 105 is a new high and 103 the state's price. Before the calculation there
+    // the buy takes 0 to 1 or the close takes 1 to 0, both at 105.
     s.read(103, stamp);
     expect_count("fills at the next state", before + 1, s.actions());
-    s.action(before, 2, stamp, !Close, true, Close ? "Close position order" : "one", 103);
+    // Recorded on TradingView. expectation corrected: 103 -> 105, because the order
+    // trades at the first point of the way, and the way goes to the new high first.
+    s.action(before, 2, stamp, !Close, true, Close ? "Close position order" : "one", 105);
     expect(s.calls.size() == 4 && s.calls.back().bar.high == 105 && s.calls.back().bar.close == 103
            && s.calls.back().position == 1 - before, "next calculation missed the fill");
     s.finish();
+}
+
+// Recorded on TradingView: a market order sent by a calculation of a live bar trades at the first
+// point of the next update's way: at the new high or low that the bar has made since, with both at
+// the one farther from the price it was sent at, with neither at the update's own price. One from
+// a bar's last calculation trades at the next bar's open.
+struct MarketWay {
+    enum Update { Read, Seal, NextBar };
+    const char* name;
+    std::vector<double> prints;
+    double price;
+    double limit = none; // rests on the way since the calculation before
+    Update update = Read;
+};
+
+// The order is sent at 100, in a bar that opened at 104 and has seen 97.
+const MarketWay market_ways[] = {
+    {"new high", {110, 103}, 110},
+    {"new low", {90, 97}, 90},
+    {"both, the high farther", {110, 95, 103}, 110}, // 110 - 100 = 10, 100 - 95 = 5
+    {"both, the low farther", {105, 90, 97}, 90},    // 105 - 100 = 5, 100 - 90 = 10
+    {"neither", {104, 97, 101}, 101},
+    {"a single trade", {110}, 110},
+    {"offer on the way", {110, 103}, 110, 105},
+    {"bid on the way", {90, 97}, 90, 95},
+    {"new high before the close", {110, 103}, 110, none, MarketWay::Seal},
+    {"from the last calculation", {107, 112, 95, 103}, 107, none, MarketWay::NextBar},
+};
+
+enum class Sent { Entry, Order, Close, CloseAll };
+
+void market_on_way(const MarketWay& way, Sent sent, bool buy, bool any) {
+    struct Script final : EveryTick {
+        const MarketWay& way;
+        Sent sent;
+        bool buy;
+        Script(const MarketWay& test, Sent call, bool side) : way(test), sent(call), buy(side) {}
+        bool closes() const { return sent == Sent::Close || sent == Sent::CloseAll; }
+
+        void on_source_bar(const Bar& bar) override {
+            EveryTick::on_source_bar(bar);
+            if (calls.size() == 2 && closes()) strategy_entry("held", buy, none, none, 1);
+            if (calls.size() == 3 && way.limit > 0) strategy_order("rest", way.limit < 100, 1, way.limit);
+            if (calls.size() != 4) return;
+            if (sent == Sent::Entry) strategy_entry("one", buy, none, none, 1);
+            if (sent == Sent::Order) strategy_order("one", buy, 1);
+            if (sent == Sent::Close) strategy_close("held");
+            if (sent == Sent::CloseAll) strategy_close_all();
+        }
+    } s(way, sent, buy);
+    source::PineStrategyConfig config;
+    config.pyramiding = 2;
+    config.close_entries_rule_any = any;
+    s.configure_pine_strategy(config);
+    s.begin();
+    s.trade(2, 104);
+    s.trade(2, 97);
+    s.read(100, s.trade(2, 100));
+    const bool next_bar = way.update == MarketWay::NextBar;
+    if (next_bar) s.seal(2);
+    else s.read(100, s.trade(2, 100));
+    int offset = s.closes() ? 1 : 0;
+    expect(s.calls.size() == 4, "expected four calculations up to the order");
+    expect_count("fills at placement", offset, s.actions());
+
+    std::vector<std::int64_t> stamps;
+    for (double price : way.prints) stamps.push_back(s.trade(next_bar ? 3 : 2, price));
+    if (way.update == MarketWay::Seal) {
+        s.seal(2);
+        stamps.back() = minute(3);
+    } else {
+        s.read(way.prints.back(), stamps.back());
+    }
+    const char* id = sent == Sent::Close ? "Close entry(s) order strategy.close_0"
+        : sent == Sent::CloseAll ? "Close position order" : "one";
+    const bool rests = way.limit > 0;
+    expect_count("fills after the update", offset + 1 + rests, s.actions());
+    s.action(offset++, next_bar ? 3 : 2, next_bar ? stamps.front() : stamps.back(),
+             !s.closes(), buy, id, way.price);
+    int position = s.closes() ? 0 : buy ? 1 : -1;
+    if (rests) {
+        // The limit takes its turn after the market order and still pays its own level.
+        const int side = way.limit < 100 ? 1 : -1;
+        const bool opens = position * side >= 0;
+        s.action(offset, 2, stamps.back(), opens, opens ? side > 0 : buy, "rest", way.limit);
+        position += side;
+    }
+    expect(s.calls.size() == 5 && s.calls.back().position == position,
+           "the next calculation missed a fill");
+    s.finish();
+}
+
+// A native program sees every trade. Its market order takes the next one, 105, also where the
+// bar goes farther to 90 after it.
+void native_market_at_next_trade(bool buy) {
+    struct Host final : NativeStrategyHost {
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+    } host;
+    expect(host.configure_native(l5_fixture::base_spec("native market")).status
+           == NativeSetupStatus::Applied, "native setup");
+    const Bar warm{100, 100, 100, 100, 1, minute(0)};
+    expect(host.stream_begin(&warm, 1, "1", "1"), "native stream");
+    std::uint64_t sequence = 0;
+    const auto trade = [&](double price) {
+        ++sequence;
+        const auto time = minute(1) + static_cast<std::int64_t>(sequence);
+        expect(host.stream_push_tick({time, sequence, price, 1}), "native trade");
+    };
+    for (double price : {104., 97., 100.}) trade(price);
+    const double units = buy ? 1 : -1;
+    expect(host.submit({native_order::Transact{units}, "one", ""}).status
+           == native_order::SubmitStatus::Accepted, "native order");
+    expect(host.physical_position().signed_units == 0, "native order traded at its call");
+    for (double price : {105., 90., 97.}) {
+        trade(price);
+        const auto held = host.physical_position();
+        expect(held.signed_units == units && held.average_price == 105,
+               "native order missed the next trade");
+    }
+    expect(host.stream_end(false), "native end");
 }
 
 void historical_close_after_entry() {
@@ -2576,7 +2698,10 @@ void limit_at_seal(int d, Limit limit, bool all) {
     expect_count("cuts at seal", all ? 2 : 1, static_cast<int>(s.closed_trade_count()));
     expect(s.closed_trade(0).exit_price == 100 - 20 * d && s.closed_trade(0).qty == 1,
            "wrong cut at seal");
-    expect(s.waiting() == (limit == Limit::Fills && !all ? 1 : 0), "wrong queue at seal");
+    // expectation corrected: a waiting close for the count of filled orders only -> for each of the
+    // three limits, because the look after the cut makes the limit's close. It trades at the next open,
+    // as before.
+    expect(s.waiting() == (all ? 0 : 1), "wrong queue at seal");
     s.trade(4, 102);
     // The drawdown order left by the closing fills trades at the first print
     // of the next open. The second print finds nothing left to do.
@@ -3072,6 +3197,20 @@ int main() {
     run("running calculations", running_calculations);
     run("market buy at next state", market_at_next_state<false>);
     run("market close at next state", market_at_next_state<true>);
+    const char* const sent_names[] = {"entry, ", "order, ", "close, ", "close all, "};
+    for (const auto& way : market_ways) {
+        for (Sent sent : {Sent::Entry, Sent::Order, Sent::Close, Sent::CloseAll}) {
+            for (bool buy : {true, false}) {
+                for (bool any : {false, true}) {
+                    const auto name = std::string(buy ? "long " : "short ")
+                        + sent_names[static_cast<int>(sent)] + (any ? "ANY, " : "FIFO, ") + way.name;
+                    run(name.c_str(), [&] { market_on_way(way, sent, buy, any); });
+                }
+            }
+        }
+    }
+    run("native buy at next trade", [] { native_market_at_next_trade(true); });
+    run("native sale at next trade", [] { native_market_at_next_trade(false); });
     run("historical close after entry", historical_close_after_entry);
     run("margin at read", margin_at_read);
     run("market from closing read", market_from_closing_read);

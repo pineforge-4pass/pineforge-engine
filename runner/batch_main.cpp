@@ -153,6 +153,8 @@ bool aliases(int left, int right) {
     return left == right || (!::fstat(left,&a) && !::fstat(right,&b) &&
                             a.st_dev == b.st_dev && a.st_ino == b.st_ino);
 }
+constexpr auto container_option = "--container-memory-limit";
+constexpr auto container_name = "PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES";
 constexpr auto memory_record_option = "--memory-record";
 constexpr auto memory_record_variable = "PINEFORGE_MEMORY_RECORD";
 // Looked for before the options are read, so that the record also tells of an
@@ -230,6 +232,33 @@ int dispatch_channel(int argc, char** argv) {
     std::perror("pineforge-run: cannot start report supervisor");
     return 1;
 }
+// The memory that the system gives this container. A test brings a file of its own.
+std::optional<std::uint64_t> system_limit() {
+    const bool test = std::getenv("PF_BATCH_DIAGNOSTIC_FD");
+    return container_limit(test ? env("PF_BATCH_TEST_GROUP", "/sys/fs/cgroup") : "/sys/fs/cgroup");
+}
+// Where the files of a run are memory, a limit for the program alone can't keep the whole inside,
+// so it is refused. A run without a limit gets one line there when the system has set one for its
+// container. Only a run that could take the limit of a container is looked at.
+void look_at_files(const Options& o) {
+    if (o.contained() || o.work_limited() || o.memory_plan || o.jailed || o.capabilities || o.validate_only ||
+        o.bench || o.replay || !o.metrics.empty() || o.supervised || std::getenv("PF_SCRATCH_ARENA_FD") ||
+        env("PF_RUN_QUOTA_MODE") == "managed") return;
+    const auto size = o.process_limited() ? std::nullopt : system_limit();
+    if (!o.process_limited() && !size) return;
+    string folder = o.directory;
+    if (folder.empty()) {
+        // The engine takes the same one by itself, and says so when there is none.
+        try { folder = scratch(); } catch (const Failure&) { return; }
+    }
+    if (!files_in_memory(folder)) return;
+    if (o.process_limited())
+        invalid_request("error: --process-memory-limit holds the program alone, and in " + folder +
+                        " the files of this run are memory too; set " + container_option + " in its place", 2);
+    std::fprintf(stderr, "pineforge-run: the container has %s, and the files of this run count in it, because "
+                 "they are memory too; %s auto, or %s=auto, keeps the run and its files inside\n",
+                 in_mib(*size).c_str(), container_option, container_name);
+}
 Options options(int argc, char** argv, int output, bool supervised,
                 const std::shared_ptr<SinkWriter>& sink) {
     Options o;
@@ -244,7 +273,8 @@ Options options(int argc, char** argv, int output, bool supervised,
     string chart, binary, inputs, overrides;
     std::optional<int64_t> feed_limit;
     constexpr auto aux_pair = "error: --aux-security-feed and --aux-security-input-tf must be set together";
-    o.compat = truth(env("PINEFORGE_TV_COMPAT"));
+    const string compat = env("PINEFORGE_TV_COMPAT");
+    o.compat = compat == "1" || compat == "true" || compat == "yes" || compat == "on";
     for (int i = 1; i < argc; ++i) {
         string token = argv[i];
         const auto equals = token.find('=');
@@ -316,14 +346,17 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--report-shape" || key == "--curve-point-budget" || key == "--results-digest")
             o.window[key] = arg();
         else if (key == "--limit-output-series") o.series_limit = integer(key, arg());
+        else if (key == "--limit-array-elements") o.array_limit = integer(key, arg());
+        else if (key == "--limit-matrix-elements") o.matrix_limit = integer(key, arg());
         else if (key == "--limit-map-pairs") o.map_limit = integer(key, arg());
         else if (key == "--limit-ta-lookback") o.lookback = integer(key, arg());
         else if (key == "--memory-limit" || key == "--process-memory-limit" || key == "--work-file-limit" ||
-                 key == "--chart-bars" || key == "--aux-bars") {
+                 key == container_option || key == "--chart-bars" || key == "--aux-bars") {
             if (equals == token.npos && i+1 == argc) invalid_request("error: " + key + " requires a value", 2);
             if (key == "--memory-limit") o.memory_limit = memory_bytes(key, arg());
             else if (key == "--process-memory-limit") set_limit(key, arg(), o.process_limit, o.process_limit_auto);
             else if (key == "--work-file-limit") set_limit(key, arg(), o.work_limit, o.work_limit_auto);
+            else if (key == container_option) set_limit(key, arg(), o.container_limit, o.container_auto);
             else (key == "--chart-bars" ? o.chart_bars : o.aux_bars) =
                 whole(key, arg(), "a whole number of bars", INT32_MAX);
         }
@@ -433,18 +466,24 @@ Options options(int argc, char** argv, int output, bool supervised,
         !o.inventory.empty() || o.phase_fd >= 0 || !o.window.keys.empty()))
         throw Unsupported("--metrics-only combination");
     constexpr auto process_name = "PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES";
-    if (const auto value = std::getenv(process_name); value && !o.limited())
+    if (const auto value = std::getenv(process_name); value && !o.process_limited())
         set_limit(process_name, value, o.process_limit, o.process_limit_auto);
     if (const auto value = std::getenv(work_limit_variable); value && !o.work_limited())
         set_limit(work_limit_variable, value, o.work_limit, o.work_limit_auto);
+    if (const auto value = std::getenv(container_name); value && !o.contained())
+        set_limit(container_name, value, o.container_limit, o.container_auto);
     if (std::getenv(memory_record_variable)) o.memory_record = true;
     // These two start no run, so there is nothing to limit.
     if (o.capabilities || o.validate_only) {
         o.process_limit.reset();
         o.work_limit.reset();
-        o.process_limit_auto = o.work_limit_auto = o.memory_record = false;
+        o.container_limit.reset();
+        o.process_limit_auto = o.work_limit_auto = o.container_auto = o.memory_record = false;
         ::unsetenv(work_limit_variable);
     }
+    if (o.contained() && (o.process_limited() || o.work_limited()))
+        invalid_request(string("error: ") + container_option + " cannot be combined with --process-memory-limit "
+                        "or --work-file-limit: it sets both", 2);
     if (o.jailed && o.work_limited())
         invalid_request("error: --work-file-limit cannot be combined with --profile jailed: "
                         "its scratch area has a size of its own", 2);
@@ -452,20 +491,36 @@ Options options(int argc, char** argv, int output, bool supervised,
     if (const auto value = std::getenv(area_name); value && *value && o.counted())
         o.area = memory_bytes(area_name, value);
     if (o.counted() || o.work_limit_auto) {
+        const bool shared = o.contained() && !o.memory_plan; // a run in its container
         const std::pair<bool, const char*> uncounted[] = {
             {o.bench, "--bench: it repeats the run"},
             {o.replay, "--report-replay: the engine keeps rows for it that have no number"},
             {!o.metrics.empty(), "--metrics-only: the engine keeps the report rows, which have no number"},
             {o.capabilities, "--capabilities-json"}, {o.validate_only, "--validate-window-only"},
-            {o.memory_plan && o.sink_fd >= 0, "--report-sink-fd: a plan writes no rows"}};
+            {o.memory_plan && o.sink_fd >= 0, "--report-sink-fd: a plan writes no rows"},
+            {shared && supervised, "a report channel: it keeps files of its own"},
+            {shared && !o.jailed && std::getenv("PF_SCRATCH_ARENA_FD"),
+             "a scratch area without --profile jailed: the engine does not count its files beside it"},
+            {shared && env("PF_RUN_QUOTA_MODE") == "managed",
+             "a quota of the host: the engine does not count its files beside it"}};
         for (const auto& [set, reason] : uncounted)
             if (set) invalid_request(string("error: ") + (o.memory_plan ? "--memory-plan" :
+                                     o.contained() ? container_option :
                                      o.limited() ? "the process memory limit" :
                                      o.memory_record ? "the memory record" : "--work-file-limit auto")
                                      + " cannot be combined with " + reason, 2);
     }
+    if (o.container_auto) {
+        o.container_limit = system_limit();
+        if (!o.container_limit && !o.memory_plan)
+            invalid_request(string("error: ") + container_option + " auto: the system has set no memory limit "
+                            "for this container; write its memory in bytes in place of auto", 2);
+    }
     o.feed_limit = feed_limit.value_or(o.compat ? 256 : 0);
     if (!o.lookback) o.lookback = env_limit("PINEFORGE_LIMIT_TA_LOOKBACK");
+    if (!o.array_limit) o.array_limit = env_limit("PINEFORGE_LIMIT_ARRAY_ELEMENTS");
+    if (!o.matrix_limit) o.matrix_limit = env_limit("PINEFORGE_LIMIT_MATRIX_ELEMENTS");
+    if (!o.map_limit) o.map_limit = env_limit("PINEFORGE_LIMIT_MAP_PAIRS");
     if (!o.inventory_limit) o.inventory_limit = env_limit("PINEFORGE_MAX_INVENTORY_BYTES");
     if (!o.inventory_limit && o.compat) o.inventory_limit = 8 * 1024 * 1024;
     constexpr auto memory_name = "PINEFORGE_MEMORY_LIMIT_BYTES";
@@ -486,6 +541,7 @@ Options options(int argc, char** argv, int output, bool supervised,
     o.overrides = pairs(overrides, "overrides");
     if (o.directory.empty() && !o.jailed && !o.capabilities && !o.memory_plan && o.sink_fd < 0)
         o.directory = scratch();
+    look_at_files(o);
     return o;
 }
 } // namespace

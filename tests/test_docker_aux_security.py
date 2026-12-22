@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from unittest import mock
 
@@ -24,6 +25,7 @@ HEADER = "timestamp,open,high,low,close,volume\n"
 FEED = "PINEFORGE_AUX_SECURITY_FEED"
 TF = "PINEFORGE_AUX_SECURITY_INPUT_TF"
 SETTER = "strategy_set_aux_security_feed"
+LENDER = "strategy_set_aux_security_feed_borrowed_v1"
 
 
 @pytest.fixture
@@ -118,18 +120,20 @@ def test_run_json_aux_feed(feeds, harness):
     _, aux = feeds
     expected, count, values_sha, file_sha, _ = run_strategy._load_aux_bars_snapshot(aux)
     flags = ["--aux-security-feed", str(aux), "--aux-security-input-tf", "30"]
-    lib = fake_lib((SETTER,), {SETTER: 0})
-    status, text = harness(lib, *flags, "--bench", "--warmup", "1", "--repeats", "1")
-    assert status == 0, text
-    record = json.loads(text)["applied_runtime"]["aux_security_feed"]
-    # The same fields as the runtime block in runner/batch_report.cpp, and no local path.
-    assert record == {"input_tf": "30", "source_file_sha256": file_sha,
-                      "source_values_sha256": values_sha}
-    calls = [c for c in lib.calls if c[0] in (SETTER, "run_backtest_full")]
-    assert [c[0] for c in calls] == [SETTER, "run_backtest_full"] * 3
-    for _, state, bars, n, tf in calls[::2]:
-        assert (state, n, tf) == (ST, count, b"30")
-        assert bytes(bars) == bytes(expected)
+    # An older library copies the bars. A newer one reads them where the program holds them.
+    for setters in ((SETTER,), (SETTER, LENDER)):
+        lib = fake_lib(setters, dict.fromkeys(setters, 0))
+        status, text = harness(lib, *flags, "--bench", "--warmup", "1", "--repeats", "1")
+        assert status == 0, text
+        record = json.loads(text)["applied_runtime"]["aux_security_feed"]
+        # The same fields as the runtime block in runner/batch_report.cpp, and no local path.
+        assert record == {"input_tf": "30", "source_file_sha256": file_sha,
+                          "source_values_sha256": values_sha}
+        calls = [c for c in lib.calls if c[0] in (*setters, "run_backtest_full")]
+        assert [c[0] for c in calls] == [setters[-1], "run_backtest_full"] * 3
+        for _, state, bars, n, tf in calls[::2]:
+            assert (state, n, tf) == (ST, count, b"30")
+            assert bytes(bars) == bytes(expected)
 
     for partial in (flags[:2], flags[2:]):
         lib = fake_lib()
@@ -174,3 +178,24 @@ def test_aux_engine_trades(tmp_path, feeds):
         run_strategy.write_engine_trades_csv(rows, path)
         paths.append(path)
     assert paths[0].read_bytes() == paths[1].read_bytes()
+
+
+def test_aux_engine_long_feed(feeds):
+    """14.4 MB of finer bars, and 8 MB for all files of the run: none of the bars may lie in one."""
+    chart, aux = feeds
+
+    def trades(*limit):
+        run = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "docker" / "run_json.py"),
+             "--so", os.environ["PINEFORGE_ENTRY_EXPLICIT_LIBRARY"], "--ohlcv", str(chart),
+             "--input-tf", "60", "--script-tf", "60", "--aux-security-feed", str(aux),
+             "--aux-security-input-tf", "30", *limit], capture_output=True, text=True)
+        assert run.returncode == 0, run.stdout + run.stderr
+        return json.loads(run.stdout)["trades"]
+
+    expected = trades()
+    # Every one of these bars lies behind the chart.
+    with aux.open("a", encoding="utf-8") as rows:
+        rows.writelines(f"{18_000_000 + i * 1_800_000},17,19,16,18,10\n" for i in range(300_000))
+    assert expected, "NOT COMPARED: no trade"
+    assert trades("--work-file-limit", "8000000") == expected

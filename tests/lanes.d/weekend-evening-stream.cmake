@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_weekend_evening_stream)
+pineforge_add_unit_test(test_weekend_evening_stream)

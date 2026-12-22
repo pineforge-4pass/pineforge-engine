@@ -37,7 +37,9 @@
 // Target 2 (changing_length): a length that changes from bar to bar gives the
 // function recomputed directly over the last `length` bars of the tape. For
 // ta.stoch and ta.wpr on highs and lows that hold an na the window extremes
-// are written by hand (changing_length_na_extremes).
+// are written by hand (changing_length_na_extremes). ta.rising and ta.falling
+// count from the first bar on; across an na they have a recorded table
+// (moves_across_gaps).
 // The remaining functions cover what the two targets rest on: the length
 // check, recompute(), a lookback cap and a checkpoint copy.
 
@@ -283,24 +285,24 @@ double direct_cci(const std::vector<double>& s, std::size_t i, std::size_t n) {
     return (s[i] - mean) / (0.015 * mean_dev);
 }
 
+// The rises in a row up to bar i. Recorded on TradingView: only two bars in a row
+// that both have a value move the count, and a tie sets it to 0.
 double direct_rising(const std::vector<double>& s, std::size_t i, std::size_t n) {
-    const std::vector<double> window = present(s, i, n + 1);
-    if (window.empty()) return 0.0;
-    for (std::size_t k = 1; k < window.size(); ++k) {
-        // Recorded on TradingView (TA reading).
-        if (window[k] <= window[k - 1]) return 0.0;
+    std::size_t moves = 0;
+    for (std::size_t j = 1; j <= i; ++j) {
+        if (std::isnan(s[j]) || std::isnan(s[j - 1])) continue;
+        moves = s[j] > s[j - 1] ? moves + 1 : 0;
     }
-    return 1.0;
+    return moves >= n;
 }
 
 double direct_falling(const std::vector<double>& s, std::size_t i, std::size_t n) {
-    const std::vector<double> window = present(s, i, n + 1);
-    if (window.empty()) return 0.0;
-    for (std::size_t k = 1; k < window.size(); ++k) {
-        // Recorded on TradingView (TA reading).
-        if (window[k] >= window[k - 1]) return 0.0;
+    std::size_t moves = 0;
+    for (std::size_t j = 1; j <= i; ++j) {
+        if (std::isnan(s[j]) || std::isnan(s[j - 1])) continue;
+        moves = s[j] < s[j - 1] ? moves + 1 : 0;
     }
-    return 1.0;
+    return moves >= n;
 }
 
 // The highest high and the lowest low of the last `n` bars. The highs and
@@ -928,6 +930,45 @@ void changing_length(const Tapes& t, const char* target = "changing") {
     if (F::truth) assert(ones > 0);
 }
 
+// ta.rising and ta.falling across an na, for the fixed and the series length.
+// Recorded on TradingView, one call a bar; falling gives the same on the
+// mirrored source. The count of moves in a row is 0 1 1 1 2 2 2 0 0 0: an na
+// keeps it, and so does the value right behind one.
+template <class F>
+void moves_across_gaps(double sign) {
+    const double source[] = {1, 2, NA, 3, 4, NA, 5, 2, NA, 1};
+    const double answers[3][10] = {
+        {0, 1, 1, 1, 1, 1, 1, 0, 0, 0},  // length 1
+        {0, 0, 0, 0, 1, 1, 1, 0, 0, 0},  // length 2
+        {0, 0, 0, 0, 0, 0, 0, 0, 0, 0},  // length 3
+    };
+    for (int n = 1; n <= 3; ++n) {
+        typename F::Fixed fixed(n), fixed_twice(n);
+        typename F::Series series, series_twice;
+        for (std::size_t i = 0; i < 10; ++i) {
+            const double value = sign * source[i];
+            const double expected = answers[n - 1][i];
+            check(F::name, "gaps", i, n, fixed.compute(value), expected);
+            check(F::name, "gaps, series", i, n, series.compute(value, n), expected);
+            // Every bar twice: first an na for a value, and a value for an na.
+            const double first = std::isnan(value) ? sign * 9 : NA;
+            fixed_twice.compute(first);
+            check(F::name, "gaps, twice", i, n, fixed_twice.recompute(value), expected);
+            series_twice.compute(first, n);
+            check(F::name, "gaps, series, twice", i, n, series_twice.recompute(value, n), expected);
+        }
+    }
+    // Another length on each call, and two calls to a bar, as from a loop: each counts.
+    const int lengths[] = {3, 1, 1, 2, 2, 2, 3, 1, 2, 1};
+    typename F::Series changing;
+    for (std::size_t i = 0; i < 10; ++i) {
+        const ta::BarContextScope chart(i / 2, 0);
+        const int n = lengths[i];
+        check(F::name, "gaps, changing", i, n, changing.compute(sign * source[i], n),
+              answers[n - 1][i]);
+    }
+}
+
 // Target 2 for ta.stoch and ta.wpr on highs and lows that hold an na: a
 // length that changes per bar against the extremes written by hand
 // (kNaTapeExtremes), each function's own formula applied to them here.
@@ -1200,6 +1241,8 @@ int main() {
     changing_length<Cog>(with_na);
     changing_length<Rising>(with_na);
     changing_length<Falling>(with_na);
+    moves_across_gaps<Rising>(1);
+    moves_across_gaps<Falling>(-1);
 
     shared_behaviour<Stoch>(with_na, generated);
     shared_behaviour<Wpr>(with_na, generated);

@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_listed_window_cut_short)
+pineforge_add_unit_test(test_listed_window_cut_short)

@@ -99,7 +99,9 @@ private:
 
 template <class Host, class... Args>
 std::unique_ptr<Host> make_limited_host(Args&&... args) {
-    detail::MapPairLimitScope creation_policy(3);
+    detail::ListLimits limits;
+    limits.map.chosen = 3;
+    const detail::ListLimitsScope creation_policy(limits);
     return std::make_unique<Host>(std::forward<Args>(args)...);
 }
 

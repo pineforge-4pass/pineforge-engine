@@ -264,6 +264,8 @@ private:
     Due booked(const order_machine::Booked&, Steps) override;
     Due look(double price, Steps waiting) override;
     std::string margin_call_id(Ticket number) const override;
+    // The Flatten of a risk limit takes what is held at its turn.
+    bool recounts_close() const override { return true; }
     void activated(const order_machine::Instruction&, Ticket, order_machine::Trigger,
                    double at, order_machine::Side, Steps, Ticket) override;
     void remember(double price, double equity);

@@ -66,8 +66,10 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/timeframe.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/native_rows.hpp>
@@ -162,18 +164,35 @@ bool opens_both_evenings(const SessionCalendar& hours);
 const SessionCalendar* window_mask_calendar(std::string_view session, std::string_view timezone,
                                             int64_t ms);
 
-// Whether any window in the origin-to-origin cycle extends onto the following civil date.
+// Civil days from the date a cycle opens on to the date that all its windows
+// count from: one for "1830F-2130F", which is the evening before its trading date.
+inline int named_date_ahead(const SessionCalendar& calendar) noexcept {
+    if (calendar.windows().empty()) return 0;
+    int days = std::numeric_limits<int>::max();
+    for (const auto& w : calendar.windows())
+        days = std::min(days, (w.start_minutes() < calendar.origin_minutes()) - w.start_day_offset());
+    return days;
+}
+
+// Whether the trading date can follow the date a cycle opens on: a window
+// extends onto the next civil date, or all of them count from a later one.
 inline bool extends_past_midnight(const SessionCalendar& calendar) noexcept {
     for (const auto& w : calendar.windows())
         if (w.start_minutes() < calendar.origin_minutes() || (w.wraps() && w.end_minutes() != 0) ||
             (w.full_day() && w.start_minutes() != 0))
             return true;
-    return false;
+    return named_date_ahead(calendar) > 0;
 }
 
 // Whether a night before a break opens on the listed trading date before its own.
 inline bool splits_overnight(const SessionCalendar& hours) {
     return masks_window_opens(hours) && extends_past_midnight(hours);
+}
+
+// Whether a part of the hours opens on a date before the one it counts for.
+inline bool opens_ahead(const SessionCalendar& hours) noexcept {
+    const auto& windows = hours.windows();
+    return std::any_of(windows.begin(), windows.end(), [](const auto& w) { return w.start_day_offset() < 0; });
 }
 
 class SessionDayMemo {
@@ -241,6 +260,14 @@ SessionDayMemo& window_calendar_memo(const SessionCalendar& calendar);
 // the consumer in every certified cycle it keeps.
 std::size_t session_day_span_bound(const SessionCalendar& calendar) noexcept;
 
+// interval_containing(calendar, script_tf, input_tf, ms) with the caller's count
+// of weeks. The public function counts them from 1969-12-29.
+std::optional<NativeInterval> interval_containing(const SessionCalendar& calendar,
+                                                  const Timeframe& script_tf,
+                                                  const Timeframe& input_tf,
+                                                  int64_t ms,
+                                                  internal::WeekCount weeks);
+
 // Value for value what interval_containing(calendar, script_tf, input_tf, ms)
 // answers.
 std::optional<NativeInterval> interval_containing(const SessionCalendar& calendar,
@@ -306,8 +333,10 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar,
 std::optional<int64_t> session_day_ordinal(const SessionCalendar& calendar, int64_t ms,
                                            SessionDayMemo& memo);
 
-// Value for value what in_session(calendar, ms) answers.
-bool in_session(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo);
+// Value for value what in_session(calendar, ms) answers. When the answer is yes
+// for every instant from one to another around `ms`, *window gets the two.
+bool in_session(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo,
+                std::pair<int64_t, int64_t>* window = nullptr);
 
 // A night beside a weekend, in hours that leave open which of the two trades
 // (opens_both_evenings). Both belong to the trading date `date`: `sunday` is the
@@ -320,10 +349,10 @@ struct WeekendNight {
 // The one that holds `ms`. None on any other day or in other hours.
 std::optional<WeekendNight> weekend_night(const SessionCalendar& calendar,
                                           int64_t ms, SessionDayMemo& memo);
-// `expected` is the slot after the last bar, `at` the bar that came. Without a
-// bar such a night was closed: the slot after it is the expected one.
-int64_t next_open_with_bars(const SessionCalendar& calendar, const Timeframe& input_tf,
-                            int64_t expected, int64_t at, SessionDayMemo& memo);
+// `expected` is the slot after the bar at `previous`, `at` the bar that came: the
+// first slot from `expected` on that is due, or that lacks its bar (closed_until).
+int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& input_tf,
+                            int64_t expected, int64_t previous, int64_t at, SessionDayMemo& memo);
 
 // Whether `calendar`'s zone is UTC, as the memo decided once for it and the
 // memo-free calendar decides at every resolution. A UTC calendar is integer
@@ -379,8 +408,24 @@ bool follows_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
 // The whole question a stream asks its calendar, in its warmup and for a
 // runner alike: is `next` the calendar's own next open after the slot at
 // `previous`, or due on any day?
-bool follows_without_gap(const SessionCalendar& calendar, const Timeframe& tf,
+bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
                          int64_t previous, int64_t next, SessionDayMemo& memo);
+
+// No bar came at `ms`, between those at `previous` and `at`. Up to when none is
+// due, or nothing when one is missing. The calendar has the hours of `symbol`,
+// which can list dates besides: no bar is due on a day off, or outside the hours
+// that a date has of its own. Beside a day off, listed or of the weekend, an
+// evening without a single bar was closed.
+std::optional<int64_t> closed_until(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms,
+                                    int64_t previous, int64_t at, SessionDayMemo& memo);
+
+// The first bar that is missing between those at `previous` and `next`, if one is.
+std::optional<int64_t> missing_bar(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
+                                   int64_t previous, int64_t next, SessionDayMemo& memo);
+
+// The refusal of a gap: its `words`, then when the first `missing` bar opens by the
+// clock of the exchange, and the fields of a run that list a day off or a short day.
+std::string gap_text(const char* words, const SessionCalendar& calendar, std::optional<int64_t> missing);
 
 }  // inline namespace native_calendar_v2
 }  // namespace pineforge::native_calendar

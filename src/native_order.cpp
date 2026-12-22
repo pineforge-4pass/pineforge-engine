@@ -9392,7 +9392,7 @@ void NativeExecutionConsumer::match_book_rebind_scratch() noexcept {
     // Rebind after provisioning and after release has nulled the borrowed
     // slot. Projection needs no store after release; a later wake sees nullptr
     // rather than the destroyed store. A moved core carries its pimpl intact.
-    if (requests_.book_spill_) requests_.book_spill_->level_index = match_book_scratch_;
+    if (requests_.book_spill_) requests_.book_spill_->bind_index(match_book_scratch_);
 }
 
 void NativeExecutionConsumer::match_book_allocation_failure() noexcept {
@@ -9422,7 +9422,7 @@ bool NativeExecutionConsumer::match_book_join(
                          requests_.instance_->prices)) return false;
     try {
         auto& book = Book::ensure(requests_);
-        book.level_index = match_book_scratch_;
+        if (book.level_index != match_book_scratch_) book.bind_index(match_book_scratch_);
         book.middle_spill = match_book_middle_spill_;
         // The real empty store exists at begin; its backing/cache is opened
         // only for an actual dormant admission. Setup failure is cache-only.

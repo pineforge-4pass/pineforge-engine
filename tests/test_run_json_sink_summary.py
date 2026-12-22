@@ -253,6 +253,9 @@ def test_summary_retains_count_with_absent_trade_fields(tmp_path, monkeypatch, f
     status, text, stderr, _ = full.invoke(
         tmp_path, monkeypatch, library=SummaryLibrary(bad_field=field),
         extra=["--report-sink", str(path)])
+    if field == "qty":
+        full.assert_units_refused(status, text, stderr)
+        return
     assert status == 0 and stderr == ""  # moved: an overflow carries on and prints absent
     assert json.loads(text)["summary"]["total_trades"] == 2
     with pf_sink.SinkReader(path) as reader:

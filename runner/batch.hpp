@@ -117,7 +117,8 @@ struct Options {
     bool binary = false, verify = true, compat = false, bench = false;
     int samples = 4, dist = 3, warmup = 3, repeats = 20;
     int64_t feed_limit = 0;
-    std::optional<int64_t> start, series_limit, map_limit, lookback;
+    std::optional<int64_t> start, series_limit, lookback;
+    std::optional<int64_t> array_limit, matrix_limit, map_limit; // 0: none; empty: the strategy's default
     Value inputs = object(), overrides = object();
     Value window = object();
     string inventory;
@@ -129,13 +130,19 @@ struct Options {
     bool jailed = false, capabilities = false, supervised = false;
     std::optional<std::uint64_t> live_limit, memory_limit, process_limit, work_limit;
     bool process_limit_auto = false, work_limit_auto = false, memory_plan = false, memory_record = false;
+    // The memory of the container, which the program and its files share. Automatic and
+    // without a number: the system has set no limit, which only a plan may find.
+    std::optional<std::uint64_t> container_limit;
+    bool container_auto = false;
     bool channel = false; // asked for beside a plan, which counts it and does not open it
     std::optional<std::uint64_t> chart_bars, aux_bars; // a plan takes them in place of a file
     std::optional<std::uint64_t> area; // the size of a scratch area that the caller has made
     bool rows_out = false; // the rows of the report go to a descriptor of the caller
     int sink_fd = -1, output = -1;
     std::shared_ptr<SinkWriter> private_writer;
-    bool limited() const { return process_limit_auto || process_limit; }
+    bool contained() const { return container_auto || container_limit; }
+    bool process_limited() const { return process_limit_auto || process_limit; }
+    bool limited() const { return process_limited() || contained(); }
     bool counted() const { return memory_plan || memory_record || limited(); }
     bool work_limited() const { return work_limit_auto || work_limit; }
     // A jailed run writes no file, so the text of its report waits in memory.
@@ -143,6 +150,10 @@ struct Options {
 };
 // The engine reads its limit for work files here, always as a plain number.
 constexpr auto work_limit_variable = "PINEFORGE_WORK_FILE_LIMIT_BYTES";
+// The same limit for the files of this program. What is open at the first call is the caller's.
+void limit_own_files(std::uint64_t bytes);
+// Under that limit too: a report that goes into a file, with that file and all that still stands.
+void admit_report(int fd, std::uint64_t bytes);
 
 // A script holds tagged absolute readings, never durations or report fields.
 class Clock {
@@ -162,6 +173,7 @@ struct Bars {
     std::shared_ptr<void> rows, closes;
     string digest, raw_digest;
     int count = 0;
+    int dropped = 0; // rows of the file that the run does not get
     std::size_t offset = 0;
     pf_bar_t* data() {
         auto* p = static_cast<pf_bar_t*>(rows.get());
@@ -202,17 +214,27 @@ Value install_feeds(const Library&, pf_strategy_t, const Inputs&);
 // Disk-backed columns allow validation, replay joins and native cleanup before
 // the first report byte is committed, without retaining the curve in a DOM.
 class Column {
+public:
+    // Hands every row to its argument.
+    using Reading = std::function<void(const std::function<void(string_view)>&)>;
+private:
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file_{nullptr, &std::fclose};
     // Without a file. A full piece stays where it is, so the text is there once.
     vector<string> pieces_;
+    // Or the rows stay with the engine. They are only counted here, and read again at the end.
+    Reading again_;
+    std::uint64_t bytes_ = 0; // of these rows; of those in a file only beside a limit
 public:
     static constexpr std::size_t piece_bytes = 16 * 1024;
     std::size_t size = 0;
     explicit Column(const string& directory);
+    explicit Column(Reading again) : again_(std::move(again)) {}
+    bool needs_run() const { return bool(again_); }
     void append(string_view row);
     void rewind();
     Value read();
     void publish(int fd);
+    std::uint64_t published() const; // bytes, of a file only beside a limit
 };
 struct Report {
     string start, middle, end;
@@ -222,9 +244,13 @@ struct Report {
     // The lists of the recorded outputs come behind the end, each with the text after it.
     vector<std::pair<Column, string>> lists;
     std::optional<int64_t> closed; // trades, without those still open at the end
+    // The bars, the library and the run, for a list whose rows are still with the engine. The
+    // last one is freed first.
+    std::array<std::shared_ptr<void>, 3> run;
     explicit Report(const string& dir) : trades(dir), equity(dir) {}
     string& tail() { return lists.empty() ? end : lists.back().second; }
     void publish(int fd);
+    std::uint64_t bytes() const; // that publish() writes
 };
 struct Capture {
     string primary, companion;

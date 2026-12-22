@@ -2571,9 +2571,9 @@ void test_pine_anchored_e2e(const std::string& runner, const std::string& pine_p
     assert(saw_tp_create && saw_sl_create);
     assert(saw_tp_arm && saw_sl_arm);
 
-    // Without the Commands retention override, PineStrategyHost's Window retention plus
-    // observe_terminal_receipts() retires bar 2's open-point events before drain();
-    // OrderEventTracker::drain must refuse by name instead of silently skipping them.
+    // The host lets go of a fill's rows within the bar. The mark of the order reader holds
+    // them ("no row above its mark goes", native_host.hpp), so without the Commands override
+    // it reads the same events.
     {
         PineAnchoredReferenceStrategy window_host;
         window_host.set_syminfo_timezone("UTC");
@@ -2582,19 +2582,16 @@ void test_pine_anchored_e2e(const std::string& runner, const std::string& pine_p
         assert(window_host.set_syminfo_string("tickerid", "TEST:MOCK"));
         assert(window_host.set_syminfo_string("ticker", "MOCK"));
         window_host.set_syminfo_mintick(0.01);
-        assert(window_host.stream_begin(wbars.data(), static_cast<int>(wbars.size()), "1", "1"));
-        window_host.stream_order_actions_clear();
-        OrderEventTracker window_tracker;
-        window_tracker.sync_after_warmup(window_host);
-        assert(window_host.stream_push_bar(lbars[0]));
-        std::vector<Event> bar1_out;
-        window_tracker.drain(window_host, {}, 1, "dep", "strat", "TEST:MOCK", "1", bar1_out);
-        assert(bar1_out.size() == 3);
-        window_host.stream_order_actions_clear();
-        assert(window_host.stream_push_bar(lbars[1]));
+        const auto window_events = collect_post_warmup_events(window_host, wbars, lbars);
+        assert(window_events.size() == kernel_events.size());
+        assert_journal_matches_kernel_events(window_events, recs);
+
+        // The rows up to the mark are gone. A reader that has given no mark of its own
+        // must be refused by name instead of silently skipping them.
+        OrderEventTracker late_tracker;
         expect_refusal([&] {
-            std::vector<Event> bar2_out;
-            window_tracker.drain(window_host, {}, 2, "dep", "strat", "TEST:MOCK", "1", bar2_out);
+            std::vector<Event> late_out;
+            late_tracker.drain(window_host, {}, 3, "dep", "strat", "TEST:MOCK", "1", late_out);
         }, "kernel command journal retired past tracker cursor");
     }
 }

@@ -259,9 +259,16 @@ void group_lifetime() {
     m.exit(grouped("guard"), {}, six, {{Price::Stop, 75}});
     require(guard.team == fresh && guard.work.at(0).steps == 6,
             "the restored stop missed the new group");
+    // The restored stop stands beside the record of 76, so the look after this
+    // fill makes it anew with all its units. From then on the record is its own.
     m.point(87);
+    require(m.lots().at(0).exits.at(0).work.at(0).steps == 6 && m.held() == 11,
+            "a stop beside its old record kept the group's cut");
+    m.start();
+    m.order(grouped("again"), Side::Sell, 2, {Price::Limit, 88});
+    m.point(88);
     const auto fills = m.point(75);
-    require(fills.size() == 1 && fills.front().steps == 4 && m.held() == 7,
+    require(fills.size() == 1 && fills.front().steps == 4 && m.held() == 5,
             "the new group did not reduce the restored stop");
 }
 
@@ -281,16 +288,20 @@ void no_units() {
 
 // Rules 9 and 10. Both scopes attach at birth; the first fill spends
 // the id but does not itself cause a look. Prices are synthetic.
+// docs/order-machine.md: "At each look remove spent ids before dividing the
+// lot." So the other call's half leaves, whichever of the two calls filled.
 void spent_before_division() {
-    for (auto side : {Side::Buy, Side::Sell}) for (bool fifo : {true, false}) {
+    for (auto side : {Side::Buy, Side::Sell}) for (bool fifo : {true, false})
+    for (bool named : {true, false}) {
         const double d = side == Side::Buy ? 1 : -1;
         const auto half = QuantityIntent::fraction(1, 2);
         Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo});
         Machine m({1, 1}, in_order, &account);
         m.start_calculation(100);
         m.order({"lot", "lot"}, side, 10);
-        m.exit({"X", "X"}, {"lot"}, half, {{Price::Limit, 100 + 4*d}});
-        m.exit(grouped("X"), {}, half, {{Price::Limit, 100 + 8*d}});
+        const Scope fills{named ? "lot" : ""}, stays{named ? "" : "lot"};
+        m.exit({"X", "X"}, fills, half, {{Price::Limit, 100 + 4*d}});
+        m.exit(grouped("X"), stays, half, {{Price::Limit, 100 + 8*d}});
         require(m.jump(100).size() == 1 && m.lots().at(0).exits.size() == 2,
                 "NOT COMPARED: expected one opening and two X claims");
         const auto first = m.point(100 + 4*d);
@@ -352,6 +363,30 @@ void trails_after_spent_exit() {
                 "trail look missed a survivor or split the seven units with spent X");
     }
 }
+
+// Recorded on TradingView with stops; the prices are our own. Four units are held and three
+// orders at one price close them. An order called again keeps its place with the same units.
+// With other units it goes to the back, also in the calculation that sent the first one.
+void called_again(Side side, Price::Kind kind, Steps units) {
+    const double d = side == Side::Buy ? 1 : -1;
+    const Side out = side == Side::Buy ? Side::Sell : Side::Buy;
+    const Price at{kind, 100 + (kind == Price::Limit ? 5 * d : -5 * d)};
+    Machine m({1, 1}, in_order);
+    m.start();
+    m.order({"lot", "lot"}, side, 4);
+    require(m.jump(100).size() == 1, "NOT COMPARED: expected one opening");
+    m.start();
+    m.order({"first", "first"}, out, 3, at);
+    m.order({"rival", "rival"}, out, 2, at);
+    m.order({"first", "first"}, out, units, at);
+    const auto fills = m.point(at.level);
+    require(fills.size() == 2, "NOT COMPARED: expected both orders to fill");
+    const std::size_t first = units == 3 ? 0 : 1;
+    require(fills[first].terms.key == "first" && fills[first].steps == units
+            && fills[1 - first].terms.key == "rival" && fills[1 - first].steps == 2,
+            units == 3 ? "the same order called again lost its place"
+                       : "an order with other units kept its place");
+}
 } // namespace
 
 int main() {
@@ -368,6 +403,9 @@ int main() {
         no_units();
         spent_before_division();
         trails_after_spent_exit();
+        for (auto side : {Side::Buy, Side::Sell})
+            for (auto kind : {Price::Stop, Price::Limit})
+                for (Steps units : {2, 3}) called_again(side, kind, units);
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

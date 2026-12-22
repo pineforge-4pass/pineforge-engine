@@ -1419,8 +1419,7 @@ void NativeOrderLink::look_at(double price, const NativeCoordinate& at) {
 }
 
 bool NativeOrderLink::inside_band(double price) {
-    std::array<double, 1> mark;
-    return activations_.empty() && machine_.inside_band({price}, mark);
+    return activations_.empty() && machine_.inside_band(price, machine_.mark(price));
 }
 
 bool NativeOrderLink::quiet_values(const om::Machine::Prints& prices, double fx,
@@ -1432,7 +1431,7 @@ bool NativeOrderLink::quiet_values(const om::Machine::Prints& prices, double fx,
 
 void NativeOrderLink::pass_print(double price) {
     machine_.pass_print(price);
-    issued_ = {};
+    if (!issued_.id.empty()) issued_ = {};
 }
 
 void NativeOrderLink::margin_call(double price, const Receive& receive) {

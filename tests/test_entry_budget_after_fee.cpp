@@ -68,13 +68,18 @@ bool check(const Case& row, bool buy) {
 
 int main() {
     const Case rows[] = {
-        // Round the money left after the fee: r(1 - 0.90) / 0.10 = 1.
-        // Without rounding, 0.09999999999999998 buys 0 whole or 999 thousandth steps.
-        {"whole", CommissionType::CASH_PER_ORDER, 0.90, 1, 1, 1},
-        {"thousandths", CommissionType::CASH_PER_ORDER, 0.90, 1, 0.001, 1},
+        // The money is rounded, then the fee comes off, and nothing is rounded again:
+        // r(1) - 0.90 = 0.09999999999999998 buys 0 whole or 999 thousandth steps.
+        // expectation corrected: 1 -> 0 and 1 -> 0.999, because TradingView rounds the
+        // money before the fee, not what is left after it (recorded there 2026-12-22).
+        {"whole", CommissionType::CASH_PER_ORDER, 0.90, 1, 1, 0},
+        {"thousandths", CommissionType::CASH_PER_ORDER, 0.90, 1, 0.001, 0.999},
+        // r(10000.000004) - 5000.000002 = 4999.999998 buys 49999.99998. Rounded after
+        // the fee, 5000.000002 would buy 50000.
+        {"tenth digit", CommissionType::CASH_PER_ORDER, 5'000.000002, 10'000.000004, 1, 49'999},
         // A percentage raises the price: 1 / r(0.10 * 1.25) = 8.
         {"percentage", CommissionType::PERCENT, 25, 1, 1, 8},
-        // r(0.99 - 0.90) / 0.10 = 0.9, below one step. With no fee, 1 / 0.10 = 10.
+        // (r(0.99) - 0.90) / 0.10 = 0.9, below one step. With no fee, 1 / 0.10 = 10.
         {"cent short", CommissionType::CASH_PER_ORDER, 0.90, 0.99, 1, 0},
         {"free", CommissionType::CASH_PER_ORDER, 0, 1, 1, 10},
     };

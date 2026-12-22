@@ -713,7 +713,8 @@
       "unknown_option",
       "unsupported_combination",
       "requires_xloc_bar_index",
-      "unparseable"
+      "unparseable",
+      "must_not_exceed_100"
      ]
     }
    },
@@ -750,7 +751,7 @@
     }
    },
    "class": "strategy_limit",
-   "description": "A distinct map insertion exceeds that map's configured pair limit. Zero or omitted selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070.",
+   "description": "A distinct map insertion exceeds that map's pair limit: the number the caller set, else 50,000 in a converted script and none in a native host. Zero selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070.",
    "english": [
     "Error on bar {bar_index}: A map cannot have more than {maxSize} key-value pairs. The current size is {currSize}.",
     "Error before the first bar: A map cannot have more than {maxSize} key-value pairs. The current size is {currSize}."
@@ -880,7 +881,8 @@
       "udt_objects",
       "drawing_ids",
       "live_drawings",
-      "array_elements"
+      "array_elements",
+      "string_length"
      ]
     },
     "max": {
@@ -903,7 +905,9 @@
     "generic drawing ID domain exhausted",
     "The script keeps more than {max} live drawings of one type; the configured drawing capacity is exceeded.",
     "Matrix is too large. Maximum size of the matrix is {max} elements.",
-    "Array is too large. Maximum size is {max}."
+    "Array is too large. Maximum size is {max}.",
+    "String is too long {length}, max allowed length is {max}.",
+    "Cannot create a single string that repeats the `{text}` string {count} times. The resulting string exceeds the maximum allowed length of {max} characters."
    ],
    "retryable": false,
    "since": "1.4.0"
@@ -916,7 +920,9 @@
       "substring_out_of_range",
       "format_index_overflow",
       "invalid_regex_pattern",
-      "regex_resource_limit"
+      "regex_resource_limit",
+      "format_pattern_invalid",
+      "format_argument_type"
      ]
     }
    },

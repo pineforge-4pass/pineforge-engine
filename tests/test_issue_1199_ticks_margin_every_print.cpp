@@ -258,16 +258,18 @@ void recount_waiting_call() {
     };
     // The lot look precedes posting the trim's loss. With 19 held,
     // 1100 - 19*20 = 720 against 19*40 = 760 recounts 2*40/40 = 2.
-    // The issued order keeps its number and original decision money.
+    // expectation corrected: "Margin call 0" with 700 and 800 -> "Margin call 1"
+    // with 720 and 760, because a fresh shortage makes a new call with the next
+    // number. That was measured on TradingView for one waiting order, 61 of 61.
     const auto read = T + kMinute + 2500;
     REQUIRE(h.stream_push_calculation(80, read));
     h.rule = {};
     REQUIRE(h.margin_calls.size() == 1);
-    CHECK(h.margin_calls[0].id == "Margin call 0");
+    CHECK(h.margin_calls[0].id == "Margin call 1");
     near(h.margin_calls[0].units, 2);
     near(h.margin_calls[0].fill_price, 80);
-    near(h.margin_calls[0].equity, 700);
-    near(h.margin_calls[0].required, 800);
+    near(h.margin_calls[0].equity, 720);
+    near(h.margin_calls[0].required, 760);
     near(h.physical_position().signed_units, 17); // 20 - 1 - 2
     near(h.balance(), 1040); // 1100 - 3*20
     REQUIRE(h.stream_push_tick({T + kMinute + 3000, 3, 90, 1}));

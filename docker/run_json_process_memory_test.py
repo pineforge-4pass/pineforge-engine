@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import resource
 import sys
+import tempfile
 import types
 
 import pytest
@@ -34,6 +35,9 @@ MIB = 1024 * 1024
 LIMIT_ENV = "PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES"
 RECORD_ENV = "PINEFORGE_MEMORY_RECORD"
 WORK_ENV = "PINEFORGE_WORK_FILE_LIMIT_BYTES"
+CONTAINER = "--container-memory-limit"
+CONTAINER_ENV = "PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES"
+SHARES = ["container_memory_limit", "work_file_limit", "process_memory_limit"]  # its keys in a plan
 NO_LIMIT = resource.RLIM_INFINITY
 FILES, READ_ONLY, STACK = 20 * MIB, 18 * MIB, 8 * MIB  # of the stand-in program
 START = run_json._PROGRAM_START_BYTES  # one fixed size for what it holds beside them
@@ -131,7 +135,7 @@ def private(limit):
 def host(monkeypatch):
     """A program of 30 MiB private memory beside its files, which has used 40 MiB so far."""
     for name in (jailed.PROFILE_ENV, "PINEFORGE_MEMORY_LIMIT_BYTES", LIMIT_ENV, RECORD_ENV,
-                 WORK_ENV, "PF_SCRATCH_ARENA_BYTES"):
+                 WORK_ENV, CONTAINER_ENV, "PF_SCRATCH_ARENA_BYTES"):
         monkeypatch.delenv(name, raising=False)
     limits = HostLimits()
     monkeypatch.setattr(resource, "getrlimit", limits.getrlimit)
@@ -308,6 +312,14 @@ def test_a_plan_before_the_area_is_the_one_with_an_area_of_its_size(tmp_path, mo
     assert smaller["formula"] == plan["formula"]
 
 
+def test_the_spare_of_a_large_area_holds_the_tables_about_it(tmp_path, monkeypatch):
+    # For each MiB the engine keeps one bit, the four bytes of its old rows, and up to three entries
+    # of four bytes in the lists of the files there: a list that doubles, and the one it leaves.
+    usual, large = (closed_plan(tmp_path, monkeypatch, size)[0] for size in (AREA, 1 << 40))
+    assert large["arena"] == 1 << 40
+    assert large["spare"] - usual["spare"] >= 17 * ((1 << 40) - AREA) // MIB
+
+
 # 4 MiB and 1,856 bytes for each bar, in whole MiB, and never less than 128 MiB.
 @pytest.mark.parametrize("count,area", [(1_000, 134_217_728), (100_000, 190_840_832)])
 def test_the_area_grows_with_the_bars_above_its_least_size(monkeypatch, count, area):
@@ -419,6 +431,7 @@ def test_a_prefix_that_named_an_older_option_still_does(prefix, name):
     assert (getattr(args, name), args.profile) == (1_000_000, "jailed")
     assert (args.memory_plan, args.process_memory_limit, args.memory_record) == (False, None, None)
     assert (args.chart_bars, args.aux_bars, args.work_file_limit) == (None, None, None)
+    assert args.container_memory_limit is None
 
 
 # --- the plan from counts ----------------------------------------------------------
@@ -492,7 +505,7 @@ def test_counts_files_and_the_plain_sum_give_the_same_numbers(
     least = ["scratch_area_least_bytes"] if closed else []
     assert list(small) == [*FORMULA[:5], *least, *FORMULA[5:]]
     assert [small[name] for name in FORMULA[3:10]] == [
-        48, 4 * MIB, 1_856, *([0, 8, 56, 48 + 32] if closed else [704, 8, 56, 48])]
+        48, 4 * MIB, 1_856, *([0, 8, 16, 48 + 32] if closed else [704, 8, 16, 48])]
 
 
 def test_binary_files_and_their_counts_have_one_plan(tmp_path, monkeypatch):
@@ -668,10 +681,11 @@ def test_every_state_of_a_benchmark_gets_the_share(tmp_path, monkeypatch):
     assert len(library.stores) == 1 + 2 + 1 and len(set(library.stores)) == 1
 
 
-def test_a_selected_range_is_limited_and_a_validation_is_not(tmp_path, monkeypatch, host):
+@pytest.mark.parametrize("variable", [LIMIT_ENV, CONTAINER_ENV], ids=["program", "container"])
+def test_a_selected_range_is_limited_and_a_validation_is_not(tmp_path, monkeypatch, host, variable):
     selected_library(monkeypatch)
     harness = reports.Harness(tmp_path)
-    monkeypatch.setenv(LIMIT_ENV, "1")
+    monkeypatch.setenv(variable, "1")
     refused = harness.run("selected", phase_fd=False)
     assert json.loads(refused.stdout)["code"] == "setting_rejected"
     checked = harness.run("selected", phase_fd=False, extra=["--validate-window-only"])
@@ -680,7 +694,7 @@ def test_a_selected_range_is_limited_and_a_validation_is_not(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("option,variable", [
-    ("--process-memory-limit", LIMIT_ENV), ("--work-file-limit", WORK_ENV)])
+    ("--process-memory-limit", LIMIT_ENV), ("--work-file-limit", WORK_ENV), (CONTAINER, CONTAINER_ENV)])
 @pytest.mark.parametrize("by_flag", [True, False], ids=["flag", "environment"])
 def test_a_limit_that_is_no_number_is_refused_by_name(tmp_path, monkeypatch, option, variable, by_flag):
     if not by_flag:
@@ -753,6 +767,34 @@ def test_the_closed_profile_takes_no_limit_for_work_files(tmp_path, monkeypatch,
     assert library.calls == []
 
 
+def test_a_write_of_the_program_sums_all_files_of_the_run_and_no_others(tmp_path):
+    """The host's file is open before the library is loaded, and a memory file holds rows of the
+    stores. The engine's file is open twice. After the refusal no write goes through."""
+    def unnamed(file=None):
+        file = files.enter_context(file or tempfile.TemporaryFile(dir=tmp_path))
+        file.write(b"x" * MIB)
+        file.flush()
+        return file.fileno()
+
+    with contextlib.ExitStack() as files, run_json._ProcessMemory() as memory:
+        unnamed()
+        memory.limit_work_files(2 * MIB)
+        engine = unnamed()
+        files.callback(os.close, os.dup(engine))
+        if hasattr(os, "memfd_create"):
+            unnamed(os.fdopen(os.memfd_create("rows"), "wb"))
+        own, refused = run_json._json_temporary(files, str(tmp_path)), []
+        for _ in range(2):
+            with pytest.raises(run_json.RunFailure) as caught:
+                own.write("1" * 3 * MIB)
+            refused.append((caught.value.code, caught.value.code_args))
+        used = sum(os.fstat(number).st_blocks * 512 for number in (engine, own.fileno()))
+    assert 2 * MIB < used <= 3 * MIB  # at most 1 MiB above the limit, as in the engine
+    assert refused == 2 * [("run_resource_quota_exceeded", {
+        "resource": "scratch_bytes", "stage": "assembly", "artifact": "json", "limit": 2 * MIB,
+        "used": used, "requested": own.window, "peak": used})]
+
+
 @pytest.mark.parametrize("by_flag", [True, False], ids=["flags", "environment"])
 def test_a_plan_beside_a_report_channel_opens_none_and_counts_its_program(monkeypatch, capfd, by_flag):
     options = ["--chart-bars", "5", "--memory-plan"]
@@ -775,6 +817,408 @@ def test_a_plan_beside_a_report_channel_opens_none_and_counts_its_program(monkey
         **alone, "container_bytes": alone["container_bytes"] + channel,
         "container_disk_bytes": alone["container_disk_bytes"] + channel,
         "formula": {**formula, "container_fixed_bytes": formula["container_fixed_bytes"] + channel}}
+
+
+# --- one limit for a container -----------------------------------------------------
+
+def in_mib(size):
+    """A size as the sentences about a container write it."""
+    return f"{size // MIB} MiB ({size} bytes)"
+
+
+def rooms(plan, bar_files):
+    """From a plan without the option: the smallest container, what each container keeps for neither
+    share, with the small files, and the rooms that the plan has for the program and for its files."""
+    program, files = plan["total_bytes"] - plan["minimum_bytes"], plan["files_bytes"] - bar_files
+    kept = plan["container_bytes"] - plan["total_bytes"] - files
+    return whole(kept + plan["minimum_bytes"]), kept, program, files
+
+
+def counted_plan(monkeypatch, count, *options, area=None):
+    """A plan for so many bars of the chart. With an area it is one of the closed profile, and 0
+    stands for an area that nobody has made yet."""
+    library = planned(bars.Library())
+    library.strategy_set_scratch_tables_v1 = lambda *args: 0
+    if area is not None:
+        options = (*options, "--profile", "jailed")
+    with monkeypatch.context() as patch:
+        if area:
+            patch.setenv("PF_SCRATCH_ARENA_BYTES", str(area))
+        status, plan, stderr, _ = bars.invoke(
+            patch, "--chart-bars", count, "--memory-plan", *options, library=library)
+    assert (status, stderr) == (0, ""), plan
+    return plan
+
+
+def into_a_file(tmp_path, monkeypatch, library, *options, kept):
+    """The status and the text of a run whose report goes behind so many bytes of a file."""
+    chart, report = bars.csv_file(tmp_path), tmp_path / "report.json"
+    report.write_bytes(b" " * kept)
+    with monkeypatch.context() as patch, report.open("a", encoding="utf-8") as output, \
+            contextlib.redirect_stdout(output):
+        patch.setattr(run_json, "load_strategy", lambda path: library)
+        patch.setattr(run_json.time, "time", lambda: 10.)
+        status = run_json.main(["--so", "unused.so", "--ohlcv", str(chart), *options])
+    return status, report.read_bytes()[kept:].decode()
+
+
+@pytest.mark.parametrize("count", [CHART, 1_000_000], ids=["short chart", "long chart"])
+def test_a_container_is_shared_out_to_the_last_byte(monkeypatch, count):
+    """At the size that the plan names both shares are the numbers of auto, and a larger container
+    takes from neither. A short chart leaves little in files, a long one more than the program's room."""
+    usual = counted_plan(monkeypatch, count)
+    assert not set(SHARES) & set(usual)
+    smallest, kept, program, files = rooms(usual, count * 48)
+    around = usual["container_bytes"]
+    assert (program, files) == (FREE, count * (1_856 + 704))
+
+    def shares(size):
+        plan = counted_plan(monkeypatch, count, CONTAINER, size)
+        both = plan["process_memory_limit"], plan["work_file_limit"]
+        # The small files stand in what is kept and in the share for files.
+        assert plan["container_memory_limit"] == size == kept - SMALL_FILES + sum(both)
+        assert both[0] >= usual["minimum_bytes"] and both[1] >= SMALL_FILES
+        return both
+
+    wanted = usual["total_bytes"], SMALL_FILES + files
+    small, half, full, more, far = (shares(size) for size in (
+        smallest, (smallest + around) // 2, around, around + 10_000_001, 8 * around))
+    assert full == wanted
+    # Below that size neither share is above its usual number, above it both get half of the rest.
+    assert all(share <= most for both in (small, half) for share, most in zip(both, wanted))
+    assert [share - usually for share, usually in zip(more, wanted)] == [5_000_000, 5_000_001]
+    assert far[1] - wanted[1] == 7 * around // 2
+    steps = [shares(around + step * MIB) for step in range(-3, 4)]
+    assert all(before <= after for one, two in zip(steps, steps[1:]) for before, after in zip(one, two))
+
+
+def test_in_its_usual_container_a_run_has_both_numbers_of_auto(tmp_path, monkeypatch, host):
+    class Watched(sinks.SinkLibrary):
+        def run(self, *args):
+            self.found = os.environ.get(WORK_ENV), host.now[resource.RLIMIT_DATA]
+            super().run(*args)
+
+    def ended(*options):
+        status, text, stderr, library = run_of(
+            tmp_path, monkeypatch, *options, library=with_stores(planned(Watched())))
+        assert (status, stderr) == (0, ""), text
+        return text, library.stores, library.found
+
+    size = str(plan_of(tmp_path, monkeypatch)[0]["container_bytes"])
+    apart = ended("--process-memory-limit", "auto", "--work-file-limit", "auto")
+    assert ended(CONTAINER, size) == apart
+    monkeypatch.setenv(CONTAINER_ENV, size)
+    assert ended() == apart
+    monkeypatch.setenv(CONTAINER_ENV, "1")  # the flag wins
+    assert ended(CONTAINER, size) == apart
+    # After the run as the host had set it.
+    assert WORK_ENV not in os.environ and host.now[resource.RLIMIT_DATA] == (NO_LIMIT, NO_LIMIT)
+
+
+def test_the_size_in_the_refusal_is_enough_and_a_byte_less_is_refused_before_a_bar(
+        tmp_path, monkeypatch, host):
+    def forbidden(path):
+        raise AssertionError("a bar was read")
+
+    plain, plan = run_of(tmp_path, monkeypatch), plan_of(tmp_path, monkeypatch)[0]
+    bar_files = (tmp_path / "chart.csv").stat().st_size
+    smallest = rooms(plan, bar_files)[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(run_json, "load_bars", forbidden)
+        status, text, _, library = run_of(tmp_path, monkeypatch, CONTAINER, str(smallest - 1))
+    said = refusal(status, text, 1, "setting_rejected", {
+        "input": "container_memory_limit", "reason": "value_below_minimum",
+        "minimum_bytes": str(smallest)})
+    for part in (f"the container has {in_mib(smallest - 1)}", f"needs at least {in_mib(smallest)}: ",
+                 f"program {PROGRAM}", f"stores {SMALLEST}", f"bar files {bar_files}",
+                 f"small files {SMALL_FILES}", f"beside the program {8 * MIB}",
+                 f"a container of {in_mib(plan['container_bytes'])} has room for a closed trade on every bar"):
+        assert part in said
+    assert said.endswith("; give the run a larger container") and "--" not in said
+    assert library.stores == [] and host.changes == []
+    asked = int(re.search(r"needs at least (\d+) MiB", said)[1]) * MIB
+    enough = run_of(tmp_path, monkeypatch, CONTAINER, str(asked))
+    assert enough[0] == 0 and enough[:3] == plain[:3]
+
+
+def test_the_files_that_the_command_names_lie_in_the_container(tmp_path, monkeypatch):
+    strategy, source = tmp_path / "strategy.so", tmp_path / "strategy.cpp"
+    source.write_bytes(b"/" * 100_000)
+
+    def smallest(size):
+        strategy.write_bytes(bytes(size))
+        status, failure, _, _ = bars.invoke(
+            monkeypatch, "--so", strategy, "--ohlcv", bars.csv_file(tmp_path), CONTAINER, 1,
+            library=planned(bars.Library()))
+        assert (status, failure["code"]) == (1, "setting_rejected"), failure
+        return int(failure["args"]["minimum_bytes"])
+
+    assert smallest(5 * MIB) == smallest(2 * MIB) + 3 * MIB
+    formula = counted_plan(monkeypatch, CHART, "--so", strategy, "--generated-cpp", source)["formula"]
+    assert formula["container_fixed_bytes"] - formula["fixed_bytes"] == 12 * MIB + 2 * MIB + 100_000
+
+
+def test_the_files_of_a_run_stop_at_their_share_and_the_sentence_names_the_container(
+        tmp_path, monkeypatch):
+    """The files never take more than their share and the last MiB before the sum is taken again.
+    Five bars have room for few trades, and a much larger container has room for all of these."""
+    may_write, sums = run_json._may_write, []
+
+    def watched(count):
+        memory = run_json._PROCESS_MEMORY
+        sums.append(sum(size for file, size in memory.open_files().items()
+                        if file not in memory.files_before))
+        return may_write(count)
+
+    def ended(*options):
+        return run_of(tmp_path, monkeypatch, *options,
+                      library=with_stores(planned(sinks.SinkLibrary(pnls=(1.,) * 20_000))))
+
+    size = plan_of(tmp_path, monkeypatch)[0]["container_bytes"]
+    share = plan_of(tmp_path, monkeypatch, CONTAINER, str(size))[0]["work_file_limit"]
+    plain = ended()
+    assert plain[0] == 0 and ended(CONTAINER, str(size + 200 * MIB))[:3] == plain[:3]
+    monkeypatch.setattr(run_json, "_may_write", watched)
+    status, text, _, _ = ended(CONTAINER, str(size))
+    args = json.loads(text)["args"]
+    assert refusal(status, text, 1, "run_resource_quota_exceeded", args) == (
+        f"the run's work files need more than their limit of {share} bytes; their share of a container "
+        f"of {in_mib(size)} is {in_mib(share)}: give the run a larger container")
+    assert (args["resource"], args["limit"]) == ("scratch_bytes", share)
+    assert share < args["used"] <= share + MIB and max(sums) <= share + MIB
+
+
+def test_a_report_that_no_longer_fits_is_refused_before_its_first_byte(tmp_path, monkeypatch):
+    """The report goes into a file whose older bytes count too. All other files have room."""
+    size = plan_of(tmp_path, monkeypatch)[0]["container_bytes"]
+    share = plan_of(tmp_path, monkeypatch, CONTAINER, str(size))[0]["work_file_limit"]
+    (status, report), (refused, text) = (into_a_file(
+        tmp_path, monkeypatch, with_stores(planned(sinks.SinkLibrary())), CONTAINER, str(size), kept=kept)
+        for kept in (share - MIB, share))
+    assert status == 0 and json.loads(report)["summary"]["total_trades"] == 2
+    args = json.loads(text)["args"]
+    said = refusal(refused, text, 1, "run_resource_quota_exceeded", args)
+    assert said.endswith(f"of {in_mib(size)} is {in_mib(share)}: give the run a larger container")
+    assert [args[name] for name in ("resource", "stage", "artifact", "limit", "requested")] == [
+        "scratch_bytes", "publication", "stdout", share, len(report)]
+    assert share < args["used"] <= share + MIB
+
+
+@pytest.mark.parametrize("options", [(), ("--bench", "--warmup", "0", "--repeats", "1")],
+                         ids=["run", "benchmark"])
+def test_the_engine_s_own_sentence_about_files_names_the_container_too(tmp_path, monkeypatch, options):
+    size = 1 << 30
+    share = plan_of(tmp_path, monkeypatch, CONTAINER, str(size))[0]["work_file_limit"]
+    failed = ("run_resource_quota_exceeded", {
+        "resource": "scratch_bytes", "stage": "execution", "artifact": "table", "limit": share,
+        "used": share + 4096, "requested": 4096, "peak": share + 4096})
+    library = with_stores(planned(jailed.ProfileLibrary(fail_run=failed)))
+    told = f"the run's work files need more than their limit of {share} bytes"
+    library.strategy_get_last_error = lambda state: (
+        f"{told}; raise --work-file-limit".encode() if library.failure else b"")
+    status, text, _ = jailed.invoke(tmp_path, monkeypatch, library, CONTAINER, str(size), *options)
+    assert refusal(status, text, 1, *failed) == (
+        f"{told}; their share of a container of {in_mib(size)} is {in_mib(share)}: "
+        "give the run a larger container")
+
+
+MOST_PAGES = ((1 << 63) - 1) // mmap.PAGESIZE * mmap.PAGESIZE  # so the older file writes: no limit
+
+
+@pytest.mark.parametrize("newer,older,limit", [
+    ("536870912\n", None, 536_870_912), (None, "536870912\n", 536_870_912),
+    ("536870912\n", "1048576\n", 536_870_912), ("max\n", "536870912\n", None),
+    (None, f"{MOST_PAGES}\n", None), (None, None, None), ("512M\n", None, None),
+    ("-1\n", None, None), ("", None, None)],
+    ids=["newer file", "older file", "both files", "no limit", "no limit in the older file",
+         "no file", "no number", "below zero", "empty"])
+def test_auto_is_the_limit_that_the_system_has_set(tmp_path, monkeypatch, newer, older, limit):
+    (tmp_path / "memory").mkdir()
+    for name, text in (("memory.max", newer), ("memory/memory.limit_in_bytes", older)):
+        if text is not None:
+            (tmp_path / name).write_text(text)
+    assert run_json._container_limit(str(tmp_path)) == limit
+    monkeypatch.setattr(run_json, "_CONTAINER_GROUP", str(tmp_path))
+    plan, _ = plan_of(tmp_path, monkeypatch, CONTAINER, "auto")
+    status, text, _, library = run_of(tmp_path, monkeypatch, CONTAINER, "auto")
+    if limit is not None:
+        assert status == 0, text
+        assert plan == plan_of(tmp_path, monkeypatch, CONTAINER, str(limit))[0]
+    else:  # only a plan goes on
+        assert [plan[name] for name in SHARES] == [None, None, None]
+        assert "write its memory in bytes" in refusal(status, text, 2, *ARGUMENTS)
+        assert library.calls == []
+
+
+@pytest.mark.parametrize("options,variables,reason", [
+    (["--process-memory-limit", "auto"], {}, "it sets both"),
+    (["--work-file-limit", str(1 << 30)], {}, "it sets both"),
+    ([], {LIMIT_ENV: str(1 << 30)}, "it sets both"), ([], {WORK_ENV: "auto"}, "it sets both"),
+    ([], {"PF_SCRATCH_ARENA_FD": "5"}, "a scratch area without --profile jailed"),
+    ([], {"PF_RUN_QUOTA_MODE": "managed"}, "a quota of the host")],
+    ids=["program", "files", "program in the variable", "files in the variable", "area", "quota"])
+@pytest.mark.parametrize("by_flag", [True, False], ids=["flag", "environment"])
+def test_the_limit_of_a_container_stands_alone(
+        tmp_path, monkeypatch, options, variables, reason, by_flag):
+    for name, value in (variables if by_flag else {**variables, CONTAINER_ENV: str(1 << 30)}).items():
+        monkeypatch.setenv(name, value)
+    status, failure, _, library = bars.invoke(
+        monkeypatch, "--ohlcv", bars.csv_file(tmp_path), *options,
+        *((CONTAINER, 1 << 30) if by_flag else ()), library=planned(bars.Library()))
+    assert (status, failure["code"], failure["args"]) == (2, *ARGUMENTS)
+    assert f"{CONTAINER} cannot be combined with" in failure["error"] and reason in failure["error"]
+    assert library.calls == []
+
+
+def test_a_run_in_a_container_takes_no_report_channel_and_a_plan_counts_it(monkeypatch):
+    monkeypatch.setattr(run_json, "_REPORT_OUTPUT", object.__new__(run_json._CandidateOutput))
+    args = argparse.Namespace(container_memory_limit=1 << 30, process_memory_limit=None,
+                              work_file_limit=None, profile="unjailed")
+    with pytest.raises(run_json.RunFailure, match="a report channel: it keeps files of its own"):
+        run_json._given_container(args, planning=False)
+    assert run_json._given_container(args, planning=True) == 1 << 30
+
+
+@pytest.fixture
+def memory_folder():
+    """A folder whose files are memory."""
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
+        yield folder
+
+
+def test_a_file_tells_whether_its_folder_is_memory(tmp_path, memory_folder):
+    assert run_json._files_in_memory(memory_folder) is True
+    # The folder that a run takes by itself is on a disk. One that is not there leaves it open.
+    for folder in (None, tmp_path / "none"):
+        assert run_json._files_in_memory(folder) is False
+
+
+@pytest.mark.parametrize("by_flag", [True, False], ids=["flag", "environment"])
+def test_a_limit_for_the_program_alone_is_refused_where_its_files_are_memory(
+        tmp_path, monkeypatch, memory_folder, by_flag):
+    plain, in_memory = run_of(tmp_path, monkeypatch)[:3], ("--spill-dir", memory_folder)
+    if not by_flag:
+        monkeypatch.setenv(LIMIT_ENV, "auto")
+    limit = ("--process-memory-limit", "auto") if by_flag else ()
+    status, text, _, library = run_of(tmp_path, monkeypatch, *in_memory, *limit)
+    said = refusal(status, text, 2, *ARGUMENTS)
+    assert memory_folder in said and f"{CONTAINER} in its place" in said
+    assert library.calls == []
+    # On a disk it is enough, a second limit holds the files, and a plan is never refused.
+    assert run_of(tmp_path, monkeypatch, *limit)[:3] == plain and plain[0] == 0
+    assert run_of(tmp_path, monkeypatch, *in_memory, *limit, "--work-file-limit", "auto")[:3] == plain
+    assert plan_of(tmp_path, monkeypatch, *in_memory, *limit)[0] == plan_of(tmp_path, monkeypatch, *limit)[0]
+
+
+def test_a_run_without_a_limit_gets_one_line_where_its_files_count_in_the_container(
+        tmp_path, monkeypatch, memory_folder):
+    size, in_memory = 512 * MIB, ("--spill-dir", memory_folder)
+    monkeypatch.setattr(run_json, "_CONTAINER_GROUP", str(tmp_path))
+
+    def ended(*options, limit=size):
+        (tmp_path / "memory.max").write_text(f"{limit}\n")
+        return run_of(tmp_path, monkeypatch, *options)[:3]
+
+    plain = ended(limit="max")
+    assert plain[0] == 0 and plain[2] == ""
+    assert ended() == ended(*in_memory, limit="max") == plain
+    status, text, said = ended(*in_memory)
+    assert (status, text) == plain[:2] and said.count("\n") == 1 and said.startswith("run_json: ")
+    for part in (f"the container has {in_mib(size)}", "the files of this run count in it",
+                 f"{CONTAINER} auto", f"{CONTAINER_ENV}=auto"):
+        assert part in said
+    for options in (("--work-file-limit", "auto"), (CONTAINER, "auto"),
+                    ("--process-memory-limit", "auto", "--work-file-limit", "auto")):
+        assert ended(*in_memory, *options) == plain
+    assert ended(*in_memory, "--memory-plan")[2] == ""
+
+
+@pytest.mark.parametrize("profile,variables,channel", [
+    ("jailed", {}, False), ("unjailed", {"PF_SCRATCH_ARENA_FD": "5"}, False),
+    ("unjailed", {"PF_RUN_QUOTA_MODE": "managed"}, False), ("unjailed", {}, True)],
+    ids=["closed profile", "area", "quota", "channel"])
+def test_where_the_option_can_not_stand_nobody_asks_for_the_folder(
+        tmp_path, monkeypatch, profile, variables, channel):
+    (tmp_path / "memory.max").write_text("536870912\n")
+    monkeypatch.setattr(run_json, "_CONTAINER_GROUP", str(tmp_path))
+    monkeypatch.setattr(run_json, "_files_in_memory", lambda folder: pytest.fail("asked"))
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    if channel:
+        monkeypatch.setattr(run_json, "_REPORT_OUTPUT", object.__new__(run_json._CandidateOutput))
+    args = argparse.Namespace(profile=profile, spill_dir=None, validate_window_only=False)
+    for limit in (None, "auto"):
+        run_json._look_at_files(args, limit)
+
+
+def test_a_plan_shows_the_shares_of_a_container_and_is_never_refused(tmp_path, monkeypatch, host):
+    usual, end = plan_of(tmp_path, monkeypatch)[0], KEYS.index("open")
+    size = usual["container_bytes"]
+    for stores, *shares in (
+            (usual["stores"], size, SMALL_FILES + (1_856 + 704) * CHART, usual["total_bytes"]),
+            (SMALLEST, 1, SMALL_FILES, 0)):
+        plan, _ = plan_of(tmp_path, monkeypatch, CONTAINER, str(shares[0]))
+        assert list(plan) == [*KEYS[:end], *SHARES, *KEYS[end:]]
+        assert plan == {**usual, "stores": stores, **dict(zip(SHARES, shares))}
+    assert host.changes == []
+
+
+@pytest.mark.parametrize("count", [CHART, 200_000], ids=["short chart", "long chart"])
+def test_the_plan_of_a_closed_run_names_an_area_that_fits_into_the_container(monkeypatch, count):
+    usual = counted_plan(monkeypatch, count, area=0)
+    around, kept = usual["container_bytes"], usual["container_bytes"] - usual["total_bytes"]
+    smallest, rows = whole(kept + counted_plan(monkeypatch, count, area=AREA)["minimum_bytes"]), []
+    for size in (smallest, around - MIB, around, around + MIB, 2 * around):
+        plan = counted_plan(monkeypatch, count, CONTAINER, size, area=0)
+        area, limit = plan["scratch_area_bytes"], plan["process_memory_limit"]
+        # The program has all that the container leaves, its area in it.
+        assert plan["container_memory_limit"] == size == kept + limit
+        assert "work_file_limit" not in plan and limit >= plan["minimum_bytes"]
+        assert area >= AREA and area % MIB == 0 and plan["arena"] == area
+        assert (plan["container_bytes"], plan["formula"]) == (around, usual["formula"])
+        assert counted_plan(monkeypatch, count, CONTAINER, size, area=area) == plan
+        rows.append((area, limit - plan["minimum_bytes"]))
+    assert rows[2] == (usual["scratch_area_bytes"], FREE)
+    areas = [area for area, _ in rows]
+    assert areas == sorted(areas) and areas[-1] > areas[2]
+
+
+def test_a_closed_run_takes_its_area_as_it_is(tmp_path, monkeypatch, host):
+    def ended(*options, area=AREA, fail_run=None):
+        monkeypatch.setenv("PF_SCRATCH_ARENA_BYTES", str(area))
+        library = with_stores(planned(jailed.ProfileLibrary(fail_run=fail_run)))
+        status, text, stderr = jailed.invoke(
+            tmp_path, monkeypatch, library, "--profile", "jailed", *options)
+        assert stderr == ""
+        return status, text
+
+    def smallest(area):
+        status, text = ended(CONTAINER, "1", area=area)
+        size = json.loads(text)["args"]["minimum_bytes"]
+        refusal(status, text, 1, "setting_rejected", {
+            "input": "container_memory_limit", "reason": "value_below_minimum", "minimum_bytes": size})
+        return int(size)
+
+    size, plain = smallest(AREA), ended()
+    assert smallest(2 * AREA) >= size + AREA  # its spare grows with it
+    plan = json.loads(ended(CONTAINER, str(size), "--memory-plan")[1])
+    assert plan["scratch_area_bytes"] == AREA
+    host.changes.clear()
+    assert ended(CONTAINER, str(size)) == plain and plain[0] == 0
+    assert host.changes[0] == (resource.RLIMIT_DATA, (
+        plan["process_memory_limit"] - READ_ONLY - STACK - AREA, NO_LIMIT))
+    # A full area, and a report into a file, for which a closed run has no room.
+    full = ("report_sink_failed", {"reason": "arena_exhausted", "arena_bytes": AREA})
+    status, text = ended(CONTAINER, str(size), fail_run=full)
+    assert refusal(status, text, 1, *full).endswith(
+        f"asks for {AREA} (scratch_area_bytes) in a container of {in_mib(size)}: "
+        "give the run a larger container")
+    status, text = into_a_file(
+        tmp_path, monkeypatch, with_stores(planned(jailed.ProfileLibrary())),
+        "--profile", "jailed", CONTAINER, str(size), kept=SMALL_FILES)
+    said = refusal(status, text, 1, "run_resource_quota_exceeded", json.loads(text)["args"])
+    assert said.endswith(f"; in a container of {in_mib(size)} a closed run has only {in_mib(SMALL_FILES)} "
+                         "for files outside its area: send its report into a pipe")
 
 
 # --- the record --------------------------------------------------------------------
@@ -879,6 +1323,19 @@ def test_an_engine_without_memory_names_the_limit_and_what_was_open(tmp_path, mo
         "; raise --process-memory-limit; not counted in full: exit names, session texts")
     assert (stderr, reserves) == ("", [None])
     assert library.released == library.created
+
+
+def test_a_run_without_memory_names_its_share_of_the_container(tmp_path, monkeypatch, reserves):
+    size = 1 << 30
+    limit = plan_of(tmp_path, monkeypatch, CONTAINER, str(size))[0]["process_memory_limit"]
+    library = with_stores(planned(
+        jailed.ProfileLibrary(fail_run=("out_of_memory", {})), open_places=0b101))
+    status, text, stderr = jailed.invoke(tmp_path, monkeypatch, library, CONTAINER, str(size))
+    said = refusal(status, text, 1, "out_of_memory", {})
+    assert f"its share of {in_mib(limit)} in a container of {in_mib(size)}, shared out as program " in said
+    assert said.endswith(
+        "; give the run a larger container; not counted in full: exit names, session texts")
+    assert (stderr, reserves) == ("", [None])
 
 
 @pytest.mark.parametrize("limited", [True, False])

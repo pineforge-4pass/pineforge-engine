@@ -90,6 +90,17 @@ def load_frozen_copy(prefix):
         return trade
 
     modules["run_json"]._sink_trade = trade_with_entry_commission
+    frozen_report = modules["run_json"]._build_sink_report
+
+    def report_without_empty_extrema(*args, **kwargs):
+        # expectation corrected: 0.0 -> null, because docs/pages/report-schema.md
+        # says of the best and the worst trade "null when no trade has closed".
+        document = frozen_report(*args, **kwargs)
+        if not document["summary"]["total_trades"]:
+            document["summary"].update(best_trade=None, worst_trade=None)
+        return document
+
+    modules["run_json"]._build_sink_report = report_without_empty_extrema
     return modules["run_json"]
 
 

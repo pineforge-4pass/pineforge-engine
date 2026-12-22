@@ -65,6 +65,7 @@ MODULE = Path(os.environ["PINEFORGE_PROCESS_MEMORY_SO"]).resolve()
 FIRST_MS = 1_735_689_600_000  # 2025-01-01 00:00 UTC
 PLAN = "--memory-plan"
 LIMIT = "--process-memory-limit"
+CONTAINER = "--container-memory-limit"
 SUMS = ("total_bytes", "files_bytes", "container_bytes", "container_disk_bytes", "scratch_area_bytes")
 
 # Python imports this module by itself when it starts. What a plan held is nearly what the
@@ -235,10 +236,15 @@ def start(files, options, *, limit=None, area=None, no_files=False, image=None, 
     assert said and (len(said) == 1 or result.returncode), (result.returncode, result.stderr[-4000:])
     assert result.stdout.endswith("\n") and result.stdout.count("\n") == 1, result.stdout[-4000:]
     used = json.loads(said[-1])
-    level = number_in(result.stdout, "scratch_arena_high_water_bytes", area or 0)
-    return Ended(result.returncode, result.stdout,
-                 used["own"] + level if image is None else used["container"], seconds, used,
-                 json.loads(record.read_text()) if recorded else None)
+    line = json.loads(record.read_text()) if recorded else None
+    if image is None:
+        # With many processors Linux adds up the pages of a process late, so the later one of
+        # two readings of its highest use can be the smaller one. The larger one counts.
+        peak = max(used["own"], line and line["peak_bytes"] or 0) \
+            + number_in(result.stdout, "scratch_arena_high_water_bytes", area or 0)
+    else:
+        peak = used["container"]
+    return Ended(result.returncode, result.stdout, peak, seconds, used, line)
 
 
 def plan_of(files, options, **where):
@@ -279,7 +285,7 @@ def limited(files, name, options, *above_minimum, closed=False):
         assert run.status == 0, run.text[-4000:]
         assert same_report(run.text, plain.text), f"another report with a limit of {limit}"
         assert (run.record["number_bytes"], run.record["limit_bytes"]) == (number, limit)
-        assert run.record["peak_bytes"] <= run.peak
+        assert run.record["peak_bytes"]
         if compares_memory(f"peak {run.peak}, limit {limit}"):
             assert run.peak <= limit
         assert run.record["trades"] == number_in(run.text, "total_trades")
@@ -287,33 +293,47 @@ def limited(files, name, options, *above_minimum, closed=False):
     return plan, runs[0][1]
 
 
-def size_of_work_files(process, folder):
+def size_of_work_files(process, folder, left_out):
     """The files of the work folder that the program has open, removed ones too, and those that
-    stand there by name, each of them once."""
+    stand there by name, each of them once. Names that begin like these are left out."""
     sizes = {}
     for place in (f"/proc/{process}/fd", folder):
         with contextlib.suppress(OSError):  # the program has ended
             for name in os.listdir(place):
                 path = os.path.join(place, name)
                 with contextlib.suppress(OSError):  # closed or removed in the meantime
-                    if place == folder or os.readlink(path).startswith(f"{folder}/"):
+                    known = path if place == folder else os.readlink(path)
+                    if known.startswith(f"{folder}/") and not known[len(folder) + 1:].startswith(left_out):
                         info = os.stat(path)
                         sizes[info.st_dev, info.st_ino] = info.st_blocks * 512
     return sum(sizes.values())
 
 
-def left_in_files(files, options):
-    """The highest size of a run's work files at one time, and the size of its report."""
-    folder, report, highest = files.folder / "work", files.folder / "report.json", 0
+OWN_FILES = ("#", "tmp")  # what Linux and Python call a temporary file that never had a name
+
+
+def watched(files, options, left_out=()):
+    """A run whose report goes into a file: its status, the highest size of its work files at one
+    time, the highest of these and the report's file together, and the report."""
+    folder, report, highest, together = files.folder / "work", files.folder / "report.json", 0, 0
     folder.mkdir(exist_ok=True)
     settings = {"PYTHONPATH": str(files.folder), "TMPDIR": str(folder)}
     with report.open("wb") as out, subprocess.Popen(
             [sys.executable, "-B", str(RUNNER), *options], env=with_settings(settings),
             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL) as run:
         while run.poll() is None:
-            highest = max(highest, size_of_work_files(run.pid, str(folder)))
-    assert run.returncode == 0, report.read_text()[-4000:]
-    return highest, report.stat().st_size
+            size = size_of_work_files(run.pid, str(folder), left_out)
+            highest = max(highest, size)
+            together = max(together, size + os.fstat(out.fileno()).st_blocks * 512)
+    return run.returncode, highest, together, report.read_bytes()
+
+
+def left_in_files(files, options, left_out=()):
+    """The highest size of a run's work files at one time, and the size of its report. Without the
+    program's own files that is the share of the library."""
+    status, highest, _, report = watched(files, options, left_out)
+    assert status == 0, report[-4000:]
+    return highest, len(report)
 
 
 def aux_count(aux, chart):
@@ -392,6 +412,25 @@ def test_the_number_of_trades_never_moves_the_number(files, closed):
                   f"{(levels[-1] - levels[0]) / max(1, trades - 2):.0f} more for a closed trade",
                   flush=True)
     assert len(numbers) == 1
+
+
+@pytest.mark.parametrize("count", [1_000, pytest.param(10_000, id="grid-10000")])
+def test_many_orders_lots_and_exits_keep_the_limit(files, count):
+    """All of them have names that the script makes while it runs, so the plan names them as not
+    counted in full. The smallest limit may be too small for them, and then the run says so."""
+    options = [*files.run(chart=120, minutes=1, waiting=count, lots=count, exits=1),
+               "--overrides", json.dumps({"pyramiding": str(count + 4)})]
+    plan, usual = limited(files, f"{count} waiting orders, open lots and exits", options, 16 * MIB)
+    assert plan["open"], plan
+    smallest = plan["minimum_bytes"]
+    run = start(files, options, limit=smallest)
+    show(f"the same with the smallest limit, exit {run.status}", plan["total_bytes"], smallest, run)
+    if run.status:
+        assert json.loads(run.text)["code"] == run.record["code"] == "out_of_memory", run.text[-4000:]
+    else:
+        assert same_report(run.text, usual.text)
+    if compares_memory(f"peak {run.peak}, limit {smallest}"):
+        assert run.peak <= smallest
 
 
 def test_the_target_timeframe_never_moves_the_number(files):
@@ -485,6 +524,53 @@ def test_the_library_is_loaded_with_the_limit_of_its_work_files(files):
     room = work_room(plan, 1_666, others) + plan["formula"]["chart_bar_report_bytes"] * 1_666
     run = start(files, [*options, "--work-file-limit", "auto"])
     assert f"its work files may hold {room} bytes" in json.loads(run.text)["error"]
+
+
+def test_the_limit_of_the_work_files_counts_the_program_s_own_too(files, monkeypatch):
+    """The library sums only the files that it writes. A limit with room for those, but not for all
+    files of the run, ends the run while the program puts the report together."""
+    options = files.run(chart=10_010, minutes=1, kind="binary", trades=10_000)
+    everything, _ = left_in_files(files, [*options, LIMIT, "auto"])
+    library, _ = left_in_files(files, [*options, LIMIT, "auto"], OWN_FILES)
+    between, enough = (library + everything) // 2, everything + 2 * MIB
+    monkeypatch.setenv("TMPDIR", str(files.folder / "work"))  # the same disk as above
+    plain, stopped, whole = (start(files, [*options, *limit], limit="auto") for limit in (
+        [], ["--work-file-limit", str(between)], ["--work-file-limit", str(enough)]))
+    line = json.loads(stopped.text)
+    print(f"10,000 closed trades: the library's files {library}, all files {everything}; with a limit "
+          f"of {between}: {line.get('code')} {line.get('args')}", flush=True)
+    assert everything - library > 2 * MIB  # so that a sum is taken above the limit
+    assert (stopped.status, line.get("code")) == (1, "run_resource_quota_exceeded"), stopped.text[-4000:]
+    assert stopped.record["code"] == line["code"]
+    assert line["error"] == (f"the run's work files need more than their limit of {between} bytes; "
+                             "raise --work-file-limit")
+    assert [line["args"][name] for name in ("stage", "artifact", "limit")] == ["assembly", "json", between]
+    assert between < line["args"]["used"] <= between + MIB
+    assert (plain.status, whole.status) == (0, 0), whole.text[-4000:]
+    assert same_report(whole.text, plain.text)
+
+
+def test_a_container_ends_a_run_before_its_files_fill_it(files):
+    """One run in the smallest container that takes it, and in one of the size that its plan names.
+    Its report goes into a file, which counts with the others."""
+    options = files.run(chart=30_010, minutes=1, kind="binary", trades=30_000)
+    smallest = int(json.loads(start(files, [*options, CONTAINER, "1"]).text)["args"]["minimum_bytes"])
+    rows = []
+    for size in (smallest, plan_of(files, options)["container_bytes"]):
+        limited_run = [*options, CONTAINER, str(size)]
+        share = plan_of(files, limited_run)["work_file_limit"]
+        rows.append((share, *watched(files, limited_run)))
+        print(f"container of {size}: share for files {share}, status {rows[-1][1]}, work files "
+              f"{rows[-1][2]}, with the report {rows[-1][3]}", flush=True)
+    (share, status, _, together, text), (_, whole, needed, _, report) = rows
+    line = json.loads(text)
+    assert (status, line["code"], line["args"]["limit"]) == (1, "run_resource_quota_exceeded", share)
+    assert line["error"] == (
+        f"the run's work files need more than their limit of {share} bytes; their share of a container "
+        f"of {smallest // MIB} MiB ({smallest} bytes) is {share // MIB} MiB ({share} bytes): "
+        "give the run a larger container")
+    assert together <= share + MIB
+    assert whole == 0 and needed > share + MIB, report[-4000:]  # so the first one had to end
 
 
 def test_twenty_starts_print_one_plan(files):
@@ -654,8 +740,14 @@ def test_a_container_of_its_own_number_holds_the_run(tmp_path, symbols, closed, 
     where["area"] = plan.get("scratch_area_bytes")
     plain = start(files, options, **where)
     assert plain.status == 0, plain.text[-4000:]
-    size = plan["container_bytes" if in_memory else "container_disk_bytes"]
-    run = start(files, options, limit="auto", hard_size=size, files_in_memory=in_memory, **where)
+    size, limit = plan["container_bytes" if in_memory else "container_disk_bytes"], "auto"
+    if in_memory and not closed:
+        # expectation corrected: the limit for the program alone -> the one for the container, because
+        # docs/pages/memory-management.md now says that the first is refused where files are memory.
+        refused = start(files, options, limit=limit, files_in_memory=True, **where)
+        assert refused.status == 2 and f"{CONTAINER} in its place" in refused.text, refused.text
+        options, limit = [*options, CONTAINER, "auto"], None
+    run = start(files, options, limit=limit, hard_size=size, files_in_memory=in_memory, **where)
     show(f"container of {size}, {symbols} symbols, files {'in memory' if in_memory else 'on a disk'}"
          f"{', closed profile' if closed else ''}", size, plan["total_bytes"], run)
     assert run.status == 0, run.text[-4000:]
