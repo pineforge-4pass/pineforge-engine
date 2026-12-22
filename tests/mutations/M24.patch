@@ -1,8 +1,7 @@
 diff --git a/src/native_order_book.hpp b/src/native_order_book.hpp
-index b9e5283f8..60957f1cb 100644
 --- a/src/native_order_book.hpp
 +++ b/src/native_order_book.hpp
-@@ -557,7 +557,7 @@ struct WorkingRequestCore::BookSpill {
+@@ -609,7 +609,7 @@ struct WorkingRequestCore::BookSpill {
          // Retained winners and candidates require back-only spills. Middle
          // erasure requires a consumer scope with no retained resident alias;
          // completing an allowance sweep alone never grants that scope.
@@ -11,8 +10,8 @@ index b9e5283f8..60957f1cb 100644
          if (may_erase)
              for (std::size_t i = resident.size(); i != 0; --i)
                  if (resident[i - 1].dormant) return i - 1;
-@@ -571,14 +571,8 @@ struct WorkingRequestCore::BookSpill {
-         } else ++active_spilled;
+@@ -632,14 +632,8 @@ struct WorkingRequestCore::BookSpill {
+         } else active_spilled += asked_at_a_price(core.live_[at]);
          if (std::holds_alternative<BookClose>(core.live_[at].authority))
              ++spilled_book_closes;
 -        if (at + 1 == core.live_.size()) {

@@ -138,7 +138,7 @@ struct WorkingRequestCore::BookSpill {
     std::vector<ResidentMeta> resident;
     std::array<SweepRegister, 2> reg{};
     detail::CommandScratchStore* level_index = nullptr;  // borrowed run workspace
-    uint64_t active_spilled = 0;
+    uint64_t active_spilled = 0;  // rows in the file that a walk at a price has to read
     uint64_t spilled_book_closes = 0;
     uint64_t resident_dormant = 0;
     bool middle_spill = false;  // only in an explicit candidate-free consumer scope
@@ -163,6 +163,9 @@ struct WorkingRequestCore::BookSpill {
         meta.priority = priority;
         return meta;
     }
+    uint64_t sleeping() const noexcept {
+        return resident_dormant + reg[0].spilled_dormant + reg[1].spilled_dormant;
+    }
     void assert_index_complete() const noexcept {
 #ifndef NDEBUG
         if (poison || !level_index) return;
@@ -170,8 +173,7 @@ struct WorkingRequestCore::BookSpill {
         // closes the membership induction and catches a tolerated stale key
         // after promotion as well as a missing or duplicate admission.
         assert(!level_index->transaction_active());
-        assert(level_index->record_count()
-               == resident_dormant + reg[0].spilled_dormant + reg[1].spilled_dormant);
+        assert(level_index->record_count() == sleeping());
 #endif
     }
     void assert_aligned(const WorkingRequestCore& core) const noexcept {
@@ -251,7 +253,9 @@ struct WorkingRequestCore::BookSpill {
     bool fast_path_ok(const WorkingRequestCore& core,
                       const EvaluationContext& context) const noexcept {
         assert_aligned(core);
-        if (poison || !level_index || active_spilled != 0
+        // A store made for the rows of a large book gets its index with the
+        // first row that falls asleep. Until then nobody has to be woken.
+        if (poison || (!level_index && sleeping() != 0) || active_spilled != 0
             || resident.size() != core.live_.size()) return false;
         if (failure) return false;
         return class_guards_ok(core, context);
@@ -478,7 +482,7 @@ struct WorkingRequestCore::BookSpill {
     }
     uint64_t wake_by_price(WorkingRequestCore& core, const EvaluationContext& context,
                           const Reach& reachable, const native_matching::GridThreshold& grid) {
-        if (!fast_path_ok(core, context)) return 0;
+        if (!level_index || !fast_path_ok(core, context)) return 0;
         uint64_t woken = 0;
         for (unsigned list = 0; list != first_levels.size(); ++list) {
             if (!class_permitted(core, context, list / 2)) continue;
@@ -615,12 +619,21 @@ struct WorkingRequestCore::BookSpill {
                 if (resident[i - 1].dormant) return i - 1;
         return core.live_.size() - 1;
     }
+    // Does a walk at a price have a question for this row? The order machine has the
+    // price of a child that waits for its parent, and of a close of one opening. Only a
+    // market order still asks for its place there, and a trail for its best price.
+    static bool asked_at_a_price(const LiveRequest& row) noexcept {
+        const auto& trigger = row.request().trigger;
+        return std::holds_alternative<Market>(trigger) || std::holds_alternative<Trail>(trigger)
+            || !(std::holds_alternative<Wait>(row.authority)
+                 || std::holds_alternative<OpeningClose>(row.authority));
+    }
     void drop_spilled(WorkingRequestCore& core, std::size_t at) noexcept {
         const ResidentMeta meta = resident[at];
         if (meta.dormant) {
             --resident_dormant;
             ++reg[meta.cls].spilled_dormant;
-        } else ++active_spilled;
+        } else active_spilled += asked_at_a_price(core.live_[at]);
         if (std::holds_alternative<BookClose>(core.live_[at].authority))
             ++spilled_book_closes;
         if (at + 1 == core.live_.size()) {
@@ -641,7 +654,7 @@ struct WorkingRequestCore::BookSpill {
         if ((slot.dormancy & 1u) != 0) {
             erase_index(core, row);
             --reg[(slot.dormancy >> 1) & 1u].spilled_dormant;
-        } else --active_spilled;
+        } else active_spilled -= asked_at_a_price(row);
         resident.insert(resident.begin() + static_cast<std::ptrdiff_t>(at),
                         active_meta(row.priority()));
         assert_aligned(core);
