@@ -895,30 +895,8 @@ and risk limits have their own calculations.
 
 ## Known differences
 
-If results differ, use the rule in the last column. Each row gives the expected behaviour.
+One difference is left. The row gives the expected behaviour and what the engine does.
 
 | Decision | Outstanding difference | Rule |
 |---|---|---|
-| Trails | Find the start from the booked entry price and the full `trail_points × tick` distance. Then round the start level. | 12a |
-| Trails | Fix: with a target, treat an overflowing `trail_points × tick` as an omitted distance. | 12a |
-| Exits | Fix: take the magnitude of a negative exit quantity before checking the size. | 10 |
-| Exits | Fix: if no matching lot or waiting order exists, drop the call before checking its arguments. The engine currently checks the arguments first, even when the call has no lot or waiting order. | 9 |
-| Exits | For `strategy.close("")`, report `Close position order` as the exit id. | 5 |
-| Margin and forced closes | When making a margin order, put all exits to sleep and reset the book. Finding a shortfall alone does neither. | 21c |
-| Margin and forced closes | Under ANY play each lot's market exit into the book. | 7, 21c |
-| Margin and forced closes | Test the FIFO price against the ceiling from the sending look, even in an extra round at a trail start. | 2b, 21e |
-| Margin and forced closes | Divide the missing money by the margin percent and round that amount. Then divide by the tick price times the point value. | 21b |
-| Margin and forced closes | A daily-loss close replaces a waiting or simultaneous margin call. It survives a cancel of everything. | 8, 22 |
-| Margin and forced closes | Under ANY give a new lot its own market exit while the margin call still covers it. | 16, 21 |
-| Orders from calculations | Fix: refuse a change of side under a pending id with `RE10028`. | 5 |
-| Orders from calculations | Cut the quantity down to whole steps using the actual minimum contract. | 18 |
-| Orders from calculations | For both quoted and held sizes, k whole steps are `N × 1e-8` units, N the whole number nearest to `(k × step) / 1e-8`, a half going up; a short's size the same, its side kept, for every step. | 18 |
-| Orders from calculations | Use the same budget and commission calculation for the default quote and the order at the sizing price. | 18b |
-| Orders from calculations | Read the low 64 bits of the step count as a signed integer, even for a large position cap. The engine currently sets no cap when the step count does not fit in 64 bits. | 4 |
-| Orders from calculations | Check a calculated size when making the order. A size of exactly `1e12` units passes. | 4 |
-| Orders from calculations | For a plain order, `qty = +∞` requests the default with or without a cancel group. | 4 |
-| Orders from calculations | At the exact trigger, book the limit price. At an open before its calculation or a close after its calculation, use that point's price. | 13 |
-| Orders from calculations | With only the minimum move and tick, use `minmove / tick` for the scale. | 1, 12a |
-| Risk limits | During a trading stop keep the terms of closes and exits without making new orders. | 22 |
-
-An opening print is booked on the tick grid before slippage. Apply the same booking rule at an interpolated opening print.
+| Orders from calculations | Count the steps of the script's position limit and read the low 64 bits as a signed whole number, however large the limit; the result can be zero or below. The engine keeps the limit's own value, at most `1e12` units, and compares it in units when the count does not fit in 64 bits. | 4 |
