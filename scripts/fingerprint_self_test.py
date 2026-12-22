@@ -361,6 +361,8 @@ def main() -> int:
             failed += 1
             print(f"  FAIL {name}")
 
+    # run_json.py imports its neighbours while it reads bars; as a program it has their folder on its path.
+    sys.path.insert(0, str(RUN_JSON.parent))
     rj = _load(RUN_JSON, "pf_run_json")
     rs = _load(RUN_STRATEGY, "pf_run_strategy")
 
