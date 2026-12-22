@@ -343,10 +343,10 @@ struct WeekendNight {
 // The one that holds `ms`. None on any other day or in other hours.
 std::optional<WeekendNight> weekend_night(const SessionCalendar& calendar,
                                           int64_t ms, SessionDayMemo& memo);
-// `expected` is the slot after the last bar, `at` the bar that came. Without a
-// bar such a night was closed: the slot after it is the expected one.
-int64_t next_open_with_bars(const SessionCalendar& calendar, const Timeframe& input_tf,
-                            int64_t expected, int64_t at, SessionDayMemo& memo);
+// `expected` is the slot after the bar at `previous`, `at` the bar that came: the
+// first slot from `expected` on that is due, or that lacks its bar (closed_until).
+int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& input_tf,
+                            int64_t expected, int64_t previous, int64_t at, SessionDayMemo& memo);
 
 // Whether `calendar`'s zone is UTC, as the memo decided once for it and the
 // memo-free calendar decides at every resolution. A UTC calendar is integer
@@ -402,8 +402,16 @@ bool follows_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
 // The whole question a stream asks its calendar, in its warmup and for a
 // runner alike: is `next` the calendar's own next open after the slot at
 // `previous`, or due on any day?
-bool follows_without_gap(const SessionCalendar& calendar, const Timeframe& tf,
+bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
                          int64_t previous, int64_t next, SessionDayMemo& memo);
+
+// No bar came at `ms`, between those at `previous` and `at`. Up to when none is
+// due, or nothing when one is missing. The calendar has the hours of `symbol`,
+// which can list dates besides: no bar is due on a day off, or outside the hours
+// that a date has of its own. Beside a day off, listed or of the weekend, an
+// evening without a single bar was closed.
+std::optional<int64_t> closed_until(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms,
+                                    int64_t previous, int64_t at, SessionDayMemo& memo);
 
 }  // inline namespace native_calendar_v2
 }  // namespace pineforge::native_calendar

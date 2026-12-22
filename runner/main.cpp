@@ -145,6 +145,7 @@ struct Config {
     std::optional<pineforge::native_calendar::Timeframe> input_clock;
     std::optional<pineforge::native_calendar::SessionCalendar> input_calendar;
     mutable pineforge::native_calendar::SessionDayMemo input_calendar_memo;
+    pineforge::SymInfo input_symbol;  // the hours of that calendar, and the dates that the run lists
     std::uint64_t from_input = 0, max_events = 0, max_attempts = 8;
     std::uint64_t checkpoint_interval = kDefaultReportCheckpointInterval;
     std::uint64_t status_interval = 1, max_ledger_bytes = 0, feed_idle_timeout = 15, feed_message_timeout = 15;
@@ -1097,8 +1098,8 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         b.volume = j.at("v").real();
         // The engine's calendar answers here as it did for the warmup.
         if (chart_delivery(c)
-            && !pineforge::native_calendar::follows_without_gap(
-                *c.input_calendar, *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo))
+            && !pineforge::native_calendar::follows_without_gap(*c.input_calendar, c.input_symbol, *c.input_clock,
+                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo))
             throw InputGap("input bar cadence must follow the configured input timeframe and session calendar");
         s.check(s.bar(s.state, &b));
         cursor.bar_timestamp = b.timestamp;
@@ -1424,6 +1425,19 @@ bool admit_memory(const Config& c, Strategy& strategy, std::size_t receivers,
     return true;
 }
 
+// The hours and the listed dates that the checks of the input bars read. The
+// strategy has taken these rows before, so their form is right.
+pineforge::SymInfo listed_dates(const Config& config) {
+    pineforge::SymInfo symbol;
+    symbol.timezone = config.input_calendar->timezone();
+    symbol.session = config.input_calendar->literal();
+    for (const auto& [key, value] : config.syminfo) {
+        const auto date = pineforge::parse_session_date(std::string_view(value).substr(0, 8));
+        if (key == "session_corrections") symbol.session_corrections.emplace_back(date, value.substr(9));
+        if (key == "session_holidays") symbol.session_holidays.push_back(date);
+    }
+    return symbol;
+}
 int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) {
     c.routing = c.routes_path.empty()
         ? single_target(c.webhook, c.secret_env, c.allow_http)
@@ -1488,6 +1502,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
             throw std::runtime_error("input timeframe or session calendar is invalid");
     }
     if (!counted) strategy.configure(c);
+    if (chart_delivery(c)) c.input_symbol = listed_dates(c);
     // The events of a limited run may not grow with its inputs.
     if (counted && c.native.present) c.native_event_retention = pineforge::NativeEventRetention::Window;
     // The v1 native configuration keeps the kernel's whole event record: a row
@@ -1563,8 +1578,11 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
             strategy.apply_limit_fill_penetration(0u);
         }
     }
-    if (chart_delivery(c))
+    if (chart_delivery(c)) {
+        clock.session_corrections = c.input_symbol.session_corrections;
+        clock.session_holidays = c.input_symbol.session_holidays;
         require_native_warmup(clock, warmup);
+    }
     std::string deployment =
         c.native.present
             ? native_identity(c.native, c.mode, c.name, c.webhook, artifacts)

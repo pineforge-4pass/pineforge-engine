@@ -90,7 +90,8 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kMinute = 60'000;
 constexpr std::size_t kSources = 111;
 constexpr std::size_t kTvRows = 216;
-constexpr std::size_t kForwardSampled = 94;
+// expectation corrected: 94 -> 97, because the three tapes over a holiday take part.
+constexpr std::size_t kForwardSampled = 97;
 
 
 // Tapes the engine does not reproduce yet: fixture path and a one-line reason.
@@ -99,9 +100,6 @@ const std::vector<std::pair<std::string, std::string>> kKnownDivergences = {
 
 // Tapes kept out of the backtest == forward pass, with the reason.
 const std::vector<std::pair<std::string, std::string>> kForwardExcluded = {
-    {"gap_admission/cf10-cf-exp-long-ulp-d0829", "the 2025-09-01 holiday is an in-session gap to a stream"},
-    {"gap_admission/cf11-rev-exp-long-ulp-d0829", "the 2025-09-01 holiday is an in-session gap to a stream"},
-    {"gap_admission/cf12-flat-exp-long-ulp-d0829", "the 2025-09-01 holiday is an in-session gap to a stream"},
 };
 
 std::string fixture(const std::string& relative) {
@@ -445,10 +443,15 @@ bool same_closed(const std::vector<Closed>& a, const std::vector<Closed>& b) {
 }
 
 std::string forward_difference(const Case& c, const std::vector<Bar>& bars) {
+    // The exchange was closed on this date. Both runs list it: a stream takes
+    // the bar after a listed holiday, and refuses the same gap without one.
+    constexpr std::int32_t holiday = 20250901;
     PlanHost batch(c);
+    if (!batch.add_session_holiday(holiday)) return "holiday refused";
     batch.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
     if (!batch.last_error().empty()) return "batch error: " + batch.last_error();
     PlanHost forward(c);
+    if (!forward.add_session_holiday(holiday)) return "holiday refused";
     if (!forward.stream_begin(bars.data(), 1, "15", "15"))
         return "stream_begin refused: " + forward.last_error();
     if (!forward.stream_is_realtime()) return "stream_begin did not reach realtime";

@@ -12409,7 +12409,9 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         if (previous
             && native_confirmed_bar_label_admitted(*previous, last_accepted_input_->open_ms)
             && previous->last_traded_close_ms > previous->eligible_open_ms) {
-            calendar_successor = previous->next_input_open_ms;
+            calendar_successor = native_calendar::next_open_with_bars(
+                calendar_, engine.syminfo_, input_tf_, previous->next_input_open_ms,
+                last_accepted_input_->open_ms, bar.timestamp, calendar_memo_);
             std::optional<native_calendar::NativeInterval> candidate;
             if (*calendar_successor > last_accepted_input_->open_ms
                 && bar.timestamp == *calendar_successor) {
@@ -12467,15 +12469,12 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
             return false;
         }
         for (std::int64_t missing = expected; missing < bar.timestamp;) {
-            if (native_calendar::in_session(calendar_, missing, calendar_memo_)) {
-                // Of the nights beside a weekend, one without any bar was closed.
-                const auto night = native_calendar::weekend_night(calendar_, missing, calendar_memo_);
-                if (!night || night->open_ms <= previous || bar.timestamp < night->close_ms) {
-                    processing_input_ = false;
-                    present_refusal(engine, "native stream has an in-session gap",
-                                    RunFailureCode::stream_input_rejected);
-                    return false;
-                }
+            if (!native_calendar::closed_until(calendar_, engine.syminfo_, missing, previous,
+                                               bar.timestamp, calendar_memo_)) {
+                processing_input_ = false;
+                present_refusal(engine, "native stream has an in-session gap",
+                                RunFailureCode::stream_input_rejected);
+                return false;
             }
             if (missing > std::numeric_limits<std::int64_t>::max() - step) {
                 processing_input_ = false;
@@ -12536,13 +12535,13 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                 }
                 const int64_t step = unit_ms * count;
                 expected_label = last_accepted_input_->open_ms + step;
-                // A raw label partition has no calendar successor, so its
-                // grid steps over the slots the calendar declares closed, as
-                // next_input_open_ms skips declared closed time: the night
-                // after an RTH 15:45 is skipped to Tue 09:30, while a missing
-                // in-session slot is still the gap refused below.
+                // A raw label partition has no calendar successor, so its grid
+                // steps over the slots at which no bar is due: the night after
+                // an RTH 15:45 is skipped to Tue 09:30, while a missing bar
+                // that is due is still the gap refused below.
                 while (expected_label < bar.timestamp
-                       && !native_calendar::in_session(calendar_, expected_label, calendar_memo_)) {
+                       && native_calendar::closed_until(calendar_, engine.syminfo_, expected_label,
+                              last_accepted_input_->open_ms, bar.timestamp, calendar_memo_)) {
                     if (expected_label > std::numeric_limits<int64_t>::max() - step) {
                         processing_input_ = false;
                         present_refusal(engine, "native confirmed bar timestamp overflows",
@@ -12553,7 +12552,8 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                 }
             }
             expected_label = native_calendar::next_open_with_bars(
-                calendar_, input_tf_, expected_label, bar.timestamp, calendar_memo_);
+                calendar_, engine.syminfo_, input_tf_, expected_label,
+                last_accepted_input_->open_ms, bar.timestamp, calendar_memo_);
             // A calendar successor can be spelled at either of its admitted
             // opens. The raw fallback above still requires its exact label.
             const bool clipped_successor = !uses_raw_label_partition()
