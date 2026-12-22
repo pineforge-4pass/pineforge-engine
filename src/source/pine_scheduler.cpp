@@ -210,7 +210,7 @@ void PineStrategyHost::init_security_eval_states_for_run(
         pine.slice_open_label = 0;
         pine.last_published_label = 0;
         pine.native_gap_chart_open.reset();
-        pine.historical_projections.clear();
+        pine.historical_projections = {};
         pine.historical_projection_cursor = 0;
         pine.historical_projection_dispatched = false;
         state.native_feed_index = -1;
@@ -240,14 +240,12 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
     const bool explicit_projection_on = historical_security_lookahead_projection_explicit_;
     const bool forming_tail = realtime_tail_ || probe_suppress_tail_logic_;
 
-    const std::int64_t input_ms = static_cast<std::int64_t>(input_seconds) * 1000;
     for (auto& state : security_eval_states_) {
         PineSecurityEvalState& pine = pine_security_state(state.sec_id);
         const bool site_default_projection = !explicit_projection_on
             && !pine.historical_lookahead_projection;
         const int requested_seconds = internal::tf_to_clock_seconds(state.tf);
         const auto period = calendar_period_for(state.tf);
-        const bool calendar_month = requested_seconds == -1 && period == CalendarPeriod::MONTH;
         const bool eligible = !pine.lower_tf_requested && !pine.lower_tf_emulation
             && !pine.lower_tf_use_input && pine.lookahead_on && !pine.gaps_on
             && !pine.heikinashi && higher_request(requested_seconds, period, script_seconds);
@@ -264,70 +262,92 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
             continue;
         }
 
-        auto child_instant_ms = [&](int child) -> std::int64_t {
-#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-            if (aux_security_feed_enabled()) {
-                const std::size_t index = static_cast<std::size_t>(child);
-                if (index < aux_security_chart_begin_.size()
-                    && aux_security_chart_begin_[index] < aux_security_bars_.size()) {
-                    return aux_security_bars_[aux_security_chart_begin_[index]].timestamp;
-                }
-            }
-#endif
-            return input_bars[child].timestamp;
-        };
-        const native_calendar::CalendarUse use(chart_clock_.symbol, syminfo_.session, syminfo_.timezone);
-        const auto requested = native_calendar::parse_timeframe(state.tf);
-        const HistoricalPeriods periods(state.aggregator, requested_seconds, period, requested, symbol_calendar_,
-                                        syminfo_.timezone, syminfo_.session);
-        int projection_begin = 0;
-        while (projection_begin < n_input
-               && (!periods.holds(input_bars[projection_begin].timestamp, script_tf_)
-                   || request_input_excluded(state, child_instant_ms(projection_begin)))) {
-            ++projection_begin;
-        }
-        if (projection_begin >= n_input) continue;
-        historical_security_lookahead_projection_active_ = true;
-        const int projection_count = n_input - projection_begin;
-        const int expected_children = std::max(
-            1, (calendar_month ? 31 * 86400 : requested_seconds) / input_seconds);
-        pine.historical_projections.reserve(
-            static_cast<std::size_t>(projection_count / expected_children) + 1 + forming_tail);
-        pine.historical_projection_cursor = 0;
-        pine.historical_projection_dispatched = false;
-        auto publish_group = [&](int begin, const Bar& aggregate, bool complete) {
-            Bar projected = aggregate;
-            if (site_default_projection && period != CalendarPeriod::NONE)
-                projected.timestamp = state.aggregator.bar_label_ms(aggregate.timestamp);
-            const auto bounds = periods.scheduled(aggregate.timestamp);
-            if (bounds) projected.timestamp = bounds->open;
-            pine.historical_projections.push_back(
-                HistoricalSecurityProjection{projected, child_instant_ms(begin), complete});
-            // Resolve the chart's official OHLCV once. Live substitutions and
-            // their diagnostic counts still belong to the real completion.
-            if (pine.separate_chart_publication && state.native_feed_index >= 0
-                && (!forming_tail || complete)) {
-                const auto native = state.native_bars_by_label.find(bounds ? bounds->open
-                    : state.aggregator.bar_label_ms(aggregate.timestamp));
-                if (native) {
-                    auto& bar = pine.historical_projections.back().bar;
-                    bar = *native;
-                    bar.timestamp = bounds ? bounds->open : aggregate.timestamp;
-                }
-            }
-        };
+        // An evaluation installs a day partition of its own, and the host can
+        // change its feeds during the run. Every period is cut on these two.
+        auto& held = pine.historical_projections;
+        held.active_days = active_native_day_partition();
+        held.daily_feed = has_native_daily_feed() ? &chart_day_partition_ : nullptr;
+        held.confirmed = static_cast<std::size_t>(n_input - forming_tail);
+        held.by_default = site_default_projection;
+        read_projected_periods(state, pine, true);
+    }
+}
 
-        const PineScheduler::InputView confirmed(input_bars,
-            static_cast<std::size_t>(n_input - forming_tail));
-        Bar tail = input_bars[n_input - 1];
-        const bool held_tail = forming_tail && periods.holds(tail.timestamp, script_tf_);
-        for (std::size_t at = projection_begin; at < confirmed.size();) {
-            const int begin = static_cast<int>(at);
+// Read periods until the present one and the next are held. `start` first
+// looks for the input that opens the run's first period.
+void PineStrategyHost::read_projected_periods(
+        SecurityEvalState& state, PineSecurityEvalState& pine, bool start) {
+    auto& held = pine.historical_projections;
+    const auto input = scheduler_.retained_input();
+    auto& at = held.next_input;
+    if (held.size() > 1 || at >= input.size()) return;
+
+    const auto child_instant_ms = [&](std::size_t child) -> std::int64_t {
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        if (aux_security_feed_enabled() && child < aux_security_chart_begin_.size()
+            && aux_security_chart_begin_[child] < aux_security_bars_.size()) {
+            // The caller holds the present row by reference. Reading the row
+            // itself would move that feed's walk under it; its time doesn't.
+            return aux_security_bars_.timestamp(aux_security_chart_begin_[child]);
+        }
+#endif
+        return input[child].timestamp;
+    };
+    const NativeDayPartitionScope active_days(held.active_days);
+    const internal::TradingCalendarScope trading_days(held.daily_feed, &symbol_calendar_, &syminfo_);
+    const native_calendar::CalendarUse use(chart_clock_.symbol, syminfo_.session, syminfo_.timezone);
+    const auto period = calendar_period_for(state.tf);
+    const auto requested = native_calendar::parse_timeframe(state.tf);
+    const HistoricalPeriods periods(state.aggregator, internal::tf_to_clock_seconds(state.tf), period,
+                                    requested, symbol_calendar_, syminfo_.timezone, syminfo_.session);
+    const PineScheduler::InputView confirmed(input.data(), held.confirmed);
+    const bool forming_tail = confirmed.size() < input.size();
+    if (start) {
+        while (at < input.size()
+               && (!periods.holds(input[at].timestamp, script_tf_)
+                   || request_input_excluded(state, child_instant_ms(at)))) {
+            ++at;
+        }
+        if (at == input.size()) return;
+        historical_security_lookahead_projection_active_ = true;
+        held.first_child_ms = child_instant_ms(at);
+        held.holds_tail = forming_tail && periods.holds(input.back().timestamp, script_tf_);
+        held.reads_tail = held.holds_tail
+            && !request_input_excluded(state, child_instant_ms(input.size() - 1));
+    }
+
+    const auto publish_group = [&](std::size_t begin, const Bar& aggregate, bool complete) {
+        Bar projected = aggregate;
+        if (held.by_default && period != CalendarPeriod::NONE)
+            projected.timestamp = state.aggregator.bar_label_ms(aggregate.timestamp);
+        const auto bounds = periods.scheduled(aggregate.timestamp);
+        if (bounds) projected.timestamp = bounds->open;
+        held.push_back(HistoricalSecurityProjection{projected, child_instant_ms(begin), complete});
+        // Resolve the chart's official OHLCV once. Live substitutions and
+        // their diagnostic counts still belong to the real completion.
+        if (pine.separate_chart_publication && state.native_feed_index >= 0
+            && (!forming_tail || complete)) {
+            const auto native = state.native_bars_by_label.find(bounds ? bounds->open
+                : state.aggregator.bar_label_ms(aggregate.timestamp));
+            if (native) {
+                auto& bar = held.back().bar;
+                bar = *native;
+                bar.timestamp = bounds ? bounds->open : aggregate.timestamp;
+            }
+        }
+    };
+
+    const std::int64_t input_ms =
+        static_cast<std::int64_t>(internal::tf_to_clock_seconds(script_tf_)) * 1000;
+    while (held.size() < 2 && at < input.size()) {
+        Bar tail = input.back();
+        if (at < confirmed.size()) {
+            const auto begin = at;
             std::size_t last;
             Bar aggregate = periods.collect(confirmed, at, last, script_tf_);
-            const bool continues = held_tail && at == confirmed.size()
+            const bool continues = held.holds_tail && at == confirmed.size()
                 && !periods.changes(confirmed[last].timestamp, tail.timestamp);
-            const bool complete = at < confirmed.size() || (held_tail
+            const bool complete = at < confirmed.size() || (held.holds_tail
                 ? !continues : periods.closes(confirmed[last].timestamp, input_ms));
             publish_group(begin, aggregate, complete);
             if (continues) {
@@ -335,15 +355,17 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
                 tail = aggregate;
             }
         }
-        if (held_tail && !request_input_excluded(state, child_instant_ms(n_input - 1)))
-            publish_group(n_input - 1, tail, false);
+        if (at == confirmed.size()) {
+            if (held.reads_tail) publish_group(input.size() - 1, tail, false);
+            at = input.size();
+        }
     }
 }
 
 void PineStrategyHost::clear_historical_security_lookahead_projections() {
     historical_security_lookahead_projection_active_ = false;
     for (auto& entry : pine_security_states_) {
-        entry.second.historical_projections.clear();
+        entry.second.historical_projections = {};
         entry.second.historical_projection_cursor = 0;
         entry.second.historical_projection_dispatched = false;
     }

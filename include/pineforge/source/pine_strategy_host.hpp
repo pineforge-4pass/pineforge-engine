@@ -351,10 +351,10 @@ struct PineSecurityEvalState {
     double ha_prev_close = 0.0;
     bool ha_seeded = false;
     void apply_heikin_ashi(Bar& bar, bool complete);
-    // One entry per retained HTF bucket when the run or the site requests projection.
-    // A forming last child gets its own partial update.
-    // Stream warmup and continuation never use these entries.
-    std::vector<HistoricalSecurityProjection> historical_projections;
+    // The HTF buckets around the present input when the run or the site requests projection.
+    // A forming last child gets its own partial update. The cursor counts from the run's
+    // first bucket. Stream warmup and continuation never use these entries.
+    PeriodsInHand<HistoricalSecurityProjection> historical_projections;
     std::size_t historical_projection_cursor = 0;
     // Dispatch only on the first input named by each entry.
     bool historical_projection_dispatched = false;
@@ -1715,9 +1715,9 @@ private:
     void init_security_eval_states_for_run(const std::string& effective_input_tf);
     void prepare_historical_security_lookahead_projections(
         const Bar* input_bars, int n_input, const std::string& effective_input_tf);
+    void read_projected_periods(SecurityEvalState&, PineSecurityEvalState&, bool start);
     bool feed_historical_request(PineRuntimeSecurityCursor&, const RuntimeContextEvent&,
-                                 std::int64_t previous_input,
-                                 const PineRuntimeSecurityCursor::Delivery&);
+        std::int64_t previous_input, const PineRuntimeSecurityCursor::Delivery&);
     void clear_historical_security_lookahead_projections();
     bool scheduler_feed_security_input(const Bar&, std::optional<std::int64_t> next_input_ms,
                                        bool calling_bar_complete,

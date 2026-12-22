@@ -1152,18 +1152,18 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         NativeExecutionConsumer::bound(*this).pump_ambient(), true);
 
     const auto projection_at_input = [&]() -> const HistoricalSecurityProjection* {
-        if (!historical_security_lookahead_projection_active_
-            || pine.historical_projections.empty()) return nullptr;
+        auto& held = pine.historical_projections;
+        if (!historical_security_lookahead_projection_active_ || held.empty()) return nullptr;
         // On a split feed, the first retained child is keyed by its first
         // auxiliary input, rather than by the chart bar's timestamp.
-        while (pine.historical_projection_cursor + 1 < pine.historical_projections.size()
-               && pine.historical_projections[pine.historical_projection_cursor + 1]
-                      .first_child_ms <= input_bar.timestamp) {
+        while (held.size() > 1 && held[1].first_child_ms <= input_bar.timestamp) {
+            // No reader asks for an ended period: [n] reads the request's own history.
+            held.erase(held.begin());
+            read_projected_periods(state, pine, false);
             ++pine.historical_projection_cursor;
             pine.historical_projection_dispatched = false;
         }
-        const auto& projection = pine.historical_projections[pine.historical_projection_cursor];
-        return projection.first_child_ms <= input_bar.timestamp ? &projection : nullptr;
+        return held.front().first_child_ms <= input_bar.timestamp ? &held.front() : nullptr;
     };
 
     // The new mode reads the same table, but never consumes an entry as a
@@ -1365,7 +1365,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // History before the first projected child runs on the request's own clock.
     if (!pine.separate_chart_publication && historical_security_lookahead_projection_active_
             && !pine.historical_projections.empty()
-            && input_bar.timestamp >= pine.historical_projections.front().first_child_ms) {
+            && input_bar.timestamp >= pine.historical_projections.first_child_ms) {
         const auto* projection = projection_at_input();
         state.feed_count++;
         if (!projection) return;
