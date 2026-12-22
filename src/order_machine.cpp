@@ -1859,7 +1859,7 @@ bool Machine::act(const Group& group, const Turn* filled, Round* round, Withdraw
     // still answers to its group only while it works on its lot.
     const auto withdraw_turns = [&](Ticket exit) {
         if (!round) return;
-        for (auto* list : {&round->turn, &round->later}) {
+        for (auto* list : {&round->turn, &round->later})
             for (std::size_t i = 0; i < list->size(); ++i) {
                 auto due = (*list)[i];
                 if (due.exit == exit && due.order.team && due.order.team == filled->order.team
@@ -1869,9 +1869,9 @@ bool Machine::act(const Group& group, const Turn* filled, Round* round, Withdraw
                     if (list == &round->turn) --round->pending;
                     due.order.place = 0;
                     list->set(i, due);
+                    round->collected.erase(exit); // made anew, it gets a turn again
                 }
             }
-        }
     };
     withdraw_turns(0);
     struct Survivor {
