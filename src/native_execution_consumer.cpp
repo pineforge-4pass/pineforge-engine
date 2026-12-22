@@ -13910,9 +13910,9 @@ bool NativeExecutionConsumer::stream_end(NativeStrategyHost& engine, bool finali
             return false;
         }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Stream)) return false;
-        if (input_mode_ == InputMode::ObservedTicks && !finalize_last_bar(engine)) return false;
-        const bool seal_session_tail =
-            finalize_partial_input_bar || input_mode_ != InputMode::Unselected || time_said_;
+        const bool heard = input_mode_ != InputMode::Unselected || time_said_;
+        if (heard && input_mode_ != InputMode::ConfirmedBars && !finalize_last_bar(engine)) return false;
+        const bool seal_session_tail = finalize_partial_input_bar || heard;
         if ((finalize_partial_input_bar && has_forming_)
             || (seal_session_tail && final_script_session_closed())) {
             PumpScope pump(*this);
