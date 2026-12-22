@@ -82,6 +82,10 @@ std::string str_format_time(long long timestamp_ms,
 std::string str_match(const std::string& source,
                       const std::string& regex_pattern);
 
+// The parts of the source between separators; an empty source is one empty
+// part. An empty separator gives one part for each UTF-16 unit of the source:
+// a character above U+FFFF is two units, and each half is held as its own
+// three-byte sequence.
 std::vector<std::string> str_split(const std::string& source,
                                    const std::string& separator);
 

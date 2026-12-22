@@ -1,5 +1,6 @@
 #include <pineforge/script_string.hpp>
 #include <pineforge/run_failure.hpp>
+#include "str_utils_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -335,13 +336,38 @@ std::string ScriptString::to_std_string() const {
     return result;
 }
 
+namespace {
+
+detail::TextUnit unit_at(const ScriptString& text, Size at) {
+    return detail::text_unit(at, [&](Size offset, char* bytes, std::size_t count) {
+        return text.read(offset, bytes, count);
+    });
+}
+
+// Where the part that begins at `start` ends: at the next separator or, when
+// the separator is empty, after one UTF-16 unit. npos marks the last part.
+Size part_end(const ScriptString& source, const ScriptString& separator, Size start) {
+    if (!separator.empty()) return source.find(separator, start);
+    const Size next = unit_at(source, start).next;
+    return next < source.size() ? next : ScriptString::npos;
+}
+
+} // namespace
+
 ScriptStringParts::iterator::iterator(const ScriptStringParts* owner, Size start)
     : owner_(owner), start_(start) {
     if (start != ScriptString::npos)
-        end_ = owner->separator_.empty() ? ScriptString::npos : owner->source_.find(owner->separator_, start);
+        end_ = part_end(owner->source_, owner->separator_, start);
 }
 ScriptString ScriptStringParts::iterator::operator*() const {
     if (!owner_ || start_ == ScriptString::npos) throw std::out_of_range("split iterator end");
+    if (owner_->separator_.empty()) {
+        const auto unit = unit_at(owner_->source_, start_);
+        // Half of a character is no slice of the source: a value of its own,
+        // which keeps the source's Store and owner.
+        if (unit.half)
+            return owner_->source_.substr(0, 0) + std::string_view(unit.bytes.data(), unit.size);
+    }
     return owner_->source_.substr(start_, end_ == ScriptString::npos ? end_ : end_ - start_);
 }
 ScriptStringParts::iterator& ScriptStringParts::iterator::operator++() {
@@ -350,7 +376,7 @@ ScriptStringParts::iterator& ScriptStringParts::iterator::operator++() {
         start_ = ScriptString::npos;
     } else {
         start_ = end_ + owner_->separator_.size();
-        end_ = owner_->source_.find(owner_->separator_, start_);
+        end_ = part_end(owner_->source_, owner_->separator_, start_);
     }
     return *this;
 }

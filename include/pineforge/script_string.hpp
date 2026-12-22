@@ -248,6 +248,8 @@ inline bool operator>=(const Text& a, const ScriptString& b) { return b.compare(
 // boundaries stay out of the heap. An external array consumer can ingest this
 // range (or for_each) without ever creating a vector of parts. Each yielded
 // slice is an independent value and survives destruction/mutation of the source.
+// An empty separator yields the source's UTF-16 units (see str_split); half of
+// a character is a new value, not a slice.
 class ScriptStringParts {
 public:
     class iterator {

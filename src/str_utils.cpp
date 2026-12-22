@@ -2,6 +2,7 @@
 #include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/order_action.hpp>
 #include <pineforge/run_failure.hpp>
+#include "str_utils_internal.hpp"
 #include "timezone.hpp"
 #include <charconv>
 #include <cmath>
@@ -927,18 +928,42 @@ void visit_str_format_time(long long timestamp_ms, std::string_view format,
 }
 
 // ---------- str.split ----------
+//
+// An empty separator splits into UTF-16 units; an empty source is one empty
+// part, as with any other separator.
+
+namespace {
+
+detail::TextUnit unit_at(std::string_view text, std::uint64_t at) {
+    return detail::text_unit(at, [&](std::uint64_t offset, char* bytes, std::size_t count) {
+        return text.copy(bytes, count, static_cast<std::size_t>(offset));
+    });
+}
+
+} // namespace
 
 void visit_str_split(std::string_view source, std::string_view separator,
                      const std::function<void(std::string_view, bool)>& emit, std::size_t window) {
     window = text_window(window);
-    for (;;) {
-        const auto pos = separator.empty() ? source.npos : source.find(separator);
-        auto field = source.substr(0, pos);
+    const auto emit_field = [&](std::string_view field) {
         while (field.size() > window) {
             emit(field.substr(0, window), false);
             field.remove_prefix(window);
         }
         emit(field, true);
+    };
+    if (separator.empty()) {
+        std::uint64_t at = 0;
+        do {
+            const auto unit = unit_at(source, at);
+            emit_field({unit.bytes.data(), unit.size});
+            at = unit.next;
+        } while (at < source.size());
+        return;
+    }
+    for (;;) {
+        const auto pos = source.find(separator);
+        emit_field(source.substr(0, pos));
         if (pos == source.npos) break;
         source.remove_prefix(pos + separator.size());
     }
@@ -946,10 +971,16 @@ void visit_str_split(std::string_view source, std::string_view separator,
 
 std::vector<std::string> str_split(const std::string& source,
                                         const std::string& separator) {
-    if (separator.empty()) {
-        return {source};
-    }
     std::vector<std::string> result;
+    if (separator.empty()) {
+        std::uint64_t at = 0;
+        do {
+            const auto unit = unit_at(source, at);
+            result.emplace_back(unit.bytes.data(), unit.size);
+            at = unit.next;
+        } while (at < source.size());
+        return result;
+    }
     size_t start = 0;
     size_t pos;
     while ((pos = source.find(separator, start)) != std::string::npos) {

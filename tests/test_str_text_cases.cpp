@@ -86,15 +86,20 @@ bool check(std::string_view rule) {
             && str_tostring(*store, 1.75, "mintick", -1) == "1.75";
     }
     if (rule == std::string_view{"split"}) {
-        // A byte regex can cut a UTF-8 sequence. Preserve the complete
-        // source, including valid text on both sides of the cut.
+        // A byte regex can cut a UTF-8 sequence. The cut bytes are one part,
+        // and the text on both sides of them keeps its own parts.
         const auto truncated = str_match(u8"中", "..");
         if (truncated.size() != 2) return false;
-        for (const auto& bytes : {truncated, "a" + truncated + "b"}) {
-            const auto parts = str_split(ScriptString(bytes), "");
-            if (str_split(bytes, "") != std::vector<std::string>{bytes}
-                || parts.size() != 1 || parts[0] != bytes) return false;
-        }
+        const auto whole = str_split(ScriptString(truncated), "");
+        if (str_split(truncated, "") != std::vector<std::string>{truncated}
+            || whole.size() != 1 || whole[0] != truncated) return false;
+        // expectation corrected: one part -> three parts, because an empty
+        // separator gives one part for each UTF-16 unit, as recorded on TradingView.
+        const auto mixed = "a" + truncated + "b";
+        const auto parts = str_split(ScriptString(mixed), "");
+        if (str_split(mixed, "") != std::vector<std::string>{"a", truncated, "b"}
+            || parts.size() != 3 || parts[0] != "a" || parts[1] != truncated
+            || parts[2] != "b") return false;
         const auto empty = str_split(ScriptString(""), "");
         // Recorded on TradingView (text reading).
         return str_split("", "").size() == 1 && empty.size() == 1;

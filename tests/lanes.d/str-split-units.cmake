@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_str_split_units)
+pineforge_add_unit_test(test_str_split_units)

@@ -61,8 +61,18 @@ void bytes_and_numbers(a5_fixture::Session& session) {
             require(left.find(right) == lhs.find(rhs), "string find changed");
             const auto actual = str_split(left, right);
             const auto expected = str_split(lhs, rhs);
-            require(!rhs.empty() || (expected.size() == 1 && expected.front() == lhs),
-                    "empty separator must preserve the complete byte string");
+            if (rhs.empty()) {
+                // expectation corrected: the whole text -> one part for each
+                // UTF-16 unit, because an empty separator splits into them, as
+                // recorded on TradingView. No byte is lost; the one four-byte
+                // character here comes back as its two halves, three bytes each.
+                std::string joined;
+                for (const auto& part : expected) joined += part;
+                require(joined == (lhs == "\xc3\xa9\xe4\xb8\xad\xf0\x9f\x99\x82"
+                                       ? std::string("\xc3\xa9\xe4\xb8\xad\xed\xa0\xbd\xed\xb9\x82")
+                                       : lhs),
+                        "empty separator lost or changed bytes");
+            }
             require(actual.size() == expected.size(), "split part count changed");
             for (std::size_t i = 0; i < expected.size(); ++i)
                 require(actual[i] == expected[i], "split part bytes changed");

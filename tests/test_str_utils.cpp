@@ -120,11 +120,16 @@ void test_split() {
         CHECK_EQ(parts2[0], "hello", "no-match split returns source");
     }
 
-    // Empty separator returns [source]
+    // expectation corrected: 1 part -> 5 parts, because an empty separator gives
+    // one part for each UTF-16 unit, as recorded on TradingView.
     auto parts3 = pine_str_split("hello", "");
-    CHECK(parts3.size() == 1, "empty separator returns 1 part");
-    if (parts3.size() == 1) {
-        CHECK_EQ(parts3[0], "hello", "empty separator returns source");
+    CHECK(parts3.size() == 5, "empty separator returns one part per letter");
+    if (parts3.size() == 5) {
+        CHECK_EQ(parts3[0], "h", "empty separator part 0");
+        CHECK_EQ(parts3[1], "e", "empty separator part 1");
+        CHECK_EQ(parts3[2], "l", "empty separator part 2");
+        CHECK_EQ(parts3[3], "l", "empty separator part 3");
+        CHECK_EQ(parts3[4], "o", "empty separator part 4");
     }
 }
 
