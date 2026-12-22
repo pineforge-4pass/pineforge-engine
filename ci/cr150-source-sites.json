@@ -5840,6 +5840,28 @@
   },
   {
    "file": "include/pineforge/engine.hpp",
+   "symbol": "regular_hours",
+   "scope": [
+    "namespace pineforge #1",
+    "struct SymInfo #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "extended_hours",
+   "scope": [
+    "namespace pineforge #1",
+    "struct SymInfo #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
    "symbol": "key",
    "scope": [
     "namespace pineforge #1",
@@ -10729,6 +10751,30 @@
   {
    "file": "include/pineforge/native_run_spec.hpp",
    "symbol": "session_kind",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace native_run_spec_v4 #1",
+    "struct NativeRunSpec #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/native_run_spec.hpp",
+   "symbol": "regular_hours",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace native_run_spec_v4 #1",
+    "struct NativeRunSpec #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/native_run_spec.hpp",
+   "symbol": "extended_hours",
    "scope": [
     "namespace pineforge #1",
     "inline namespace native_run_spec_v4 #1",
@@ -15657,6 +15703,28 @@
    ],
    "cls": "decl",
    "spelling": "std :: optional < std :: string >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_strategy_host.hpp",
+   "symbol": "regular_hours",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct SymbolFacts #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_strategy_host.hpp",
+   "symbol": "extended_hours",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct SymbolFacts #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
    "ordinal": 1
   },
   {
@@ -40950,6 +41018,30 @@
   },
   {
    "file": "src/source/order_link_book.cpp",
+   "symbol": "<temp:string>",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "native_order :: ExecutionAppliedEvent OrderLink :: Run :: settle ( const order_machine :: Fill & fill , pine :: orders :: Sender sender , bool whole_child ) #1",
+    "switch ( note . kind ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_book.cpp",
+   "symbol": "<temp:string>",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "native_order :: ExecutionAppliedEvent OrderLink :: Run :: settle ( const order_machine :: Fill & fill , pine :: orders :: Sender sender , bool whole_child ) #1",
+    "switch ( note . kind ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: string",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/order_link_book.cpp",
    "symbol": "survivors",
    "scope": [
     "namespace pineforge :: source #1",
@@ -44134,6 +44226,17 @@
   },
   {
    "file": "src/source/pine_security_eval.cpp",
+   "symbol": "tf",
+   "scope": [
+    "namespace pineforge #2",
+    "auto source :: PineStrategyHost :: request_rows ( const internal :: RequestedBar & bar ) const -> std :: array < RequestRows , 3 > #1"
+   ],
+   "cls": "assign",
+   "spelling": "tf = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_security_eval.cpp",
    "symbol": "pro_name_listings",
    "scope": [
     "namespace pineforge #3",
@@ -46191,47 +46294,14 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "struct source :: PineStrategyHost :: RequestedSession #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "session",
    "scope": [
     "namespace pineforge #1",
-    "source :: PineStrategyHost :: RequestedSession & source :: PineStrategyHost :: requested_session ( const ForeignSecuritySite & site ) const #1"
+    "source :: PineStrategyHost :: RequestedSession & source :: PineStrategyHost :: requested_session ( ) const #1"
    ],
    "cls": "alloc",
    "spelling": "make_shared",
    "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "const source :: PineStrategyHost :: SessionFlags & source :: PineStrategyHost :: requested_session_flags ( const ForeignSecuritySite & site ) const #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "const source :: PineStrategyHost :: SessionFlags & source :: PineStrategyHost :: requested_session_flags ( const ForeignSecuritySite & site ) const #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 2
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
@@ -47401,6 +47471,19 @@
    ],
    "cls": "decl",
    "spelling": "std :: vector < std :: string >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/str_utils.cpp",
+   "symbol": "result",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: vector < std :: string > str_split ( const std :: string & source , const std :: string & separator ) #1",
+    "if ( separator . empty ( ) ) #1",
+    "do #1"
+   ],
+   "cls": "grow",
+   "spelling": "result . emplace_back ( . . . )",
    "ordinal": 1
   },
   {
