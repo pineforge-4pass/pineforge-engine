@@ -1558,7 +1558,7 @@ def overlay_half(root: Path, removed_dirs, removed_files, pin_rows, profiles,
     recorded_shards, recorded_markers = recorded_refusal_shards(
         root, removed_dirs, removed_files)
     overlay_runner = registered(root / 'runner/CMakeLists.txt', overlay_world,
-                                PROFILES['release'], root)
+                                PROFILES['native'], root)
     derived_shards = sorted(
         name for name in overlay_runner.rows
         if name.startswith(REFUSAL_SHARD_PREFIX))
@@ -1566,7 +1566,7 @@ def overlay_half(root: Path, removed_dirs, removed_files, pin_rows, profiles,
     recorded_only = sorted(set(recorded_shards) - set(derived_shards))
     derived_only = sorted(set(derived_shards) - set(recorded_shards))
     print(f'  refusal-shard drift: recorded {len(recorded_shards)} rows; the '
-          f'split over the live tree (runner/CMakeLists.txt, release profile, '
+          f'split over the live tree (runner/CMakeLists.txt, native profile, '
           f'present branch) produces {len(derived_shards)}')
     for name in recorded_only:
         fail(f'the recorded refusal-shard row {name} is not produced by the '
