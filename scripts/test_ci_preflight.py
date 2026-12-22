@@ -2294,10 +2294,7 @@ class WorkflowEventFleets(unittest.TestCase):
                 ('GKE pins', ci_preflight.GKE_JOB_RUNNERS),
                 ('release pins', ci_preflight.RELEASE_JOB_RUNNERS)):
             with self.subTest(inventory=name):
-                # The rule for macos.yml is here before its workflow, because the
-                # rules of main judge the workflows of a pull request.
-                ahead = {'macos.yml'} if name == 'hosted and GKE pins' else set()
-                self.assertEqual(set(inventory) - workflows.keys(), ahead)
+                self.assertEqual(set(inventory) - workflows.keys(), set())
         action_sources = {
             path.relative_to(ROOT).as_posix()
             for path in (ROOT / '.github/actions').rglob('*')

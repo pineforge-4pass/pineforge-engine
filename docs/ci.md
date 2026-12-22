@@ -12,6 +12,7 @@ The current PR admission and post-merge trigger map is:
 | `ci-post.yml` proof jobs | Not triggered | Not triggered | Release and Debug smoke on amd64 and arm64, an ASan and UBSan smoke, the parity subset and the required x86 build; the full profiles run in the lab's verify (see "Where the full suites run") |
 | `corpus-parity.yml` | Not triggered | Not triggered | The post-merge subset; the full parity is the lab's `parity` step, and a manual dispatch can still run it |
 | `docs.yml` | Documentation build except `.github/**`-only changes | Skipped by its path filter | Documentation build on its own trigger |
+| `macos.yml` | Hosted macOS build of the library and the tutorial's strategies, when the build files, `include`, `src` or `tutorial` change | Skipped by its path filter unless `macos.yml` itself changes | Not triggered |
 | `gke-pr / build-arm` | Hosted arm64 Debug smoke (the PR smoke target and the `fast` label) when `arm_relevant=true` | Skipped | Not triggered |
 
 The admission workflow is defined on `main` and runs on hosted `ubuntu-24.04`
@@ -1778,6 +1779,7 @@ The native matrix is exactly `1..4` with `--ctest-shard I/4`; live sanitizers ar
 | `docs-post.yml` | Push to `main`, dispatch | `authz` and credentialed `build`: `ubuntu-24.04` |
 | `release.yml` | Dispatch from `main`; the toolchain caller additionally checks its ref | `release`, `prebuilt-x86`, `upload` and `notify-hub`: hosted `ubuntu-24.04`; `prebuilt-arm`: hosted `ubuntu-22.04-arm` |
 | `prebuilt-hosted-diagnostic.yml` | Same-repository PRs to `main` | `observe`: hosted `ubuntu-24.04`, read-only host observations |
+| `macos.yml` | Same-repository PRs to `main` that change the build files, `include`, `src` or `tutorial` | `build`: hosted `macos-26`; builds the library, links the tutorial's strategies and runs them |
 | `promote-baseline.yml` | Push to `main`, dispatch from `main` | `promote-guard` and `promote`: `ubuntu-24.04` |
 | `release-ruleset-probe.yml` | Dispatch from `main` | `authz` and `probe`: `ubuntu-24.04` |
 
@@ -1789,7 +1791,7 @@ the exact hosted image of each pinned job or the exact native profile runner mat
 Fork PRs on hosted runners run without our secrets, so the VM-only fork-refusal hook is not needed.
 Pinned verification jobs carry no deployment secrets, effective id-token permissions or environment and declare no job container or services; pull_request workflows cannot name `gke-*` or `gkp-*` routing. All current workflow jobs use hosted images and need no runner-group entry. The exact legacy isolated and hosted-matrix release forms remain admitted for rollback; restoring a protected route also requires its live group membership and committed mirror entry.
 Retired GCP main/post labels and paid larger-runner labels remain refused.
-The contract also admits the job `build` of `macos.yml` on `macos-26`, without a credential. The workflow follows in a change of its own, because the rules of `main` judge the workflows of a pull request.
+The contract admits `macos-26` for one job only, `build` of `macos.yml`, without a credential. It links the tutorial's strategies with every object of the library loaded, because Apple's linker refuses names that a Linux link leaves open. It runs no test suite.
 
 The four post build checks are `build (ubuntu-24.04, Release)`,
 `build (ubuntu-24.04, Debug)`, `build (ubuntu-24.04-arm, Release)` and
