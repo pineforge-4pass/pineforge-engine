@@ -607,7 +607,7 @@ std::vector<Json> batch_documents(const Fixture& fixture, std::uint64_t interval
     auto release = reinterpret_cast<decltype(&report_free)>(symbol("report_free"));
     if (!release)
         release = oracle_symbol<decltype(&report_free)>(library.get(), "strategy_native_report_free_v1");
-    const auto warmup = history(read_file(fixture.warmup), true);
+    const auto warmup = history(read_file(fixture.warmup));
     require(begin(state.get(), warmup.data(), static_cast<int>(warmup.size()), "1", "1") == 0,
             "batch oracle warmup failed");
     clear(state.get());

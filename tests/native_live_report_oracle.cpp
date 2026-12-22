@@ -101,7 +101,7 @@ int main(int argc, char** argv) {
             }
         }
         if (retain(state)) throw std::runtime_error("oracle event retention failed");
-        auto bars = history(read_text(argv[2]), input_tf != "1" || calendar_check || !aggregate_csv.empty());
+        auto bars = history(read_text(argv[2]));
         if (!aggregate_csv.empty()) {
             const auto calendar = pineforge::native_calendar::parse_session(config.at("session").text(), config.at("timezone").text());
             const auto clock = pineforge::native_calendar::parse_timeframe(argv[3]);

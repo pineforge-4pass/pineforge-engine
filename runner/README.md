@@ -833,10 +833,10 @@ Pine strategies use **chart-timeframe input**: input and script timeframes
 must match in both bars and ticks modes, including warmup. Omit `--input-tf`
 to use `--script-tf`, or specify that same clock explicitly. For example,
 `--input-tf 1 --script-tf 15` is refused before a ledger exists; supply
-15-minute warmup/feed bars and omit `--input-tf` instead. Script/input `1`
-is unchanged: warmup remains contiguous at 60-second intervals, including
-closed-session minutes, and the engine guards live and replayed minute input.
-Other chart warmup timestamps are nonnegative Unix milliseconds, aligned
+15-minute warmup/feed bars and omit `--input-tf` instead. One minute follows
+the same rule as every other chart timeframe: a bar of the closed market is
+refused in the warmup and in the feed, and the refusal names its timestamp.
+Chart warmup timestamps are nonnegative Unix milliseconds, aligned
 and contiguous at the input clock on the configured session calendar;
 prices are positive finite values and volume is nonnegative. Provide at
 least one complete chart bar. Confirmed feeds must deliver actual chart OHLCV
@@ -897,9 +897,14 @@ host-sized terms, exact reversal, and a selected current-point close.
 
 ### Upgrading from 1-minute input
 
-One-minute Pine deployments retain their deployment identity and existing
-session-close handling. Existing input-1/coarser-script ledgers are refused
-instead of silently migrated. Stop the old deployment, inspect its delivery
+One-minute Pine deployments retain their deployment identity, and their ledgers
+go on, unless the warmup or the feed holds minutes of the closed market. Such a
+ledger is refused, and the refusal names the first of these minutes: take them
+out of the warmup file and the feed, and begin a new ledger. Unsent actions of
+the old one can still be delivered by the previous runner.
+
+Existing input-1/coarser-script ledgers are refused
+instead of silently migrated. In both cases stop the old deployment, inspect its delivery
 status, and resolve or deliberately redeliver failed/unsent actions using
 the old ledger and deployment identity. For phase-A ledgers that have never
 been resumed by a routing-aware runner, drain and reconcile using the previous

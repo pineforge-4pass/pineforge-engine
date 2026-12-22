@@ -37,11 +37,13 @@ def chart_rows(timeframe, session=False, timezone="UTC"):
     starts = []
     zone = ZoneInfo("America/New_York" if session else timezone)
     if session:
+        # A 15-minute day has 26 bars. A minute day has 20, so that the warmup crosses the weekend there too.
+        minutes, count = (1, 20) if timeframe == "1" else (15, 26)
         day = datetime(2025, 3, 7, 9, 30, tzinfo=zone)
         while len(starts) < 96:
             if day.weekday() < 5:
-                starts.extend(int((day + timedelta(minutes=15 * index)).timestamp() * 1000)
-                              for index in range(26))
+                starts.extend(int((day + timedelta(minutes=minutes * index)).timestamp() * 1000)
+                              for index in range(count))
             day += timedelta(days=1)
     elif timeframe in ("D", "W"):
         day = datetime(2025, 3, 3, tzinfo=zone)
@@ -59,9 +61,10 @@ def chart_rows(timeframe, session=False, timezone="UTC"):
 
 
 def config_for(timeframe, session=False, timezone="UTC"):
+    hours = "0930-0950:23456" if timeframe == "1" else "0930-1600:23456"
     return dict(symbol="TEST:EXAMPLE", script_tf=timeframe,
                 timezone="America/New_York" if session else timezone,
-                chart_timezone="UTC", session="0930-1600:23456" if session else "24x7",
+                chart_timezone="UTC", session=hours if session else "24x7",
                 syminfo=[["mintick", "0.25"], ["pointvalue", "2.5"], ["qty_step", "0.001"]],
                 inputs=[], overrides=[["commission_value", "0.1"], ["slippage", "1"]])
 
@@ -258,37 +261,58 @@ def refusals(root, runner, library):
         assert not ledger.exists() and not Path(str(ledger) + ".lock").exists()
 
 
-def legacy_minute_session(root, runner, library):
-    zone = ZoneInfo("America/New_York")
-    start = int(datetime(2025, 1, 6, 15, 0, tzinfo=zone).timestamp() * 1000)
-    rows = [{**bar, "ts_open": start + index * 60000}
-            for index, bar in enumerate(chart_rows("1"))]
-    warmup, feed = root / "minute-session.csv", root / "minute-session.jsonl"
-    write_csv(warmup, rows[:72])
-    write_events(feed, [dict(type="bar", bar=bar) for bar in rows[72:]])
-    config = config_for("1", True)
+def minute_refusals(root, runner, library):
+    """A chart of one minute keeps the rule of every other chart (runner/README.md, "Pine strategies use
+    chart-timeframe input"), and the refusal names the first minute of the closed market."""
+    minutes = chart_rows("1", True)[:20]  # Friday from 09:30 to 09:49, all its trading minutes.
+    closing = minutes[-1]["ts_open"] + 60000
+    closed = {**minutes[-1], "ts_open": closing}
+    around = chart_rows("1")[:24]
+    early = {**around[22], "ts_open": around[22]["ts_open"] - 30000}
+    cadence = "input bar cadence must follow the configured input timeframe and session calendar: "
+    warmup, feed = root / "minute.csv", root / "minute.jsonl"
 
-    def execute(executable, name):
-        ledger = root / f"minute-session-{name}.sqlite"
-        command = [executable, "run", "--strategy", library, "--warmup", warmup,
-                   "--feed", feed, "--ledger", ledger, "--mode", "bars"] + config_args(config)
-        checked(command + ["--max-events", "7"])
-        with sqlite3.connect(ledger) as database:
-            assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 7
-        checked(command)
-        report = checked([executable, "report", "--ledger", ledger])
-        checked(command)
-        equal(report, checked([executable, "report", "--ledger", ledger]), "closed-minute recovery")
-        with sqlite3.connect(ledger) as database:
-            assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 24
-            events = [json.loads(row[0]) for row in database.execute("SELECT payload FROM events ORDER BY ordinal")]
-        return report, events
+    def run(name, session, warm, live):
+        ledger = root / f"minute-{name}.sqlite"
+        write_csv(warmup, warm)
+        write_events(feed, [dict(type="bar", bar=bar) for bar in live])
+        command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
+                   "--ledger", ledger, "--mode", "bars"] + config_args(config_for("1", session))
+        return ledger, subprocess.run(list(map(str, command)), text=True, capture_output=True)
 
-    actual = execute(runner, "current")
-    reference_runner = os.environ.get("PINEFORGE_LEGACY_RUNNER")
-    if reference_runner:
-        equal(execute(reference_runner, "main"), actual, "engine-main closed-minute startup/replay")
-    print("LEGACY 1m/1m session-close warmup/feed/restart/replay PASS", flush=True)
+    for name, session, warm, live, text in (
+            ("closed-warmup", True, [*minutes, closed], [],
+             "native warmup bar is not aligned to the configured calendar; warmup must contain chart bars at the "
+             "input timeframe, labelled at session-aware opening times. The market is closed at timestamp "
+             f"{closing}. A ledger begun with such a bar cannot go on: begin a new one"),
+            ("gap-warmup", False, around[::2], [], "native warmup has an in-session gap"),
+            ("closed-feed", True, minutes, [closed], f"{cadence}the market is closed at timestamp {closing}"),
+            ("gap-feed", False, around[:22], [around[23]],
+             f"{cadence}the first missing bar opens at 2025-01-01 00:22 (UTC). If the market was closed, add a day "
+             "off to the run's session_holidays, or a short day with its hours to its session_corrections."),
+            ("early-feed", False, around[:22], [early],
+             f"{cadence}timestamp {early['ts_open']} does not follow {around[21]['ts_open']}")):
+        ledger, result = run(name, session, warm, live)
+        require_refusal(result, "pineforge-live: " + text)
+        if live:
+            with sqlite3.connect(ledger) as database:
+                assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 0, name
+        else:
+            assert not ledger.exists(), name
+
+    # 1.16.0 took minutes of the closed market. Monday's first bar becomes the one it could have recorded.
+    monday = chart_rows("1", True)[20]
+    ledger, result = run("recorded", True, minutes[:19], [minutes[19], monday])
+    assert result.returncode == 0, result.stderr
+    with sqlite3.connect(ledger) as database:
+        (text,) = database.execute("SELECT canonical_json FROM inputs WHERE input_index=1").fetchone()
+        recorded = text.replace(str(monday["ts_open"]), str(closing))
+        assert recorded != text, text
+        database.execute("UPDATE inputs SET canonical_json=? WHERE input_index=1", (recorded,))
+    ledger, result = run("recorded", True, minutes[:19], [minutes[19], closed])
+    require_refusal(result, f"pineforge-live: {cadence}the market is closed at timestamp {closing} "
+                            "(the ledger holds this bar and cannot go on: begin a new one)")
+    print("one-minute chart: closed minutes and gaps refused in warmup, feed and ledger PASS", flush=True)
 
 
 def main():
@@ -297,7 +321,6 @@ def main():
     parser.add_argument("oracle")
     parser.add_argument("library")
     parser.add_argument("--engine-only", action="store_true")
-    parser.add_argument("--legacy-minute-only", action="store_true")
     parser.add_argument("--timeframe", choices=("1", "5", "7", "15", "60", "120", "D", "W"))
     parser.add_argument("--split", type=int, default=24)
     parser.add_argument("--output-dir", type=Path)
@@ -305,19 +328,16 @@ def main():
     with tempfile.TemporaryDirectory(prefix="chart-input-") as temporary:
         root = args.output_dir or Path(temporary)
         root.mkdir(parents=True, exist_ok=True)
-        if args.legacy_minute_only:
-            legacy_minute_session(root, args.runner, args.library)
-            return
         clocks = ((args.timeframe, False),) if args.timeframe else (
             ("1", False), ("5", False), ("15", False), ("60", False), ("120", False),
-            ("15", True), ("D", False), ("W", False))
+            ("1", True), ("15", True), ("D", False), ("W", False))
         for timeframe, session in clocks:
             target = root / f"{timeframe}-{session}"
             target.mkdir(exist_ok=True)
             prove(target, args.runner, args.oracle, args.library, timeframe, session, args.engine_only, args.split)
         if not args.engine_only:
             refusals(root, args.runner, args.library)
-            legacy_minute_session(root, args.runner, args.library)
+            minute_refusals(root, args.runner, args.library)
     print("chart-input contract PASS", flush=True)
 
 

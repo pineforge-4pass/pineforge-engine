@@ -195,8 +195,7 @@ void native_history_gaps() {
     std::vector<pf_bar_t> mid{bar(0), bar(150000)};
     CHECK(throws_containing([&] { require_native_warmup(n, mid); }, "aligned"));
     const auto csv = history("timestamp,open,high,low,close,volume\n"
-                             "0,100,102,99,101,4\n300000,100,102,99,101,4\n",
-                             true);
+                             "0,100,102,99,101,4\n300000,100,102,99,101,4\n");
     CHECK(csv.size() == 2);
 }
 

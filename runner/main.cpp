@@ -1041,15 +1041,10 @@ struct Cursor {
 };
 struct InputGap : std::runtime_error { using std::runtime_error::runtime_error; };
 struct FinalLedgerError : std::runtime_error { using std::runtime_error::runtime_error; };
-// Pine 1m/1m keeps the pre-chart-delivery handling exactly: the contiguous
-// minute warmup, no runner cadence check and the engine's own one-minute guard.
-bool pine_minute_input(const Config& config) {
-    return !config.native.present && config.input_tf == "1" && config.script_tf == "1";
-}
-// Chart delivery is the Pine path with input equal to a coarser script clock;
-// hand-written --native-config modules keep their one-minute input rule.
+// Chart delivery is the Pine path: warmup and feed follow the script clock's
+// calendar. Hand-written --native-config modules keep their one-minute input rule.
 bool chart_delivery(const Config& config) {
-    return !config.native.present && !pine_minute_input(config);
+    return !config.native.present;
 }
 pineforge::native_calendar::NativeInterval input_interval(const Config& config, std::int64_t timestamp) {
     const auto interval = pineforge::native_calendar::interval_containing(
@@ -1099,11 +1094,18 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         // The engine's calendar answers here as it did for the warmup.
         if (chart_delivery(c)
             && !pineforge::native_calendar::follows_without_gap(*c.input_calendar, c.input_symbol, *c.input_clock,
-                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo))
-            throw InputGap(pineforge::native_calendar::gap_text(
-                "input bar cadence must follow the configured input timeframe and session calendar",
-                *c.input_calendar, pineforge::native_calendar::missing_bar(*c.input_calendar, c.input_symbol,
-                    *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo)));
+                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo)) {
+            std::string words = "input bar cadence must follow the configured input timeframe and session calendar";
+            const auto missing = pineforge::native_calendar::missing_bar(*c.input_calendar, c.input_symbol,
+                *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo);
+            if (!missing) {  // It came before the next bar is due.
+                const auto at = "timestamp " + std::to_string(b.timestamp);
+                words += pineforge::native_calendar::in_session(*c.input_calendar, b.timestamp)
+                    ? ": " + at + " does not follow " + std::to_string(cursor.bar_timestamp)
+                    : ": the market is closed at " + at;
+            }
+            throw InputGap(pineforge::native_calendar::gap_text(words.c_str(), *c.input_calendar, missing));
+        }
         s.check(s.bar(s.state, &b));
         cursor.bar_timestamp = b.timestamp;
     } else if (type == "time") {
@@ -1477,7 +1479,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
     }
     const bool counted = c.counts_memory();
     WarmupFile original;
-    if (!counted) original = read_warmup(c.warmup, MAX_ARTIFACT, !pine_minute_input(c));
+    if (!counted) original = read_warmup(c.warmup, MAX_ARTIFACT);
     ArtifactDigests artifacts{original.sha256, file_sha256(c.strategy, MAX_ARTIFACT)};
     strategy.load(c.strategy, c.max_output_series, c.list_ends, c.memory_limit);
     if (file_sha256(c.strategy, MAX_ARTIFACT) != artifacts.library)
@@ -1492,8 +1494,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
         // The number stands before the first bar is read.
         strategy.configure(c);
         if (!admit_memory(c, strategy, targets.size(), memory)) return 0;
-        original = read_warmup(c.warmup, MAX_ARTIFACT, !pine_minute_input(c),
-                               static_cast<std::size_t>(memory->bars()));
+        original = read_warmup(c.warmup, MAX_ARTIFACT, static_cast<std::size_t>(memory->bars()));
         artifacts.warmup = original.sha256;
     }
     if (original.refused) std::rethrow_exception(original.refused);
@@ -1785,12 +1786,18 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
             ledger_final = row->canonical_json == kStreamEndRecord;
         const auto parsed_input = parse_json(row->canonical_json);
         std::vector<Event> events;
-        if (c.order_events) {
-            events = apply_record_with_order_events(
-                strategy, c, cursor, parsed_input, deployment, order_event_tracker);
-        } else {
-            apply_record(strategy, c, cursor, parsed_input);
-            events = actions(strategy, c, deployment);
+        try {
+            if (c.order_events) {
+                events = apply_record_with_order_events(
+                    strategy, c, cursor, parsed_input, deployment, order_event_tracker);
+            } else {
+                apply_record(strategy, c, cursor, parsed_input);
+                events = actions(strategy, c, deployment);
+            }
+        } catch (const InputGap& gap) {
+            // A one-minute ledger of 1.16.0 can hold minutes of a closed market.
+            throw std::runtime_error(std::string(gap.what()) +
+                " (the ledger holds this bar and cannot go on: begin a new one)");
         }
         if (row->state_hash != std::to_string(strategy.state_hash()) ||
             events.size() != row->events.size())

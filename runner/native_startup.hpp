@@ -64,9 +64,9 @@ struct WarmupFile {
     std::exception_ptr refused;
 };
 // rows: how many there are, where that was counted before.
-WarmupFile read_warmup(const std::string& path, std::size_t limit, bool native,
+WarmupFile read_warmup(const std::string& path, std::size_t limit,
                        std::optional<std::size_t> rows = std::nullopt);
-std::vector<pf_bar_t> history(const std::string& csv, bool native = false);
+std::vector<pf_bar_t> history(const std::string& csv);
 void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars);
 // One step of require_chart_calendar's walk over a daily, multi-day or weekly
 // chart on a calendar without daylight saving: may the chart period `next`,

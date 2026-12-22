@@ -185,8 +185,8 @@ daily/weekly calendars are refused by name. This runner policy does not
 change the direct engine API's independently configured input clock.
 Keep the configured session/timezone when choosing a supported chart.
 See [Upgrading from 1-minute input](../../runner/README.md#upgrading-from-1-minute-input)
-for old-ledger delivery and external-position reconciliation. Script/input
-`1` retains its contiguous minute warmup, including closed-session minutes.
+for old-ledger delivery and external-position reconciliation. One minute
+follows the same rule as every other chart: bars of the closed market are refused.
 
 - Warmup bars must be strictly increasing, confirmed, and aligned to the
   input timeframe and session calendar. The first normalized trade belongs

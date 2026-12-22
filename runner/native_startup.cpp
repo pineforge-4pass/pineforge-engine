@@ -495,7 +495,6 @@ namespace {
 // The rows of a warmup CSV, handed over in pieces of any size. Of the text only
 // a line whose end has not come yet is kept.
 class WarmupRows {
-    const bool native_;
     bool header_ = false;
     std::string begun_;
     std::vector<pf_bar_t> bars_;
@@ -535,21 +534,14 @@ class WarmupRows {
         if (stamp < 0 || b.low <= 0 || b.high < std::max(b.open, b.close) ||
             b.low > std::min(b.open, b.close) || b.high < b.low || b.volume < 0)
             throw std::runtime_error("invalid warmup bar");
-        if (!native_) {
-            if (stamp % 60000 || stamp > INT64_MAX - 60000)
-                throw std::runtime_error("invalid warmup bar");
-            if (!bars_.empty() && stamp != bars_.back().timestamp + 60000)
-                throw std::runtime_error("warmup must contain contiguous confirmed 1m bars");
-        } else if (!bars_.empty() && stamp <= bars_.back().timestamp) {
+        if (!bars_.empty() && stamp <= bars_.back().timestamp)
             throw std::runtime_error("native warmup timestamps must be strictly increasing");
-        }
         bars_.push_back(b);
         if (bars_.size() >= static_cast<std::size_t>(INT_MAX))
             throw std::runtime_error("too many warmup rows");
     }
 
 public:
-    explicit WarmupRows(bool native) : native_(native) {}
     void reserve(std::size_t rows) { bars_.reserve(rows); }
     void add(std::string_view text) {
         for (;;) {
@@ -595,10 +587,10 @@ std::size_t most_rows(const std::string& path, std::size_t limit) {
 
 }  // namespace
 
-WarmupFile read_warmup(const std::string& path, std::size_t limit, bool native,
+WarmupFile read_warmup(const std::string& path, std::size_t limit,
                        std::optional<std::size_t> counted) {
     WarmupFile file;
-    WarmupRows rows(native);
+    WarmupRows rows;
     // Room for every row at once: an array that grows holds the rows twice for
     // a moment. A pipe can be read only once, so there it has to grow.
     std::error_code none;
@@ -625,8 +617,8 @@ WarmupFile read_warmup(const std::string& path, std::size_t limit, bool native,
     return file;
 }
 
-std::vector<pf_bar_t> history(const std::string& csv, bool native) {
-    WarmupRows rows(native);
+std::vector<pf_bar_t> history(const std::string& csv) {
+    WarmupRows rows;
     rows.add(csv);
     return rows.finish();
 }
@@ -666,8 +658,15 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     case pineforge::NativeInputPreflightError::InSessionGap:
         throw std::runtime_error("native warmup has an in-session gap");
     case pineforge::NativeInputPreflightError::Unaligned:
-    case pineforge::NativeInputPreflightError::OffGridLabel:
-        throw std::runtime_error("native warmup bar is not aligned to the configured calendar; warmup must contain chart bars at the input timeframe, labelled at session-aware opening times");
+    case pineforge::NativeInputPreflightError::OffGridLabel: {
+        std::string text = "native warmup bar is not aligned to the configured calendar; warmup must contain chart bars at the input timeframe, labelled at session-aware opening times";
+        // No interval of the calendar holds an unaligned bar.
+        if (result.error == pineforge::NativeInputPreflightError::Unaligned)
+            text += ". The market is closed at timestamp " +
+                    std::to_string(bars[static_cast<std::size_t>(result.index)].timestamp) +
+                    ". A ledger begun with such a bar cannot go on: begin a new one";
+        throw std::runtime_error(text);
+    }
     case pineforge::NativeInputPreflightError::OverlappingSlot:
         throw std::runtime_error("native warmup input intervals overlap");
     case pineforge::NativeInputPreflightError::NotStrictlyIncreasing:
