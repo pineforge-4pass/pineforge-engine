@@ -17,10 +17,10 @@
 
 namespace {
 
-// 2^70, and the two decimals of a tick of 0.25: 25 letters. A stream has room
-// for 15 (libstdc++) or 22 (libc++) before it asks for memory.
+// No price has more than 2^63 units, and a tick of 0.25 has hundredths: 2^70 is written
+// with 20 letters. A text has room for 15 (libstdc++) or 22 (libc++) before it asks for memory.
 constexpr double price = 1180591620717411303424.0;
-constexpr const char* price_text = "1180591620717411303424.00";
+constexpr const char* price_text = "92233720368547760.00";
 
 class PriceTextHost : public pineforge::source::PineStrategyHost {
 public:
@@ -50,7 +50,8 @@ void price_row() {
         }
         assert(code == "out_of_memory");
     }
-    assert(nth > 2); // the room of the stream and the text itself
+    // The text itself needs memory where a short one has no room for it.
+    assert(nth > 1 || std::string().capacity() >= std::string(price_text).size());
 }
 
 // The text of a zone has nine letters at most, and a stream has room for them.

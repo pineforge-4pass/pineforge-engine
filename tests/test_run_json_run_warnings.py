@@ -342,6 +342,8 @@ def test_strategy_docker_report_keeps_optional_warnings(tmp_path, monkeypatch, p
     expected = {
         "trades": [], "net_profit": 12.5, "input_bars_processed": 5,
         "trace": [], "trace_names": [], "broker_state_hash": [], "equity_curve_time_ms": [],
+        # This report names no capital and no largest win or loss in percent.
+        "initial_capital": None, "largest_win_pct": None, "largest_loss_pct": None,
     }
     if payload is CANONICAL:
         expected["diagnostics"] = {"warnings": [WARNING]}
