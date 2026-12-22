@@ -2227,14 +2227,15 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         return interval->open_ms <= instant && instant < interval->next_period_open_ms;
     };
     // A finer input belongs to its calling chart bar. A separate chart
-    // bar outside every piece cannot keep a daily request open.
+    // bar outside every piece cannot keep a daily request open. The day can
+    // end a chart bar early, so the next day can open inside its width.
     const auto leaves_period = [&](int64_t successor) {
         if (cal_period == CalendarPeriod::DAY && s.confirmation.confirm
             && input_seconds > 0 && input_seconds < kSecPerDay) {
-            if (calling_close_ms ? successor < *calling_close_ms
-                                 : reaches_close(input_bar.timestamp, input_seconds * 1000 - 1, successor))
-                return false;
-            if (!internal::TradingCalendarScope::holds_chart_open(successor, atz, asess)) return true;
+            const bool same_chart_bar = calling_close_ms ? successor < *calling_close_ms
+                : reaches_close(input_bar.timestamp, input_seconds * 1000 - 1, successor);
+            if (!same_chart_bar
+                && !internal::TradingCalendarScope::holds_chart_open(successor, atz, asess)) return true;
         }
         return interval ? !in_interval(successor) : changes(input_bar.timestamp, successor);
     };

@@ -321,7 +321,8 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
                 // A historical projection needs the first chart input of its period
                 // even when that input has no finer bars. Calendar-only widths are -1.
                 chart_bucket_input = (!site.lookahead_on || !site.historical_projections.empty())
-                    && (requested_seconds == -1 || requested_seconds > script_tf_seconds_);
+                    && (requested_seconds == -1 || requested_seconds > script_tf_seconds_
+                        || internal::joined_by_calendar(state.tf, script_tf_));
             }
         }
         if (!chart_series && !chart_bucket_input) {

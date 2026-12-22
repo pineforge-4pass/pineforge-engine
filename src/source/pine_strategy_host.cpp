@@ -3617,8 +3617,10 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     // no multiple of them reads each bar as it is, as a registered one does.
     const bool whole_bars = !lower_array && !parent && !foreign_context_ && security_input_tf_ == input_tf_
         && tf_ratio(input_tf_, timeframe) == 1 && !reads_request_periods(timeframe, lookahead);
+    // Days, weeks and months take bars in minutes by the calendar all the same.
+    const bool joined = !lower_array && internal::joined_by_calendar(timeframe, input_tf_);
     // Direct input and subdivided rows already have the requested resolution.
-    if (!cursor.subdivision && !whole_bars && (input_seconds <= 0 || requested_seconds != input_seconds))
+    if (joined || (!cursor.subdivision && !whole_bars && (input_seconds <= 0 || requested_seconds != input_seconds)))
         cursor.aggregator = {timeframe, runtime_request_rows(timeframe, lookahead), cursor.timezone, cursor.session};
     cursor.aggregator.set_week_count(internal::WeekCount::each_year);
     apply_request_calendar(cursor.aggregator, timeframe);

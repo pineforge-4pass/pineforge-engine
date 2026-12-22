@@ -13,9 +13,9 @@ namespace pineforge::source {
 
 namespace {
 
-bool higher_request(int requested_seconds, CalendarPeriod period, int chart_seconds) {
+bool higher_request(int requested_seconds, CalendarPeriod period, int chart_seconds, const std::string& chart) {
     return chart_seconds > 0
-        && (requested_seconds > chart_seconds
+        && (requested_seconds > chart_seconds || (period != CalendarPeriod::NONE && !tf_is_daily_or_higher(chart))
             || (requested_seconds == -1 && period == CalendarPeriod::MONTH));
 }
 
@@ -216,7 +216,7 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
         return false;
     const int seconds = cursor.seconds_;
     const auto period = cursor.period_;
-    if (!higher_request(seconds, period, script_tf_seconds_)) return false;
+    if (!higher_request(seconds, period, script_tf_seconds_, script_tf_)) return false;
 
     const auto deliver = [&](Bar bar, bool complete) {
         if (!native_security_feeds_.empty()) {
@@ -338,7 +338,8 @@ void PineStrategyHost::init_security_eval_states_for_run(
         if (pine.uses_native_intrabar_feed()) state.evaluator_input_tf = state.tf;
         if (pine.lower_tf_array_requested && !pine.lower_tf_use_input) continue;
         const int ratio = tf_ratio(state.evaluator_input_tf, state.tf);
-        if (ratio > 1 || ratio == -1 || reads_request_periods(state.tf, pine.lookahead_on))
+        if (ratio > 1 || ratio == -1 || (ratio == 1 && internal::joined_by_calendar(state.tf, state.evaluator_input_tf))
+            || reads_request_periods(state.tf, pine.lookahead_on))
             state.aggregator = TimeframeAggregator(
                 state.tf, state.evaluator_input_tf, syminfo_.timezone, syminfo_.session);
         state.aggregator.set_week_count(internal::WeekCount::each_year);
@@ -368,7 +369,7 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
         const auto period = calendar_period_for(state.tf);
         const bool eligible = !pine.lower_tf_requested && !pine.lower_tf_emulation
             && !pine.lower_tf_use_input && pine.lookahead_on && !pine.gaps_on
-            && !pine.heikinashi && higher_request(requested_seconds, period, script_seconds);
+            && !pine.heikinashi && higher_request(requested_seconds, period, script_seconds, script_tf_);
         if (!eligible) continue;
 
         // Without a native clock, a chart bar straddling two fixed periods cannot

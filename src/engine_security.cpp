@@ -55,7 +55,7 @@ void BacktestEngine::register_security_eval(int sec_id, const std::string& reque
         if (ratio > 1) {
             state.aggregator = TimeframeAggregator(requested_tf, evaluator_input_tf,
                 syminfo_.timezone, syminfo_.session);
-        } else if (ratio == -1) {
+        } else if (ratio == -1 || (ratio == 1 && joined_by_calendar(requested_tf, evaluator_input_tf))) {
             state.aggregator = TimeframeAggregator(requested_tf, evaluator_input_tf,
                 syminfo_.timezone, syminfo_.session);
         }
@@ -172,10 +172,16 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
                 }
                 if (next && *next > bar.timestamp) {
                     horizon = std::min(horizon, *next);
+                    // The day can end a chart bar early, so the next day can open
+                    // inside its width. After the last listed day the hours say it.
+                    const auto next_day_begins = [&] {
+                        return day + 1 != dates.end() ? day[1].first <= *next
+                            : crosses_boundary(bar.timestamp, *next, CalendarPeriod::DAY, timezone, session);
+                    };
                     // A raw input off the regular grid can still belong to
                     // this period. Include it before publishing the close.
                     if (horizon >= period->close && requested->unit() == native_calendar::TimeframeUnit::Day
-                        && caller_close && *next < *caller_close) {
+                        && caller_close && *next < *caller_close && !next_day_begins()) {
                         horizon = bar.timestamp;
                     } else if (horizon >= period->close && *next < day->second) {
                         // It lies in the same listed day.

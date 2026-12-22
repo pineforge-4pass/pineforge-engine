@@ -199,6 +199,12 @@ extern thread_local std::uint64_t lower_tf_syntheses_for_test;
 std::vector<Bar> synthesize_lower_tf_bars(const Bar& input_bar,
                                                  int ratio,
                                                  int requested_seconds);
+// Days, weeks and months are cut by the calendar, not by length. A trading day holds two bars of
+// 1440 minutes when its session has two parts, or when a holiday's trading counts for the day
+// after it. So bars in minutes are never the days themselves.
+inline bool joined_by_calendar(const std::string& requested_tf, const std::string& bar_tf) {
+    return tf_is_daily_or_higher(requested_tf) && !tf_is_daily_or_higher(bar_tf);
+}
 // ── Fused settlement (the compact context reads, defined in engine_execution.cpp) ──
 // A settlement call that a book of at most one lot settles in one pass
 // (BacktestEngine::NativeSettlementStage::OneLot) takes that pass unless
