@@ -186,8 +186,6 @@ inline SizedOrder order_size(const Settings& settings, const Moment& moment,
     };
     if (negative_share(settings, moment, qty, function, unit_price))
         return {{0, 0}, basis};
-    // Any other size below zero equity buys nothing on a side that needs margin.
-    if (margin > 0 && moment.equity < 0) return {{0, 0}, basis};
 
     const double quantity = std::isfinite(qty) ? qty
         : settings.size_kind == SizeKind::Units ? settings.size

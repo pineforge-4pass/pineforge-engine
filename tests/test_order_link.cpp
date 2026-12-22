@@ -1326,7 +1326,9 @@ void margined_sizes_at_deficit(int) {
     if (!losing_long(s, 100)) return;
     s.play(flat(3, 4), [&](const Piece&, bool) {
         check("percent units", 0, source::OrderLinkTest::sell_size(s.link, none));
-        check("fixed units", 0, source::OrderLinkTest::sell_size(s.link, 1));
+        // expectation corrected: 0 -> 1, because a size given in the call is only cut to whole
+        // steps. The funds test refuses the order below.
+        check("fixed units", 1, source::OrderLinkTest::sell_size(s.link, 1));
         s.link.order("percent", false, none, none, none, {}, {}, 0);
         s.link.order("fixed", false, none, none, 1, {}, {}, 0);
     });
@@ -1341,7 +1343,9 @@ void fixed_reversal_at_deficit(double margin, double expected_units) {
     Strategy s;
     if (!losing_long(s, margin)) return;
     s.play(flat(3, 4), [&](const Piece&, bool) {
-        check("reversal units", expected_units, source::OrderLinkTest::sell_size(s.link, 4));
+        // expectation corrected: 0 -> 4 with margin, because the size is what the call gives.
+        // With margin the funds test then refuses the order.
+        check("reversal units", 4, source::OrderLinkTest::sell_size(s.link, 4));
         s.link.order("reverse", false, none, none, 4, {}, {}, 0);
     });
     s.play(flat(4, 4));
@@ -1359,6 +1363,85 @@ void close_at_deficit(int) {
     check("flat after close", 0, s.signed_position_size());
     if (check("closed long", 1, s.closed_trade_count()))
         check("closed units", 2, s.closed_trade(0).qty);
+    s.link.end();
+}
+
+using By = pine::orders::Function;
+
+// docs/order-machine.md: "A refusal for funds alone keeps the old order if function,
+// kind, group and group name match." An entry left without units removes the old order.
+// Recorded on TradingView for plain limits with margin 100: every older order waited on.
+// The price is 4 and one unit waits one point away; it needs 4 of the 8. A loss of 16
+// then leaves 8 - 16 = -8, and the same id asks for two units two points away.
+// Afterwards one unit is the old order, two are the new one and zero is no order.
+void recall_at_deficit(int d, By older, By newer, double margin, double expected) {
+    Strategy s;
+    auto& config = s.declaration();
+    config.initial_capital = 8;
+    config.margin_long = d > 0 ? margin : 100;
+    config.margin_short = d > 0 ? 100 : margin;
+    s.begin();
+    const auto call = [&](By function, double units) {
+        const double limit = 4 - units * d;
+        if (function == By::Entry) s.enter("A", d, units, limit);
+        else s.link.order("A", d > 0, limit, none, units, {}, {}, 0);
+    };
+    s.play(flat(0, 4), [&](const Piece&, bool) { call(older, 1); });
+    const auto& waiting = source::OrderLinkTest::orders(s.link);
+    if (!check("NOT COMPARED: older order", 1u, waiting.size())) return;
+    source::OrderLinkTest::account(s.link).restore({{}, 0, 16});
+    s.play(flat(1, 4), [&](const Piece&, bool) { call(newer, 2); });
+    if (check("orders waiting", expected > 0 ? 1u : 0u, waiting.size()) && expected > 0) {
+        check("units waiting", expected, waiting.front().steps * 0.5);
+        check("limit waiting", 4 - expected * d, waiting.front().price.level);
+    }
+    s.link.end();
+}
+
+// docs/order-machine.md, below zero equity: "With zero own margin, partial, exact and
+// larger orders can fill in both directions." A side with margin fails the funds test.
+// Two units lose 2 * 8 = 16 between 12 and 4, which leaves 8 - 16 = -8. The next order
+// asks for one unit the other way.
+void reduction_at_deficit(int d, double margin, double traded) {
+    Strategy s;
+    auto& config = s.declaration();
+    config.initial_capital = 8;
+    config.margin_long = d > 0 ? 0 : margin;
+    config.margin_short = d > 0 ? margin : 0;
+    const double opened = 8 + 4 * d, now = 8 - 4 * d;
+    s.begin();
+    s.play(flat(0, opened), [&](const Piece&, bool) { s.enter("held", d, 2); });
+    s.play(flat(1, opened));
+    s.play(flat(2, now));
+    if (!check("NOT COMPARED: units held", 2 * d, s.signed_position_size())
+        || !check("NOT COMPARED: equity", -8, source::OrderLinkTest::account(s.link).equity(now)))
+        return;
+    s.play(flat(3, now), [&](const Piece&, bool) {
+        s.link.order("less", d < 0, none, none, 1, {}, {}, 0);
+    });
+    s.play(flat(4, now));
+    check("units left", d * (2 - traded), s.signed_position_size());
+    check("closed trades", traded > 0 ? 1 : 0, s.closed_trade_count());
+    s.link.end();
+}
+
+// docs/order-machine.md refuses an order whose cost exceeds the equity. Three units at -4 cost
+// -12, six cost -24, and neither exceeds the equity of 8 - 16 = -8. Derived from that rule: no
+// price below zero is recorded with an account below zero.
+void negative_price_at_deficit(int d) {
+    Strategy s;
+    auto& config = s.declaration();
+    config.initial_capital = 8;
+    config.margin_long = config.margin_short = 100;
+    s.begin();
+    source::OrderLinkTest::account(s.link).restore({{}, 0, 16});
+    s.play(flat(0, -4), [&](const Piece&, bool) {
+        s.enter("entry", d, 3);
+        s.link.order("plain", d > 0, none, none, 3, {}, {}, 0);
+    });
+    check("orders waiting", 2u, source::OrderLinkTest::orders(s.link).size());
+    s.play(flat(1, -4));
+    check("position", 6 * d, s.signed_position_size());
     s.link.end();
 }
 
@@ -3204,6 +3287,7 @@ int main() {
     run("margined reversal below zero equity", [](int) { fixed_reversal_at_deficit(100, 0); }, -1);
     run("close below zero equity", close_at_deficit, 1);
     run("reversal without margin below zero equity", [](int) { fixed_reversal_at_deficit(0, 4); }, -1);
+    run("margined reduction below zero equity", [](int d) { reduction_at_deficit(d, 100, 0); }, -1);
     for (int d : {1, -1}) {
         run("margin call exit text", margin_call_exit_text, d);
         run("loss limit exit text", [](int dir) { risk_limit_exit_text(dir, true); }, d);
@@ -3211,6 +3295,17 @@ int main() {
         run("percent at a deficit with margin", [](int dir) { percent_at_deficit(dir, 100); }, d);
         run("percent at a deficit without margin", [](int dir) { percent_at_deficit(dir, 0); }, d);
         run("percent at a deficit stops before replacement", percent_at_deficit_replaces, d);
+        run("second plain call at a deficit",
+            [](int dir) { recall_at_deficit(dir, By::Order, By::Order, 100, 1); }, d);
+        run("plain call after an entry at a deficit",
+            [](int dir) { recall_at_deficit(dir, By::Entry, By::Order, 100, 0); }, d);
+        run("second entry call at a deficit",
+            [](int dir) { recall_at_deficit(dir, By::Entry, By::Entry, 100, 0); }, d);
+        run("second plain call at a deficit without margin",
+            [](int dir) { recall_at_deficit(dir, By::Order, By::Order, 0, 2); }, d);
+        run("reduction at a deficit without margin",
+            [](int dir) { reduction_at_deficit(dir, 0, 1); }, d);
+        run("price below zero at a deficit", negative_price_at_deficit, d);
         run("market and reuse", market_and_reuse, d);
         run("stop with tick alone", tick_only_stop, d);
         run("resting orders", resting_orders, d);

@@ -252,6 +252,7 @@ version number follows semantic versioning over the surfaces the
 - Fixed: a native close of everything could be rejected when a very small first lot was lost in the rounding of the position size. It now takes every lot.
 - Changed: in a Pine script, a close for more units than the position holds opens the rest as a new position, named after the close order.
 - Changed: `strategy.entry` checks the allowed direction and the `pyramiding` limit at the call, and counts the market orders sent earlier in the same calculation. An entry that is not allowed can still reduce the opposite side.
+- Changed: when the account is below zero, a `strategy.order` call that it cannot pay for is refused, and a waiting order with the same ID stays, as on TradingView. 1.16.0 took the new call in its place (#1729).
 - Changed: when an exit with `from_entry` closes its lot, a general exit with the same ID can end too and may not cover later entries. A partial fill under a reused ID can also change what another exit can close. Use different IDs for independent exits.
 - Changed: a C++ host that calls `strategy_close` again with the same nonzero call-site token updates one close, even if the entry name changes. Use different tokens for independent closes. `strategy_close_all()` takes an optional comment that reaches the closed trades.
 - Changed: a market order is in no group, in Pine scripts and native programs. Its fill does not cancel or lower the orders that name the same group, and their fills don't affect it. Use a limit or a stop where you need the group.
