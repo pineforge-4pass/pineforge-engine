@@ -1997,6 +1997,7 @@ private:
         double from, to;
         Passage passage;
         int legs_left = 0; // further destinations in this quote
+        std::optional<double> paused = {}; // where a start last halted this leg
     };
     void rest_limits();
     struct Turn;
@@ -2148,7 +2149,8 @@ private:
     void release_start(Ticket cover, const TrailState& old, Ticket kept = 0);
     bool advance(Lot& lot, Exit& exit, Round& round, double print);
     // At a halt that a start has made, every trail that looks there sees the tick, also
-    // at a print. Only the pass after the second round shows the chart's own price.
+    // at a print. Only the pass after the second round shows the chart's own price, at an
+    // extreme only one that goes farther than the start.
     bool trails(Round& round, std::size_t first = 0, std::optional<double> tick = std::nullopt,
                 const Eligible& = {});
     void begin_tick(double price);
@@ -2169,7 +2171,7 @@ private:
     Round arrive(double price, Visit visit, const PriceLeg& leg, Fills& fills,
                  const AtTurn& = as_placed, const TieRank& = queue_order);
     Fills halt(double price, Visit visit, const PriceLeg& leg);
-    Fills between(double price, const PriceLeg* leg = nullptr);
+    Fills between(double price, PriceLeg* leg = nullptr);
     void closing_look();
     Fills on_close();
     Fills immediate();

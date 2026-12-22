@@ -46,13 +46,13 @@ void Run::reply(NativePathPhase next) {
 
 template<class LegAt>
 void Run::prices(double price, Machine::Visit visit, double end, LegAt leg_at) {
-    const auto leg = leg_at(end);
+    auto leg = leg_at(end);
     machine_.state_.here = leg.from;
     double first = end;
     if (leg.from != price && machine_.mark(leg.from) != end) {
         while (const auto level = machine_.next_to_tick(machine_.state().here, price, end)) {
             if (*level == end) break;
-            const auto crossing = leg_at(*level);
+            auto crossing = leg_at(*level);
             // Only complete legs trade here. Leave the first interior
             // crossing to the round that owns the rest of its leg.
             if (*level != crossing.to) {
@@ -92,13 +92,15 @@ void Run::through(double price) {
 
 void Run::pause_before_jump(double price) {
     reply(NativePathPhase::Close);
-    prices(price, Machine::Visit::Extreme);
+    prices(price, Machine::Visit::Point);
     kept_.called = host_.passed(price);
 }
 
 void Run::move(double price, NativePathPhase destination) {
     reply(destination);
-    move_after_reply(price);
+    // The close of a smaller bar is no extreme.
+    prices(price, destination == NativePathPhase::Close ? Machine::Visit::Point : Machine::Visit::Extreme);
+    point(price, false);
 }
 
 void Run::move_after_reply(double price) {

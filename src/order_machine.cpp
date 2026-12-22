@@ -788,9 +788,15 @@ struct Machine::Round {
     storage::Index<> made; // remade in this pass of the trails
     storage::Index<> reduced; // until a fill: {exit, kind} cut or {0, place} sent back
     const PriceLeg* leg = nullptr;
+    std::optional<double> paused; // the last tick where a start halted the walk
     storage::Index<> met; // working prices crossed before the round
 
     bool inside() const { return leg && price != leg->to; }
+
+    // Past its own tick, the way the price came, an extreme is as new to the trails as any point.
+    void arrived_from(double origin) {
+        if (visit == Visit::Extreme && (chart - origin) * (chart - price) > 0) visit = Visit::Point;
+    }
 
     bool reached(Price due, Side side, double tick) const {
         return due.reached_on_leg(side, price, tick, leg ? leg->legs_left : 0);
@@ -2877,15 +2883,20 @@ Fills Machine::extreme(double price) {
 Fills Machine::move_to(double price, Visit visit, const AtTurn& receive, const Eligible& eligible,
                        const TieRank& rank) {
     check_finite("price", price);
+    const double origin = state_.here;
     const double tick = mark(price);
     Fills fills;
+    std::optional<double> paused;
     // A continuous move visits intervening starts. A jump does not.
     while (const auto level = next_to_tick(state_.here, price, tick)) {
         if ((*level == tick && visit != Visit::Extreme) || !start_at(*level)) break;
         Round crossing{match_, *level, *level, From::NextPoint, Visit::OnTheWay};
         crossing.between(*this, fills, receive, rank);
+        paused = crossing.paused;
     }
     Round round{match_, tick, visit == Visit::OnTheWay ? tick : price, From::NextPoint, visit};
+    round.paused = paused;
+    round.arrived_from(origin);
     round.begin_move(*this, price);
     trade(round, fills, receive, rank, eligible);
     return fills;
@@ -2943,6 +2954,9 @@ bool Machine::trails(Round& round, std::size_t first, std::optional<double> tick
                      const Eligible& eligible) {
     round.made.clear();
     const double print = tick.value_or(round.chart); // Only a start's own halt sends a tick.
+    if (tick) round.paused = tick;
+    // That halt has shown the trails all of an extreme that goes no farther than the start.
+    if (!tick && round.visit == Visit::Extreme && round.paused == round.price) return false;
     // Only a moving trail needs the original queue order preserved.
     const auto moves = [&](const Lot& lot) {
         return std::any_of(lot.exits.begin(), lot.exits.end(), [&](const Exit& exit) {
@@ -3070,6 +3084,7 @@ Machine::Round Machine::arrive(double price, Visit visit, const PriceLeg& leg,
     check_finite("price", price);
     Round round{match_, state_.here, state_.here, From::NextPoint, Visit::OnTheWay};
     round.leg = &leg;
+    round.paused = leg.paused;
     if (round.inside()) {
         // Continue from the first crossing. A trail start still gets
         // its look and reply. Keep any call it sends for the end.
@@ -3081,6 +3096,7 @@ Machine::Round Machine::arrive(double price, Visit visit, const PriceLeg& leg,
     }
     round.chart = price;
     round.visit = visit;
+    round.arrived_from(leg.from);
     round.begin_move(*this, price);
     return round;
 }
@@ -3124,11 +3140,12 @@ Fills Machine::reply(const AtTurn& receive, const TieRank& rank, const Eligible&
     return fills;
 }
 
-Fills Machine::between(double price, const PriceLeg* leg) {
+Fills Machine::between(double price, PriceLeg* leg) {
     Round round{match_, price, price, From::NextPoint, Visit::OnTheWay};
     round.leg = leg;
     Fills fills;
     round.between(*this, fills);
+    if (leg) leg->paused = round.paused; // for the round at the end of the leg
     return fills;
 }
 
