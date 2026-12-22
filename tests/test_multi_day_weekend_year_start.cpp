@@ -273,7 +273,8 @@ bool holiday_pair() {
         return false;
     }
     // Derived, not measured: Jan 1/2 form one pair; Jan 3 joins Jan 4, so Jan 4/5 form the next and Jan 8 starts another.
-    const int first[] = {0, 0, 3, 3, 3, 5};
+    // Derived from the recorded rule that a trading day opens with its first piece that has bars: Jan 4 opens on Jan 3.
+    const int first[] = {0, 0, 2, 2, 2, 5};
     for (std::size_t i = 0; i < bars.size(); ++i) {
         const auto expected = bars[first[i]].timestamp;
         const auto& row = host.reads[i];

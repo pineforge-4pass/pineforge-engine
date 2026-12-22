@@ -95,12 +95,16 @@ bool check(const char* name, bool short_wednesday, bool holiday, bool corrected 
         const bool change = i == 0 || row.daily != rows[i - 1].daily;
         const auto open = row.bar - (row.bar - monday) % day;
         const bool joined = holiday && !corrected;
-        const auto stamp = open != thursday - day ? open
-            : joined ? thursday : corrected ? open - step : open;
+        const auto wednesday = thursday - day;
+        // Derived from the recorded rule that a trading day opens with its first piece that has bars:
+        // Thursday's day opens with Wednesday's holiday piece, on the bars of both.
+        const auto stamp = joined && open == thursday ? wednesday
+            : corrected && open == wednesday ? open - step : open;
+        const auto date = (joined && open == wednesday ? thursday : open) / day;
         const bool expected = row.bar == open && !(joined && row.bar == thursday);
-        if (row.daily != stamp || row.date != stamp / day || restart != change || change != expected) {
+        if (row.daily != stamp || row.date != date || restart != change || change != expected) {
             std::fprintf(stderr, "%s FAIL bar %zu: expected D %lld date %lld start %d, got %lld date %lld change %d, VWAP restart %d\n",
-                         name, i, static_cast<long long>(stamp), static_cast<long long>(stamp / day), expected,
+                         name, i, static_cast<long long>(stamp), static_cast<long long>(date), expected,
                          static_cast<long long>(row.daily), static_cast<long long>(row.date), change, restart);
             ok = false;
         }

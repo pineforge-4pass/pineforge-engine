@@ -3,11 +3,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <string>
+#include <utility>
 #include <vector>
 
 // When the day of strategy.risk's daily limits ends, on a market whose night
 // opens on the trading date before its own. Over a weekend that is Friday.
 // The rule was measured on TradingView. The hours and prices are made up.
+// The day begins with every bar on which session.isfirstbar is true.
 
 namespace {
 using namespace pineforge;
@@ -18,12 +21,32 @@ constexpr char apart[] = "1830F-0315,1015-1430:3456|1830F3-0315F2,1015-1430:2";
 constexpr char by_day[] = "1015-1430:23456";
 // Evening trade from Monday to Thursday only, each for the date after it.
 constexpr char evenings[] = "1015-1430:2|1830F-2130FU1015-1430:3456";
+// One window from the evening before, and the same with a Monday that opens on
+// Friday evening and pauses until its morning.
+constexpr char through_the_night[] = "1830-1700:23456";
+constexpr char long_monday[] = "1830-1700:3456|1830F3-0315F2,1015-1700:2";
 
 // Minutes from Friday's midnight on the exchange clock.
 constexpr int morning = 10 * 60 + 15, last_by_day = 14 * 60 + 15, night = 18 * 60 + 30;
 constexpr int before_midnight = 23 * 60 + 45;
 constexpr int saturday = 24 * 60, last_by_night = saturday + 3 * 60;
+constexpr int thursday_before = -saturday, sunday = 2 * saturday;
 constexpr int monday = 3 * saturday, tuesday = 4 * saturday;
+constexpr int wednesday = 5 * saturday, thursday = 6 * saturday;
+
+// A date that is off, or one with hours of its own.
+struct Special {
+    std::int32_t date;
+    const char* hours = nullptr;
+};
+constexpr std::int32_t friday12 = 20010112, monday15 = 20010115, tuesday16 = 20010116;
+constexpr std::int32_t wednesday17 = 20010117;
+
+struct Hours {
+    const char* usual;
+    std::vector<Special> dates;
+    Hours(const char* text, std::vector<Special> special = {}) : usual(text), dates(std::move(special)) {}
+};
 
 enum Action { Wait, Buy, Sell };
 enum Limit { DailyLoss, FilledOrders };
@@ -35,7 +58,7 @@ struct RoundTrip {
 
 class Chart final : public source::PineStrategyHost {
 public:
-    explicit Chart(const char* session) {
+    explicit Chart(const Hours& hours) {
         source::PineStrategyConfig cfg{};
         cfg.initial_capital = 10000;
         cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
@@ -45,7 +68,10 @@ public:
         cfg.process_orders_on_close = false;
         configure_pine_strategy(cfg);
         set_syminfo_timezone("Asia/Hong_Kong");
-        set_syminfo_session(session);
+        set_syminfo_session(hours.usual);
+        for (const auto& special : hours.dates)
+            dates_taken_ &= special.hours ? add_session_correction(special.date, special.hours)
+                                          : add_session_holiday(special.date);
     }
 
     void add(int minute, double price, Action call = Wait) {
@@ -69,11 +95,12 @@ public:
         add(start + 45, 90);
     }
 
-    bool trades(const char* row, const std::vector<RoundTrip>& expected) {
+    bool trades(const std::string& row, const std::vector<RoundTrip>& expected) {
         run(bars_.data(), static_cast<int>(bars_.size()), "15", "15");
-        if (last_run_status() || !last_error().empty() || seen_ != bars_.size()) {
-            std::cerr << "NOT COMPARED " << row << ": expected status 0, no error, " << bars_.size()
-                      << " bars; got " << last_run_status() << ", '" << last_error() << "', "
+        if (!dates_taken_ || last_run_status() || !last_error().empty() || seen_ != bars_.size()) {
+            std::cerr << "NOT COMPARED " << row << ": expected every date taken, status 0, no error, "
+                      << bars_.size() << " bars; got " << (dates_taken_ ? "every" : "not every")
+                      << " date, " << last_run_status() << ", '" << last_error() << "', "
                       << seen_ << " bars\n";
             return false;
         }
@@ -102,9 +129,21 @@ public:
         return false;
     }
 
+    // The bars of the run on which session.isfirstbar is true.
+    bool first_bars(const std::string& row, const std::vector<int>& expected) const {
+        if (firsts_ == expected) return true;
+        std::cerr << "FAIL " << row << ": expected session.isfirstbar on bars";
+        for (int bar : expected) std::cerr << ' ' << bar;
+        std::cerr << "; got";
+        for (int bar : firsts_) std::cerr << ' ' << bar;
+        std::cerr << '\n';
+        return false;
+    }
+
 private:
     void on_source_bar(const Bar&) override {
         const auto call = calls_.at(static_cast<std::size_t>(pine_bar_index()));
+        if (session_isfirstbar_) firsts_.push_back(static_cast<int>(seen_));
         ++seen_;
         if (call == Buy) strategy_entry("lot", true);
         if (call == Sell) strategy_close_all();
@@ -112,7 +151,9 @@ private:
 
     std::vector<Bar> bars_;
     std::vector<Action> calls_;
+    std::vector<int> firsts_;
     std::size_t seen_ = 0;
+    bool dates_taken_ = true;
 };
 
 // The first lot loses, so the day loses. The second is held, 90 - 90 = 0,
@@ -177,6 +218,63 @@ bool blocked(const char* row, const char* session, Limit limit, bool new_day_by_
     expected.push_back({10, 11, 0, false});
     return chart.trades(row, expected);
 }
+
+// Two pieces with a date between them that is off, then Tuesday's evening. If
+// the second piece is a new session, all three limits begin anew with it.
+bool over_a_holiday(const std::string& row, const Hours& hours, int start, int again, bool new_session) {
+    // One round trip a day.
+    Chart orders(hours);
+    orders.set_pine_risk_max_intraday_filled_orders(2);
+    orders.trip(start, 100);
+    orders.trip(again, 100);
+    orders.trip(tuesday + night, 100);
+    std::vector<RoundTrip> trips{{1, 2, 0, false}};
+    if (new_session) trips.push_back({4, 5, 0, false});
+    trips.push_back({7, 8, 0, false});
+    bool ok = orders.trades(row + ", filled orders", trips);
+    ok &= orders.first_bars(row, new_session ? std::vector<int>{0, 3, 6} : std::vector<int>{0, 6});
+
+    // Each piece loses 94 - 100 = -6. One day would lose 12 by bar 5 and reach
+    // the limit of 10. With a new base the script sells on bar 6.
+    Chart loss(hours);
+    loss.set_pine_risk_max_intraday_loss(10, false);
+    loss.trip(start, 94);
+    loss.add(again, 100, Buy);
+    loss.add(again + 15, 100);
+    loss.add(again + 30, 94, Sell);
+    loss.add(again + 45, 94);
+    ok &= loss.trades(row + ", daily loss",
+                      {{1, 2, -6, false}, {4, new_session ? 6 : 5, -6, !new_session}});
+
+    // Both pieces lose. As two days they reach the limit, and Tuesday's evening
+    // may not trade. As one day they don't.
+    Chart losing(hours);
+    losing.set_pine_risk_max_cons_loss_days(2);
+    losing.trip(start, 90);
+    losing.trip(again, 90);
+    losing.trip(tuesday + night, 100);
+    std::vector<RoundTrip> lost{{1, 2, -10, false}, {4, 5, -10, false}};
+    if (!new_session) lost.push_back({7, 8, 0, false});
+    ok &= losing.trades(row + ", losing days", lost);
+    return ok;
+}
+
+// A bar before the regular opening belongs to the day of a date with hours of
+// its own: one fill at 08:15 and one at 09:45 reach the limit of two.
+bool early_bars_of_a_short_day() {
+    constexpr char row[] = "early bars of a short day";
+    constexpr int early = 8 * 60, opening = 9 * 60 + 30;
+    Chart chart({"0930-1600", {{wednesday17, "0930-1300"}}});
+    chart.set_pine_risk_max_intraday_filled_orders(2);
+    chart.add(wednesday + early, 100, Buy);
+    chart.add(wednesday + early + 15, 100);
+    chart.add(wednesday + opening, 100, Sell);
+    chart.add(wednesday + opening + 15, 100);
+    chart.trip(wednesday + opening + 30, 100);
+    chart.trip(thursday + opening, 100);
+    const bool ok = chart.trades(row, {{1, 3, 0, false}, {8, 9, 0, false}});
+    return chart.first_bars(row, {0, 7}) && ok;
+}
 } // namespace
 
 int main() {
@@ -202,5 +300,29 @@ int main() {
     ok &= blocked("daily loss over a weekend, apart", apart, DailyLoss, true);
     ok &= blocked("filled orders over a weekend, joined", joined, FilledOrders, false);
     ok &= blocked("filled orders over a weekend, apart", apart, FilledOrders, true);
+    // The Tuesday's own hours name both pieces, and the Monday between them is
+    // off. A comma starts another session, U goes on with the same one. The
+    // filled orders were recorded on TradingView, the other limits are derived.
+    ok &= over_a_holiday("a Tuesday of two nights",
+                         {through_the_night, {{monday15}, {tuesday16, "1830F2-1200F1,1830-1700"}}},
+                         sunday + night, monday + night, true);
+    ok &= over_a_holiday("a Tuesday of a night and a day",
+                         {through_the_night, {{monday15}, {tuesday16, "1830F2-0315F1U1015-1700"}}},
+                         sunday + night, tuesday + morning, false);
+    // Without hours of its own the holiday's piece is a session as well, with
+    // session.isfirstbar recorded on both. Derived: a loss in each of them
+    // makes two losing days.
+    ok &= over_a_holiday("a holiday without hours of its own", {through_the_night, {{monday15}}},
+                         sunday + night, monday + night, true);
+    ok &= over_a_holiday("a Monday that is only off", {long_monday, {{monday15}}},
+                         night, monday + night, true);
+    // Derived as well: a session days before its trading date.
+    ok &= over_a_holiday("Friday and Monday off, Tuesday begins on Thursday",
+                         {long_monday, {{friday12}, {monday15}, {tuesday16, "1830F5-0000F4,1015-1700"}}},
+                         thursday_before + night, tuesday + morning, true);
+    ok &= over_a_holiday("a Monday that is off and has hours",
+                         {long_monday, {{monday15}, {monday15, "1830F3-0315F2"}}},
+                         night, monday + night, true);
+    ok &= early_bars_of_a_short_day();
     return ok ? 0 : 1;
 }

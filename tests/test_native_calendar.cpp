@@ -795,8 +795,13 @@ static void test_codex_audit_regressions() {
 
     auto gapw = must_cal("0930-1600,0200-0245", "America/New_York");
     // Derived, not measured: Friday's piece files under Monday, derived by the trading-day rule (ii).
-    CHECK(!in_session(gapw, kNyMar9_1200));
+    // expectation corrected: false -> true, because hours split by a comma that name no days open on
+    // Friday and on Sunday, and both pieces are Monday's. Derived from the rule for hours without days;
+    // no market we know has such hours. 1.16.0 gave true as well.
+    CHECK(in_session(gapw, kNyMar9_1200));
+    // The clock skips from 02:00 to 03:00 on that Sunday, so the second window has no minute there.
     CHECK(!in_session(gapw, kNyMar9_0300));
+    // The day still opens with Friday's piece and closes on Monday, not with Sunday's piece.
     auto gap_iv = must_iv(gapw, d, kNyMar9_1200);
     CHECK_EQ(gap_iv.open_ms, kNyMar7_0930);
     CHECK_EQ(gap_iv.last_traded_close_ms, kNyMar10_0245);

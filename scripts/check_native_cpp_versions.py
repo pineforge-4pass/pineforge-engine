@@ -176,6 +176,9 @@ BAR_VIEW_READS = {
         'context.interval.next_period_open_ms = feed.close_ms[at];',
         'at + 1 < total ? feed.bars.data[at + 1].timestamp : feed.close_ms[at];',
         'if (!invoke_timeframe_callback(engine, feed.bars.data[at], context)) return false;',
+        # consume_confirmed_input: the close of a night beside a weekend, read
+        # from the calendar. No feed is read here.
+        'if (!night || night->open_ms <= previous || bar.timestamp < night->close_ms) {',
     ),
     'src/source/pine_security_eval.cpp': (
         # requested_open_ms: without a finer feed, the first official bar of a

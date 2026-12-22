@@ -2519,7 +2519,7 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
     } else if (listed && calendar->windows().size() > 1 && !session_grid_policy::has_restart(*calendar)
                && native_calendar::extends_past_midnight(*calendar)) {
         // Joined by U over a night, trading on a holiday goes on in the evening
-        // of the next trading date: derived from the recorded last flag.
+        // of the next trading date, as TradingView's session.isfirstbar shows.
         day = listed->date - internal::session_trading_date_shift_days(session);
     }
     // Only a comma starts another day for the daily limits.
