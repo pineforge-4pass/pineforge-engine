@@ -333,8 +333,15 @@ bool masks_window_opens(const SessionCalendar& cal) {
 
 // Every nominal date after the previous allowed date rolls into this
 // boundary or beyond it. The same inverse applies to both ends of D/W/M.
-CivilDate first_nominal_date(const SessionCalendar& cal, CivilDate boundary) {
-    while (!day_allowed(cal, add_days(boundary, -1))) boundary = add_days(boundary, -1);
+// Each date is read from the schedule in force on it, and a date without one
+// allows nothing. With no allowed date in a year the boundary stays.
+CivilDate first_nominal_date(const SessionCalendar& cal, const CivilDate& boundary) {
+    CivilDate first = boundary;
+    for (int step = 0; step < 366; ++step) {
+        const CivilDate before = add_days(first, -1);
+        if (day_allowed(cal.on_day(days_from_civil(before.year, before.month, before.day)), before)) return first;
+        first = before;
+    }
     return boundary;
 }
 
@@ -885,9 +892,8 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     const auto& active = cal.on_day(days_from_civil(first_trading.year, first_trading.month,
                                                    first_trading.day));
     if (masks_window_opens(active) && extends_past_midnight(active)) {
-        first_trading = first_nominal_date(active, first_trading);
-        next_trading = first_nominal_date(cal.on_day(days_from_civil(next_trading.year,
-            next_trading.month, next_trading.day)), next_trading);
+        first_trading = first_nominal_date(cal, first_trading);
+        next_trading = first_nominal_date(cal, next_trading);
     }
     const auto nominal_day = [&](int64_t ordinal) -> decltype(read_day(ordinal)) {
         const CivilDate date = civil_from_days(ordinal);

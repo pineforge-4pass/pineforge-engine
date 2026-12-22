@@ -2223,7 +2223,8 @@ internal::TradingCalendarScope::corrected_day(
 
     // An explicit session takes precedence over a holiday on the same date.
     // Only its own mask applies, even on a normally excluded weekday.
-    for (auto d = day; d < native_calendar::native_civil_days(10000, 1, 1); ++d) {
+    // With no session within a year the recurring clock stays in force.
+    for (auto d = day; d < day + 366 && d < native_calendar::native_civil_days(10000, 1, 1); ++d) {
         const auto date = native_calendar::native_civil_date(d);
         const auto key = date.year * 10000 + date.month * 100 + date.day;
         const auto row = std::find_if(rows.begin(), rows.end(),
