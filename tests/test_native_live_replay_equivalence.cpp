@@ -1657,7 +1657,8 @@ void verify_batch_framed_case(const std::string& runner_bin, const std::string& 
 void verify_stop_resume_bars_case(const std::string& runner_bin, const std::string& library_path,
                                   const StrategyLib& lib, const CaseSpec& spec,
                                   std::size_t cut1, std::size_t cut2,
-                                  bool use_from_input, std::size_t overlap) {
+                                  bool use_from_input, std::size_t overlap,
+                                  const std::string& warmup_lots = {}) {
     TemporaryDirectory tmp;
     const fs::path warmup_path = tmp.path / "warmup.csv";
     const fs::path full_feed_path = tmp.path / "full.jsonl";
@@ -1693,6 +1694,11 @@ void verify_stop_resume_bars_case(const std::string& runner_bin, const std::stri
     cmd1.push_back(std::to_string(cut1));
     const auto run1 = run_process(cmd1, tmp.path);
     require(run1.exit_code == 0, spec.name + " step 1 failed: " + run1.stderr_text);
+    // No action tells of an entry in the warmup, so the run names the lots that it leaves open.
+    require(warmup_lots.empty() ||
+                run1.stderr_text.find("pineforge-live: notice: before the first new input the strategy holds " +
+                                      warmup_lots + '\n') != std::string::npos,
+            spec.name + " step 1 does not name " + warmup_lots + ": " + run1.stderr_text);
     const auto sum1 = parse_json(run1.stdout_text);
     require_precondition(
         sum1.at("inputs_committed").integer<std::uint64_t>() == cut1 &&
@@ -2281,7 +2287,10 @@ void run_stop_resume_pine(const std::string& runner, const std::string& library)
         bars5.bars = make_calendar_bars("5", "UTC", "24x7", INT64_C(1735689600000), 108);
         bars5.split = 23;
         bars5.omit_input_tf = true;
-        verify_stop_resume_bars_case(runner, library, lib, bars5, 27, 58, true, 12);
+        // The warmup ends with bar 22. S1 sold 2 at the open of bar 20, 102.5, less one tick of slippage.
+        // S2 sold 1 in bar 22 at its limit, 1 above the close of bar 21, 106.
+        verify_stop_resume_bars_case(runner, library, lib, bars5, 27, 58, true, 12,
+                                     "short 2 at 102.25 \"S1\"; short 1 at 107 \"S2\"");
     }
     {
         CaseSpec ticks1;

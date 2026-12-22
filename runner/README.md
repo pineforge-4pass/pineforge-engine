@@ -869,7 +869,18 @@ the original warmup end on restart.
 UTC daily/weekly charts
 are supported; monthly stream input remains unsupported. The configured
 warmup never produces webhook actions, but it can establish a modeled
-position and pending orders. Your broker bridge must reconcile actual
+position and pending orders. No action tells of an entry made there, but one
+will tell of its exit. So before the first new input the runner says once on
+stderr what the strategy holds after the warmup and the recorded inputs: each
+open lot with its side, units, entry price and entry ID, the oldest first, or
+`nothing`:
+
+```text
+pineforge-live: notice: before the first new input the strategy holds long 2 at 101.5 "Long"; long 1 at 103 "Add"
+```
+
+Orders that still wait are not in this line, and a module without the current
+engine layout stamp gets none. Your broker bridge must reconcile actual
 account state before enabling submission; the runner does not read it.
 
 ```sh

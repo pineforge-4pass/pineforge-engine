@@ -24,12 +24,15 @@ def checked(command):
 # cannot report backtest_fill_limits_assumption. It is a notice, not a refusal.
 FILL_LIMITS_NOTICE = ("pineforge-live: notice: compiled strategy cannot report backtest_fill_limits_assumption; "
                       "taking backtest_fill_limits_assumption as 0")
+# Expectation corrected: before its first new input a run names the open lots (runner/README.md, "Warmup and
+# feeds"). That line is a notice, not a refusal.
+HELD_NOTICE = "pineforge-live: notice: before the first new input the strategy holds "
 
 
 def require_refusal(result, prefix):
     errors = [line for line in result.stderr.splitlines()
               if line.startswith("pineforge-live: ") and not line.startswith("pineforge-live: warning: ")
-              and line != FILL_LIMITS_NOTICE]
+              and line != FILL_LIMITS_NOTICE and not line.startswith(HELD_NOTICE)]
     assert result.returncode == 1 and len(errors) == 1 and errors[0].startswith(prefix), result.stderr
 
 

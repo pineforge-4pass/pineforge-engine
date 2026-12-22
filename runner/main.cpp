@@ -1799,6 +1799,23 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
     ledger.checkpoint_recovered_report(recorded);
     if (c.from_input > feed_recorded)
         throw std::runtime_error("from-input skips unrecorded inputs");
+    if (strategy.has_current_engine_layout) {
+        // The lots that the warmup and the recorded inputs leave open, oldest first.
+        std::string held;
+        static_cast<const pineforge::NativeStrategyHost*>(
+            static_cast<const pineforge::BacktestEngine*>(strategy.state))->native_visit_open_lots(
+                std::numeric_limits<double>::quiet_NaN(), &held,
+                [](void* context, const pineforge::NativeOpenLotView& lot) {
+                    auto& text = *static_cast<std::string*>(context);
+                    const bool is_long = lot.signed_units > 0;
+                    if (!text.empty()) text += "; ";
+                    text += (is_long ? "long " : "short ") +
+                            number_text(is_long ? lot.signed_units : -lot.signed_units) + " at " +
+                            number_text(lot.entry_price) + ' ' + Json::quote(lot.entry_label);
+                });
+        if (held.empty()) held = "nothing";
+        std::cerr << "pineforge-live: notice: before the first new input the strategy holds " + held + '\n';
+    }
     std::uint64_t processed = 0, replayed_prefix = 0;
     DeliveryWorker delivery(ledger, c.routing.delivery, std::move(targets), std::nullopt,
                             [] { return stopped != 0; }, c.control_dir, deployment);
