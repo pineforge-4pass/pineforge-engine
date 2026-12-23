@@ -262,8 +262,6 @@ def test_fixture_sink_csv_equals_array_bytes(tmp_path, monkeypatch, empty, windo
         assert list(report["broker_state_hash"]) == array["broker_state_hash"]
         assert list(report["equity_curve_time_ms"]) == array["equity_curve_time_ms"]
         assert len(report["trades"]) == len(trades)
-        assert rs._entered_before_tv(report["trades"], bars.T0 + 180000) == (
-            rs._entered_before_tv(array["trades"], bars.T0 + 180000))
         sink_rows = rs._filter_trades_to_window(report["trades"], window)
         assert len(sink_rows) == len(array_rows)
         actual = tmp_path / "sink.csv"
@@ -579,31 +577,12 @@ def test_csv_write_failure_still_closes_the_sink(tmp_path, monkeypatch):
     assert owners and all(sink.closed for sink in owners)
 
 
-@pytest.mark.parametrize("keep", [False, True])
-def test_cli_rerun_uses_fresh_sinks_and_closes_both(
-        tmp_path, monkeypatch, sink_directory, capsys, keep):
+def test_cli_reads_an_early_entry_from_the_sink_of_its_one_run(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("PINEFORGE_REPORT_SINK", "1")
-    if keep:
-        monkeypatch.setenv(rs.KEEP_REPORT_SINK_ENV, "all")
     library = HarnessLibrary(trade_fixture())
-    owners = []
-    make_sink = rs._new_harness_report_sink
-    def track(*args):
-        sink = make_sink(*args)
-        owners.append(sink)
-        return sink
-    monkeypatch.setattr(rs, "_new_harness_report_sink", track)
     monkeypatch.setattr(rs, "_load_tv_entry_span",
                         lambda *_args: (bars.T0 + 240000, bars.T0 + 300000))
     monkeypatch.setattr(rs, "_apply_range_end_regime", lambda *_args: "fixture")
-    # A recorded first bar fixes the start. Leave the probe without a range
-    # so the early entry in the first run triggers the signal-bar retry.
-    def window(feed, first, last, interval, tv_first=None, *, tv_served_range_ms=None):
-        assert tv_first is None and tv_served_range_ms is None
-        return rs.TvEntryWindow(
-            bars.T0 + 180000, last, bars.T0 + 120000, first, first, first - interval)
-    monkeypatch.setattr(rs, "_tv_entry_emit_window", window)
-    monkeypatch.setattr(rs, "_describe_tv_entry_window", lambda *_args: "fixture")
     source = bars.csv_file(tmp_path, count=8)
     probe = tmp_path / "probe"
     probe.mkdir()
@@ -615,27 +594,17 @@ def test_cli_rerun_uses_fresh_sinks_and_closes_both(
         "--output", str(destination),
     ])
     assert rs.main() == 0
-    assert library.calls.count("run_backtest_full") == 2
-    assert len(library.installed) == 2
-    assert library.installed[0] != library.installed[1]
-    assert len(owners) == 2 and all(sink.closed for sink in owners)
+    # expectation corrected: 2 runs -> 1, because the runner trades once (docs/coverage.md).
+    assert library.calls.count("run_backtest_full") == 1
+    assert "before TradingView's first entry" in capsys.readouterr().out
     reference = tmp_path / "array.csv"
+    # expectation corrected: T0 + 120000 -> T0 + 180000, because the compared trades begin one
+    # bar before the first entry (docs/coverage.md) and no stand-in window replaces that here.
     rs.write_engine_trades_csv(
         rs._filter_trades_to_window(
-            trade_fixture(), (bars.T0 + 120000, bars.T0 + 300000)),
+            trade_fixture(), (bars.T0 + 180000, bars.T0 + 300000)),
         reference)
     assert destination.read_bytes() == reference.read_bytes()
-    # Two sinks, one probe: the canary speaks once, for the final report.
-    assert len(canary_lines(capsys.readouterr().out)) == 1
-    # Only the final report can be a kept artifact: the discarded rerun's
-    # sink is unlinked even when the switch names every probe.
-    leftovers = sorted(sink_directory.glob("pineforge-report-sink-*"))
-    try:
-        assert [path.name for path in leftovers] == (
-            [Path(library.installed[1]).name] if keep else [])
-    finally:
-        for path in leftovers:
-            path.unlink()
 
 
 # --- the portable sink: a named file, one offset per reader --------------------

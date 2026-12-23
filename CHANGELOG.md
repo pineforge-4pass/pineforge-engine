@@ -8,6 +8,8 @@ version number follows semantic versioning over the surfaces the
 ## Unreleased (2.0.0)
 
 - Runs also write engine_trades_full.csv: the trade list with prices, quantities and money values at full precision.
+- Added: `scripts/run_strategy.py` takes a symbol's days off and short days from `inputs.json`, as `session_holidays` and `session_corrections` in `runtime_overrides`, in the forms of the `--syminfo` file. It ignored these names before. A list or a date that cannot be used stops the run.
+- Changed: a comparison without a recorded range begins at the first bar of the price file and runs once. When the strategy enters before the first trade of the list it is compared with, the runner says so. To begin later, declare `ohlcv_start_ms` in `inputs.json`; the runner's usage example shows this instead of `--disable-trading-before-window`.
 - Changed: the work a run does for each new trade no longer grows with the number of trades before it. Results are unchanged.
 - Changed: cancelling an order no longer reads every waiting order again. A run that keeps hundreds of orders waiting and changes some of them on every bar takes less time. Results are unchanged.
 - Changed: with many open lots, a price reaches only the lots for which it is a new high or low. Results are unchanged.

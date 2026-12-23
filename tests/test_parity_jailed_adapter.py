@@ -1003,10 +1003,9 @@ def test_listed_trade_uses_capital_from_the_final_run(
             return super().run(chart, **kwargs)
 
     plain = tmp_path / "main.csv"
-    printed = _run_main(case.case_dir, case.chart, plain, strategy=Account)
+    _run_main(case.case_dir, case.chart, plain, strategy=Account)
     expected = [stamps[i] for i in starts]
     assert [c["trade_start_time_ms"] for c in _FakeStrategy.calls] == expected
-    assert "run again from" not in printed
     observed = []
 
     def launch(prepared, *_args):
@@ -1035,10 +1034,13 @@ def test_listed_trade_uses_capital_from_the_final_run(
     assert result.csv_paths[case.case_id].read_bytes() == plain.read_bytes()
 
 
-@pytest.mark.parametrize("early,starts,quantity", [
-    (1, [0, 4], 10), (4, [0], 15), (None, [0], 10),
-])
-def test_report_start_retries_raw_fills_with_fresh_capital(tmp_path, early, starts, quantity):
+# A case without a recorded range runs once too. Both runners say that it entered early.
+# expectation corrected: starts [0, 4] -> [0] and quantity 10 -> 15, because both runners
+# trade once, from the first loaded bar (docs/coverage.md): the first trade earns
+# (15 - 10) * 10 and the next entry spends the resulting 150 at a price of 10.
+# The second case declares a start that leaves out no bar of the price file.
+@pytest.mark.parametrize("early,quantity", [(1, 15), (4, 15), (None, 10)])
+def test_a_case_without_a_recorded_range_runs_once(tmp_path, capsys, early, quantity):
     from test_run_strategy_range_end import _FakeStrategy, _run_main, _trade, _write_tape, FEED_START
 
     case = _case_fixture(tmp_path)
@@ -1046,7 +1048,8 @@ def test_report_start_retries_raw_fills_with_fresh_capital(tmp_path, early, star
     case.chart.write_text("timestamp,open,high,low,close,volume\n" + "".join(
         f"{t},10,15,10,15,1\n" for t in stamps))
     (case.case_dir / "inputs.json").write_text(json.dumps({
-        "ohlcv_csv": case.chart.name, "tv_trades_csv_tz": "utc"}))
+        "ohlcv_csv": case.chart.name, "tv_trades_csv_tz": "utc",
+        **({"ohlcv_start_ms": stamps[0]} if early == 4 else {})}))
     _write_tape(case.case_dir / "tv_trades.csv", [
         (1, "Exit long", run_strategy._fmt_time_utc(stamps[7]), "", "15"),
         (1, "Entry long", run_strategy._fmt_time_utc(stamps[5]), "", "10")])
@@ -1067,9 +1070,7 @@ def test_report_start_retries_raw_fills_with_fresh_capital(tmp_path, early, star
 
     plain = tmp_path / "main.csv"
     printed = _run_main(case.case_dir, case.chart, plain, strategy=Account)
-    expected = [stamps[i] for i in starts]
-    assert [c["trade_start_time_ms"] for c in _FakeStrategy.calls] == expected
-    assert ("run again from" in printed) == (len(expected) == 2)
+    assert [c["trade_start_time_ms"] for c in _FakeStrategy.calls] == [stamps[0]]
     observed = []
 
     def launch(prepared, *_args):
@@ -1089,14 +1090,19 @@ def test_report_start_retries_raw_fills_with_fresh_capital(tmp_path, early, star
             mock.patch.object(_adapter, "_finalize", side_effect=lambda raw, *_: raw):
         result = _invoke([case], tmp_path / "output", _StandInLauncher(tmp_path, case.case_id))
     _assert_success(result)
-    assert observed == expected
+    assert observed == [stamps[0]]
     rows = result.trades[case.case_id]
     assert [t["entry_time"] for t in rows] == (stamps[4:6] if early == 4 else [stamps[5]])
     assert rows[-1]["qty"] == quantity
     assert result.csv_paths[case.case_id].read_bytes() == plain.read_bytes()
+    for text in (printed, "".join(capsys.readouterr())):
+        assert text.count("before TradingView's first entry") == (0 if early is None else 1)
 
 
-def test_jailed_report_replaces_an_early_open_lot_without_a_record(tmp_path):
+# expectation corrected: a second run from the bar before the first entry -> none, because
+# both runners trade once (docs/coverage.md). The lot entered before the compared trades, so
+# no trade is left to grade.
+def test_a_jailed_case_with_only_an_early_open_lot_is_refused(tmp_path, capsys):
     from test_run_strategy_range_end import FIFTEEN_MIN, FEED_START, _trade, _write_tape
 
     case = _case_fixture(tmp_path)
@@ -1130,11 +1136,9 @@ def test_jailed_report_replaces_an_early_open_lot_without_a_record(tmp_path):
     with mock.patch.object(_adapter, "_launch", side_effect=launch), \
             mock.patch.object(_adapter, "_finalize", side_effect=lambda raw, *_: raw):
         result = _invoke([case], tmp_path / "output", _StandInLauncher(tmp_path, case.case_id))
-    _assert_success(result)
-    assert gates == [stamps[0], stamps[-3]]
-    assert result.reports[case.case_id]["applied_runtime"]["trade_start_ms"] == stamps[-3]
-    trade, = result.trades[case.case_id]
-    assert trade["entry_time"] == stamps[-2] and not trade["open_at_end"]
+    assert gates == [stamps[0]]
+    assert result.failure_text == f"refusing to grade case with zero trades: {case.case_id}"
+    assert "before TradingView's first entry" in "".join(capsys.readouterr())
 
 
 # A selected window supplies its own report bounds.

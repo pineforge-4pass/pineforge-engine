@@ -2690,9 +2690,8 @@ add_test(
 )
 set_tests_properties(test_run_strategy_emit_window PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 
-# The trading start run_strategy.py derives from TradingView's trade list must
-# keep an entry placed several bars before TradingView's first fill (a resting
-# limit or stop entry); public, no fixture.
+# A run of run_strategy.py keeps an entry placed several bars before
+# TradingView's first fill (a resting limit or stop entry); public, no fixture.
 add_test(
     NAME test_run_strategy_resting_order_gate
     COMMAND ${Python3_EXECUTABLE}

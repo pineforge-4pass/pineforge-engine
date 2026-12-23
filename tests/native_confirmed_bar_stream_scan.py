@@ -39,9 +39,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from run_strategy import (
     BarC, ReportC, Strategy, DEFAULT_OHLCV, inputs_run_kwargs, _SinkReport,
-    _apply_range_end_regime, _feed_timestamps, _infer_bar_interval_ms,
-    _load_bars, _load_tv_entry_span, _tf_seconds, _tv_entry_emit_window,
-    _tv_first_bar, ensure_derived,
+    _apply_range_end_regime, _feed_timestamps, _load_bars, _load_tv_entry_span,
+    _tf_seconds, _tv_display_start, _tv_first_bar, _tv_run_start,
+    _tv_served_range_ms, ensure_derived,
 )
 from native_live_equivalence_e2e import (
     Strategy as ObserverStrategy, first_difference, read_rows, write_json,
@@ -117,19 +117,13 @@ def resolve_case(case):
     input_path = directory / "inputs.json"
     params = json.loads(input_path.read_text()) if input_path.is_file() else {}
     chart, kwargs = inputs_run_kwargs(params, directory, DEFAULT_OHLCV)
-    span = _load_tv_entry_span(directory, params)
-    if span:
+    if _load_tv_entry_span(directory, params):
         _apply_range_end_regime(directory, params, kwargs)
         timestamps = _feed_timestamps(chart, ohlcv_start_ms=kwargs.get("ohlcv_start_ms"),
                                       ohlcv_end_ms=kwargs.get("ohlcv_end_ms"))
-        interval = _infer_bar_interval_ms(chart)
-        first_bar = _tv_first_bar(directory, params)
-        window = _tv_entry_emit_window(timestamps, span[0], span[1], interval,
-                                      None if first_bar is None else first_bar[0])
-        if window.tv_first_bar_ms is not None:
-            signal = _tv_entry_emit_window(timestamps, span[0], span[1], interval).start_ms
-            if signal - interval > timestamps[0]:
-                kwargs["trade_start_time_ms"] = signal
+        kwargs["trade_start_time_ms"] = _tv_run_start(
+            timestamps, _tv_first_bar(directory, params),
+            _tv_display_start(directory, params, _tv_served_range_ms(params)))
     chart_bars, count = load_feed(chart, kwargs.get("ohlcv_start_ms"),
                                  kwargs.get("ohlcv_end_ms"))
     if not count:

@@ -1250,21 +1250,19 @@ end. Without either end the run reaches the last loaded bar. An earlier
 `ohlcv_end_ms` limits the run in either case. Both runners use the same
 inclusive `ohlcv_start_ms` and `ohlcv_end_ms` bounds.
 
-With a stored range, both runners trade once from the first loaded
-bar at or after the returned start, or the served start if no returned
-start was given. With only a requested range, they use the first
-loaded bar. Earlier bars cannot place orders. The same range end
-applies to marked and unmarked rows.
+Both runners trade once, from the first loaded bar at or after the
+returned start. If none was given, they start on the UTC day of the
+served start, or else of the requested start. Without any of these the
+run starts at the first loaded bar, which `ohlcv_start_ms` can move.
+The first trade of the list never sets the start. Earlier bars cannot
+place orders. The same range end applies to marked and unmarked rows.
 
-Without a stored range, the list starts one feed interval before
-the first reference entry. The signal bar before the fill can be
-earlier across a gap. The runners first allow orders from the start
-of the loaded feed. If a trade enters before the list starts, they
-run again from the earlier of the signal bar and the list start and
-report that run. If both gates admit the same bars, they run only
-once with the signal gate.
+Without a stored range, the compared trades are those entered from one
+feed interval before the first reference entry to the last one. If the
+run begins with the price file and enters before the first reference
+entry, the runner says so and names the settings that give a start.
 
-The requested start filters the list without moving the run start.
+Beside a returned start, the requested start only filters the list.
 Earlier fills still affect the account. The verifier applies the later
 of the served and requested starts to both lists and reports the rows
 it removes. An entry exactly at that start stays on the list.

@@ -10,7 +10,6 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -260,10 +259,9 @@ class _TimingClock:
 
 
 class _TimedLibrary:
-    def __init__(self, clock, durations=(0.25,), *, retry=False, fail=False):
+    def __init__(self, clock, durations=(0.25,), *, fail=False):
         self.clock = clock
         self.durations = iter(durations)
-        self.retry = retry
         self.fail = fail
         self.runs = 0
         self.starts = []
@@ -282,21 +280,6 @@ class _TimedLibrary:
         self.runs += 1
         report = _rest[-1]._obj
         report.input_bars_processed = report.script_bars_processed = count
-        if self.retry:
-            # The first attempt enters before the reference window. The
-            # second enters at the reference fill on the fifth synthetic bar.
-            index = 0 if self.runs == 1 else 4
-            trade = run_strategy.TradeC(
-                entry_time=bars[index].timestamp,
-                exit_time=bars[index + 1].timestamp,
-                entry_price=10.0, exit_price=11.0, qty=1.0, pnl=1.0,
-                pnl_pct=10.0, is_long=1,
-                entry_bar_index=index, exit_bar_index=index + 1,
-            )
-            self.trades = (run_strategy.TradeC * 1)(trade)
-            report.trades = self.trades
-            report.trades_len = report.total_trades = 1
-            report.net_profit = 1.0
 
     def strategy_get_last_error(self, _state):
         return b"injected execution failure" if self.fail else b""
@@ -392,29 +375,6 @@ class EngineLoopTimingTests(unittest.TestCase):
             "engine.loop: 0.250000s",
             'diagnostics.warnings: [{"args":{},"code":"fixture_warning"}]',
         ])
-
-    def test_ctypes_loop_uses_only_the_emit_window_retry(self):
-        # A synthetic reference with its first entry on bar five and no
-        # known chart range. A known range would start the run once.
-        zone = timezone(timedelta(hours=8))
-
-        def stamp(minutes):
-            return datetime.fromtimestamp(minutes * 60, zone).strftime(
-                "%Y-%m-%d %H:%M")
-
-        with (self.directory / "tv_trades.csv").open(
-                "w", newline="", encoding="utf-8") as file:
-            csv.writer(file).writerows([
-                ["Trade number", "Type", "Date and time", "Signal"],
-                [1, "Exit long", stamp(6), "X"],
-                [1, "Entry long", stamp(5), "E"],
-            ])
-        library = _TimedLibrary(self.clock, (0.25, 0.5), retry=True)
-        self.assertEqual(self._run_main(library), 0)
-        self.assertEqual(library.runs, 2)
-        self.assertEqual(library.starts, [60000, 240000])
-        self.assertIn("run again from", self.stdout.getvalue())
-        self.assertEqual(self._loop_seconds(), 0.5)
 
     def test_docker_cli_has_no_local_engine_loop(self):
         library = _TimedLibrary(self.clock)

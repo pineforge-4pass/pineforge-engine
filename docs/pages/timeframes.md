@@ -91,6 +91,11 @@ number after a time count the days before the trading date:
 - A Monday is only off. The Friday evening before it belongs to the Tuesday, so
   `time("D")` names Friday 17:30 until Tuesday's session ends.
 
+The bundled runners take both lists, as `"session_holidays": [20250704]` and
+`"session_corrections": [[20250703, "0930-1300"]]`: in the chart's `--syminfo`
+file, in a symbol's `syminfo` of the `--symbol-feeds` index, and in the
+`runtime_overrides` of `scripts/run_strategy.py`.
+
 ## request.security() interaction
 
 A `request.security(symbol, timeframe, expr)` call site has its own

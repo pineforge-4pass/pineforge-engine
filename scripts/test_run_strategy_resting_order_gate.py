@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
 """TradingView's first trade can come from an order placed several bars before
-the bar it filled on; the run whose rows are written must keep that order.
+the bar it filled on; the run must keep that order.
 
-run_strategy.py gates the engine's strategy commands (``trade_start_time``)
-at the start of the window it derives from TradingView's trade list
-(_tv_entry_emit_window): the loaded feed bar before the bar of TradingView's
-first entry, i.e. the bar a first entry filled at the next bar's open was
-placed on. The engine ignores a command issued on a bar earlier than that
-start less one script interval (trading_window_active,
-src/source/pine_strategy_commands.cpp). A limit or stop entry that rests for
-several bars before it fills was placed earlier than that: the engine never
-sees the placement, TradingView's first trade is missing from the rows, and
-every later trade is the same.
+run_strategy.py starts a run where its data starts (_tv_run_start), not at
+TradingView's first trade, and the engine ignores a command issued on an
+earlier bar (begin_order_command, src/source/pine_strategy_commands.cpp).
 
-The engine is stubbed by a fake that applies that gate rule to one synthetic
+The engine is stubbed by a fake that applies that rule to one synthetic
 script: a limit entry placed on the bar where the script's own counter
 starts, filled six bars later on TradingView's first entry bar, and a second
 cycle placed well after any gate. The rows written must hold both of
@@ -82,7 +75,7 @@ def _trade(entry_ms: int, exit_ms: int) -> dict:
 class _GateRuleEngine:
     """Stands in for Strategy. A cycle's trade exists only when the engine's
     command gate admits the bar its entry was placed on: no start, or a bar at
-    or after the start less one script interval (one bar here)."""
+    or after the start."""
     calls: list[dict] = []
     declares_bar_magnifier = False
 
@@ -93,7 +86,7 @@ class _GateRuleEngine:
         _GateRuleEngine.calls.append({"bars_csv": bars_csv, **kwargs})
         start = kwargs.get("trade_start_time_ms")
         trades = [_trade(fill, exit_) for placed, fill, exit_ in CYCLES
-                  if start is None or placed >= start - DAY]
+                  if start is None or placed >= start]
         return {
             "trades": trades,
             "trace": [], "trace_names": [],

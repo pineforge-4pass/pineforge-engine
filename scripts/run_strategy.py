@@ -46,19 +46,18 @@ Usage examples
     # All strategies (matches `bash scripts/run_corpus.sh`)
     for d in corpus/*/*/; do python scripts/run_strategy.py "$d"; done
 
-    # Warm indicators on pre-window bars but suppress order execution
-    # until the comparison window opens (prevents warmup-period trades
-    # from polluting engine_trades.csv in strategies with early signals):
-    python scripts/run_strategy.py corpus/basic/greedy \\
-        --disable-trading-before-window
+    # Compare with a TradingView list whose range was not recorded: declare
+    # the first bar TradingView computed in the strategy's inputs.json, as
+    #     {"ohlcv_start_ms": 1743379200000}    (2025-03-31 00:00 UTC)
+    # and run as usual. Earlier bars of the price file are left out.
+    python scripts/run_strategy.py corpus/basic/greedy
 
 With a TradingView trade list (inputs.json::tv_trades_csv, default
-strategy_dir/tv_trades.csv), the order gate usually starts on the loaded bar
-before TV's first entry. A recorded served range can move it earlier to the
-first loaded bar at or after the range start. It can also open at TV's first
-computed bar when the feed starts there. _tv_entry_emit_window states the exact
-rule. Trades are written inside the served range when recorded, or inside the
-reference entry window otherwise.
+strategy_dir/tv_trades.csv), the run trades from TradingView's recorded first
+computed bar, else from the start of its served or requested range, else from
+the first loaded bar, which ohlcv_start_ms can move. The list's first trade
+never sets the start. Trades are written inside that range when there is one,
+or else from one bar before the list's first entry to its last entry.
 
 An account in another currency needs the rate of the currency pair. Name a file
 of the pair's daily closes in inputs.json, as
@@ -923,6 +922,7 @@ def build_runtime_provenance(run_kwargs: dict, trade_start_ms: int | None) -> di
     calendar = _session_calendar_provenance(run_kwargs.get("syminfo_metadata"))
     if calendar is not None:
         runtime["session_calendar"] = calendar
+    runtime.update(run_kwargs.get("syminfo_session_days") or {})
     quote = run_kwargs.get("report_terminal_quote")
     if quote is not None:
         runtime["report_terminal_quote"] = {
@@ -1606,6 +1606,30 @@ def _strategy_override_text(value) -> str:
     return str(value)
 
 
+class SessionDaysError(RuntimeError):
+    """A refused day off or short day, with the words and the failure contract of the image."""
+
+    def __init__(self, text: str, code: str, args: dict):
+        super().__init__(text)
+        self.run_failure_code = code
+        self.run_failure_args = json.dumps(args, separators=(",", ":"), sort_keys=True)
+
+
+def _session_days(settings: dict) -> list:
+    """The rows of ``session_corrections`` and ``session_holidays``, read and refused
+    as docker/run_json.py does it: the list's name, the date, the hours or None."""
+    if "session_corrections" not in settings and "session_holidays" not in settings:
+        return []
+    if str(HARNESS_DIR) not in sys.path:
+        sys.path.insert(0, str(HARNESS_DIR))
+    from run_json import _session_rows
+    try:
+        return [(key, date, None if hours is None else hours.encode())
+                for key, date, hours in _session_rows(settings)]
+    except (TypeError, UnicodeError) as error:
+        raise SessionDaysError(str(error), "syminfo_unreadable", {"reason": "value_type"}) from None
+
+
 class LotGridError(ValueError):
     """Invalid declared lot, with the same failure contract as the image."""
 
@@ -1880,6 +1904,9 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
     )
     if fx_day_begins is not None:
         kwargs["account_currency_fx_day_begins"] = fx_day_begins
+    session_days = {key: runtime_overrides[key] for key, _, _ in _session_days(runtime_overrides)}
+    if session_days:
+        kwargs["syminfo_session_days"] = session_days
     if aux_security_ohlcv_csv is not None:
         kwargs["aux_security_ohlcv_csv"] = aux_security_ohlcv_csv
         kwargs["aux_security_input_tf"] = aux_security_input_tf
@@ -3028,6 +3055,13 @@ class Strategy:
             L.strategy_set_syminfo_string.argtypes = [
                 ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
             L.strategy_set_syminfo_string.restype = ctypes.c_int
+        if hasattr(L, "strategy_add_syminfo_session_correction"):
+            L.strategy_add_syminfo_session_correction.argtypes = [
+                ctypes.c_void_p, ctypes.c_int32, ctypes.c_char_p]
+            L.strategy_add_syminfo_session_correction.restype = ctypes.c_int
+        if hasattr(L, "strategy_add_syminfo_session_holiday"):
+            L.strategy_add_syminfo_session_holiday.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+            L.strategy_add_syminfo_session_holiday.restype = ctypes.c_int
         if hasattr(L, "strategy_set_syminfo_metadata"):
             L.strategy_set_syminfo_metadata.argtypes = [
                 ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double]
@@ -3262,6 +3296,7 @@ class Strategy:
             syminfo_session: str | None = None,
             syminfo_type: str | None = None,
             syminfo_strings: dict | None = None,
+            syminfo_session_days: dict | None = None,
             syminfo_metadata: dict | None = None,
             syminfo_mintick: float | None = None,
             syminfo_pointvalue: float | None = None,
@@ -3335,6 +3370,10 @@ class Strategy:
         ``magnifier_chart`` supplies the daily bars in the chart window.
         Only actual minutes contribute to the hourly path.
 
+        ``syminfo_session_days`` holds the symbol's ``session_holidays`` and
+        ``session_corrections`` in the forms of docker/run_json.py's --syminfo file.
+        A bad list, an unknown date or a library without the setter stops the run.
+
         ``account_currency_fx_series`` holds the times and the rates of a
         curve, which the engine gets as they are. With
         ``account_currency_fx_day_begins`` they are the ends and the closes of
@@ -3369,7 +3408,7 @@ class Strategy:
         a context-managed dict whose trades, trace, broker hashes and equity
         timestamps are repeatable disk-backed views. Use ``with strat.run(...)
         as report:`` or call ``report.close()`` after consuming these views.
-        The CLI closes each report, including a discarded emit-window rerun.
+        The CLI closes its report.
         ``on_report`` still sees the native report, which has summary scalars
         only in this mode. The sink is a named owner-only temporary file that
         every view re-opens by its real path (own offset), the same on Linux
@@ -3595,6 +3634,15 @@ class Strategy:
                 self.lib.strategy_set_syminfo_mintick(state, float(syminfo_mintick))
             if syminfo_pointvalue is not None and hasattr(self.lib, "strategy_set_syminfo_pointvalue"):
                 self.lib.strategy_set_syminfo_pointvalue(state, float(syminfo_pointvalue))
+            for key, date, hours in _session_days(syminfo_session_days or {}):
+                name = "strategy_add_syminfo_session_" + ("holiday" if hours is None else "correction")
+                if not hasattr(self.lib, name):
+                    raise SessionDaysError(
+                        f"the strategy library has no {name}, so syminfo.{key} cannot be applied",
+                        "strategy_library_incompatible", {"reason": "setter_missing", "missing": name})
+                if getattr(self.lib, name)(state, date, *(() if hours is None else (hours,))):
+                    raise SessionDaysError(f"the engine refused syminfo.{key} date {date}",
+                                           "symbol_metadata_rejected", {"field": key})
             if inputs and not hasattr(self.lib, "strategy_set_input"):
                 raise RuntimeError("NEEDS strategy_set_input for supplied Pine inputs")
             if hasattr(self.lib, "strategy_set_input"):
@@ -4184,17 +4232,9 @@ def _filter_trades_to_window(trades: list[dict] | _SinkRows,
                              *, end_exclusive: bool = False) -> list[dict] | _SinkRows:
     """Keep trades whose entry (fill) time lies inside ``window``.
 
-    main() hands it the REPORT window. With a TV tape in use that is
-    ``[first TV entry - one feed bar interval, last TV entry]`` — the bound
-    trades have always been reported from — and not the wider emit window
-    that gates the engine (_tv_entry_emit_window): the signal bar admitted
-    ahead of a weekend / session gap places the first entry's order, whose
-    fill on TV's first entry bar is reported; a fill on that signal bar
-    itself, which TV did not report, lies before the bound on every gap
-    tape and stays out; on a gapless feed the signal bar is one interval
-    before the first entry and its fills are reported exactly as before.
-    A tape whose inputs.json records the chart range TradingView served is cut at
-    that range instead (_tv_served_range_ms). An explicit --emit-window-ohlcv /
+    main() hands it the REPORT window. With a TV tape in use that is the
+    recorded range, or else _tv_compared_window, and not the window the run
+    trades in (_tv_run_start). An explicit --emit-window-ohlcv /
     reference-feed window reports what it gates."""
     if window is None:
         return trades
@@ -4210,22 +4250,6 @@ def _filter_trades_to_window(trades: list[dict] | _SinkRows,
         t for t in trades
         if start_ms <= int(t["entry_time"]) <= end_ms
     ]
-
-
-def _entered_before_tv(trades: list[dict] | _SinkRows, report_start_ms: int) -> int | None:
-    """The earliest entry the engine filled before ``report_start_ms`` (TV's
-    first entry less one bar interval), or None when it filled none.
-
-    A run whose window opens on TradingView's first computed bar
-    (_tv_entry_emit_window) is TradingView's run only while it does what
-    TradingView did before its first entry: fill nothing. An entry there is
-    one TradingView never had -- a script state that differs from TV's cold
-    start (an indicator seeded otherwise, a rule the engine applies
-    differently) -- and its position and P&L would carry into the trades
-    that are reported, so main() runs such a probe again from the signal
-    bar, as before. Reported rows start at ``report_start_ms`` either way."""
-    return min((int(t["entry_time"]) for t in trades
-                if int(t["entry_time"]) < report_start_ms), default=None)
 
 
 def _filter_trace_to_window(trace: list[dict] | _SinkRows,
@@ -4964,9 +4988,8 @@ def _tv_served_range_ms(meta: dict) -> tuple[int, int] | None:
     from this range's start through its last included bar, so the
     grader can count one TradingView never had there, before TV's first entry
     or after its last. Without the record, trades are written from TV's first
-    entry less one bar interval through its last entry (_tv_entry_emit_window),
-    as before. The range start can widen the engine's gate; the re-run from
-    the signal bar does not read it.
+    entry less one bar interval through its last entry (_tv_compared_window).
+    The run can start with the range too (_tv_run_start).
     Its ``to`` bounds the feed when neither an explicit bound nor a metrics
     end applies.
     Request feeds keep rows before ``from``. Their exclusive cutoff is
@@ -5106,8 +5129,8 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
     writes ``chart_ema_na_warmup``. What the declaration settles is which bar
     the origin is:
 
-    * It is the reference's bar and nothing else: not the bar the trading
-      window opens on (_tv_entry_emit_window), not the loaded feed's first
+    * It is the reference's bar and nothing else: not the bar the run
+      trades from (_tv_run_start), not the loaded feed's first
       bar, not the probe's ``ohlcv_start_ms``. A tape that records none (a
       date-only export, whose backtest computed bars before its ``from``)
       declares nothing.
@@ -5181,217 +5204,61 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
     return SeriesOriginPlan(True, detail, declared)
 
 
-class TvEntryWindow(NamedTuple):
-    """The window a TV tape defines over the loaded chart feed
-    (_tv_entry_emit_window)."""
-    start_ms: int             # emit window start: the engine's trade_start_time + the trace
-    end_ms: int               # TV's last entry
-    report_start_ms: int      # trades are written from here (first entry - one bar interval)
-    first_entry_ms: int       # TV's first entry as stamped on the tape
-    fill_bar_ms: int | None   # the loaded feed bar at/just before it: TV's first fill bar
-    signal_bar_ms: int | None  # the loaded feed bar before that one
-    tv_first_bar_ms: int | None = None  # the loaded feed's first bar when it is TV's first bar
-    served_start_bar_ms: int | None = None  # set when the served range widens the gate
+def _tv_run_start(feed_ts: list[int], tv_first_bar: tuple[int, str] | None,
+                  display_start: int | None) -> int | None:
+    """The bar a run beside TradingView's trade list trades from: the first loaded
+    bar at or after TradingView's recorded first computed bar (_tv_first_bar), or
+    else at or after the start of its range (_tv_display_start), or else the first
+    loaded bar, a declared ``ohlcv_start_ms`` having cut the feed already. The
+    list's first trade has no say: an order can rest for many bars before it
+    fills. A record past the feed comes back as it is; None is an empty feed
+    without a record."""
+    origin = tv_first_bar[0] if tv_first_bar is not None else display_start
+    return next((ts for ts in feed_ts if origin is None or ts >= origin), origin)
 
 
-def _tv_entry_emit_window(feed_ts: list[int], first_entry_ms: int, last_entry_ms: int,
-                          bar_interval_ms: int,
-                          tv_first_bar_ms: int | None = None, *,
-                          tv_served_range_ms: tuple[int, int] | None = None) -> TvEntryWindow:
-    """The emit window a TV tape defines, walked over the loaded chart feed.
-
-    ``end`` is TV's last entry. ``report_start`` is ``first TV entry -
-    bar_interval_ms`` (the feed's first-row gap, _infer_bar_interval_ms):
-    the bound trades have always been reported from, and the ceiling of
-    ``start``. ``start`` — the engine's ``trade_start_time`` (strategy
-    commands are ignored before it less one script-TF bar:
-    trading_is_active, engine_strategy_commands.cpp) and the trace window —
-    is the loaded feed bar BEFORE the bar at or just before the first TV
-    entry, i.e. the bar the first entry's order was placed on when the fill
-    is the next bar's open, whenever that bar is earlier than
-    ``report_start``; never later (widen-only).
-
-    Why: ``first entry - one bar interval`` assumed the signal bar sits one
-    interval before the fill bar. Across a weekend, a holiday or an
-    overnight session break it does not, and the gate swallowed the
-    strategy.entry TradingView filled on the next session's first bar —
-    every ladder candidate produced 0 trades on six single-entry tapes
-    (round 7, ledger log-20260905t054904z-a9baf07e; signal bar vs the old
-    gate): third-party NQ1@1D, NIFTY@1D and NYSE:US_EQ_B@1D strategies
-    placed the signal on the last daily bar before a session gap.
-    OANDA:XAUUSD@1D strategies also crossed overnight breaks and a DST
-    shift. A NASDAQ:US_EQ_A@15 strategy crossed the break from one session's
-    final 15-minute bar to the next session's first bar.
-    Walking the feed the engine is actually fed (after the probe's
-    ohlcv_start_ms / range-end bounds) handles every gap shape by
-    construction, no calendar arithmetic; on a gapless feed the preceding
-    bar IS one interval back and nothing changes.
-
-    Reported trades keep the old bound on purpose: the fill of an order
-    placed on the admitted signal bar lands on TV's first entry bar (at or
-    after ``report_start``) and is written; a fill on the signal bar
-    itself, which TV did not report, lies before ``report_start`` on every
-    gap tape above and stays out; on a gapless feed such a fill was inside
-    the one-interval bound already. Narrowing the bound to TV's first entry
-    bar was rejected: the grader aligns entries inside a one-hour window,
-    so an engine first fill one 15m bar early is a matched pair with an
-    entry-time delta today and would become an unmatched trade instead.
-
-    Degenerate shapes leave today's window untouched: no loaded bar at or
-    before the first entry (an entry earlier than the feed, an empty feed)
-    or a first entry on the feed's first row gives no preceding bar; a feed
-    whose first-row gap is wider than the gap before the first entry (a
-    feed starting on a Friday) keeps the wider legacy start. A first entry
-    past the feed's last bar admits the last two bars, which is harmless:
-    nothing at or after it exists to report.
-
-    With only ``tv_first_bar_ms``, the first computed bar can widen the
-    gate only when it is also the loaded feed's first bar, as described
-    below. With only ``tv_served_range_ms``, the first loaded bar at or
-    after its ``from`` can widen the gate even if the feed has earlier bars.
-    With both records, an eligible shared bar keeps the first computed
-    bar rule. If they differ, the earliest of the signal start, the eligible
-    first computed bar and the served start bar wins. When the served
-    start bar wins, the callers keep the first run, including when that bar
-    is before a recorded first computed bar.
-
-    A run that starts where TradingView's did is TradingView's run, and its
-    window opens on its first bar. ``tv_first_bar_ms`` is the tape's first
-    computed bar (_tv_first_bar); when the loaded feed's first bar is that
-    bar, ``start`` is it. TradingView's broker is live from that bar: an
-    order placed on any bar before the tape's first fill can make that fill,
-    as a stop placed at 01:00 UTC makes the 06:30 UTC first fill of
-    rh-inrange-preplaced, hours before the bar that precedes it -- the shape
-    that cost jaysharma (a supertrend stop placed before 08:00 UTC fills at
-    08:15) and ki62 (phase A's stop, armed once) their first trades. The
-    signal bar alone cannot see such an order, but on this run nothing
-    precedes TradingView's first bar, so no bar is admitted that TradingView
-    did not compute. A run that loads bars before it (a warmed full-history
-    or padded feed) keeps the signal-bar start: its script state on those
-    bars is not TradingView's, which computes nothing before its first bar
-    (rh-diag-firstbar: bar_index 0 is the range start), so an order placed
-    there would be one TradingView never had. A feed starting after
-    TradingView's first bar lacks bars TradingView traded on and keeps the
-    signal-bar start too. main() keeps the earlier start only while the run
-    enters nothing before the bar the tape reports from (TradingView's first
-    entry less one bar interval), since TradingView filled nothing before its
-    first entry (_entered_before_tv); a run that does is run again from the
-    signal bar. When neither record widens this window, main() opens the
-    first run on the first loaded bar TradingView is known to have computed,
-    with the same fallback (_tv_open_start). Reported trades are unchanged
-    either way."""
-    report_start_ms = first_entry_ms - bar_interval_ms
-    fill_index = -1
-    for index, ts in enumerate(feed_ts):
-        if ts > first_entry_ms:
-            break
-        fill_index = index
-    fill_bar_ms = feed_ts[fill_index] if fill_index >= 0 else None
-    signal_bar_ms = feed_ts[fill_index - 1] if fill_index >= 1 else None
-    start_ms = (report_start_ms if signal_bar_ms is None
-                else min(report_start_ms, signal_bar_ms))
-    tv_first = (feed_ts[0] if feed_ts and tv_first_bar_ms is not None
-                and feed_ts[0] == tv_first_bar_ms else None)
-    if tv_first is not None:
-        start_ms = min(start_ms, tv_first)
-    served_start_bar_ms = None
-    if tv_served_range_ms is not None:
-        served_from = tv_served_range_ms[0]
-        served_start_bar_ms = next(
-            (ts for ts in feed_ts if served_from <= ts < start_ms), None)
-        if served_start_bar_ms is not None:
-            start_ms = served_start_bar_ms
-    return TvEntryWindow(start_ms, last_entry_ms, report_start_ms,
-                         first_entry_ms, fill_bar_ms, signal_bar_ms, tv_first,
-                         served_start_bar_ms)
+def _tv_start_unknown(csv_path: Path, start_ms: int | None, tv_first_bar: tuple[int, str] | None,
+                      display_start: int | None) -> bool:
+    """Whether nothing says where TradingView began: no record, and the run starts with
+    the price file. A declared ``ohlcv_start_ms`` that leaves out no bar says nothing."""
+    if tv_first_bar is not None or display_start is not None:
+        return False
+    with csv_path.open(newline="", encoding="utf-8") as f:
+        return start_ms == next((ts for _, ts in _ohlcv_dict_rows(f, csv_path)), None)
 
 
-def _describe_tv_entry_window(w: TvEntryWindow) -> str:
-    """Explain the selected start of the reference entry window."""
-    reported = (f"entries reported from {_fmt_utc_ms(w.report_start_ms)} "
-                f"to {_fmt_utc_ms(w.end_ms)}")
-    if w.served_start_bar_ms is not None:
-        return (f"start {_fmt_utc_ms(w.start_ms)} = the first loaded bar at or after "
-                f"TV's served range start; {reported}")
-    if w.tv_first_bar_ms is not None and w.start_ms == w.tv_first_bar_ms:
-        return (f"start {_fmt_utc_ms(w.start_ms)} = TV's first computed bar, where this "
-                f"run's feed starts (orders placed before TV's first entry bar "
-                f"{'-' if w.fill_bar_ms is None else _fmt_utc_ms(w.fill_bar_ms)} "
-                f"are live, as on TV); {reported}")
-    if w.fill_bar_ms is None:
-        return (f"start {_fmt_utc_ms(w.start_ms)} (TV's first entry "
-                f"{_fmt_utc_ms(w.first_entry_ms)} precedes the loaded feed: "
-                f"unchanged); {reported}")
-    if w.signal_bar_ms is None:
-        return (f"start {_fmt_utc_ms(w.start_ms)} (TV's first entry "
-                f"{_fmt_utc_ms(w.first_entry_ms)} is on the loaded feed's first "
-                f"bar {_fmt_utc_ms(w.fill_bar_ms)}, no earlier bar: unchanged); "
-                f"{reported}")
-    if w.start_ms < w.report_start_ms:
-        return (f"start {_fmt_utc_ms(w.start_ms)} = the feed bar before TV's "
-                f"first entry bar {_fmt_utc_ms(w.fill_bar_ms)} (widened from "
-                f"{_fmt_utc_ms(w.report_start_ms)}: the gap before the first "
-                f"entry exceeds one bar interval); {reported}")
-    return (f"start {_fmt_utc_ms(w.start_ms)} (the feed bar before TV's first "
-            f"entry bar {_fmt_utc_ms(w.fill_bar_ms)} is "
-            f"{_fmt_utc_ms(w.signal_bar_ms)}, not earlier: unchanged); {reported}")
+def _tv_compared_window(tv_span: tuple[int, int], bar_interval_ms: int) -> tuple[int, int]:
+    """Which of the run's trades are compared when no range is recorded: those
+    entered from one bar before TradingView's first entry to its last entry. The
+    grader pairs entries up to an hour apart, so a first fill one 15m bar early
+    is a pair with a time difference, not an extra trade."""
+    return tv_span[0] - bar_interval_ms, tv_span[1]
 
 
-class TvOpenStart(NamedTuple):
-    """The first run's earlier trading start (_tv_open_start)."""
-    start_ms: int   # the first loaded bar TradingView is known to have computed
-    source: str     # which bar that is, for the log lines
-
-
-def _tv_open_start(feed_ts: list[int], window: TvEntryWindow,
-                   tv_first_bar_ms: int | None,
-                   bar_interval_ms: int) -> TvOpenStart | None:
-    """The first run's trading start when TradingView's trade list alone sets
-    the window: neither the served range nor the first-computed-bar rule of
-    _tv_entry_emit_window widened it, so ``window.start_ms`` is the signal bar
-    of TV's first entry.
-
-    A limit or stop entry rests from the bar it is placed on until a bar
-    reaches its price, any number of bars later, and the engine drops every
-    strategy command issued more than one script interval before the trading
-    start (trading_window_active, src/source/pine_strategy_commands.cpp). A
-    signal-bar start therefore drops an order TradingView placed several bars
-    before its first fill: TV's first trade is missing, and so is every later
-    trade that position shaped.
-
-    The earlier start is the first loaded bar TradingView is known to have
-    computed: the first loaded bar at or after its recorded first computed
-    bar (_tv_first_bar: TradingView runs no command before that bar), or the
-    loaded feed's first bar when none is recorded, since nothing then says
-    TradingView's history starts later than the loaded feed. TradingView ran
-    the script on every bar from there, so an order it placed there or later
-    is placed in this run too, however long it rests. main() keeps the
-    signal-bar start as the fallback, as for a feed that starts on TV's first
-    computed bar: a run from here that enters before the bar TV's entries are
-    reported from (_entered_before_tv) is not TradingView's run there, and it
-    is run again from the signal bar.
-
-    None when the earlier start would admit no loaded bar the signal-bar start
-    does not (both counted with the engine's one-interval allowance), so the
-    run would repeat today's; None also for an empty feed or for no loaded bar
-    at or after the recorded first computed bar."""
-    if not feed_ts:
+def _tv_early_entry(trades: list[dict] | _SinkRows, tv_first_entry_ms: int) -> str | None:
+    """The sentence for a run that entered before TradingView's first entry while
+    nothing says where TradingView began; None when it did not."""
+    first = min((int(t["entry_time"]) for t in trades), default=tv_first_entry_ms)
+    if first >= tv_first_entry_ms:
         return None
-    if tv_first_bar_ms is None:
-        start_ms = feed_ts[0]
-        source = "the loaded feed's first bar"
-    else:
-        start_ms = next((ts for ts in feed_ts if ts >= tv_first_bar_ms), None)
-        if start_ms is None:
-            return None
-        source = ("TV's first computed bar" if start_ms == tv_first_bar_ms
-                  else "the first loaded bar after TV's first computed bar")
-    # Loaded bars the engine's gate drops for each start.
-    open_dropped = sum(1 for ts in feed_ts if ts < start_ms - bar_interval_ms)
-    signal_dropped = sum(1 for ts in feed_ts if ts < window.start_ms - bar_interval_ms)
-    if open_dropped >= signal_dropped:
-        return None
-    return TvOpenStart(start_ms, source)
+    return (f"the run entered at {_fmt_utc_ms(first)}, before TradingView's first entry at "
+            f"{_fmt_utc_ms(tv_first_entry_ms)}; tv_served_range_ms or ohlcv_start_ms in "
+            "inputs.json tells the runner where TradingView began")
+
+
+# What the judge of 1.x still needs. Goes out with the first cut after the switch.
+def _run_from_old_start(run_engine, report, emit_window: tuple[int, int], report_start_ms: int,
+                        tv_first_entry_ms: int, ohlcv_path: Path, name: str):
+    """The second run of 1.x: a run that entered before the compared trades begin is
+    run again from the loaded bar before TradingView's first entry. Returns the
+    report that counts and its window."""
+    first = min((int(t["entry_time"]) for t in report["trades"]), default=report_start_ms)
+    if first >= report_start_ms:
+        return report, emit_window
+    print(f"old start kept for the judge of 1.x: {name}", file=sys.stderr)
+    bars = _feed_timestamps(ohlcv_path, ohlcv_end_ms=tv_first_entry_ms)
+    start_ms = min([report_start_ms, *bars[-2:-1]])
+    return run_engine(start_ms), (start_ms, emit_window[1])
 
 
 def _infer_bar_interval_ms(csv_path: Path) -> int:
@@ -5486,8 +5353,8 @@ def _declared_magnifier_plan(params: dict, chart_ohlcv: Path, run_kwargs: dict,
     the run's input becomes the lane's 1m feed -- ``MAGNIFIER_FEED_ENV``,
     held to ``MAGNIFIER_FEED_SHA256_ENV`` when that is set -- with
     ``input_tf = "1"``, ``script_tf`` = the chart timeframe and the
-    magnifier on; the chart feed still defines TradingView's window
-    (_tv_entry_emit_window walks it). The 1m run reads exactly the chart
+    magnifier on; the chart feed still sets the bar the run trades from
+    (_tv_run_start). The 1m run reads exactly the chart
     feed's loaded bars (both of the run's bounds applied): from the first
     chart bar's open to the last minute of the last chart bar, so a 1m feed
     that starts earlier warms nothing the chart run does not, and the final
@@ -5618,8 +5485,7 @@ def _aux_csv_for_image(path: Path, before_ms, expected_sha256) -> bytes:
 
 def _run_via_docker(strategy_dir: Path, ohlcv_path: Path, params: dict,
                     run_kwargs: dict, trade_start_ms, image, *,
-                    strict_metadata: bool = False,
-                    metadata_warning_state: dict | None = None) -> dict:
+                    strict_metadata: bool = False) -> dict:
     """Run the COMMITTED generated.cpp through the pineforge-release container and
     return a report dict shaped like Strategy.run / _report_to_dict, so the
     host-side emit-window filter + write_engine_trades_csv work UNCHANGED.
@@ -5692,6 +5558,7 @@ def _run_via_docker(strategy_dir: Path, ohlcv_path: Path, params: dict,
         syminfo["timezone"] = run_kwargs["syminfo_timezone"]
     if run_kwargs.get("syminfo_session"):
         syminfo["session"] = run_kwargs["syminfo_session"]
+    syminfo.update(run_kwargs.get("syminfo_session_days") or {})
     if run_kwargs.get("syminfo_mintick") is not None:
         syminfo["mintick"] = run_kwargs["syminfo_mintick"]
     if run_kwargs.get("syminfo_pointvalue") is not None:
@@ -5724,8 +5591,6 @@ def _run_via_docker(strategy_dir: Path, ohlcv_path: Path, params: dict,
         kw["image"] = image
     if strict_metadata:
         kw["strict_metadata"] = True
-    if metadata_warning_state is not None:
-        kw["metadata_warning_state"] = metadata_warning_state
     try:
         aux_path = run_kwargs.get("aux_security_ohlcv_csv")
         aux_tf = run_kwargs.get("aux_security_input_tf")
@@ -5824,7 +5689,7 @@ def main() -> int:
     ap.add_argument("--disable-trading-before-window", action="store_true",
                     help="Warm indicators on pre-window bars but ignore strategy order commands until the emit window starts.")
     ap.add_argument("--allow-trading-before-window", action="store_true",
-                    help="When tv_trades_csv defines an emit window, keep broker order execution active before that window. "
+                    help="Trade from the first loaded bar even when TradingView's requested or served range starts later. "
                          "This matches TV exports that carry positions opened before the displayed date range.")
     ap.add_argument("--realtime-tail", type=int, default=None, metavar="HORIZON",
                     help="Live-runtime tail (ABI v4, spec §3.1): treat the fed OHLCV's last bar as "
@@ -6031,17 +5896,14 @@ def _main_run(args, resources) -> int:
         run_kwargs["probe_requests"] = probe_requests
     # emit_window gates the engine (trade_start_time) and the trace;
     # report_window selects the trades written. They differ only for a TV
-    # tape (_tv_entry_emit_window), whose window is set below once the
-    # feed's range-end bound is known.
+    # tape, whose windows are set below once the feed's range-end bound is
+    # known.
     emit_window: tuple[int, int] | None = None
     report_window: tuple[int, int] | None = None
     tv_window_used = False
     tv_span: tuple[int, int] | None = None
-    # The signal-bar start, when the window opens earlier on TradingView's
-    # first computed bar or at _tv_open_start: the run falls back to it
-    # (_entered_before_tv). first_run_from names the earlier start's bar.
-    signal_start_ms: int | None = None
-    first_run_from = "TV's first computed bar"
+    # Nothing recorded or declared says where TradingView began.
+    start_unknown = False
     # Whether this run declares the tape's first computed bar to the engine
     # as the series origin (_series_origin_plan): only with a tape in use.
     origin_declared = False
@@ -6076,18 +5938,9 @@ def _main_run(args, resources) -> int:
         except ValueError as error:
             sys.exit(f"error: refused {error}")
         print(f"  range-end: {_apply_range_end_regime(strategy_dir, params, run_kwargs)}")
-        # The measurement STARTS on the feed bar preceding TV's first entry
-        # bar — the bar the first entry's order was placed on — found by
-        # walking the feed the engine is fed (both bounds applied), so a
-        # weekend / holiday / overnight gap before TV's first fill no longer
-        # hides the signal bar behind the gate; never later than the old
-        # ``first entry - one bar interval`` start, from which trades keep
-        # being reported (_tv_entry_emit_window has the rule and the six
-        # round-7 tapes).
-        # A run whose feed starts on TradingView's first computed bar is
-        # TradingView's run: its window opens there, so an order placed
-        # before TV's first entry bar is live as it was on TV.
-        # A served range can open the gate earlier without a retry.
+        # The measurement STARTS where the run's data starts (_tv_run_start),
+        # so an order placed before TV's first entry bar is live as it was on
+        # TV. The list says only which trades are compared.
         assert tv_span is not None
         tv_first_bar = _tv_first_bar(strategy_dir, params)
         feed_ts = _feed_timestamps(ohlcv_path,
@@ -6103,47 +5956,17 @@ def _main_run(args, resources) -> int:
             before_ms = (served_range[1] if range_end_exclusive
                          else served_range[1] + max(0, chart_interval_ms))
             request_bound = {"request_feed_before_ms": before_ms}
-        tv_window = _tv_entry_emit_window(
-            feed_ts, tv_span[0], tv_span[1], bar_interval_ms,
-            None if tv_first_bar is None else tv_first_bar[0],
-            tv_served_range_ms=served_range)
-        emit_window = (tv_window.start_ms, tv_window.end_ms)
-        report_window = (tv_window.report_start_ms, tv_window.end_ms)
         display_start = _tv_display_start(strategy_dir, params, served_range)
+        report_window = _tv_compared_window(tv_span, bar_interval_ms)
         if display_start is not None:
-            report_window = (display_start, tv_window.end_ms)
+            report_window = (display_start, tv_span[1])
             if served_range is not None:
                 served_range = (display_start, served_range[1])
-        if tv_first_bar is not None or display_start is not None:
-            # Earlier entries affect later trades. Never replay from the
-            # first visible signal when the recording supplies the boundary.
-            origin = tv_first_bar[0] if tv_first_bar is not None else display_start
-            start = next((ts for ts in feed_ts if ts >= origin), origin)
-            emit_window = (start, tv_window.end_ms)
-            print(f"  emit-window: start {_fmt_utc_ms(start)}; "
-                  f"entries reported from {_fmt_utc_ms(report_window[0])}")
-        else:
-            print(f"  emit-window: {_describe_tv_entry_window(tv_window)}")
-        if (not args.allow_trading_before_window and display_start is None
-                and tv_first_bar is None):
-            print("  emit-window: this window may hide an order placed before it opens; "
-                  "an earlier start can come from inputs.json tv_served_range_ms or "
-                  "metrics.json rangeProvenance.returnedRange.from.")
-            # A limit or stop entry can rest many bars before TV's first fill:
-            # the first run trades from the first loaded bar TradingView is
-            # known to have computed and falls back to the window above.
-            open_start = _tv_open_start(
-                feed_ts, tv_window, None if tv_first_bar is None else tv_first_bar[0],
-                bar_interval_ms)
-            if open_start is not None:
-                emit_window = (open_start.start_ms, tv_window.end_ms)
-                signal_start_ms = tv_window.start_ms
-                first_run_from = open_start.source
-                print("  emit-window: the first run trades from "
-                      f"{_fmt_utc_ms(open_start.start_ms)} = {open_start.source}, so an "
-                      "order placed there or later and resting into TV's first entry bar "
-                      f"is live; it runs again from {_fmt_utc_ms(tv_window.start_ms)} if "
-                      "it enters before TV's first entry")
+        start = _tv_run_start(feed_ts, tv_first_bar, display_start)
+        emit_window = (start, tv_span[1])
+        start_unknown = _tv_start_unknown(ohlcv_path, start, tv_first_bar, display_start)
+        print(f"  emit-window: start {'-' if start is None else _fmt_utc_ms(start)}; "
+              f"entries reported from {_fmt_utc_ms(report_window[0])}")
         if served_range is not None:
             print(f"  served-range: entries written from {_fmt_utc_ms(served_range[0])} "
                   f"to {_fmt_utc_ms(served_range[1])}, the chart range TradingView "
@@ -6201,7 +6024,6 @@ def _main_run(args, resources) -> int:
                 "error: --runner docker does not support --dump-book; "
                 "use --runner ctypes with a freshly built strategy library.")
         strat = None
-        metadata_warning_state = {}
         # Retire the origin/calendar notices once a published image carries
         # the new reader. A declared magnifier still needs the ctypes runner.
         if (os.environ.get(MAGNIFIER_FEED_ENV) or os.environ.get(SESSION_CALENDAR_ENV)
@@ -6212,8 +6034,7 @@ def _main_run(args, resources) -> int:
         def run_engine(start_ms):
             return _run_via_docker(strategy_dir, ohlcv_path, params,
                                    {**run_kwargs, **request_bound}, start_ms, args.image,
-                                   strict_metadata=getattr(args, "strict_metadata", False),
-                                   metadata_warning_state=metadata_warning_state)
+                                   strict_metadata=getattr(args, "strict_metadata", False))
     else:
         so_path = find_strategy_lib(strategy_dir, args.so_name)
         strat = Strategy(so_path)
@@ -6274,7 +6095,6 @@ def _main_run(args, resources) -> int:
             run_kwargs["fingerprint_settings"] = {}
 
         def run_engine(start_ms):
-            loop_timing.clear()
             result = strat.run(run_ohlcv, params=params,
                                trace_enabled=args.trace_json is not None,
                                trade_start_time_ms=start_ms,
@@ -6313,37 +6133,27 @@ def _main_run(args, resources) -> int:
         print("note: --runner docker does not apply the declared series origin (the image "
               "takes it only with the request.security warm-up); use --runner ctypes",
               file=sys.stderr)
-    def run_with_coverage(start_ms):
-        try:
-            return run_engine(start_ms)
-        except RuntimeError as error:
-            details = json.loads(getattr(error, "run_failure_args", "{}"))
-            if "history_tick_coverage" in details:
-                rows = json.loads(details["history_tick_coverage"])
-                write_coverage(rows, str(error))
-            raise
-
-    report = run_with_coverage(trade_start_ms)
+    try:
+        report = run_engine(trade_start_ms)
+        if start_unknown and args.disable_trading_before_window and trade_start_ms is not None:
+            report, emit_window = _run_from_old_start(run_engine, report, emit_window, report_window[0],
+                                                      tv_span[0], ohlcv_path, strategy_dir.name)
+    except RuntimeError as error:
+        details = json.loads(getattr(error, "run_failure_args", "{}"))
+        if "history_tick_coverage" in details:
+            rows = json.loads(details["history_tick_coverage"])
+            write_coverage(rows, str(error))
+        raise
     if report.get("aux_security_finer_no_rows_before_end"):
         print("  served-range: second auxiliary request feed has no rows before the served range's end")
-    if (signal_start_ms is not None and trade_start_ms is not None
-            and trade_start_ms < signal_start_ms and report_window is not None):
-        early = _entered_before_tv(report["trades"], report_window[0])
+    if start_unknown:
+        early = _tv_early_entry(report["trades"], tv_span[0])
         if early is not None:
-            # TradingView filled nothing before its first entry; a run that
-            # entered before the tape's report bound is not TradingView's there,
-            # so it runs as a warmed run does.
-            print(f"  emit-window: the run from {first_run_from} entered at "
-                  f"{_fmt_utc_ms(early)}, before TV's first entry, where TV filled "
-                  f"nothing: run again from {_fmt_utc_ms(signal_start_ms)}")
-            trade_start_ms = signal_start_ms
-            emit_window = (signal_start_ms, emit_window[1])
-            report = run_with_coverage(trade_start_ms)
+            print(f"  emit-window: {early}")
     if isinstance(report, _SinkReport) and args.trade_reasons_csv is not None:
         sys.exit(
             "error: --trade-reasons-csv is not supported with report sink.")
     if isinstance(report, _SinkReport):
-        # The final report only: a discarded rerun's sink is always unlinked.
         # Set before the outputs, so a probe that fails after this point still
         # leaves its file when the switch names it.
         report.sink.keep = _keep_report_sink(_probe_id(strategy_dir))
