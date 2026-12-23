@@ -105,8 +105,9 @@ python3 -c 'import json; r = json.load(open("report.json")); print(json.dumps(r[
 ```
 
 You see a block with `total_trades`, `wins`, `losses`, `net_pnl` and
-`max_drawdown` among others, and then a line that counts the trades. The list of
-trades is in `report.json` under `trades`.
+`max_drawdown` among others, and then a line that counts the trades. That line
+can be one more than `total_trades`: the list also holds a trade still open at
+the last bar. The list of trades is in `report.json` under `trades`.
 
 ## Your own script
 
