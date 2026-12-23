@@ -885,7 +885,7 @@ All **❌ Unsupported** — hard-reject via `UNSUPPORTED_NAMESPACES` (`support_c
 | `switch` | kw | 🔧 Transpiler | C++ `switch` | |
 | `type` | kw | 🔧 Transpiler | UDT struct generation | |
 | `var` | kw | 🔧 Transpiler | Persistent variable (static in on_bar) | |
-| `varip` | kw | 🔧 Transpiler | Kept like `var` on historical bars and left out of the `calc_on_order_fills` rollback | |
+| `varip` | kw | 🔧 Transpiler | Keeps its value where a bar is calculated more than once and a `var` goes back | |
 | `while` | kw | 🔧 Transpiler | C++ `while` | |
 
 ### Operators
@@ -945,7 +945,7 @@ All **❌ Unsupported** — hard-reject via `UNSUPPORTED_NAMESPACES` (`support_c
 
 ### `varip`
 
-A historical bar is calculated once, so a `varip` keeps its value like a `var`. It is left out of the rollback that `calc_on_order_fills` makes before a calculation.
+A historical bar is calculated once, so a `varip` keeps its value like a `var`. With `calc_on_order_fills` or `calc_on_every_history_tick`, and on a live bar with `calc_on_every_tick`, a bar can be calculated more than once: a `var` goes back before each calculation, a `varip` keeps its value.
 
 ### Libraries and drawings
 

@@ -1075,8 +1075,9 @@ host can keep values and events of its own for each bar
 #### `varip` and realtime tick semantics
 
 - **Historical bars.** A bar is calculated once, so a `varip` keeps its value
-  like a `var`. It is left out of the rollback that `calc_on_order_fills` makes
-  before a calculation.
+  like a `var`. With `calc_on_order_fills` or `calc_on_every_history_tick` it
+  can be calculated more than once: a `var` goes back before each calculation,
+  a `varip` keeps its value.
 - **A live feed.** A script that declares `calc_on_every_tick` is calculated on
   the running bar each time the feed marks a state of the chart
   (`strategy_stream_push_calculation`), and once more at the bar's close. Each of
