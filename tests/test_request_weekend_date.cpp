@@ -1,10 +1,12 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 // An exchange can trade on a weekend date, and its hours don't tell that. As recorded on
@@ -12,7 +14,7 @@
 // weekly bar, and it ends with Sunday's last bar (test_calendar_bucket_closes_once.cpp). The same
 // holds on a chart that the run joins from shorter rows. There Friday's last chart bar is closed by
 // the first row of the next day with trading, and no longer period is over with it while history
-// holds a later row of that period.
+// holds a later row of that period. A row before the open or behind the close is no such row.
 
 namespace {
 using namespace pineforge;
@@ -38,6 +40,9 @@ struct Case {
     Stamp weekend;            // a weekend date with rows, or 0
     Stamp short_day;          // a date without its last row, or 0
     std::vector<std::string> requests;
+    // Rows without volume beside the hours: for 90 minutes before each open, and one at each
+    // close but the last.
+    bool outside = false;
 };
 
 // A row has a share for each of its minutes, times the place of its date in the week.
@@ -48,6 +53,7 @@ int minutes_of(const Case& c, Stamp date) {
 // Names the period that holds the i-th date. Pairs of days count the dates with rows, from
 // 1 January on: the cases that ask for pairs begin there.
 Stamp period(const std::string& timeframe, const std::vector<Stamp>& dates, std::size_t i) {
+    if (timeframe == "D") return dates[i];
     if (timeframe == "2D") return static_cast<Stamp>(i / 2);
     if (timeframe == "W") return dates[i] - weekday(dates[i]) + 1;
     const auto civil = native_calendar::native_civil_date(dates[i]);
@@ -56,8 +62,8 @@ Stamp period(const std::string& timeframe, const std::vector<Stamp>& dates, std:
 
 struct Chart final : source::PineStrategyHost {
     std::vector<std::string> requests;
-    std::vector<double> shown;               // the volume that each request shows, at first none
-    std::vector<std::vector<double>> reads;  // by chart bar
+    std::vector<double> shown;  // the volume that each request shows, at first none
+    std::vector<std::pair<Stamp, std::vector<double>>> reads;  // with the chart bar's time
 
     explicit Chart(const std::vector<std::string>& list) : requests(list), shown(list.size(), 0) {}
     void configure_security_evaluators() override {
@@ -68,7 +74,7 @@ struct Chart final : source::PineStrategyHost {
     void evaluate_security(int id, const Bar& bar, bool complete) override {
         if (complete) shown[static_cast<std::size_t>(id)] = bar.volume;
     }
-    void on_source_bar(const Bar&) override { reads.push_back(shown); }
+    void on_source_bar(const Bar& bar) override { reads.emplace_back(bar.timestamp, shown); }
 };
 
 bool check(const Case& c, const std::string& timeframe) {
@@ -76,24 +82,36 @@ bool check(const Case& c, const std::string& timeframe) {
     for (Stamp date = c.first; date <= c.last; ++date)
         if ((weekday(date) <= 5 && date != c.holiday) || date == c.weekend) dates.push_back(date);
     std::vector<Bar> rows;
-    for (const Stamp date : dates)
-        for (int at = 0; at < minutes_of(c, date); at += width) {
-            const double price = static_cast<double>(rows.size() + 1);
-            rows.push_back({price, price, price, price, static_cast<double>(width * weekday(date)),
-                            date * day + (c.opens + at - c.ahead) * minute});
-        }
+    const auto add = [&](Stamp date, int at, int volume) {
+        const double price = static_cast<double>(rows.size() + 1);
+        rows.push_back({price, price, price, price, static_cast<double>(volume),
+                        date * day + (at - c.ahead) * minute});
+    };
+    for (const Stamp date : dates) {
+        for (int at = c.outside ? c.opens - 90 : c.opens; at < c.opens; at += width) add(date, at, 0);
+        for (int at = 0; at < minutes_of(c, date); at += width)
+            add(date, c.opens + at, width * weekday(date));
+        if (c.outside && date != dates.back()) add(date, c.closes, 0);
+    }
 
     Chart chart(c.requests);
     chart.set_syminfo_type("index");
     chart.set_syminfo_timezone(c.timezone);
     chart.set_syminfo_session(c.session);
     chart.run(rows.data(), static_cast<int>(rows.size()), std::to_string(width), timeframe);
+    // The chart bars that open inside the hours of these dates.
+    std::vector<std::vector<double>> reads;
+    for (const auto& [at, shown] : chart.reads) {
+        const Stamp local = at / minute + c.ahead;
+        if (local % 1440 >= c.opens && local % 1440 < c.closes
+            && std::binary_search(dates.begin(), dates.end(), local / 1440)) reads.push_back(shown);
+    }
     const int bars = timeframe == "D" ? 1 : (c.closes - c.opens + 59) / 60;  // of one date
     const auto expected = dates.size() * static_cast<std::size_t>(bars);
-    if (chart.last_run_status() || !chart.last_error().empty() || chart.reads.size() != expected) {
+    if (chart.last_run_status() || !chart.last_error().empty() || reads.size() != expected) {
         std::cerr << "NOT COMPARED [" << c.name << ", chart " << timeframe << "]: expected status 0 and "
                   << expected << " chart bars, got " << chart.last_run_status() << " and "
-                  << chart.reads.size() << ", error='" << chart.last_error() << "'\n";
+                  << reads.size() << ", error='" << chart.last_error() << "'\n";
         return false;
     }
 
@@ -107,12 +125,13 @@ bool check(const Case& c, const std::string& timeframe) {
             const Stamp held = period(asked, dates, i);
             if (i == 0 || period(asked, dates, i - 1) != held) running = 0;
             running += minutes_of(c, dates[i]) * weekday(dates[i]);
-            const bool ends = i + 1 < dates.size() && period(asked, dates, i + 1) != held;
+            // Behind the last date only the day is over.
+            const bool ends = i + 1 < dates.size() ? period(asked, dates, i + 1) != held : asked == "D";
             for (int n = 1; n <= bars && same; ++n, ++bar) {
                 // The last chart bar of its last date shows a period first. A week that opened
                 // before the first row has no value (security_range_start_ms in pineforge.h).
                 if (ends && n == bars && (asked != "W" || held >= c.first)) over = running;
-                const double got = chart.reads[bar][request];
+                const double got = reads[bar][request];
                 if (got == over) continue;
                 const auto date = native_calendar::native_civil_date(dates[i]);
                 std::cerr << "FAIL [" << c.name << ", chart " << timeframe << "] " << asked
@@ -144,6 +163,9 @@ int main() {
         // An ordinary week is over on Friday, although Friday's last row never came.
         {"a Friday without its last row", "America/New_York", -300, "0930-1600:23456", 570, 960,
          on(2025, 1, 6), on(2025, 1, 13), 0, 0, on(2025, 1, 10), {"W"}},
+        // Made up. The week and the fourth pair of days end on Friday, 10 January.
+        {"rows beside the hours", "America/New_York", -300, "0930-1600", 570, 960,
+         on(2025, 1, 1), on(2025, 1, 13), 0, 0, 0, {"D", "2D", "W"}, true},
     };
     bool ok = true;
     for (const auto& c : cases)
