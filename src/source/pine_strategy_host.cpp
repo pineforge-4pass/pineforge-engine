@@ -3921,12 +3921,13 @@ void source::PineRuntimeSecurityCursor::feed(
     if (!event.has_row && !calling) return;
     const auto begins_chart = [&] {
         if (prior_input == std::numeric_limits<std::int64_t>::min()) return true;
-        if (owner && lower_array && !parent.requested_body && chart_timeframe == owner->script_tf_) {
-            // Use the chart's partition, including its count of trading dates.
-            // An input can start a new day or week inside the same chart bar.
+        if (owner && !parent.requested_body && chart_timeframe == owner->script_tf_) {
+            // Each input is a chart bar, or the run cuts them. An input can start a new day or
+            // week inside one that holds several days or a holiday's trading and the next day.
             const auto& frame = owner->chart_clock_.frame;
-            if (frame && frame->is_calendar() && frame->count() > 1) {
+            if (frame && frame->is_calendar()) {
                 const auto& run = NativeExecutionConsumer::bound(*owner);
+                if (!run.joins_input()) return true;
                 const auto before = run.script_calendar_interval(prior_input);
                 const auto now = run.script_calendar_interval(event.bar.timestamp);
                 if (before && now) return before->open_ms != now->open_ms;

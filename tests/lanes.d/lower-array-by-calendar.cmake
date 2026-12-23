@@ -1,4 +1,6 @@
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_lower_array_by_calendar)
     pineforge_add_unit_test(test_lower_array_by_calendar)
+    list(APPEND TEST_SOURCES test_chosen_request_chart_bar)
+    pineforge_add_unit_test(test_chosen_request_chart_bar)
 endif()

@@ -102,6 +102,24 @@ void joined_charts() {
         {15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28}});
 }
 
+void holiday_and_next_day() {
+    // A trading day goes from 17:00 to 16:00 and has two rows. Tuesday, 9 January, is a holiday
+    // whose trades count for Wednesday, as the list of all trading days says.
+    const auto at = [](int date, int hour) { return monday + (date - 1) * day + hour * 60 * minute; };
+    std::vector<Bar> halves;
+    for (const std::int64_t open : {at(7, 17), at(8, 5), at(8, 17), at(9, 5), at(9, 17), at(10, 5),
+                                    at(10, 17), at(11, 5)}) {
+        const double price = static_cast<double>(halves.size() + 1);
+        halves.push_back({price, price, price, price, 1, open});
+    }
+    Twins host(halves, "720");
+    host.set_syminfo_session("1700-1600");
+    if (!host.set_symbol_calendar({{at(7, 17), at(8, 16)}, {at(8, 17), at(10, 16)}, {at(10, 17), at(11, 16)},
+                                   {at(11, 17), at(12, 16)}}))
+        throw std::runtime_error("NOT COMPARED: list of days installed 0/1: " + host.last_error());
+    host.check("720", "1D", {{1, 2}, {3, 4, 5, 6}, {7, 8}});
+}
+
 void beside_chart() {
     // Only the first and last three-minute bars have minute prints. The
     // middle close cannot stand in for a missing minute.
@@ -260,6 +278,7 @@ void chart_timeframe() {
 int main() {
     try {
         joined_charts();
+        holiday_and_next_day();
         beside_chart();
         weeks_from_days();
         days_from_hours();
