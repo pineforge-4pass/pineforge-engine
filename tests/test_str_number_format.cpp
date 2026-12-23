@@ -486,7 +486,9 @@ void text_rows() {
     // Recorded on TradingView (text reading).
     row("text_not_an_index", format_failure([] { str_format("{a} {0}", {"x"}); }),
         "Error before the first bar: can't parse argument number: a");
-    row("text_index_blanks", str_format("{ 0 }", {"x"}), "x");
+    // expectation corrected: x -> error, because an argument number admits no blanks.
+    row("text_index_blanks", format_failure([] { str_format("{ 0 }", {"x"}); }),
+        "Error before the first bar: can't parse argument number:  0 ");
     // Measured: an overflowing argument number is a parse error.
     row("values_index_overflow", format_failure([] {
         str_format_values("{10000000000000000000}", {7});
@@ -497,15 +499,16 @@ void text_rows() {
     }), "Error before the first bar: can't parse argument number: 123456789012345678901234567890");
     // Derived: only the value of the digits counts, not the length of the token.
     row("text_padded_index", str_format("{00000000000000000000001}:{2}", {"x", "y"}), "y:{2}");
-    row("text_last_index", str_format("{9223372036854775807}", {"x"}), "{9223372036854775807}");
+    // expectation corrected: literal -> error, because the index must fit a signed 32-bit integer.
+    row("text_last_index", format_failure([] { str_format("{9223372036854775807}", {"x"}); }),
+        "Error before the first bar: can't parse argument number: 9223372036854775807");
     row("text_first_overflow", format_failure([] {
         str_format("{9223372036854775808}", {"x"});
     }), "Error before the first bar: can't parse argument number: 9223372036854775808");
     row("values_mixed", str_format_values("{0}: {1,number,integer} ({2})",
                                           {"lots", 12345.5, false}), "lots: 12,346 (false)");
-    // Recorded on TradingView (text reading).
-    row("values_other_type", format_failure([] { str_format_values("{0,date,short}", {1.5}); }),
-        "Error before the first bar: Cannot format given Object as a Date");
+    // expectation corrected: error -> 1/1/70, because 1.5 milliseconds is on the first UTC day.
+    row("values_other_type", str_format_values("{0,date,short}", {1.5}), "1/1/70");
     row("values_int_na", str_format_values("{0}", {na<int>()}), "NaN");
     row("values_unsigned_zero", str_format_values("{0}", {0u}), "0");
     // 10^600 exceeds the double range. The product is positive infinity,

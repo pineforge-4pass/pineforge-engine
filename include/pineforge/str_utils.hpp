@@ -58,16 +58,19 @@ struct ScriptStrFormatValue {
 // `integer`, `percent` (x100, no fraction), `currency` ("$", two decimals,
 // grouped) or a pattern (see str_tostring). The exact value is rounded, a half
 // to the even digit, and a negative number that rounds to zero keeps its sign
-// ("-0"). Text between single
-// quotes is literal and `''` is one quote. Missing arguments and unknown
-// formats for numeric values leave their placeholders intact. Nondecimal or
-// overflowing indices, unmatched braces and incompatible formats raise
-// pine_invalid_argument.
+// ("-0"). `{i,date}` and `{i,time}` read milliseconds since 1970 in UTC.
+// Their optional style is `short`, `medium` (the default), `long`, `full`
+// or a str_format_time pattern. A missing number means the epoch; a value
+// of magnitude 9.2e18 or greater prints as a plain number.
+// Text between single quotes is literal and `''` is one quote. A missing
+// argument prints as `{i}`. A numeric `choice` keeps the written placeholder.
+// Invalid indices (outside 0..9999 or with blanks), unknown types, malformed
+// placeholders and incompatible arguments raise pine_invalid_argument.
 std::string str_format_values(const std::string& fmt,
                               const std::vector<StrFormatValue>& args);
 
 // str_format_values with every argument a text: `{i}` inserts args[i] as is.
-// Use str_format_values for number formats.
+// Use str_format_values for numbers, dates and times.
 std::string str_format(const std::string& fmt,
                        const std::vector<std::string>& args);
 
