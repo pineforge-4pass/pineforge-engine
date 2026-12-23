@@ -5272,6 +5272,20 @@ def _tf_seconds(tf: str) -> int:
     return n * 60
 
 
+def _next_chart_open(opens: list[int], end_ms: int) -> int:
+    """When the chart bar behind the last one of ``opens`` opens. That is right
+    behind ``end_ms``, unless a session ends inside a bar of less than a day:
+    then the next one opens before that bar's length is over. The latest bar
+    that opened at the same time of day, with another one within its length,
+    shows when."""
+    length = end_ms + 1 - opens[-1]
+    if length < 86_400_000:
+        for opened, following in zip(opens[-2::-1], opens[:0:-1]):
+            if (opens[-1] - opened) % 86_400_000 == 0 and following - opened <= length:
+                return opens[-1] + following - opened
+    return end_ms + 1
+
+
 def _with_whole_last_bar(run_kwargs: dict, ohlcv_path: Path, range_end_ms: int | None = None) -> dict:
     """The kwargs of a run that names its end to the engine, ``series_end_ms``.
     The last chart bar is the one that opens last at or before that time, and
@@ -5281,14 +5295,18 @@ def _with_whole_last_bar(run_kwargs: dict, ohlcv_path: Path, range_end_ms: int |
     bar that way, and so does one whose own bars are handed in. One that joins
     its bars from shorter rows gets all rows: only the engine knows where its
     last bar ends. A declared magnifier has set ``ohlcv_end_ms`` to the end of
-    the chart's file. ``range_end_ms`` is the end before that, and the earlier
-    of the two counts. The kwargs come back as they are for a run without an
-    end, and for a case that sets the key itself."""
+    the chart's file and ``chart_opens`` to its bars. The end named then comes
+    before the next bar opens, because the file does not have that one.
+    ``range_end_ms`` is the end that the run had before, and the earlier one
+    counts. The kwargs come back as they are for a run without an end, and for
+    a case that sets the key itself."""
     end_ms = run_kwargs.get("ohlcv_end_ms")
     metadata = run_kwargs.get("syminfo_metadata") or {}
     if end_ms is None or SERIES_END_KEY in metadata:
         return run_kwargs
     last_ms = end_ms if range_end_ms is None else min(end_ms, range_end_ms)
+    if opens := run_kwargs.get("chart_opens"):
+        last_ms = min(last_ms, _next_chart_open(opens, end_ms) - 1)
     named = {**run_kwargs, "syminfo_metadata": {**metadata, SERIES_END_KEY: int(last_ms)}}
     chart_tf, rows_tf = (str(run_kwargs.get(key) or "").strip()
                          for key in ("script_tf", "input_tf"))

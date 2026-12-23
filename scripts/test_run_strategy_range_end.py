@@ -1947,6 +1947,26 @@ class LastChartBarTests(unittest.TestCase):
                         {**given, "ohlcv_end_ms": rows,
                          "syminfo_metadata": {"mincontract": 0.25, "series_end_ms": end}})
 
+    def test_beside_a_magnifier_the_end_comes_before_the_next_bar_of_the_chart(self) -> None:
+        # Bars of four hours on a market open from 08:45 to 13:45 and from 15:00 to 05:00. The
+        # file ends with the bar of 12:45. It has one hour, and the next one opens at 15:00.
+        clocks = (8.75, 12.75, 15, 19, 23, 27)
+        days = [[self.TO + day * DAY + int(clock * 60 * MINUTE) for clock in clocks]
+                for day in range(3)]
+        last = days[2][1]
+        rows_end = last + 240 * MINUTE - 1
+        for name, opens, end in (
+                ("the day before", [*days[0], *days[1], *days[2][:2]], days[2][2] - 1),
+                # The evening before a holiday has no session, and the one before that has.
+                ("no evening the day before", [*days[0], *days[1][:2], *days[2][:2]], days[2][2] - 1),
+                ("no evening at all", [*days[0][:2], *days[1][:2], *days[2][:2]], rows_end)):
+            with self.subTest(name):
+                kwargs = {"input_tf": "1", "script_tf": "240", "ohlcv_start_ms": opens[0],
+                          "ohlcv_end_ms": rows_end, "chart_opens": opens}
+                self.assertEqual(
+                    run_strategy._with_whole_last_bar(kwargs, Path("unread.csv")),
+                    {**kwargs, "ohlcv_end_ms": None, "syminfo_metadata": {"series_end_ms": end}})
+
     def test_the_jailed_command_gets_all_rows_and_the_end(self) -> None:
         import run_parity_jailed
 
