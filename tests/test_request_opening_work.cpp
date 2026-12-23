@@ -102,15 +102,20 @@ bool few_questions() {
 struct Market {
     const char *zone, *session;
 };
+// Hours that differ by weekday: a short Friday, and a Monday whose evening is Friday's.
+constexpr char short_friday[] = "0930-1600:2345|1000-1300:6";
+constexpr char long_monday[] = "1830F-0315U1015-1430:3456|1830F3-0315F2U1015-1430:2";
 
 // Every quarter of an hour over eleven days with a day off, a short day and, in
-// New York, a change of the clock.
-bool right_answers() {
+// New York, a change of the clock. `cut`: the hours end the bar of a cell that
+// they cut, and what is left of the cell is a bar of its own.
+bool right_answers(bool cut) {
     const Scope call;  // as within a run
     int wrong = 0, answers = 0;
     for (const auto& market : {Market{"UTC", "24x7"}, Market{"America/New_York", "0930-1600:23456"},
                                Market{"America/New_York", "1800-1700:23456"}, Market{"Europe/London", "0800-1630"},
                                Market{"America/New_York", "0930-1600:2345,1000-1300:6"},
+                               Market{"America/New_York", short_friday}, Market{"America/New_York", long_monday},
                                Market{"Asia/Taipei", "1500-0500,0845-1345:23456"}}) {
         SymInfo symbol;
         symbol.timezone = market.zone;
@@ -121,7 +126,8 @@ bool right_answers() {
         }
         const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
         for (const char* timeframe : {"45", "60", "240", "D", "W", "M"}) {
-            const TimeframeAggregator request(timeframe, "5", market.zone, market.session);
+            TimeframeAggregator request(timeframe, "5", market.zone, market.session);
+            request.set_hours_end_bars(cut);
             std::int64_t open = 0, until = std::numeric_limits<std::int64_t>::min();
             for (auto at = monday + 2 * day_ms; at < monday + 13 * day_ms; at += 15 * minute) {
                 if (at >= until) open = request.bucket_open_ms(at, until);
@@ -130,11 +136,12 @@ bool right_answers() {
                 if (open == expected) continue;
                 if (++wrong <= 10)
                     std::cerr << "FAIL " << market.zone << ' ' << market.session << ' ' << timeframe << " at " << at
-                              << ": expected " << expected << ", got " << open << " until " << until << '\n';
+                              << (cut ? ", cut by the hours" : "") << ": expected " << expected << ", got " << open
+                              << " until " << until << '\n';
             }
         }
     }
-    std::cout << answers << " openings, " << wrong << " wrong\n";
+    std::cout << answers << " openings" << (cut ? ", cut by the hours, " : ", ") << wrong << " wrong\n";
     return answers && !wrong;
 }
 
@@ -151,6 +158,7 @@ bool right_cells() {
                                Market{"America/Havana", "24x7"}, Market{"America/New_York", "0930-1600:23456"},
                                Market{"America/New_York", "1800-1700:23456"}, Market{"Europe/London", "0800-1630"},
                                Market{"America/New_York", "0930-1600:2345,1000-1300:6"},
+                               Market{"America/New_York", short_friday}, Market{"America/New_York", long_monday},
                                Market{"Asia/Taipei", "1500-0500,0845-1345:23456"},
                                Market{"Asia/Shanghai", "0930-1130S1300-1500"},
                                Market{"UTC", "0930-1200A0900E0920-1206U1300-1600E1300-1611"},
@@ -181,8 +189,10 @@ bool right_cells() {
                 }
             }
         }
-        if (!kept) std::cerr << "FAIL " << market.zone << ' ' << market.session << ": every input asks\n";
-        kept_everywhere = kept_everywhere && kept;
+        // Hours that the calendar can't read keep no answer.
+        if (kept || !native_calendar::parse_session(market.session, market.zone)) continue;
+        std::cerr << "FAIL " << market.zone << ' ' << market.session << ": every input asks\n";
+        kept_everywhere = false;
     }
     std::cout << answers << " inputs, " << wrong << " wrong\n";
     return answers && !wrong && kept_everywhere;
@@ -190,6 +200,6 @@ bool right_cells() {
 }  // namespace
 
 int main() {
-    const bool right = right_answers(), cells = right_cells();
-    return few_questions() && right && cells ? 0 : 1;
+    const bool right = right_answers(false), right_cut = right_answers(true), cells = right_cells();
+    return few_questions() && right && right_cut && cells ? 0 : 1;
 }

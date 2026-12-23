@@ -2980,7 +2980,7 @@ int64_t TimeframeAggregator::bucket_open_ms(int64_t ms, int64_t& until) const {
         ++tz_util::ZoneRestoreScope::buckets_asked_for_test;
 #endif
         internal::FeedCell cell;
-        IntradayClock anchor{anchor_tz_, anchor_session_};
+        IntradayClock anchor{anchor_tz_, anchor_session_, nullptr, hours_end_bars_};
         const auto bucket = intraday_bucket(ms, target_seconds_, anchor, &native_late_opens_,
             sub_bar_count_ > 0 && observed_first_ms_ <= ms ? observed_first_ms_ : ms, nullptr, &cell);
         until = cell.until;
