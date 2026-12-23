@@ -13,11 +13,13 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
 from unittest import mock
 
+import check_live_programs
 import ci_preflight
 import ci_verify
 from ci_verifier_classes import select_test_ids, verifier_class_tier
@@ -2150,7 +2152,9 @@ jobs:
         self.assertTrue(ci_preflight.runner_findings({'other.yml': self.WORKFLOW}))
 
     def test_the_parity_jobs_are_admitted(self):
-        self.assertEqual(ci_preflight.runner_findings({'macos-parity.yml': self.PARITY}), [])
+        live = (ROOT / '.github/workflows/macos-parity.yml').read_text()
+        for workflow in (self.PARITY, live):
+            self.assertEqual(ci_preflight.runner_findings({'macos-parity.yml': workflow}), [])
 
     def test_only_play_with_its_exact_matrix_takes_its_image_from_a_matrix(self):
         path = '.github/workflows/macos-parity.yml'
@@ -2360,15 +2364,13 @@ class WorkflowEventFleets(unittest.TestCase):
 
     def test_workflow_inventories_match_live_files_and_orphans_still_fail(self):
         workflows = self.workflows()
-        # Its rules reach main before its file does (docs/ci.md).
-        announced = {ci_preflight.MAC_PARITY_WORKFLOW}
         for name, inventory in (
                 ('commands', JOB_COMMANDS),
                 ('hosted and GKE pins', ci_preflight.HOSTED_JOB_RUNNERS),
                 ('GKE pins', ci_preflight.GKE_JOB_RUNNERS),
                 ('release pins', ci_preflight.RELEASE_JOB_RUNNERS)):
             with self.subTest(inventory=name):
-                self.assertEqual(set(inventory) - workflows.keys() - announced, set())
+                self.assertEqual(set(inventory) - workflows.keys(), set())
         action_sources = {
             path.relative_to(ROOT).as_posix()
             for path in (ROOT / '.github/actions').rglob('*')
@@ -9693,11 +9695,8 @@ finally:
                                source).group()
         self.assertNotIn('timeout', stage_call)
         self.assertNotIn('TimeoutExpired', source)
-        # The rules for this one reach main before its file does (docs/ci.md).
-        parity = ci_preflight.MAC_PARITY_WORKFLOW
-        workflows = {parity: MacosJobRunner.PARITY,
-                     **{name: (ROOT / '.github/workflows' / name).read_text()
-                        for name in JOB_COMMANDS if name != parity}}
+        workflows = {name: (ROOT / '.github/workflows' / name).read_text()
+                     for name in JOB_COMMANDS}
         self.assertEqual(ci_preflight.runner_findings(workflows), [])
         for workflow, jobs in JOB_COMMANDS.items():
             for job in jobs:
@@ -14460,19 +14459,7 @@ class ReleaseExtraFiles(unittest.TestCase):
     """The release builds the Mac archive and the live programs in jobs that nothing waits for."""
 
     def setUp(self):
-        # These rules reach main before the jobs do (docs/ci.md), so a set that the
-        # shipped workflow does not have yet is written here from the contract.
         self.workflow = (ROOT / '.github/workflows/release.yml').read_text()
-        present = ci_preflight._release_extra_sets(_jobs(self.workflow))
-        for name, extra in ci_preflight.SPLIT_RELEASE_EXTRA_JOB_RUNNERS.items():
-            if name in present:
-                continue
-            self.workflow = self.workflow.replace(
-                '\npermissions:\n', ci_preflight.RELEASE_SPLIT_EXTRA_INPUTS[name] + '\npermissions:\n', 1)
-            jobs = ''.join(f'  {job}:\n{ci_preflight.RELEASE_SPLIT_HEADERS[job]}\n    steps:\n'
-                           + '\n\n'.join(ci_preflight._release_split_steps(job)) + '\n\n' for job in extra)
-            self.workflow = self.workflow.replace('  # Notify the pineforge-release',
-                                                  jobs + '  # Notify the pineforge-release', 1)
 
     def without(self, workflow, *jobs):
         for job in jobs:
@@ -14535,6 +14522,9 @@ class ReleaseExtraFiles(unittest.TestCase):
             with self.subTest(input=name):
                 self.assert_refused(self.workflow.replace(f'      {name}_build_fails:\n', '      other:\n', 1))
 
+    def test_the_feed_comes_from_one_fixed_commit(self):
+        self.assertRegex((ROOT / '.github/live-feed-commit.txt').read_text(), r'\A[0-9a-f]{40}\n\Z')
+
     def test_only_an_archive_with_the_sum_of_its_build_is_added(self):
         script = job_script(self.workflow, 'upload-live', 'Verify the live programs against the build outputs')
         name = 'pineforge-live-v2.0.0-linux-x86_64.tar.gz'
@@ -14578,6 +14568,86 @@ class ReleaseExtraFiles(unittest.TestCase):
             self.assertEqual(say('success', 'failure'), ('Changes\n\n' + arm, arm, 1))
             self.assertEqual(say('success', 'failure'), ('Changes\n\n' + arm, arm, 1))
             self.assertEqual(say('success', 'success'), ('Changes\n\n', '', 2))
+
+
+class LiveProgramChecks(unittest.TestCase):
+    """scripts/check_live_programs.py, on tables of readelf and with stand-ins for the programs."""
+
+    TABLE = '''Dynamic section at offset 0x5a1c80 contains 32 entries:
+  Tag        Type                         Name/Value
+ 0x0000000000000001 (NEEDED)             Shared library: [libstdc++.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [libm.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [libgcc_s.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [ld-linux-x86-64.so.2]
+
+Version needs section '.gnu.version_r' contains 2 entries:
+ Addr: 0x0000000000003d10  Offset: 0x003d10  Link: 7 (.dynstr)
+  000000: Version: 1  File: libstdc++.so.6  Cnt: 1
+  0x0010:   Name: GLIBCXX_3.4.29  Flags: none  Version: 21
+  0x0020: Version: 1  File: libc.so.6  Cnt: 2
+  0x0030:   Name: GLIBC_2.35  Flags: none  Version: 20
+  0x0040:   Name: GLIBC_2.4  Flags: none  Version: 13
+'''
+
+    def test_a_program_needs_the_runtime_of_the_oldest_system_only(self):
+        self.assertEqual(check_live_programs.system_findings(self.TABLE), [])
+        for before, after, findings in (
+                ('[libm.so.6]', '[libcurl.so.4]', ['needs libcurl.so.4']),
+                ('[libm.so.6]', '[libssl.so.3]', ['needs libssl.so.3']),
+                ('GLIBC_2.35', 'GLIBC_2.38', ['needs GLIBC_2.38, but glibc 2.35 has to do']),
+                ('GLIBC_2.4 ', 'GLIBC_PRIVATE ', ['needs GLIBC_PRIVATE, but glibc 2.35 has to do'])):
+            with self.subTest(after=after):
+                self.assertEqual(check_live_programs.system_findings(self.TABLE.replace(before, after)), findings)
+        self.assertTrue(check_live_programs.system_findings('There is no dynamic section in this file.\n'))
+
+    def test_a_strangers_play_counts_what_reached_the_ledger(self):
+        interpreter = f'#!{sys.executable}\n'
+        feed = interpreter + ('import sys\nif sys.argv[1] == "run":\n    print("price\\n" * %d, end="")\n'
+                              '    sys.exit(%d)\n')
+        live = interpreter + '''import json, sqlite3, sys
+options = dict(zip(sys.argv[2::2], sys.argv[3::2]))
+if sys.argv[1] == 'run':
+    prices = sys.stdin.read().splitlines()
+    with sqlite3.connect(options['--ledger']) as book:
+        book.execute('CREATE TABLE inputs(price)')
+        book.executemany('INSERT INTO inputs VALUES(?)', [(price,) for price in prices])
+    print(json.dumps({'inputs_committed': len(prices)}))
+elif sys.argv[1] == 'actions':
+    print('order')
+'''
+        exchange = '''VENUES = {'any': ('exchange', 'market', 'SYMBOL')}
+def candle(minute):
+    return minute
+class MockServer:
+    venue, server_address = 'any', ('127.0.0.1', 1)
+    def __init__(self, scripts):
+        pass
+    def serve_forever(self):
+        pass
+'''
+        for prices, code, compiler, said in (
+                (3, 0, None, '3 recorded prices went through both programs into the ledger, and 1 order came out'),
+                (2, 0, None, 'pineforge-live counts 2 prices, and its ledger holds 2 prices and 1 orders'),
+                (3, 20, None, 'pineforge-feed ended with 20 and pineforge-live with 0'),
+                (3, 0, 'g++', 'a stranger has no compiler, but here is g++')):
+            with self.subTest(said=said), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                for name, text in (('programs/bin/pineforge-feed', feed % (prices, code)),
+                                   ('programs/bin/pineforge-live', live),
+                                   ('exchange/mock_venue.py', exchange),
+                                   (f'path/{compiler or "other"}', interpreter)):
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_text(text)
+                    (root / name).chmod(0o755)
+                with tarfile.open(root / 'programs.tar.gz', 'w:gz') as archive:
+                    archive.add(root / 'programs', 'programs')
+                ran = subprocess.run(
+                    [sys.executable, '-B', str(ROOT / 'scripts/check_live_programs.py'), 'play',
+                     str(root / 'programs.tar.gz'), str(root / 'exchange'), 'strategy.so'],
+                    env={'PATH': str(root / 'path')}, capture_output=True, text=True)
+                self.assertEqual(ran.returncode == 0, said.startswith('3 recorded'), ran.stderr)
+                self.assertIn(said, ran.stdout + ran.stderr)
 
 
 class GkeSmokeOutputAdmission(unittest.TestCase):

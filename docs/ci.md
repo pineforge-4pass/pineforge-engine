@@ -13,6 +13,7 @@ The current PR admission and post-merge trigger map is:
 | `corpus-parity.yml` | Not triggered | Not triggered | The post-merge subset; the full parity is the lab's `parity` step, and a manual dispatch can still run it |
 | `docs.yml` | Documentation build except `.github/**`-only changes | Skipped by its path filter | Documentation build on its own trigger |
 | `macos.yml` | Hosted macOS build of the library and the tutorial's strategies, when the build files, `include`, `src` or `tutorial` change | Skipped by its path filter unless `macos.yml` itself changes | Not triggered |
+| `macos-parity.yml` | The same trades on a Mac as on Linux, and the Mac guide followed as it is written, when the workflow file, the guide or the Mac archive script changes | Skipped by its path filter unless `macos-parity.yml` itself changes | Manual dispatch only |
 | `gke-pr / build-arm` | Hosted arm64 Debug smoke (the PR smoke target and the `fast` label) when `arm_relevant=true` | Skipped | Not triggered |
 
 The admission workflow is defined on `main` and runs on hosted `ubuntu-24.04`
@@ -1766,7 +1767,7 @@ runs, and this page does not claim either target as met.
 
 ## Runners and time limits
 
-Release jobs run on hosted `ubuntu-24.04`, with the ARM artifact build on `ubuntu-22.04-arm`; verification uses `ubuntu-24.04` for x86 and `ubuntu-24.04-arm` for arm64.
+Release jobs run on hosted `ubuntu-24.04`, with the ARM artifact build on `ubuntu-22.04-arm` and the Mac one on `macos-26`, and the live programs' on `ubuntu-22.04` and `ubuntu-22.04-arm`; verification uses `ubuntu-24.04` for x86 and `ubuntu-24.04-arm` for arm64.
 The post smoke legs, the sanitizer smoke, preflight and the parity subset use the pinned hosted images; the aggregate uses the hosted x86 image. Promotion's `promote-guard` and docs-post/probe `authz` each use one `ubuntu-24.04` instance in separate roots; their image must include `gh` for permission lookups.
 The native matrix is exactly `1..4` with `--ctest-shard I/4`; live sanitizers are unsharded. Each runner label remains a literal, checked per job or pinned native profile row:
 
@@ -1780,9 +1781,10 @@ The native matrix is exactly `1..4` with `--ctest-shard I/4`; live sanitizers ar
 | `corpus-parity.yml` | Dispatch, post CI callers | `authz`, full parity and subset: `ubuntu-24.04` |
 | `native-live.yml` | Dispatch | `authz`, both aggregates and the native shards: `ubuntu-24.04`; `matrix.runner`: live-sanitizers and live-tsan both `ubuntu-24.04` |
 | `docs-post.yml` | Push to `main`, dispatch | `authz` and credentialed `build`: `ubuntu-24.04` |
-| `release.yml` | Dispatch from `main`; the toolchain caller additionally checks its ref | `release`, `prebuilt-x86`, `upload` and `notify-hub`: hosted `ubuntu-24.04`; `prebuilt-arm`: hosted `ubuntu-22.04-arm` |
+| `release.yml` | Dispatch from `main`; the toolchain caller additionally checks its ref | `release`, `prebuilt-x86`, `upload`, `upload-macos`, `upload-live` and `notify-hub`: hosted `ubuntu-24.04`; `prebuilt-arm` and `prebuilt-live-arm`: hosted `ubuntu-22.04-arm`; `prebuilt-live-x86`: hosted `ubuntu-22.04`; `prebuilt-macos`: hosted `macos-26` |
 | `prebuilt-hosted-diagnostic.yml` | Same-repository PRs to `main` | `observe`: hosted `ubuntu-24.04`, read-only host observations |
 | `macos.yml` | Same-repository PRs to `main` that change the build files, `include`, `src` or `tutorial` | `build`: hosted `macos-26`; builds the library, links the tutorial's strategies and runs them |
+| `macos-parity.yml` | Same-repository PRs that change the workflow file, the Mac guide or the Mac archive script, and dispatch | `play`: `matrix.runner`, hosted `macos-26` and `ubuntu-24.04`, four parts each; `compare`: `ubuntu-24.04`; `mac-archive` and `guide`: hosted `macos-26` |
 | `promote-baseline.yml` | Push to `main`, dispatch from `main` | `promote-guard` and `promote`: `ubuntu-24.04` |
 | `release-ruleset-probe.yml` | Dispatch from `main` | `authz` and `probe`: `ubuntu-24.04` |
 
@@ -1798,6 +1800,8 @@ The contract admits `macos-26` for five jobs only, none with a credential: `buil
 `macos-parity.yml` is the one workflow that both a pull request and a manual dispatch may start. It may only read the repository and use no secret, and only its job `play` may take its image from a matrix, of both systems and four parts.
 `release.yml` may have two further sets of jobs, each whole or not at all: `prebuilt-macos` and `upload-macos` with the input `mac_build_fails`, and `prebuilt-live-x86` (`ubuntu-22.04`), `prebuilt-live-arm` (`ubuntu-22.04-arm`) and `upload-live` with the input `live_build_fails`. The contract pins each of their steps, and no other job may wait for them.
 It may also have the box `counted`, whole or not at all: the input, its variable in the build step of `prebuilt-x86`, and the last argument of `scripts/build_prebuilt_bookworm.sh`.
+
+`play` of `macos-parity.yml` answers whether a Mac gives the same trades as Linux. On `macos-26` and on `ubuntu-24.04` it turns every strategy of the validation corpus into C++ with a fixed commit of the converter, builds and runs it (`scripts/macos_parity.py`), and `compare` then compares the two trade lists of each byte for byte. It ends red when one list differs. `mac-archive` builds the release's Mac archive and the converter's package from the same sources, and `guide`, on a fresh Mac, runs every block of [the Mac guide](pages/mac-without-docker.md) with them as a reader would.
 
 The four post build checks are `build (ubuntu-24.04, Release)`,
 `build (ubuntu-24.04, Debug)`, `build (ubuntu-24.04-arm, Release)` and
@@ -1817,6 +1821,12 @@ The release ruleset probe runs `authz` and `probe` on hosted `ubuntu-24.04`.
 Release's ARM artifact build retains hosted `ubuntu-22.04-arm`;
 1.8.0 has no macOS test or artifact cells, and
 promotion runs on a push to `main` plus manual dispatch from `main`.
+
+The archive for Macs with Apple silicon is built by a pair of jobs that nothing else waits for, so a failed Mac build never holds a release back. `prebuilt-macos` (hosted `macos-26`) runs `scripts/build_prebuilt_macos.sh`: the archive is laid out as the Linux ones, carries Eigen 3.4.0 and needs macOS 26 or newer, and the script builds and runs programs against the unpacked copy before it is kept. `upload-macos` adds it to the release; when the build failed, it adds "This release has no file for Macs; its build failed." to the release notes and the run's summary. A dry run with `mac_build_fails` rehearses that failure.
+
+The ready programs for live prices go the same way: nothing else waits for their three jobs. `prebuilt-live-x86` and `prebuilt-live-arm` build on Ubuntu 22.04, the oldest system that the archives serve: `pineforge-live` from the release's own tree, and `pineforge-feed` from the one commit of pineforge-data that `.github/live-feed-commit.txt` names. `scripts/build_prebuilt_live.sh` links curl, OpenSSL, SQLite and zlib into both programs and packs them with all licences as `pineforge-live-vX.Y.Z-linux-x86_64.tar.gz` and `-linux-aarch64.tar.gz`. `scripts/check_live_programs.py` refuses a program that needs more than the C and C++ runtime or a glibc newer than 2.35. Then it does what a stranger does, in a container of Debian 12 without a compiler and without a network: it unpacks the archive, starts both programs and sends recorded prices through both into a ledger. `upload-live` adds what was built, and names in the release notes and in the run's summary what is missing.
+
+To rehearse this, start `release.yml` with `dry_run`. Every job ends green except `notify-hub`, which is skipped, and the run keeps the two files as the artifacts `prebuilt-live-linux-x86_64` and `prebuilt-live-linux-aarch64`. With `live_build_fails` as well, the two live builds end red, and with them the run as a whole; `upload` still ends green, and `upload-live` writes two lines on the missing files into the run's summary. Neither changes a release.
 
 Release and notify-hub run on hosted `ubuntu-24.04`, which no scale-set preemption can interrupt after tag push.
 Release computes versions, stamps JSON catalogs and publishes with git/gh; notify-hub
