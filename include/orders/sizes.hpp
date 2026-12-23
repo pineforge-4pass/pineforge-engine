@@ -172,15 +172,14 @@ inline void check_made(const Desk& machine, const om::Outcome& made, const om::S
     if (made.place != made.before) return check(machine.orders().back().steps);
     // A count between two good ones is good.
     om::Steps least = 0, most = 0;
-    for (const auto& lot : machine.lots()) {
-        if (!scope.includes(lot.id)) continue;
+    machine.each_lot(scope, [&](std::size_t, const om::Lot& lot) {
         // An exit without units or without a price has no order.
         for (const auto& x : lot.exits) {
             if (!x.made || x.work.empty() || x.terms.key != made.key) continue;
             least = std::min(least, x.plan);
             most = std::max(most, x.plan);
         }
-    }
+    });
     check(least);
     check(most);
 }

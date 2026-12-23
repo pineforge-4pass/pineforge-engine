@@ -55,8 +55,7 @@ inline void send_close(Desk& machine, const Settings& settings,
                        const CloseCall& call, Call event) {
     // An empty scope covers every lot, including for a partial close.
     const om::Scope scope{call.entry_id};
-    for (const auto& lot : machine.lots()) { // without a lot the call checks nothing
-        if (!scope.includes(lot.id)) continue;
+    if (machine.has_lot(scope)) { // without a lot the call checks nothing
         check_share(call.percent, call.qty, settings.step, "strategy.close");
         // FIFO drops the sign of a size, as an exit does. ANY stops at it.
         if (settings.close_by_id && call.qty < 0) check_size(call.qty, "strategy.close");

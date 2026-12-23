@@ -17,6 +17,7 @@ version number follows semantic versioning over the surfaces the
 - Fixed: where a session's hours end a day inside a chart bar, the plan of a date range counts that bar as the run does; it counted one chart bar more.
 - Changed: with many open lots, a price reaches only the lots for which it is a new high or low. Results are unchanged.
 - Changed: a script that holds thousands of open lots takes much less time. A fill no longer looks up every open lot, cancelling an order looks only at lots that have exits, and the open trades at the end of a run are written in one pass. Results are unchanged.
+- Changed: `strategy.exit` with a `from_entry` and `strategy.close` go straight to the open lots of that name. A script that opens many lots, each under a name of its own, and sends an exit for each on every bar takes much less time. Results are unchanged.
 - Changed: a bar on which nothing can trade asks the order book once and opens no round. Results are unchanged.
 - Changed: a price that reaches no waiting order no longer reads the order index. A run with orders that wait for a long time takes less time. Results are unchanged.
 - Changed: a run asks its calendar once for a stretch of bars that follow each other without a break, not for every bar. Runs take less time. Results are unchanged.

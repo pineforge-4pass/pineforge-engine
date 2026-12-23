@@ -3,6 +3,7 @@
 #include <pineforge/order_action.hpp>
 #include <pineforge/execution.hpp>
 #include <pineforge/execution_reverse_to.hpp>
+#include <pineforge/detail/live_memory.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/price_grid.hpp>
 #include <pineforge/quantity_intent.hpp>
@@ -1180,6 +1181,49 @@ struct Lot {
     }
 };
 
+// The name by which a call finds a lot, and a lot the calls that are meant for it.
+inline const std::string& name_of(const Lot& lot) { return lot.id; }
+inline const std::string& name_of(const Cover& call) { return call.scope.id; }
+
+// The rows of a list that carry one name, in the order of the list. The table comes
+// from the list alone and is never saved. It takes up new rows at the next question,
+// and whoever takes a row out of the list clears it.
+template<class Row>
+class RowsByName {
+    static constexpr std::size_t none = std::string::npos;
+    std::vector<std::size_t, detail::Live<std::size_t>> last_; // by the hash of a name, its last row
+    std::vector<std::size_t, detail::Live<std::size_t>> next_; // of the same name; behind the last row comes the first
+    std::size_t in_vain_ = 0; // rows of other names gone over since the table was cleared
+
+    std::size_t last_row(const std::vector<Row>& rows, const std::string& name);
+public:
+    void clear() noexcept {
+        last_.clear();
+        next_.clear();
+        in_vain_ = 0;
+    }
+    // An answer of false ends the walk.
+    template<class Use>
+    void each(const std::vector<Row>& rows, const std::string& name, Use use) {
+        // A table costs as much as a few walks over the list. It is made once that
+        // many have gone over other names in vain, and never for a short list.
+        if (last_.empty() && (rows.size() <= 8 || in_vain_ <= 8 * rows.size())) {
+            for (std::size_t row = 0; row < rows.size(); ++row) {
+                order_action::count_work(&order_action::TradeWork::asked);
+                if (name_of(rows[row]) != name) ++in_vain_;
+                else if (!use(row)) return;
+            }
+            return;
+        }
+        const auto last = last_row(rows, name);
+        if (last == none) return;
+        for (auto row = next_[last];; row = next_[row]) {
+            order_action::count_work(&order_action::TradeWork::asked);
+            if (!use(row) || row == last) return;
+        }
+    }
+};
+
 template<class Sink, class Claim>
 void hash_claim_sender(Sink& f, const Claim& claim) {
     if (!claim.sender) return;
@@ -1982,6 +2026,32 @@ public:
     const order_action::SizeStep& quantity_step() const noexcept { return market_.step; }
     void restore(State state);
     const std::vector<Lot>& lots() const { return state_.lots; }
+    // The lots that a call with this scope means, in the order of the book, each with
+    // its place there. A use can answer, and false ends the walk.
+    template<class Use>
+    void each_lot(const Scope& scope, Use use) const {
+        const auto goes_on = [&](std::size_t place) -> bool {
+            if constexpr (std::is_void_v<decltype(use(place, lots()[place]))>) {
+                use(place, lots()[place]);
+                return true;
+            } else {
+                return use(place, lots()[place]);
+            }
+        };
+        if (!scope.id.empty()) return lots_by_name_.each(lots(), scope.id, goes_on);
+        for (std::size_t place = 0; place < lots().size(); ++place) {
+            order_action::count_work(&order_action::TradeWork::asked);
+            if (!goes_on(place)) return;
+        }
+    }
+    bool has_lot(const Scope& scope) const {
+        bool found = false;
+        each_lot(scope, [&](std::size_t, const Lot&) {
+            found = true;
+            return false;
+        });
+        return found;
+    }
     std::size_t exit_count() const { return exits_; }
     const std::vector<Order>& orders() const { return state_.orders; }
     bool has_waiting_call() const {
@@ -2021,6 +2091,9 @@ protected:
         state_.groups = storage::Index<Ticket>(nullptr);
         state_.seen = storage::Strings(nullptr);
         state_.seen_at = State::Names(nullptr);
+        lots_by_name_ = {};
+        calls_by_name_ = {};
+        place_storage_ = {};
         match_.reset();
         output_.reset();
     }
@@ -2029,6 +2102,18 @@ protected:
     // A reader indexing the whole book also depends on appends, balances
     // and live reservations. Do not force the name index to rebuild for those.
     std::uint64_t book_revision() const noexcept { return book_revision_; }
+    // The place of the first standing call for this scope that is the wanted one, or
+    // the number of calls.
+    template<class Wanted>
+    std::size_t find_call(const Scope& scope, Wanted wanted) const {
+        auto found = cover().size();
+        calls_by_name_.each(cover(), scope.id, [&](std::size_t place) {
+            if (!wanted(cover()[place])) return true;
+            found = place;
+            return false;
+        });
+        return found;
+    }
     // A call can say again what its cover says while every exit in its scope
     // stands as that call made it. Then only the numbers of the call move on:
     // no exit is made and the book's revision stays. Any other call gets no
@@ -2138,6 +2223,10 @@ private:
     std::size_t exits_ = 0;
     // Empty workspace only. Exit values never outlive their lot.
     std::vector<Exit> exit_storage_;
+    // Whoever takes a lot or a call out of its list clears the table of that list.
+    mutable RowsByName<Lot> lots_by_name_;
+    mutable RowsByName<Cover> calls_by_name_;
+    std::vector<std::size_t> place_storage_;
     template<class Predicate>
     bool erase_exits(Lot& lot, Predicate drop);
     template<class Predicate>

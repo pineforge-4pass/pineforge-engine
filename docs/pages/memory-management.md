@@ -2145,9 +2145,11 @@ lot `Exit`. `max_unfilled_orders` counts every standing exit instruction beside 
 waiting orders, so at its default of 100,000 the `Cover` entries take at most 32 MB;
 each open lot an instruction covers adds one `Exit`. Both have room for two legs of a
 call (40 B each), and an `Exit` for its two prices (168 B each). Three legs or more are a
-list in memory, 40 B more a list; an exit shares the list of its call. These sizes
-exclude text, vector spare capacity, indexes and the
-contents of the scratch-backed slices. A partial fill can leave a smaller live lot;
+list in memory, 40 B more a list; an exit shares the list of its call. In a script that
+names many lots in its calls, a table finds the lots of a name, another its `Cover`
+entries and a third its waiting orders (at most 40 B a row); up to eight rows need none.
+These sizes exclude text, vector spare capacity, indexes and the contents of the
+scratch-backed slices. A partial fill can leave a smaller live lot;
 the last cut removes it. Vector capacity can survive that removal.
 
 **With a report sink.** Closed-trade rows below the published base are released

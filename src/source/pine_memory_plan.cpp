@@ -282,7 +282,8 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
     if (!literal_ids && limit > made) parts.open |= OpenPlace::orders;
     const auto waiting = plus(1, literal_ids
         ? std::min(limit, plus(sites.entries, sites.orders, sites.closes)) : made);
-    parts.order = plus(times(growing_slots(waiting), sizeof(order_machine::Order)),
+    // With each order go its places in the table that finds the orders of a name.
+    parts.order = plus(times(growing_slots(waiting), sizeof(order_machine::Order) + 3 * sizeof(std::size_t)),
                        times(times(waiting, 4), label));
 
     // Pyramiding is checked when an entry is placed, so a full position can
@@ -316,12 +317,19 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
         times(plus(lots, 1), times(exits, 2 * sizeof(order_machine::Exit))),
         times(growing_slots(parts.made_exits), sizeof(order_machine::Exit)),
         times(growing_slots(terms), sizeof(order_machine::Cover)),
+        // A table finds the rows of a name. It has at most four places a row, for a
+        // moment the old table beside it, and the next row of each.
+        times(plus(growing_slots(lots), growing_slots(terms)), 3 * sizeof(std::size_t)),
+        // What a fill has ended is listed until the labels have gone too.
+        times(growing_slots(standing), 2 * sizeof(order_machine::Ticket)),
+        times(growing_slots(terms), sizeof(order_machine::Ticket) + sizeof(order_machine::Scope)),
         // An exit has room for its prices and for two legs. More legs are a list,
         // that of its terms or of older ones. One call at a time has both the
         // old and the new list.
         times(plus(standing, terms, 1), legs),
-        // The id of a lot, and four texts with each exit and its terms.
-        times(label, plus(lots, times(4, plus(standing, terms)))));
+        // The id of a lot, four texts with each exit and its terms, and the scope of
+        // a call that has ended.
+        times(label, plus(lots, times(4, plus(standing, terms)), terms)));
 }
 
 void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {

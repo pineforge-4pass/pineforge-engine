@@ -1008,6 +1008,44 @@ Machine::Machine(Market market, Rank rank, Money* money, CallSteps call_steps,
     check(static_cast<bool>(rank_), "Rank", "a callable function", static_cast<bool>(rank_));
 }
 
+// The last row of this name, none without one.
+template<class Row>
+std::size_t RowsByName<Row>::last_row(const std::vector<Row>& rows, const std::string& name) {
+    const auto place = [&](const std::string& wanted) {
+        const auto mask = last_.size() - 1;
+        auto at = name_hash(wanted) & mask;
+        while (last_[at] != none && name_of(rows[last_[at]]) != wanted) at = (at + 1) & mask;
+        return at;
+    };
+    // At most half of the places are taken.
+    if (last_.size() < 2 * rows.size()) {
+        std::size_t places = 16;
+        while (places < 2 * rows.size()) places *= 2;
+        last_.assign(places, none);
+        next_.clear();
+    }
+    for (auto row = next_.size(); row < rows.size(); ++row) {
+        auto& last = last_[place(name_of(rows[row]))];
+        const auto first = last == none ? row : std::exchange(next_[last], row);
+        next_.push_back(first);
+        last = row;
+    }
+    const auto last = last_[place(name)];
+#ifndef NDEBUG
+    // The table has to say what the list says.
+    auto expected = last == none ? none : next_[last];
+    for (std::size_t row = 0; row < rows.size(); ++row) {
+        if (name_of(rows[row]) != name) continue;
+        assert(row == expected);
+        expected = row == last ? none : next_[row];
+    }
+    assert(expected == none);
+#endif
+    return last;
+}
+template class RowsByName<Lot>;
+template class RowsByName<Cover>;
+
 void Machine::restore(State state) {
     // Replaying first appearances puts each split before the same new id.
     // Only a repeat after the last insertion can have split the table again.
@@ -1022,6 +1060,8 @@ void Machine::restore(State state) {
     state.name_places = std::max(state.name_places, saved);
     changed_orders();
     state_ = std::move(state);
+    lots_by_name_.clear();
+    calls_by_name_.clear();
     holdings_ = {};
     common_ = exits_ = 0;
     for (const auto& lot : lots()) {
@@ -1044,11 +1084,13 @@ bool Machine::erase_exits(Lot& lot, Predicate drop) {
 
 template<class Predicate>
 bool Machine::erase_covers(Predicate drop) {
-    return erase_if(state_.cover, [&](const Cover& c) {
-        if (!drop(c)) return false;
-        ended(c);
-        return true;
-    });
+    if (!erase_if(state_.cover, [&](const Cover& c) {
+            if (!drop(c)) return false;
+            ended(c);
+            return true;
+        })) return false;
+    calls_by_name_.clear();
+    return true;
 }
 
 double Machine::mark(double price) const {
@@ -1423,12 +1465,11 @@ Outcomes Machine::refuse(Ticket ticket, const std::string& key) {
 std::pair<Steps, std::size_t> Machine::prepare_close(const Scope& scope) {
     Steps held = 0;
     std::size_t count = 0;
-    for (auto& lot : state_.lots) {
-        if (!scope.includes(lot.id)) continue;
-        sleep_exits(lot);
+    each_lot(scope, [&](std::size_t place, const Lot& lot) {
+        sleep_exits(state_.lots[place]);
         held += lot.steps;
         ++count;
-    }
+    });
     // An accepted close that names an id looks it up at the call.
     if (count && !scope.id.empty()) remember(scope.id);
     return {held, count};
@@ -1443,8 +1484,7 @@ Machine::Quote Machine::closing(Instruction terms, Scope scope, QuantityIntent w
     if (wish.kind() == QuantityIntent::Kind::Units || exceeds_whole(wish)) {
         Steps basis = 0;
         if (exceeds_whole(wish))
-            for (const auto& lot : lots())
-                if (scope.includes(lot.id)) basis += lot.steps;
+            each_lot(scope, [&](std::size_t, const Lot& lot) { basis += lot.steps; });
         requested = amount(wish, std::abs(basis));
         if (!requested)
             return {{std::move(terms), Side::Buy, 0, {}, std::move(scope)}, Why::UnrepresentableQuantity};
@@ -2191,13 +2231,10 @@ Outcomes Machine::cancel_all() {
 }
 
 storage::Rows<Machine::RankedLot> Machine::ranked(const Scope& scope, bool with_exits) {
-    count_work(&order_action::TradeWork::asked, lots().size());
     storage::Rows<RankedLot> selected(match_);
-    for (std::size_t i = 0; i < lots().size(); ++i) {
-        const auto& lot = lots()[i];
-        if (with_exits && lot.exits.empty() && lot.spent.empty()) continue;
-        if (scope.includes(lot.id)) selected.push_back({i});
-    }
+    each_lot(scope, [&](std::size_t place, const Lot& lot) {
+        if (!with_exits || !lot.exits.empty() || !lot.spent.empty()) selected.push_back({place});
+    });
     if (scope.id.empty() && selected.size() > 1) {
         const auto count = state_.seen.size();
         const auto span = State::first_places * std::max<std::size_t>(count, 1);
@@ -2456,8 +2493,7 @@ What Machine::attach(Lot& lot, const Cover& cover, Round& round, bool birth, Tic
 
 bool Machine::has_exit_target(const Scope& scope) const {
     // With no lot in scope, only a working opening can carry the exit.
-    return std::any_of(lots().begin(), lots().end(),
-                       [&](const Lot& lot) { return scope.includes(lot.id); })
+    return has_lot(scope)
         || std::any_of(orders().begin(), orders().end(), [&](const Order& order) {
                return !order.margin && !order.close && scope.includes(order.terms.lot_id);
            });
@@ -2472,8 +2508,7 @@ Outcome Machine::amend(Ticket ticket, Cover next, const Targets& targets) {
 }
 
 Outcome Machine::close_lots(Ticket ticket, Cover next, const Targets& targets) {
-    if (std::none_of(lots().begin(), lots().end(),
-                     [&](const Lot& lot) { return next.scope.includes(lot.id); })) {
+    if (!has_lot(next.scope)) {
         check_reduction(next.terms, next.wish);
         return {What::Nothing, next.terms.key, 0, 0, Why::None, state_.here};
     }
@@ -2506,8 +2541,13 @@ Outcome Machine::reserve_cover(Cover next, Ticket replace, const Targets& target
                 return {What::Refused, next.terms.key, replace, replace, Why::UnrepresentableQuantity, state_.here};
         }
     }
-    const auto old = std::find_if(state_.cover.begin(), state_.cover.end(),
-                                  [replace](const Cover& c) { return c.number == replace; });
+    auto old = state_.cover.end();
+    if (replace) {
+        const auto wanted = [replace](const Cover& c) { return c.number == replace; };
+        old = state_.cover.begin() + static_cast<std::ptrdiff_t>(find_call(next.scope, wanted));
+        // It can have been a call for other lots.
+        if (old == state_.cover.end()) old = std::find_if(state_.cover.begin(), state_.cover.end(), wanted);
+    }
     if (old != state_.cover.end()) next.sender = old->sender;
     else admit_working_order(true);
     if (at_market(next.legs)) {
@@ -2578,9 +2618,10 @@ bool Machine::as_called(const Lot& lot, const Exit& called, const Cover& cover, 
 
 std::optional<Outcome> Machine::repeated(Ticket ticket, const Cover& next,
                                          const std::function<bool(const Lot&)>& used_up) {
-    const auto cover = std::find_if(state_.cover.begin(), state_.cover.end(),
-                                    [ticket](const Cover& c) { return c.number == ticket; });
-    if (cover == state_.cover.end() || is_account_call(next.terms) || !same_words(*cover, next)
+    const auto standing = find_call(next.scope, [ticket](const Cover& c) { return c.number == ticket; });
+    if (standing == state_.cover.size()) return {};
+    auto* cover = &state_.cover[standing];
+    if (is_account_call(next.terms) || !same_words(*cover, next)
         || cover->legs.size() != next.legs.size()) return {};
     for (std::size_t i = 0; i < next.legs.size(); ++i) {
         const auto old = cover->legs[i], leg = next.legs[i];
@@ -2591,28 +2632,29 @@ std::optional<Outcome> Machine::repeated(Ticket ticket, const Cover& next,
     }
     if (at_market(cover->legs)) return {};
     const Steps room = reducible(cover->terms);
-    bool waiting = true, covers = false;
-    for (const auto& lot : lots()) {
+    bool waiting = true, same = true;
+    auto& covered = place_storage_;
+    covered.clear();
+    each_lot(cover->scope, [&](std::size_t place, const Lot& lot) {
+        waiting = false;
         // A call reaches the first exit of its key on each lot.
         const auto x = std::find_if(lot.exits.begin(), lot.exits.end(), [&](const Exit& exit) {
             return exit.cover == ticket || exit.terms.key == next.terms.key;
         });
-        const bool own = x != lot.exits.end() && x->cover == ticket;
-        if (!own && !cover->scope.includes(lot.id)) continue;
-        waiting = false;
-        if (own ? !as_called(lot, *x, *cover, room) : x != lot.exits.end() || !used_up(lot)) return {};
-        covers |= own;
-    }
-    if (waiting != cover->waiting || (waiting && !has_exit_target(cover->scope))) return {};
+        if (x == lot.exits.end()) return same = used_up(lot);
+        covered.push_back(place);
+        return same = x->cover == ticket && as_called(lot, *x, *cover, room);
+    });
+    if (!same || waiting != cover->waiting || (waiting && !has_exit_target(cover->scope))) return {};
     // The table of names has this one since the call was first taken. The
     // question whether the table grows comes with every call.
     if (!cover->scope.id.empty()) state_.seen_at.lookup(state_);
     cover->number = ++state_.tail;
-    for (auto& lot : state_.lots)
-        for (auto& x : lot.exits)
+    for (const auto place : covered)
+        for (auto& x : state_.lots[place].exits)
             if (x.cover == ticket) x.cover = cover->number;
     reserved(ticket, cover->number);
-    return Outcome{covers ? What::Kept : What::Nothing, cover->terms.key, 0, 0, Why::None, state_.here};
+    return Outcome{covered.empty() ? What::Nothing : What::Kept, cover->terms.key, 0, 0, Why::None, state_.here};
 }
 
 void Machine::keep_cut(Ticket cover, const QuantityIntent& wish, Steps left) {
@@ -2643,8 +2685,9 @@ void Machine::keep_cut(Ticket cover, const QuantityIntent& wish, Steps left) {
 
 void Machine::keep_cover(Cover next, std::vector<Cover>::iterator old) {
     ++book_revision_;
-    if (old == state_.cover.end()) state_.cover.push_back(std::move(next));
-    else *old = std::move(next);
+    if (old == state_.cover.end()) return state_.cover.push_back(std::move(next));
+    if (old->scope.id != next.scope.id) calls_by_name_.clear();
+    *old = std::move(next);
 }
 
 // A cover with an order's ticket waits for that order's turn. From then
@@ -2676,14 +2719,18 @@ Due Machine::open(const Fill& fill, Round& round, Steps whole) {
         due = money_->booked({lot.number, lot.steps, lot.opened_at, true, fill.place, whole, {}, 0, lot.below},
                              waiting());
     // At birth a play can spend the lot without putting its neighbours to sleep.
+    const std::string everything;
     for (bool general : {false, true}) {
+        const auto& name = general ? everything : lot.id;
+        if (name.empty() != general) continue;
         for (bool close : {true, false}) {
-            for (auto& c : state_.cover) {
-                if (c.scope.id.empty() != general || !c.scope.includes(lot.id)
-                    || is_close(c.legs) != close) continue;
+            calls_by_name_.each(cover(), name, [&](std::size_t place) {
+                auto& c = state_.cover[place];
+                if (is_close(c.legs) != close) return true;
                 c.waiting = false;
                 attach(lot, c, round, true);
-            }
+                return true;
+            });
         }
     }
     state_.lots.push_back(std::move(lot));
@@ -2925,13 +2972,15 @@ Fill Machine::fill(const Turn& due, Round& round, double raw, double price, cons
     }
     // The booking callback can borrow the book before spent lots leave.
     ++book_revision_;
-    if (clean < lots().size() && holdings_.live() < lots().size())
+    if (clean < lots().size() && holdings_.live() < lots().size()) {
         erase_if(state_.lots, [&](const Lot& lot) {
             if (lot.steps) return false;
             for (const auto& x : lot.exits) ended(x);
             exits_ -= lot.exits.size();
             return true;
         });
+        lots_by_name_.clear();
+    }
     if (const auto ticket = cover_to_end(order, result))
         erase_covers([&](const Cover& c) { return c.number == ticket && !queued(c); });
     if (partial) {
