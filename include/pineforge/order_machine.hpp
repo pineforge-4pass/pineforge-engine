@@ -2364,6 +2364,8 @@ private:
     // The lots in the order of the table of names. A look at the exits needs
     // no place for a lot without any: the others keep their order.
     storage::Rows<RankedLot> ranked(const Scope& scope, bool with_exits = false);
+    // The look that a cancel brings to every lot.
+    void look_at_lots();
     Outcome::What attach(Lot& lot, const Cover& cover, Round& round, bool birth, Ticket replace = 0,
                          std::optional<Steps> plan = {});
     Outcome::What review(Lot& lot, Round& round, double at, Ticket target = 0,

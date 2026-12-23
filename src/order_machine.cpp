@@ -216,6 +216,14 @@ bool stays(const Exit& x, Steps wanted) {
     return (!x.work.empty() && x.work.front().steps) || !at_market(x.legs);
 }
 
+// Whether a look leaves every exit of this lot as it is.
+bool stays(const Lot& lot) {
+    LotClaims claims{lot};
+    for (const auto& x : lot.exits)
+        if (!stays(x, claims.take(x))) return false;
+    return lot.spent.empty();
+}
+
 // To the last bit. A number that is missing both times is the same.
 bool same_number(double a, double b) { return !std::memcmp(&a, &b, sizeof a); }
 
@@ -2167,8 +2175,13 @@ Outcomes Machine::cancel_selected(const storage::Index<>& tickets, const Targets
 
 Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets* targets,
                                   const Cover* successor, const Group* continuing) {
-    ++book_revision_;
     Outcomes result(output_);
+    // A call that finds nothing takes nothing out. Its look comes all the same.
+    if (tickets.empty() && (!targets || targets->empty())) {
+        if (exits_) look_at_lots();
+        return result;
+    }
+    ++book_revision_;
     Withdrawals withdrawals{result, state_.here};
     struct Removal { Group::Kind kind; storage::Text name; Ticket team; };
     storage::Rows<Removal> groups(match_);
@@ -2234,11 +2247,16 @@ Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets
             removed |= act(group, nullptr, nullptr, &withdrawals);
         else leave(group, team);
     }
-    Round round{match_, mark(state_.here), state_.here, From::NextPoint, Visit::Calculation};
-    if (asked)
-        for (auto row : ranked({}, true)) review(state_.lots[row.index], round, round.price);
+    if (asked) look_at_lots();
     if (removed) reset_book();
     return result;
+}
+
+void Machine::look_at_lots() {
+    // Where every exit stays as it is, no lot needs the look or its place in the order.
+    if (std::all_of(lots().begin(), lots().end(), [](const Lot& lot) { return stays(lot); })) return;
+    Round round{match_, mark(state_.here), state_.here, From::NextPoint, Visit::Calculation};
+    for (auto row : ranked({}, true)) review(state_.lots[row.index], round, round.price);
 }
 
 Outcomes Machine::cancel_all() {
@@ -2271,6 +2289,7 @@ storage::Rows<Machine::RankedLot> Machine::ranked(const Scope& scope, bool with_
         if (!with_exits || !lot.exits.empty() || !lot.spent.empty()) selected.push_back({place});
     });
     if (scope.id.empty() && selected.size() > 1) {
+        count_work(&order_action::TradeWork::ranked, selected.size());
         const auto count = state_.seen.size();
         const auto span = State::first_places * std::max<std::size_t>(count, 1);
         for (std::size_t i = 0; i < selected.size(); ++i) {

@@ -654,8 +654,9 @@ inline Desk::Results Desk::refuse(const std::string& key) {
 
 inline Desk::Results Desk::cancel(const std::string& key) {
     om::storage::Index<> tickets(match_pool());
-    for (const auto& order : orders())
-        if (!order.margin && order.terms.key == key) tickets.insert(order.place);
+    if (address(key).place)
+        for (const auto& order : orders())
+            if (!order.margin && order.terms.key == key) tickets.insert(order.place);
     // A cancel by id leaves the account's own call.
     for (const auto& c : cover())
         if (!om::is_account_call(c.terms) && c.terms.key == key) tickets.insert(c.number);
