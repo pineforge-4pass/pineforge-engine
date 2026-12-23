@@ -249,8 +249,8 @@ Each matching marker settles orders, even if the last trade is unchanged.
 A script declaring `calc_on_every_tick` then reads the running chart.
 Other scripts calculate only at the close. For those scripts, until the
 first valid marker, each trade stands in for a chart state. A trade alone
-never requests a script read. `pineforge-live --mode ticks` sends a marker after
-each trade when the script declares `calc_on_every_tick`.
+never requests a script read. So without markers a script declaring
+`calc_on_every_tick` has no state between a bar's first trade and its close.
 
 The first trade still opens the bar. At each state the book visits newly
 extended extremes, farther from the previous state's price first, then

@@ -339,23 +339,23 @@ failures fail explicitly.
 
 The planned native engine accessors return caller-owned reader adapters by
 value; these entry points are not declared on `BacktestEngine`:
-`completed_trade_source_v1()` (**planned: provider owed by the ledger lane**)
+`completed_trade_source_v1()` (**planned, not in this version**)
 covers semantic completed history in every mode, excluding the range-end
-suffix; `report_trade_source_v1()` (**planned: provider owed by the ledger lane**)
+suffix; `report_trade_source_v1()` (**planned, not in this version**)
 covers the whole captured final report;
-`report_equity_source_v1()` (**planned: provider owed by the metrics lane**)
+`report_equity_source_v1()` (**planned, not in this version**)
 covers captured final presented points, including a selected anchor. Report
 readers require validated completion. SUMMARY_ONLY rejects the two omitted
 report sources explicitly rather than returning fictitious empty readers.
 
-`held_report_equity_point_v1()` (**planned: provider owed by the metrics lane**)
+`held_report_equity_point_v1()` (**planned, not in this version**)
 returns one final `HeldEquityPointV1` by value in every mode. `present=false`
 means zero logical points; otherwise `index` is the last logical index and
 `value` is the exact final presented point.
 This held value does not change SUMMARY_ONLY's `captured=0` or NULL/0 curve.
 During execution the metrics owner holds the editable tail and pre-tail
 fold snapshot until presentation finalizes it; summary/replay passes use
-the same point visitor without creating a private curve tape.
+the same point visitor without keeping a curve of their own.
 
 The [reader contract and old-draft name mapping](../design/o1-report-contract.md)
 define lifetimes, half-open ranges, backward traversal, cancellation and

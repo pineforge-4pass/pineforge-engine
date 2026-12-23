@@ -14,8 +14,8 @@ inclusive requested range, and passes only its timestamp and close to the Pine
 host. It does not register a security feed, change execution bars, or extend the
 run.
 
-`PineStrategyHost::present_report` projects this quote through the existing F09
-hook after completion. Only synthetic `open_at_end` rows change: exit time,
+`PineStrategyHost::present_report` puts this quote into the report after
+completion. Only synthetic `open_at_end` rows change: exit time,
 price, net PnL, PnL percent, and commission. Their contribution to displayed net
 profit and the final equity point changes correspondingly. The existing report
 pipeline then derives display metrics from those projected rows and equity;
@@ -54,8 +54,8 @@ returns `report_terminal_quote.applied` from the presented terminal timestamps
 and logs `APPLIED` or `INERT` after the run, rather than treating declaration as
 application. It reads timestamps only, not the exit price, so a quote stamped at
 the completed mark itself, where the terminal timestamps already match without
-it, logs `APPLIED` even if the engine declined it. A quote one interval later,
-the shape the measured probes use, is reported exactly. A quote persists on a
+it, logs `APPLIED` even if the engine declined it. A quote one interval later
+is reported exactly. A quote persists on a
 reused host until explicitly cleared.
 
 Runtime fingerprint provenance includes the declared quote's timestamp, close

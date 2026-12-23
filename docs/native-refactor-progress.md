@@ -1,5 +1,5 @@
 # Standalone native engine refactor
-
+A working record for the project's maintainers; the pages for users are in `docs/pages`.
 Status at 2026-09-14: R4-A is complete; R4-B native execution terms are in
 implementation. The table records acceptance status, not elapsed work or a
 forecast. That snapshot predates the close of R4 (R4-B #251, slice C #254) and

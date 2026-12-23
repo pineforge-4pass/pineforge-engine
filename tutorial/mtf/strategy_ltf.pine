@@ -3,11 +3,11 @@
 // PineForge tutorial — MTF demo (lower-timeframe via request.security_lower_tf).
 //
 // The chart is coarser than the 15m input feed, an hour for example. Inside
-// each chart bar, request.security_lower_tf("15", close) returns an array of
-// the closes of the feed's own 15m bars that lie in it. The engine makes no
-// bars up: a target finer than every bar that was handed in gives an empty
-// array, as on TradingView where it has no such bars, and the run says so in
-// its warnings.
+// each chart bar, request.security_lower_tf(syminfo.tickerid, "15", close)
+// returns an array of the closes of the feed's own 15m bars that lie in it.
+// The engine makes no bars up: a target finer than every bar that was handed
+// in gives an empty array, as on TradingView where it has no such bars, and
+// the run says so in its warnings.
 //
 // Entry signal: the range of these closes exceeds a threshold, i.e. the
 // chart bar moved a meaningful distance intra-bar. This is the kind of

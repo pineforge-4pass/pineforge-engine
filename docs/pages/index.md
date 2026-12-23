@@ -251,7 +251,7 @@ Build the generated strategy module with the repository recipe (or
 | --- | --- |
 | [Native engine](@ref native_engine) | The reference: lifecycle, run spec, request vocabulary, the C ABI contract. |
 | [PineScript to native C++](@ref pine_to_native) | Every Pine builtin mapped to its C++ spelling and, where the 1.0 C surface has one, its C spelling, with a worked migration. |
-| [Contributing as an LLM](@ref contributing_llm) | The repo map, the boundary invariants and the lane recipe, for an agent. |
+| [Contributing as an LLM](@ref contributing_llm) | The repo map, the boundary invariants and the steps of a change, for an agent. |
 
 **How execution works**
 

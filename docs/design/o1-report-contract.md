@@ -1,5 +1,5 @@
 # O1 report contract, revision 1
-
+A working record for the project's maintainers; the pages for users are in `docs/pages`.
 Status: native C++ runtime and consumer contract for 1.7.0. Mode selection
 and envelope reads are implemented in `src/engine_report.cpp`. Exact bounded
 SUMMARY_ONLY still requires an eligible host and a provider for any required

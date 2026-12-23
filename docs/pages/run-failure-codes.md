@@ -135,9 +135,10 @@ to the account's (#strategy_set_account_currency_fx_scalar, the
 `account_currency_fx` metadata
 key or #strategy_set_account_currency_fx_series); the same currency on both
 sides needs none. For a chart calculation, the evaluation time for the
-rate is the chart bar's open. Its `reason` is `rate_unavailable` when the pair
-has no rate in effect then or when nothing joins the chart symbol's currency and
-the account's, `unsupported_pair` when no rate was supplied for any other pair,
+rate is the chart bar's open. Its `reason` is `rate_unavailable` when the pair's
+rates all begin later, or when the pair is the chart symbol's currency and the
+account's and no rate joins the two. It is `unsupported_pair` when the script asks for
+another pair and the host has supplied no rates for that one,
 and `invalid_currency` for a missing or
 invalid currency code. Its `function` is the call without its namespace
 (`convert_to_account`, `convert_to_symbol`, `currency_rate`, the last one also

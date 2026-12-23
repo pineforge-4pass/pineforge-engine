@@ -151,22 +151,18 @@ on the bar's path, and the adapter still runs its post-script close pass
 (`on_bar_close`) whether or not the script ran. A margin call or an
 intraday-cap close that
 comes due against the forming bar is therefore **booked on that bar**, not
-deferred to the next non-suppressed run. Measured on a two-bar short tape
-whose second bar liquidates: with the flag on, the host is called once
+deferred to the next non-suppressed run. Measured on two bars of a short
+position whose second bar liquidates: with the flag on, the host is called once
 (bar 0 only) and the closed-trade row is still
 `Margin call @105.0000 qty=3.809524 t=2000` — the same row, at the same
-timestamp, as the same tape with the flag off. That row is the kernel's
+timestamp, as on the same bars with the flag off. That row is the kernel's
 path liquidation; the close pass books its own: a carried 9.5 @ 100 short
 with a 0.1 % fee whose tail bar reaches 105 books the adapter's margin call
 1.7504761904761923 @ 105 at the post-script checkpoint, flag on or off
-(the private test `test_adapter_margin_schedule_differential`; an earlier build
-booked neither route on the tail).
+(the private test `test_adapter_margin_schedule_differential`).
 
-This paragraph used to promise the opposite ("surfaces only at settlement")
-and to list `process_margin_call` among the steps that never run. The
-ruling of 2026-09-22 is that the scheduler is right and the promise was
-wrong: a caller polling a forming bar wants the liquidation the broker has
-already decided, not a report that arrives one run late.
+So a caller that polls a forming bar sees the liquidation that the broker has
+already decided, not a report that comes one run late.
 
 Resting orders can fill on the forming bar; the post-run pending-order
 book shows which orders are still resting after fills and close checks. The
@@ -417,17 +413,17 @@ The plan does not predict other races with staged or conditional closes.
 
 ## Evidence {#live_surface_evidence}
 
-Three measurement scripts showed, when the surface landed (fork point
-`e3f0d28`, 2026-09-08), that the ABI v4 surface changes nothing about a
+Three measurement scripts showed, when the surface landed in September 2026, that
+the ABI v4 surface changes nothing about a
 historical run when its flags are left at their defaults, and that the
 engine's own bar aggregation agrees with the corpus's graded feed. They are
 not CI gates; re-run them to hold the claim on a later tree:
 
-| Lane | Script | Result |
+| Check | Script | Result |
 | --- | --- | --- |
-| Flags-off identity | `scripts/live_flags_off_identity.py` | 312 corpus probes, 0 differ vs the branch's fork point (`e3f0d28`) — compared against a reference built from a separate checkout at that commit, per the script's own branch-point reference procedure (`--root`/`--emit`/`--reference`), not the (possibly stale) committed corpus CSVs. |
-| Live-flags lane | `scripts/live_flags_lane.py` | 312 probes, 0 positives, 130 open-at-end trades correctly subtracted as a harness reporting artifact (not evidence of live-runtime-state reactivity) before the trade-level comparison. |
-| Bar-identity lane, row 1 | `scripts/bar_identity_lane.py` | 222,295 bars compared (engine `aggregate(1m)` vs the graded derived 15m feed); 2 explained open divergences (leading zero-volume rows, the documented derive-rule disagreement); 0 unexplained across open/high/low/close/volume/missing. |
+| Flags off | `scripts/live_flags_off_identity.py` | 312 corpus strategies, 0 differ from the build before the surface. The reference was built from a separate checkout, as the script describes (`--root`/`--emit`/`--reference`), not taken from the committed corpus CSVs, which can be older. |
+| Live flags on | `scripts/live_flags_lane.py` | 312 strategies, 0 react to the flags. 130 trades still open at the end were taken out before the trades were compared, because the harness alone reports them. |
+| Bars built here | `scripts/bar_identity_lane.py` | 222,295 bars compared (engine `aggregate(1m)` with the graded 15m feed); 2 explained differences in the open (leading rows without volume); 0 unexplained across open/high/low/close/volume/missing. |
 
 All three are read-only: none writes to the `corpus/` submodule or changes
 a build target. Run them from a clean tree with the corpus strategy

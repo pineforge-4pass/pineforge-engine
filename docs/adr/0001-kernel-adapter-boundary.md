@@ -1,6 +1,6 @@
 # ADR 0001 — The kernel / source-adapter / codegen boundary (PineScript is a layer, not the core)
 
-- **Status:** Accepted — 2026-09-20
+- **Status:** Accepted — 2026-09-20. A working record for the project's maintainers; the pages for users are in `docs/pages`.
 - **Applies to:** `pineforge-engine` (this repo) and the `pineforge-codegen` transpiler (separate; public source `pineforge-codegen-oss`)
 - **Companion:** `CONTRIBUTING.md` (the two-layer rule); `docs/pages/native-engine.md`;
   `docs/design/native-feature-parity.md` (gap inventory + lane roadmap)

@@ -88,9 +88,14 @@ the chart, a chart bar outside it counts whole.
 Inside a request every word of the time and of the session speaks of the
 requested bar, not of the chart's bar: `time`, `time_close`, `hour`,
 `time_tradingday`, `timeframe.period`, `timeframe.change()`, `session.ismarket`,
-`session.isfirstbar` and the others. This holds for every symbol and every
-timeframe, the chart's own too, with lookahead on, and on a chart with early and
-late bars.
+`session.isfirstbar` and the others. This holds for every symbol and every timeframe,
+also for the chart's own, also with lookahead on, and also on a chart with bars
+outside the regular hours.
+
+A text of trading hours can carry letters. `U` joins two windows of one day. `F`
+behind a time puts it on the day before, `F4` four days before. `E1000-1205` behind a
+window gives the window with its extended hours, and `A0900` the time from which its
+bars are counted. A comma begins a new count.
 
 Windows joined by `U` share one grid, and the break between them counts. So a
 requested bar can open in the break and trade only behind it. With an extended
@@ -297,9 +302,7 @@ while a run is in progress. A native host has a merge of its own, one per input 
 `scripts/run_strategy.py` installs a probe's pinned feeds, facts and recorded
 request values (`strategy_set_recorded_series`, TradingView's per-chart-bar
 fundamentals; a tape with a header only is a request na on every chart bar)
-from `PINEFORGE_REQUESTS_ROOT/<probe>/requests.json` when that variable is set. pineforge-codegen 1.0.0 lowers a foreign `request.security` onto
-this surface; its 0.10.4 release refuses a symbol that is not the
-chart's.
+from `PINEFORGE_REQUESTS_ROOT/<probe>/requests.json` when that variable is set.
 
 ## The script_tf / input_tf model
 
@@ -458,7 +461,7 @@ counts every input bar once in `security_feeds_total`.
 | File | Demonstrates |
 | --- | --- |
 | `tutorial/mtf/strategy_htf.pine` + `generated_htf.cpp` | `request.security` (HTF SMA filter on a 15m chart). HTF is an input — sweepable without rebuild. |
-| `tutorial/mtf/strategy_ltf.pine` + `generated_ltf.cpp` | `request.security_lower_tf("15", close)` on a chart cut from 15m bars — the range inside a chart bar as an entry signal. |
+| `tutorial/mtf/strategy_ltf.pine` + `generated_ltf.cpp` | `request.security_lower_tf(syminfo.tickerid, "15", close)` on a chart cut from 15m bars — the range inside a chart bar as an entry signal. |
 | `tutorial/run_mtf.py` | Three tables: script_tf sweep, input_tf/script_tf pair matrix, the bars of a lower timeframe. |
 
 Build:

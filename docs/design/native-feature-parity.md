@@ -1,25 +1,25 @@
 # Native feature parity: using pineforge-engine well without Pine
 
-- **Status:** design + roadmap. Synthesis of three independent gap audits under the supervisor's R5 rulings. No engine code is changed by this document.
+- **Status:** a working record for the project's maintainers; the pages for users are in `docs/pages`. Design and roadmap, drawn from three independent audits of the gaps. No engine code is changed by this document.
 - **Tree:** written against `pineforge-engine` main @ `73817c1` (branch `design/native-feature-parity`, since merged) and kept on `main` since; each row records what landed after it.
 - **Goal:** a user writes a strategy in pure C++ against `NativeStrategyHost` (no PineScript, no codegen, no `src/source`, no `src/compat/pine`) and gets every execution feature Pine strategies rely on. The Pine adapter becomes an optional, thin TradingView-parity layer.
 - **Citations:** `path:line` on this tree: `scripts/check_doc_anchors.py` re-verifies every one on each preflight (they were first taken at `73817c1`, each copied from an input or read fresh for this merge, marked *fresh*). Unique basenames are used; a path appears only where the basename is ambiguous. The `ADR L<n>` citations of §2.vi are lines of ADR-0001's draft on PR #255 (head `ec77693`), carried from inputs F and O; PR #255 merged on 2026-09-20 and the ADR is `docs/adr/0001-kernel-adapter-boundary.md`.
 
 ## 0. Inputs, rulings, merged tally
 
-### 0.1 Inputs (same brief, three models, not published; citations script-checked, 4 claims per input spot-checked by the supervisor)
+### 0.1 Inputs (three readings of one question, not published; citations checked by a script, four claims of each by hand)
 
 | Key | Input | Rows | native | partial | missing | TV-only rows | Citations |
 |---|---|---|---|---|---|---|---|
-| F | `D1-fable.md` | 59 generic + 5 quirk | 30 | 14 | 15 | 5 | 245 |
-| O | `D1-opus.md` | 75 | 33 | 12 | 27 | 3 | 385 |
-| S | `D1-sol.md` | 45 | 13 | 12 | 20 | 9, counted inside "missing" | 131 |
+| F | first reading | 59 generic + 5 quirk | 30 | 14 | 15 | 5 | 245 |
+| O | second reading | 75 | 33 | 12 | 27 | 3 | 385 |
+| S | third reading | 45 | 13 | 12 | 20 | 9, counted inside "missing" | 131 |
 
 Most status differences are row granularity (one input folds two features into one row). Real disagreements are named in the row's Notes with the ruling that settles them; §3.4 lists the lane-level ones. Test-count claims agree once the measure is named: 22 `tests/*.cpp` name `NativeStrategyHost`, 20 of them include no source/compat header (F), 14 files subclass it directly against 430 for `source::PineStrategyHost` (O) — *fresh* recount matches all three numbers.
 
-### 0.2 Supervisor rulings applied (not re-litigated here)
+### 0.2 Decisions applied
 
-| # | Ruling |
+| # | Decision |
 |---|---|
 | R5-1 | **Classification.** Generic execution feature → kernel native API. TradingView quirk → adapter. Mixed feature → kernel gets the generic mechanism with a policy knob, the adapter selects the TV policy, the bare-host default is the plain generic behaviour. |
 | R5-2 | **Brackets are not a new kernel object.** `WaitForApplied{RequestHandle parent}` (native_order.hpp:423-428) and `waiting_children(parent)` (native_order.hpp:2419, *fresh*) exist; L7 delivers a builder/toolkit over them plus relative anchors and the missing offsets. Size M. |

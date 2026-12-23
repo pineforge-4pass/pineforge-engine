@@ -74,8 +74,8 @@ script's own `strategy.risk.max_intraday_filled_orders` statement
 (`PineStrategyHost::set_pine_risk_max_intraday_filled_orders`, which generated
 code calls) turns on each of the three its host did not declare through
 metadata, because together they are TradingView's count: TradingView's own
-tapes of synthetic probes (the private fixture set `intraday_cap_tv`, lane
-W10-DIAG-UNKNOWN rule CAP-ON) charge neither a held-direction no-op entry nor
+lists of trades for small test scripts (the private fixture set
+`intraday_cap_tv`) charge neither a held-direction no-op entry nor
 anything but the fills, take the cap's process-on-close close at the next
 open, and charge a filled `strategy.close`. Outside `process_orders_on_close`,
 a Pine script's committed full direct close also counts toward the quota, so
@@ -151,7 +151,7 @@ TradingView parity evidence; parity is measured separately
 ## Internal pairing and observable-state version 4
 
 Relative to base `38dc73e`, the new policy/obligation members change the
-`BacktestEngine` layout, and this lane moved its inline namespace to <!-- verified HEAD -->
+`BacktestEngine` layout, and this change moved its inline namespace to <!-- verified HEAD -->
 `engine_script_run_v4` (since advanced to `engine_script_run_v21`); base-header <!-- verified HEAD -->
 v2 native/generated objects had to fail to link against that runtime.
 The exact source-pairing test compiles frozen base headers and checks explicit

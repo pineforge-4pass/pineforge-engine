@@ -28,7 +28,7 @@ Regenerate the source with the paired code generator and rebuild it with the
 matching headers and archive. Metadata cannot substitute for explicit
 attachment.
 
-Rebuild every C++ consumer with matching current headers and archive. This lane
+Rebuild every C++ consumer with matching current headers and archive. This change
 moved the class namespace to `engine_script_run_v4` (since advanced to <!-- verified HEAD -->
 `engine_script_run_v23`); frozen v2/base38 and v3/f864 callers were its
 compile/link rejection controls. The broker fingerprint domain and the stream
