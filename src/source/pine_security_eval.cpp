@@ -1710,6 +1710,11 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     };
     if (ab.earlier_completion && already_read(ab.earlier_completion->bar)) ab.earlier_completion.reset();
     if (ab.is_complete && already_read(ab.bar)) ab = {state.aggregator.current(), false, 1};
+    // The hours can also have ended one there that was read as still running. No later input
+    // says so again, and the one that opens the next period counts it.
+    if (scheduler_.retains_stream() && pine.last_request_delivery.requested_slot == state.eval_complete_count
+        && !same_requested_bucket(state, ab.earlier_completion ? ab.earlier_completion->bar : ab.bar))
+        ++state.eval_complete_count;
     // A request fed here can still have a partial bar when its session ends.
     if (!ab.is_complete && !pine.lookahead_on && state.aggregator.has_pending_partial()
         && state.aggregator.target_seconds() == kSecPerDay && !symbol_calendar_day(input_bar.timestamp)) {
