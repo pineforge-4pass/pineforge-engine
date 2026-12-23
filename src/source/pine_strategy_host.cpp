@@ -4371,13 +4371,17 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
             bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()));
     }
     const auto trading_days = scoped_trading_days();
-    // The data begin where the period of the first bar opens. A week or a month can carry
-    // a later day, the first one that traded. An opening before the earliest time that a
-    // bar can have leaves them at the bar itself.
+    // The data begin where the period of the first chart bar opens, which can be days before
+    // its first row. A week or a month can carry a later day, the first one that traded. A bar
+    // of counted days that began before the rows is no chart bar: there they begin with the
+    // first row. An opening before the earliest time that a bar can have leaves them at the
+    // bar itself.
     if (!chosen && !bars.empty()) {
+        const auto row = bars.front().timestamp;
+        const auto& timeframe = detail::run_consumer(*this).script_period_interval(row) ? input_tf_ : script_tf_;
         try {
             set_request_data_start(std::min(
-                security_data_start_ms_, requested_open_ms(input_tf_, bars.front().timestamp, nullptr)));
+                security_data_start_ms_, requested_open_ms(timeframe, start.value_or(row), nullptr)));
         } catch (const std::system_error& error) {
             if (error.code() != std::errc::value_too_large) throw;
         }
