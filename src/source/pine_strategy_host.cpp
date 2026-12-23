@@ -307,19 +307,84 @@ source::PineStrategyHost::PineStrategyHost()
 #endif
 }
 
+struct source::PineStrategyHost::RequestedSession {
+    explicit RequestedSession(const SymInfo& symbol)
+        : calendar(native_calendar::parse_session(symbol.session, symbol.timezone)) {
+        // A session kind without hours supplies no intraday restriction.
+        if (!calendar && (symbol.session == "regular" || symbol.session == "extended"))
+            calendar = native_calendar::parse_session("", symbol.timezone);
+    }
+    void read_in(const std::string& tf) {
+        if (frame.literal() == tf) return;
+        frame = native_calendar::parse_timeframe(tf).value_or(native_calendar::Timeframe{});
+        seconds = request_clock_seconds(tf);
+        at.reset();
+    }
+    std::optional<native_calendar::SessionCalendar> calendar;
+    native_calendar::Timeframe frame;  // not valid in a run of one bar that names no timeframe
+    int seconds = 0;
+    native_calendar::SessionDayMemo memo;
+    // The last looks for a bar that the input lacks (pine_time_offset), as every bar of a day asks
+    // the same again. `open` is na where no bar was missing.
+    struct MissingBar {
+        int seconds = 0;  // of the timeframe; 0: not used yet
+        std::int64_t last = 0, from = 0, held = 0, open = 0;
+    };
+    std::array<MissingBar, 8> missing;
+    std::size_t next_missing = 0;
+    // What the symbol's bars tell about openings that the hours leave open.
+    std::optional<internal::EarlyOpenings> openings;
+
+    // A registered site has an id. Requests made during a run share id -1
+    // but each cursor has its own instance, even in the same timeframe.
+    using Site = std::pair<int, std::uint64_t>;
+    static Site site_of(const RequestDeliveryFrame& delivery) {
+        return {delivery.sec_id, delivery.runtime_cursor ? delivery.runtime_cursor->request_instance : 0};
+    }
+    struct Neighbours {
+        std::int64_t current;
+        std::optional<std::int64_t> before;
+    };
+    std::map<Site, Neighbours> delivered;
+
+    void publish(const RequestDeliveryFrame& delivery) {
+        const auto open = delivery.body_open_ms;
+        auto& bars = delivered.try_emplace(site_of(delivery), Neighbours{open, {}}).first->second;
+        // A forming bar can be delivered many times, including at its close.
+        if (bars.current != open) bars = {open, bars.current};
+    }
+
+    // The request and the opening `flags` belong to.
+    Site site{};
+    std::optional<std::int64_t> at;
+    SessionFlags flags;
+};
+
 std::uint64_t source::PineStrategyHost::broker_state_hash_projection() const {
     // Fold current source/generic state with the last script-point
     // continuation. Recording only controls whether the per-bar array is
     // retained; the continuation snapshot keeps the scalar independent of
     // that switch and of NativeCompleted teardown.
-    if (last_script_continuation_valid_) {
-        return broker_state_hash_from_execution_hash(last_script_continuation_hash_);
+    auto execution = last_script_continuation_hash_;
+    if (!last_script_continuation_valid_) {
+        execution = execution_consumer().continuation_hash();
+        // A read failure carried out of the fold is thrown before using its result.
+        as_native_consumer(execution_consumer()).request_core().rethrow_book_read_failure();
     }
-    const std::uint64_t execution = execution_consumer().continuation_hash();
-    // The fold cannot throw: a read of the spilled book that failed inside it
-    // was carried by the core and is thrown here, never folded as a hash it
-    // cut short.
-    as_native_consumer(execution_consumer()).request_core().rethrow_book_read_failure();
+    if (const auto& request = chart_clock_.request; request && !request->delivered.empty()) {
+        BrokerStateHashSink f;
+        f.h = execution;
+        f.s("pineforge-stream-request-openings/v1");
+        f.u(request->delivered.size());
+        for (const auto& [site, bars] : request->delivered) {
+            f.i(site.first);
+            f.u(site.second);
+            f.i(bars.current);
+            f.b(bars.before.has_value());
+            if (bars.before) f.i(*bars.before);
+        }
+        execution = f.h;
+    }
     return broker_state_hash_from_execution_hash(execution);
 }
 
@@ -2175,6 +2240,13 @@ struct source::PineStrategyHost::DeliveryStack::Spill {
 
 void source::PineStrategyHost::DeliveryStack::push(PineStrategyHost& host,
                                                    const RequestDeliveryFrame& frame) {
+    // A stream retains only the warmup rows. Remember each delivery from
+    // warmup on, even if the expression doesn't ask for flags on this bar.
+    if (host.scheduler_.retains_stream() && !frame.delivery.replay) {
+        auto& session = host.chart_clock_.request;
+        if (!session) session = std::make_shared<RequestedSession>(host.syminfo_);
+        session->publish(frame);
+    }
     const auto bytes = NativeExecutionConsumer::bound(host).host_windows().delivery_window_bytes;
     const auto limit = std::max<std::size_t>(1, bytes / sizeof(frame));
     if (frames_.size() < limit) {
@@ -4845,39 +4917,6 @@ void source::PineStrategyHost::SessionFlags::update(
     last = usual_close ? ends(false) && !late(std::max(end, *usual_close)) : !(after && late(*after));
 }
 
-struct source::PineStrategyHost::RequestedSession {
-    explicit RequestedSession(const SymInfo& symbol)
-        : calendar(native_calendar::parse_session(symbol.session, symbol.timezone)) {
-        // A session kind without hours supplies no intraday restriction.
-        if (!calendar && (symbol.session == "regular" || symbol.session == "extended"))
-            calendar = native_calendar::parse_session("", symbol.timezone);
-    }
-    void read_in(const std::string& tf) {
-        if (frame.literal() == tf) return;
-        frame = native_calendar::parse_timeframe(tf).value_or(native_calendar::Timeframe{});
-        seconds = request_clock_seconds(tf);
-        at.reset();
-    }
-    std::optional<native_calendar::SessionCalendar> calendar;
-    native_calendar::Timeframe frame;  // not valid in a run of one bar that names no timeframe
-    int seconds = 0;
-    native_calendar::SessionDayMemo memo;
-    // The last looks for a bar that the input lacks (pine_time_offset), as every bar of a day asks
-    // the same again. `open` is na where no bar was missing.
-    struct MissingBar {
-        int seconds = 0;  // of the timeframe; 0: not used yet
-        std::int64_t last = 0, from = 0, held = 0, open = 0;
-    };
-    std::array<MissingBar, 8> missing;
-    std::size_t next_missing = 0;
-    // What the symbol's bars tell about openings that the hours leave open.
-    std::optional<internal::EarlyOpenings> openings;
-    // The request and the opening `flags` belong to.
-    int sec_id = 0;
-    std::optional<std::int64_t> at;
-    SessionFlags flags;
-};
-
 // A site of another symbol keeps its own hours. Requests of the chart's own
 // symbol share the chart's and read them in their timeframe in turn.
 source::PineStrategyHost::RequestedSession& source::PineStrategyHost::requested_session() const {
@@ -4939,10 +4978,20 @@ const source::PineStrategyHost::SessionFlags&
 source::PineStrategyHost::requested_session_flags(const internal::RequestedBar& bar) const {
     auto& cache = requested_session();
     const auto at = bar.open_ms;
-    if (cache.at == at && cache.sec_id == bar.sec_id) return cache.flags;
+    const auto site = request_delivery_stack_.empty() ? RequestedSession::Site{bar.sec_id, 0}
+        : RequestedSession::site_of(request_delivery_stack_.back());
+    if (cache.at == at && cache.site == site) return cache.flags;
 
     std::optional<std::int64_t> before;
-    if (const auto open = pine_time_offset(at, 1, "", "", "", 0, false); !is_na(open)) before = open;
+    // Like the chart, a live request knows its preceding bar even when
+    // the hours would put another one in between. Only the next bar can
+    // lie beyond the available data.
+    const auto delivered = cache.delivered.find(site);
+    if (delivered != cache.delivered.end() && delivered->second.current == at) {
+        before = delivered->second.before;
+    } else if (const auto open = pine_time_offset(at, 1, "", "", "", 0, false); !is_na(open)) {
+        before = open;
+    }
     const auto next = [&] { return requested_row_after(bar); };
 
     // A request supplies prints, not decision callbacks: read the facts of a
@@ -4965,7 +5014,7 @@ source::PineStrategyHost::requested_session_flags(const internal::RequestedBar& 
         facts.opens_session_day = facts.in_session && !before;
     }
     cache.flags.update(*this, facts, calendar, cache.seconds, before, next, slot, edges);
-    cache.sec_id = bar.sec_id;
+    cache.site = site;
     cache.at = at;
     return cache.flags;
 }
