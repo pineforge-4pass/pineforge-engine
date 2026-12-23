@@ -321,9 +321,11 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
         && NativeExecutionConsumer::selected_window_admitted(host, &selected_window);
     const bool selected_batch = selected && !chart_periods;
     // Rows behind the run's last chart bar only show that this bar is over.
-    const auto taken = rows_until(host, retained_.bars,
-        detail::last_chart_open(host.get_syminfo_metadata("series_end_ms"), retained_.is_stream || selected),
-        chart_periods.get(), needs_aggregation);
+    auto last_open = detail::last_chart_open(host.get_syminfo_metadata("series_end_ms"),
+                                             retained_.is_stream || selected);
+    // A script that runs on the last bars alone has none that opens at the end itself.
+    if (last_open != std::numeric_limits<std::int64_t>::max() && host.last_chart_bars() > 0) --last_open;
+    const auto taken = rows_until(host, retained_.bars, last_open, chart_periods.get(), needs_aggregation);
     const bool goes_on = taken < retained_.bars.size();
     if (goes_on) {
         detail::run_consumer(host).end_batch_after(taken);

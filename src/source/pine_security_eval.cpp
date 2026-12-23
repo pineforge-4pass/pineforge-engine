@@ -305,6 +305,7 @@ void source::PineStrategyHost::dispatch_pine_request(
         state.eval_complete_count = 0;  // the first bar it reads is bar 0
         return;
     }
+    if (behind_last_bars(bar.timestamp, pine.first_bar_ms)) return clear_gapped_request(state, pine);
     PineRequestDelivery delivery;
     delivery.publication = publication;
     delivery.publication_present = true;
@@ -1302,7 +1303,8 @@ std::size_t source::PineStrategyHost::publish_lower_tf_range(
                                            end - grouped, end)) continue;
             } else if (grouped < count) continue;
         }
-        if (outside_request_data(open) || open < pine.first_bar_ms) continue;
+        if (outside_request_data(open) || open < pine.first_bar_ms
+            || behind_last_bars(open, pine.first_bar_ms)) continue;
         ++state.feed_count;
         state.current_sub_bar_count = static_cast<int>(grouped);
         const auto slot = state.eval_complete_count++;
@@ -2052,7 +2054,8 @@ bool source::PineStrategyHost::run_foreign_site_bar(
     // The merge cursor counts every physical row. History and TA advance
     // only on admitted rows; named columns keep their physical addresses.
     const auto row = site.delivered++;
-    if (outside_request_data(bar.timestamp) || bar.timestamp < site.first_bar_ms) return false;
+    if (outside_request_data(bar.timestamp) || bar.timestamp < site.first_bar_ms
+        || behind_last_bars(bar.timestamp, site.first_bar_ms)) return false;
     site.column_row = row;
     const auto index = site.eval.feed_count++;
     site.close_ms = close_ms;
@@ -2972,7 +2975,17 @@ std::int64_t source::PineStrategyHost::chart_end_ms() const {
     const auto input = scheduler_.retained_input();
     if (input.empty()) return std::numeric_limits<std::int64_t>::min();
     const auto last = input.back().timestamp;
-    return std::max(chart_bar_close_ms(last), last + 1);
+    return std::min(std::max(chart_bar_close_ms(last), last + 1), stated_end_ms());
+}
+
+std::int64_t source::PineStrategyHost::stated_end_ms() const {
+    pf_selected_window_config_v1 window{};
+    return detail::last_chart_open(BacktestEngine::get_syminfo_metadata("series_end_ms"),
+        scheduler_.retains_stream() || NativeExecutionConsumer::selected_window_admitted(*this, &window));
+}
+
+bool source::PineStrategyHost::behind_last_bars(std::int64_t open, std::int64_t first_bar_ms) const {
+    return first_bar_ms != std::numeric_limits<std::int64_t>::min() && open >= stated_end_ms();
 }
 
 std::int64_t source::PineStrategyHost::first_of_last_bars(
@@ -2981,11 +2994,11 @@ std::int64_t source::PineStrategyHost::first_of_last_bars(
     if (!(count >= 1)) return all;
     std::size_t rows = 0;  // every bar has one at least
     for (const auto& held : request_rows(bar)) rows += held.size();
-    if (count >= static_cast<double>(rows)) return all;
+    if (count >= static_cast<double>(rows)) return all + 1;
     auto open = chart_end_ms();
     for (auto left = static_cast<std::int64_t>(count); left > 0; --left) {
         open = *requested_open_before(bar, open, true);
-        if (is_na(open)) return all;
+        if (is_na(open)) return all + 1;
     }
     return open;
 }
@@ -3000,7 +3013,7 @@ std::int64_t source::PineStrategyHost::first_of_last_rows(
     RequestRows rows;
     rows.view = {bars.data, bars.size};
     const auto end = rows.first([last = chart_end_ms()](std::int64_t open) { return open >= last; });
-    return count < static_cast<double>(end) ? rows.open(end - static_cast<std::size_t>(count)) : all;
+    return count < static_cast<double>(end) ? rows.open(end - static_cast<std::size_t>(count)) : all + 1;
 }
 
 namespace {

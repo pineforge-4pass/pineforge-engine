@@ -92,9 +92,10 @@ To end a run before its rows do, set `series_end_ms` with
 one that opens last at or before that time, as the chart shows its opens, and it
 is whole, as the last bar of a range is on TradingView. Its rows count also after
 that time, so hand in all of them and at least the row that follows. What comes
-behind the bar is not part of the run. A live run and a
-[range](@ref selected_windows_walk_forward) end in their own way and do not read
-this setting.
+behind the bar is not part of the run. Where a script asks for the chart's last
+bars alone, with `calc_bars_count`, the last bar is the one that opens last before
+that time. A live run and a [range](@ref selected_windows_walk_forward) end in
+their own way and do not read this setting.
 
 Input of the chart's own timeframe is whole. A last bar that is not calculated
 makes no input, and a requested period that is still open stays open. A live run

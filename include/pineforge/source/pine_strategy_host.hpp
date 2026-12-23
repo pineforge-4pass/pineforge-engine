@@ -477,7 +477,8 @@ public:
     virtual void on_source_bar(const Bar&) = 0;
     // How many of the chart's last bars the script runs on, 0 for all of them.
     // A script says so in its requests of the chart's own bars. The same
-    // number in its declaration alone changes nothing.
+    // number in its declaration alone changes nothing. In a run with a
+    // stated end (series_end_ms) they are the last ones that open before it.
     virtual int last_chart_bars() const { return 0; }
     // One request.security of the script, with its calc_bars_count if it has one.
     struct BarsAsked {
@@ -1042,7 +1043,8 @@ protected:
     // Generated code marks each timeframe choice immediately after registration.
     void mark_security_series_selected(int sec_id);
     // calc_bars_count, given right after the registration: the request reads only the last
-    // `count` bars of its series, the one that forms on the last chart bar among them. The
+    // `count` bars of its series, the one that forms on the last chart bar among them. In a run
+    // with a stated end (series_end_ms) they are the last ones that open before it. The
     // first of them is bar 0 of its expression. Before it a value is na and an array empty.
     // Requests of one symbol and timeframe read the same bars: as many as the largest count
     // asks for, and all of them where one request gives no count. A count that is missing or
@@ -2735,12 +2737,18 @@ private:
     std::optional<std::int64_t> requested_row_after(const internal::RequestedBar&) const;
     // The opening of a request's first bar (limit_security_bars): the `count`th from the end of
     // the chart, set for every registered request when a run starts, and the one a running
-    // request has. The smallest instant stands for all of its bars.
+    // request has. The smallest instant stands for a request without a count, the next one for
+    // a count that takes in all bars.
     std::int64_t first_of_last_bars(const internal::RequestedBar&, double count) const;
     std::int64_t first_of_last_rows(const ForeignSecuritySite&, double count) const;  // of another symbol
     void begin_requests_at_last_bars();
     std::int64_t own_first_bar(const internal::RequestedBar&) const;
-    std::int64_t chart_end_ms() const;  // where the run's last chart bar closes
+    // Where the run's last chart bar closes, or its stated end if that is earlier.
+    std::int64_t chart_end_ms() const;
+    std::int64_t stated_end_ms() const;  // series_end_ms, or the largest instant without one
+    // Whether a bar that opens at `open` comes too late for a request with this first bar. A
+    // request with a count has no bar from the stated end on.
+    bool behind_last_bars(std::int64_t open, std::int64_t first_bar_ms) const;
     // A request without dates uses its own repeating hours.
     const internal::TradingSessions* trading_dates() const noexcept {
         return foreign_context_ ? foreign_context_->dates.get() : &symbol_calendar_;

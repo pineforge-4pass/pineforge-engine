@@ -3893,7 +3893,7 @@ void source::PineRuntimeSecurityCursor::feed(
         slot_open = bar.timestamp;  // also of a bar before the first one it reads
         if (heikinashi)
             PineStrategyHost::apply_heikin_ashi(bar, complete, ha_seeded, ha_open, ha_close);
-        if (bar.timestamp < first_bar_ms) return;
+        if (bar.timestamp < first_bar_ms || (owner && owner->behind_last_bars(bar.timestamp, first_bar_ms))) return;
         if (slot_new) { ++requested_index; previous_close = latest_close; slot_chart = chart_open; }
         latest_close = bar.close;
         ta::BarContextScope context(requested_index, 0, previous_close);
