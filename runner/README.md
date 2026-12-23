@@ -14,6 +14,11 @@ same native strategy instance alive, and sends simulated fill actions to a
 broker-neutral webhook. Normalized-feed transport, aggregation, strategy
 execution, SQLite journaling, recovery and HTTP delivery run in C++.
 
+The commands on this page call the program `pineforge-live`. The [build](#build) puts it at
+`build-live/bin/pineforge-live`. The file after `--ledger` belongs to one deployment: the same
+run goes on with it, and a run with another strategy, warmup, symbol or setting is refused and
+needs a file of its own.
+
 Both hand-written C++ strategies and `pineforge-codegen-oss` output can expose
 the same strategy C ABI. The new additive native stream API is version 1;
 rebuild strategy libraries against this engine's ABI 10 before using the runner.
@@ -477,12 +482,18 @@ no report field is silently excluded from the confirmed-bar E2E comparison.
 ```sh
 pineforge-live run --strategy strategy.so --warmup history-15m.csv --script-tf 15 \
   --symbol EXCHANGE:SYMBOL --mode bars --feed - --ledger orders.sqlite3 \
+  --webhook-url https://receiver.example/order-actions \
   --status-file status.json --status-interval 1 --control-dir control \
-  --feed-idle-timeout 15 --feed-message-timeout 15 --checkpoint-interval 1024 \
+  --feed-idle-timeout 1200 --feed-message-timeout 15 --checkpoint-interval 1024 \
   --max-ledger-bytes 1073741824
 pineforge-live probe --status-file status.json --max-age 3
 pineforge-live probe --status-file status.json --max-age 3 --ready
 ```
+
+The feed comes in on stdin here. `--feed-idle-timeout` has to be longer than the longest time
+between two messages, or the run stops with an error: 1200 seconds fit a bar every 15 minutes
+from a market that never closes. For a market that closes, leave the option out. Call the two
+probes from another terminal while the run goes on.
 
 - `--status-file PATH` enables private atomic JSON replacement, coalesced to at
   most once per `--status-interval S` seconds (default 1, integer 1..300),
@@ -678,6 +689,10 @@ pineforge-live redeliver --ledger orders.sqlite3 --deployment DEPLOYMENT \
   --target default --failed-only --control-dir control
 ```
 
+`DEPLOYMENT` is the value of `deployment` in the status file, in every action and in the last
+line that a run prints. `default` is the name of the target that `--webhook-url` gives. A run
+without a webhook has no target, and the command refuses it.
+
 The command atomically creates a request, prints `queued: true` and its
 `request_id`, and exits 0; this is submission, not successful delivery. It
 requires an existing private directory and a running owner of the ledger;
@@ -739,14 +754,26 @@ and historical action payload bytes remain unchanged.
 ## Build
 
 ```sh
+sudo apt-get install -y g++ cmake ninja-build curl libeigen3-dev libsqlite3-dev \
+  libssl-dev zlib1g-dev tzdata
+bash scripts/build_live_curl.sh build-native-deps 4
 cmake -S . -B build-live \
   -DCMAKE_BUILD_TYPE=Release \
-  -DPINEFORGE_BUILD_LIVE_RUNNER=ON
-cmake --build build-live -j
-ctest --test-dir build-live --output-on-failure
+  -DPINEFORGE_BUILD_TESTS=OFF \
+  -DPINEFORGE_BUILD_LIVE_RUNNER=ON \
+  -DCURL_DIR="$PWD/build-native-deps/curl-install/lib/cmake/CURL"
+cmake --build build-live -j 4
 ```
 
-The option defaults to **OFF**. Core-only engine users gain no SQLite,
+The packages have these names on Debian and Ubuntu. The script builds libcurl 8.14.1 with
+WebSockets from its release archive, whose SHA-256 it checks. If your system's libcurl is new
+enough, leave out the script and `-DCURL_DIR`.
+
+The engine's own tests are several hundred programs more. For them configure with
+`-DPINEFORGE_BUILD_TESTS=ON`, build again and call
+`ctest --test-dir build-live --output-on-failure`.
+
+`PINEFORGE_BUILD_LIVE_RUNNER` is **OFF** by default. Core-only engine users gain no SQLite,
 networking or cryptography dependencies. The optional runner requires
 SQLite3, libcurl 8.14.1+ and OpenSSL Crypto. Older curl versions are refused
 at configure time, including for a runner intended only for file/HTTP feeds.
@@ -799,9 +826,9 @@ while it exists. No global compiler flags are necessary. Compile-command
 coverage is checked before building; all runner CTest rows and Python E2Es
 run with strict ASan/UBSan settings (including Linux leak detection).
 While `runner/transport.cpp` exists, WebSocket support and its CTest row are
-mandatory, with a default floor of nine runner rows. If transport is removed,
+mandatory, with a default floor of 21 runner rows. If transport is removed,
 the automatic WebSocket requirement and row pin go away and the floor becomes
-eight; an explicit `--require-websocket` still requires the WebSocket test.
+20; an explicit `--require-websocket` still requires the WebSocket test.
 No runner row may skip in either state. This focused profile supplements,
 rather than replaces, engine-wide sanitizer verification.
 
@@ -813,6 +840,69 @@ input/override setters, and links the engine's C ABI object. See
 [examples/strategy.cpp](examples/strategy.cpp). Codegen-generated libraries
 already provide their strategy factory and setters; no codegen-specific live
 strategy implementation is required.
+
+## Live prices with play money
+
+The program `pineforge-feed` reads public market prices and writes the events that this runner
+takes. It needs no account and no key, and it sends no orders. It belongs to the repository
+[pineforge-data](https://github.com/pineforge-4pass/pineforge-data/tree/main/native/feed), and
+its page there says how to build it. The commands below find it at `build-feed/pineforge-feed`.
+
+First say what to read. The feed program's page lists its venues and markets; `ticker` is the same
+symbol with the venue's prefix, and `currency` is what it is quoted in:
+
+```sh
+venue=... market=spot symbol=... ticker=... currency=... mintick=0.01
+```
+
+The history comes first: closed bars of one minute up to the minute that has just begun.
+
+```sh
+start=$(date -u -d '2 days ago' +%Y-%m-%dT00:00:00Z)
+now=$(date -u +%Y-%m-%dT%H:%M:00Z)
+build-feed/pineforge-feed warmup --venue "$venue" --market "$market" --symbol "$symbol" \
+  --start "$start" --end "$now" --output history-1m.csv
+```
+
+The live run goes on where the history ends:
+
+```sh
+build-feed/pineforge-feed run --venue "$venue" --market "$market" --symbol "$symbol" \
+  --mode bars --state-dir feed-state --start "$now" |
+  build-live/bin/pineforge-live run --strategy build-live/lib/native-live-example.so \
+    --warmup history-1m.csv --script-tf 1 --mode bars --feed - --ledger play.sqlite3 \
+    --symbol "$ticker" --syminfo type=crypto --syminfo currency="$currency" \
+    --syminfo mintick="$mintick"
+```
+
+It names no webhook, so it sends nothing. Its orders fill in the run alone, and the ledger keeps
+them. The example strategy buys once in every four bars and closes two bars later. Put your own
+library behind `--strategy`. For a chart of 15 minutes write `--input-tf 1 --script-tf 15`: the
+runner then makes its bars out of the same minutes.
+
+In another terminal the first command prints each order as it fills, and the second one the
+trades, the profit and the equity so far:
+
+```sh
+build-live/bin/pineforge-live actions --ledger play.sqlite3 --after 0 --follow
+build-live/bin/pineforge-live report --ledger play.sqlite3
+```
+
+Ctrl-C ends the live run, and the runner's last line names `inputs_committed`. With that number
+in both places of `N` the run goes on where it stopped. Everything else stays as it was, the file
+`history-1m.csv` too:
+
+```sh
+build-feed/pineforge-feed run --venue "$venue" --market "$market" --symbol "$symbol" \
+  --mode bars --state-dir feed-state --resume --output-from N |
+  build-live/bin/pineforge-live run --strategy build-live/lib/native-live-example.so \
+    --warmup history-1m.csv --script-tf 1 --mode bars --feed - --from-input N \
+    --ledger play.sqlite3 --symbol "$ticker" --syminfo type=crypto \
+    --syminfo currency="$currency" --syminfo mintick="$mintick"
+```
+
+A script that calculates on each trade needs `--mode ticks` in both programs. Its history has to
+hold bars of the chart's own timeframe, so this file fits a chart of one minute.
 
 ## Warmup and feeds
 
@@ -891,7 +981,12 @@ Orders that still wait are not in this line, and a module without the current
 engine layout stamp gets none. Your broker bridge must reconcile actual
 account state before enabling submission; the runner does not read it.
 
+Save the CSV example above as `history-15m.csv` and the three lines of [Tick mode](#tick-mode)
+as `events.jsonl`, and this command runs as it stands. The secret signs the messages to the
+receiver. The run reads it from the environment and doesn't start without it:
+
 ```sh
+export PINEFORGE_WEBHOOK_SECRET=a-secret-of-your-own
 build-live/bin/pineforge-live run \
   --strategy build-live/lib/native-live-example.so \
   --warmup history-15m.csv --script-tf 15 --mode ticks \
@@ -902,6 +997,11 @@ build-live/bin/pineforge-live run \
   --webhook-url https://receiver.example/order-actions \
   --webhook-secret-env PINEFORGE_WEBHOOK_SECRET
 ```
+
+`receiver.example` is no real address, so this run ends with a message that wasn't delivered.
+Its order stands in the ledger all the same:
+`build-live/bin/pineforge-live actions --ledger orders.sqlite3 --after 0` prints it. For a run
+with play money only, leave out the two webhook options: it sends nothing.
 
 Native strategies use `--native-config FILE` instead of `--input` /
 `--override` / `--syminfo`. The file is a strict JSON object with `run`,
@@ -922,7 +1022,7 @@ of a finer timeframe that divides the chart's:
 build-live/bin/pineforge-live run \
   --strategy build-live/lib/native-live-example.so \
   --warmup history-1m.csv --input-tf 1 --script-tf 15 --mode bars \
-  --feed minutes.jsonl --ledger orders.sqlite3 --symbol BINANCE:ETHUSDT.P
+  --feed minutes.jsonl --ledger finer-bars.sqlite3 --symbol BINANCE:ETHUSDT.P
 ```
 
 The runner cuts the chart bars out of them. The strategy gets whole chart bars only,
@@ -1065,7 +1165,7 @@ text subscription/authentication message. Feed requests never receive webhook
 HMAC or idempotency headers. WebSocket close, malformed/binary frames or an
 idle/message timeout stop the runner. Reconnection and gap healing are not
 guessed: reconnect using your feed service's resume mechanism and a verified
-input prefix/tail. Both feed deadlines default to 15 seconds; see
+input prefix/tail. Neither feed deadline is set unless you give it; see
 [service operation](#service-operation) for independent idle/assembly controls.
 
 HTTP and WebSocket URLs identify **your own normalized feed service**, never
@@ -1345,7 +1445,7 @@ your own applications, never exchanges or fill-ingestion endpoints.
 - Without `--webhook-routes`, `--webhook-url` / `--webhook-secret-env` retain one default target, exact v1 payload bytes and `Idempotency-Key = event_id`. Delivery behavior is not unchanged: HTTP errors are final, normal runs exit 0 despite delivery failures, `--max-attempts N` caps transport retries at `min(2, N-1)`, and timeouts default to 2 s connect / 5 s total. The webhook URL is optional; see §5 and the changelog for migration and recovery.
 - With it, those two flags set the default target, and they must agree with the file.
 - URLs are HTTPS with no user info and no redirects. Plain HTTP stays a test-only opt-in.
-- Secret values never appear in the file, the ledger, a payload or a log.
+- Secret values never appear in the file, the ledger, a payload or a log. They come from the environment variables that `secret_env` names, and a run doesn't start while one of them is missing or empty.
 - Target URLs are stored in clear in the ledger's routing configuration for offline redelivery. A URL must not carry a token; use `secret_env` for signing credentials.
 
 ### 2. Matching
