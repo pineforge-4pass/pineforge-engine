@@ -1,5 +1,5 @@
-// What one call of a script for a drawing costs: it looks for the drawing once,
-// and it copies nothing but the field that it reads.
+// What one call of a script for a drawing costs: it looks for the drawing once
+// at most, and it copies nothing but the field that it reads.
 #include <cstddef>
 
 namespace {
@@ -88,6 +88,21 @@ void one_lookup_a_call() {
             "wrong answers");
 }
 
+// A script asks on every bar about all that it ever drew. Only what stands is
+// looked for.
+void what_went_before_the_oldest_is_not_looked_for() {
+    DrawingArena<LineRec> lines{StandingDrawings{}};
+    std::vector<Line> all;
+    for (int i = 0; i < 1000; ++i) all.push_back(pf_line_new(lines, i, i, i, i));
+    for (int i = 0; i < 990; ++i) pf_line_delete(lines, all[i]);
+    std::size_t standing = 0;
+    lookups = 0;
+    for (const auto line : all) standing += lines.alive(line.id);
+    require(standing == 10, "wrong answers");
+    require(lookups == 10, "1,000 questions, ten of them about lines that stand, made "
+                               + std::to_string(lookups) + " look-ups");
+}
+
 // A long text that a short one replaces is given back once, not with every
 // call that follows.
 void a_long_text_is_given_back_once() {
@@ -119,6 +134,7 @@ bool holds(const char* name, void (*check)()) {
 int main() {
     const bool copies = holds("a call copies nothing", nothing_is_copied);
     const bool finds = holds("a call looks once", one_lookup_a_call);
+    const bool skips = holds("what went is not looked for", what_went_before_the_oldest_is_not_looked_for);
     const bool pays = holds("a long text is given back once", a_long_text_is_given_back_once);
-    return copies && finds && pays ? 0 : 1;
+    return copies && finds && skips && pays ? 0 : 1;
 }

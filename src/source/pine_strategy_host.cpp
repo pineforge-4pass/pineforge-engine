@@ -1351,14 +1351,14 @@ void source::PineStrategyHost::set_pine_risk_max_position_size(double value) {
 }
 
 namespace {
+[[noreturn, gnu::noinline, gnu::cold]] void refuse_bar_index() {
+    throw coded<std::invalid_argument>(RunFailureCode::setting_rejected,
+        {{"input", "bar_index_offset"}, {"reason", "integer_out_of_range"}}, "integer out of range");
+}
+// One addition. The index before the first bar can cross the lower limit, too.
 int shifted_bar_index(int index, int offset) {
-    const auto shifted = static_cast<int64_t>(index) + offset;
-    // Include the index before the first bar, which can cross the lower limit.
-    if (static_cast<uint64_t>(shifted - std::numeric_limits<int>::min())
-        > std::numeric_limits<unsigned>::max())
-        throw coded<std::invalid_argument>(RunFailureCode::setting_rejected,
-            {{"input", "bar_index_offset"}, {"reason", "integer_out_of_range"}}, "integer out of range");
-    return static_cast<int>(shifted);
+    if (int shifted; !__builtin_add_overflow(index, offset, &shifted)) return shifted;
+    refuse_bar_index();
 }
 } // namespace
 
