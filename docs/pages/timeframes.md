@@ -88,8 +88,9 @@ A bar of 1440 minutes is one part of a trading day. Most days have one part, and
 then `"1440"` has the opening and the close of the day. A comma in the hours parts
 it: with `1500-0500,0845-1345` the night and the day are a bar each, for
 `time("1440")`, `time_close("1440")` and `timeframe.change("1440")`, in a request
-and on a chart. Trading on a day that is off counts for the next trading day, and
-it is a bar of its own, too. `"1D"` stays the whole day.
+and on a chart. A pause at noon is written with `U`, as in `0900-1130U1230-1500`,
+and parts nothing: that day is one bar. Trading on a day that is off counts for the
+next trading day, and it is a bar of its own, too. `"1D"` stays the whole day.
 
 ### Holidays and dates with hours of their own
 
