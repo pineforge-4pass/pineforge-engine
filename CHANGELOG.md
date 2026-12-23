@@ -591,7 +591,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: `format.mintick` writes a negative number that rounds to zero as `0.00`; 1.16.0 wrote `-0.00`. A very large price has its own digits, `1234567890123456.80` and not `1234567890123456.75`, and no price has more than 2^63 price units (#1772).
 - Changed: a number's text has every digit the number needs, up to 17, however many places its pattern has; 1.16.0 stopped after 16 (#1767).
 - Changed: `str.tostring(x)` without a pattern rounds its tenth place by the number's exact value, and an exact half goes to the even digit; 1.16.0 rounded the written digits, a half up (#1767).
-- Changed: `str.tostring(x)` without a pattern writes a number from 10^21 on with an exponent, `1E21`. Whole numbers from 2^58 on end in one or more zeros (#1767).
+- Changed: `str.tostring(x)` without a pattern writes a number from 10^21 on with an exponent, `1E21`, and one of 10^-21 and less, `1E-21`; 1.16.0 wrote `0` for the small one. Whole numbers from 2^58 on end in one or more zeros (#1767).
 - Changed: `str.tostring(x, format.percent)` writes two places: `50.00%`, not `50%`. A missing number is `NaN%` (#1772).
 - Changed: `format.volume` writes up to three places from a thousand on: `1.005K`; 1.16.0 wrote `1.01K` (#1772).
 - Changed: a number pattern is read whole: text and quotes around the digits, zeros in front of the point, the size of a group, a second half for numbers below zero, `%` and `‰` anywhere, an exponent. 1.16.0 read `#`, `0`, `,`, the point and one `%`, and dropped the rest (#1772).

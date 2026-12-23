@@ -119,7 +119,8 @@ void visit_str_split(std::string_view source, std::string_view separator,
 // format_mode:
 //   ""         up to ten fraction digits, trailing zeros dropped
 //              (0.1234567890123 -> "0.123456789", 1234.5 -> "1234.5"), with
-//              an exponent from 10^21 on (1e21 -> "1E21")
+//              an exponent from 10^21 on and from 10^-21 down (1e21 -> "1E21",
+//              1e-21 -> "1E-21")
 //   "percent"  two fraction digits and a "%": the value is not scaled
 //              (1.005 -> "1.01%", 50 -> "50.00%"; a missing one is "NaN%")
 //   "volume"   up to three fraction digits of the value in thousands,

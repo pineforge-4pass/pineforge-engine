@@ -640,9 +640,10 @@ static Output number_text(double value, const Text& mode, double mintick, double
         out += unit;
     } else if (mode.empty() || code == DiagnosticCode::price_grid) {
         // Without a pattern, or a positive tick: up to ten places, by the exact value, and
-        // from 10^21 on an exponent. A zero has no sign.
-        write_number(value, std::string_view(std::fabs(value) < 1e21 ? "#.##########"
-                                                                     : "0.##########E0"), true, out);
+        // an exponent from 10^21 on and from 10^-21 down. A zero has no sign.
+        const double size = std::fabs(value);
+        const bool in_full = size == 0.0 || (size > 1e-21 && size < 1e21);
+        write_number(value, std::string_view(in_full ? "#.##########" : "0.##########E0"), true, out);
         out.flush();
         if (output.compare("-0") == 0) output = output.substr(1);
         return output;

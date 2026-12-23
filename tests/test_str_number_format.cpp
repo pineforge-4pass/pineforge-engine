@@ -300,7 +300,8 @@ void large_whole_rows() {
 }
 
 // Without a pattern a number of 10^21 and more is written with an exponent, and with up to ten
-// places in front of it. With a pattern and in str.format the number is written out.
+// places in front of it, and so is one of 10^-21 and less that isn't zero. With a pattern and
+// in str.format the number is written out.
 // Every text here is recorded on TradingView (2026-12-23), from numbers of a running script.
 void default_exponent_rows() {
     row("exponent_not_yet", str_tostring(9.9e20), "990000000000000000000");
@@ -310,6 +311,11 @@ void default_exponent_rows() {
     row("exponent_one_place", str_tostring(9.9e22), "9.9E22");
     row("exponent_ten_places", str_tostring(-1234567890123456700000.0), "-1.2345678901E21");
     row("exponent_half_way", str_tostring(200000000000000000000000.0), "2E23");
+    row("small_exponent_not_yet", str_tostring(1.1e-21), "0");
+    row("small_exponent_first", str_tostring(1e-21), "1E-21");
+    row("small_exponent_ten_places", str_tostring(-1.23456789012345e-300), "-1.2345678901E-300");
+    row("small_exponent_pattern", str_tostring(1e-300, "#.##########"), "0");
+    row("small_exponent_format", fmt1("{0}", -1e-300), "-0");
 }
 
 // "percent" always writes two places, and its sign behind a missing number too.
