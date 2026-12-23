@@ -417,7 +417,7 @@ void live_stream() {
     host.stream_end();
 }
 
-// A window over midnight, a comma and no named days.
+// The night before the day, a comma and no named days.
 constexpr const char* unnamed_days = "1900-0745,0830-1320";
 constexpr const char* unnamed_days_warning =
     "[{\"args\":{\"session\":\"1900-0745,0830-1320\"},"
@@ -441,6 +441,11 @@ void session_days() {
         {"1900-0745,0830-1320:23456", 19, "[]"},
         {"0900-1130,1230-1600", 9, "[]"},
         {"1700-1600", 19, "[]"},
+        // The evening before the day can end before midnight.
+        {"2100-2300,0900-1130", 21,
+         "[{\"args\":{\"session\":\"2100-2300,0900-1130\"},\"code\":\"session_days_not_named\"}]"},
+        // The night after the day is open on Friday and never on Sunday.
+        {"0845-1345,1500-0500", 15, "[]"},
     };
     std::string wrong;
     for (const auto& row : rows) {

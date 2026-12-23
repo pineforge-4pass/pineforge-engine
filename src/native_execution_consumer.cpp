@@ -17158,20 +17158,13 @@ std::int64_t NativeExecutionConsumer::fixed_clock_seat(
     return horizon_ms;
 }
 
-// A new run has a new list. Hours with a window over midnight, a comma and no
-// named days leave the choice of days to the engine, so the list says so.
+// A new run has a new list. Hours that name no days and open both on Friday's
+// evening and on Sunday's do not say which one trades, so the list says so.
 void NativeExecutionConsumer::begin_run_warnings() noexcept {
     // Cleared twice: early in begin_ready, so that a start that fails on its way
     // here does not show the mark of the run before, and here with the new list.
     run_warnings_unavailable_ = false;
-    if (calendar_.dated() || calendar_.declared_days()) return;
-    bool comma = false, overnight = false;
-    for (const auto& window : calendar_.windows()) {
-        comma = comma || window.separator_before() == ',';
-        // A window that ends at 0000 stays within its day.
-        overnight = overnight || (window.wraps() && window.end_minutes() != 0);
-    }
-    if (!comma || !overnight) return;
+    if (!native_calendar::opens_both_evenings(calendar_)) return;
     try {
         std::string args = "{\"session\":";
         internal::canonical_json::append_json_string(args, calendar_.literal());
