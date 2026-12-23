@@ -1898,6 +1898,13 @@ private:
     // The same for a bar longer than the chart's and for one of days, weeks or months,
     // where the last row of the chart bar is missing.
     bool request_ends_without_row(const SecurityEvalState&, std::int64_t chart_open) const;
+    // Whether a row at `at` counts for a requested day, week or month. One before the open or
+    // behind the close doesn't: Monday's early rows still lie in the week before.
+    bool counts_for_request(const TimeframeAggregator&, std::int64_t at) const;
+    // The row behind the one at `at`, which isn't the last, or nothing. Behind a row that
+    // counts it is the next one that counts.
+    std::optional<std::int64_t> next_request_row(const TimeframeAggregator&,
+                                                 PineScheduler::InputView rows, std::size_t at) const;
     // Completes the requested bar that its last input left open or, from trades, has ended.
     void finish_pending_request_bar(SecurityEvalState&, bool ended = false);
     // Pine's evaluator step for one request.security site and one evaluator

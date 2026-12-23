@@ -536,7 +536,10 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
     }
     if (!cursor.lookahead_on) {
         std::optional<std::int64_t> next;
-        if (at + 1 < bars.size()) next = bars[at + 1].timestamp;
+        // A bar before the open or behind the close ends no day, week or month and keeps none open.
+        if (at + 1 < bars.size())
+            next = cursor.period_ == CalendarPeriod::NONE ? std::optional(bars[at + 1].timestamp)
+                                                          : next_request_row(cursor.aggregator, bars, at);
         auto result = aggregate_request_input(cursor.aggregator, bars[at], chart_rows.timeframe,
             cursor.timeframe, next, std::nullopt, true, symbol_calendar_, cursor.timezone, cursor.session);
         if (cursor.warned_site_ >= 0) {
