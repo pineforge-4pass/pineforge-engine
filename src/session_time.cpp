@@ -1438,7 +1438,8 @@ bool clock_intraday_bar(int64_t bar_ms, ArgCache& cache, int64_t tf_ms, int64_t&
 // latest window instance that holds it, cut into tf bars from its open, the
 // last one closing at the window's close. False (na) when no window holds it.
 // Outside UTC it follows the offset change, for a session argument and for
-// the symbol's own hours alike.
+// the symbol's own hours alike. Where the symbol's grid counts a break, a bar
+// can open in the break and trade only behind it.
 bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
                                    const std::string& tz, int64_t tf_ms, int64_t& open_ms,
                                    int64_t& close_ms, IntradaySession use, Steady& steady) {
@@ -1453,10 +1454,12 @@ bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
         && (!calendar || !calendar->has_grid_marks()))
         return clock_intraday_bar(bar_ms, cache, tf_ms, open_ms, close_ms, steady);
     bool found = false;
+    bool reopens = false;  // trading begins inside the bar, behind its open
     int64_t start = 0;
     int64_t end = 0;
     const auto hold = [&](int64_t first, int64_t second) {
         steady.look_at(bar_ms, first, second);
+        if (bar_ms < first && first - bar_ms < tf_ms) reopens = true;
         if (first <= bar_ms && bar_ms < second && (!found || first > start)) {
             found = true;
             start = first;
@@ -1484,11 +1487,15 @@ bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
             for (const auto& window : arg_day_windows(cache, d, mask_by_open))
                 hold(window.first, window.second);
     }
-    if (!found) return false;
-    if (calendar && calendar->has_grid_marks()) {
+    const bool marked = calendar && calendar->has_grid_marks();
+    const bool in_break = !found && reopens && marked && use == IntradaySession::Symbol;
+    if (!found && !in_break) return false;
+    if (marked) {
         open_ms = session_intraday_bucket_open_ms(bar_ms, tf_ms / 1000, tz, cache.session);
         close_ms = session_intraday_bucket_end_ms(bar_ms, tf_ms / 1000, tz, cache.session);
         steady.none();  // the feed's late opens count here too
+        // Ahead of the day's first open the grid is still the one that has ended.
+        if (in_break && close_ms <= bar_ms) return false;
     } else {
         open_ms = start + (bar_ms - start) / tf_ms * tf_ms;
         close_ms = std::min(open_ms + tf_ms, end);
