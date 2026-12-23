@@ -11,8 +11,9 @@
 // A request on a finer feed asks the calendar at the edges of a stretch. The bars
 // between them join its bucket and ask nothing: one-minute bars need no more
 // questions than five-minute bars of the same hours, whether or not the symbol has
-// a list of trading days, and with lookahead as without it. The dates and prices
-// are made up.
+// a list of trading days, and with lookahead as without it. That goes too for the
+// bars of a month that began before the data, which the request leaves out. The
+// dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -21,7 +22,7 @@ using Scope = tz_util::ZoneRestoreScope;
 constexpr std::int64_t minute = 60'000, day_ms = 1440 * minute;
 constexpr std::int64_t monday = 1'898'812'800'000;  // 4 March 2030, 00:00 UTC
 constexpr int opens = 9 * 60, closes = 15 * 60;     // from Monday to Friday
-constexpr int weeks = 2;
+constexpr int weeks = 2, friday = -3;               // the first day of the month, before the chart
 
 struct Asked {
     std::uint64_t texts = 0, searches = 0, lookups = 0;
@@ -62,14 +63,14 @@ private:
 };
 
 template<class Visit>
-void each_day(int count, const Visit& visit) {
-    for (int date = 0; date < count * 7; ++date)
-        if (date % 7 < 5) visit(monday + date * day_ms);
+void each_day(int first, int count, const Visit& visit) {
+    for (int date = first; date < count * 7; ++date)
+        if ((date + 7) % 7 < 5) visit(monday + date * day_ms);
 }
 
-std::vector<Bar> bars_of(int minutes) {
+std::vector<Bar> bars_of(int minutes, int first = 0) {
     std::vector<Bar> bars;
-    each_day(weeks, [&](std::int64_t midnight) {
+    each_day(first, weeks, [&](std::int64_t midnight) {
         for (int time = opens; time < closes; time += minutes)
             bars.push_back({100, 100, 100, 100, 1, midnight + time * minute});
     });
@@ -85,10 +86,10 @@ struct Request {
 
 // What the hours from the first to the last bar of the chart ask, with finer bars of `minutes`.
 std::optional<Asked> run(const Request& request, int minutes) {
-    const auto chart = bars_of(60), finer = bars_of(minutes);
+    const auto chart = bars_of(60), finer = bars_of(minutes, friday);
     // The list goes on after the last bar: a week that ends it has no known end.
     SessionDates days;
-    each_day(weeks + 1, [&](std::int64_t midnight) {
+    each_day(friday, weeks + 1, [&](std::int64_t midnight) {
         days.emplace_back(midnight + opens * minute, midnight + closes * minute);
     });
     Host host(request.timeframe, request.reads);
@@ -96,7 +97,8 @@ std::optional<Asked> run(const Request& request, int minutes) {
         && host.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), std::to_string(minutes));
     if (taken) host.run(chart.data(), static_cast<int>(chart.size()), "60", "60");
     // A period that is read whole with its first bar is put together from the chart's bars.
-    const auto volume = static_cast<double>(request.reads == Reads::ended ? finer.size() : chart.size());
+    const int width = request.reads == Reads::ended ? minutes : 60;
+    const double volume = request.periods ? weeks * 5 * (closes - opens) / width : 0;
     if (!taken || host.last_run_status() != 0 || !host.last_error().empty() || host.asked.size() != chart.size()
         || host.periods != weeks * request.periods || host.volume != volume) {
         std::cerr << "NOT COMPARED " << request.timeframe << " from bars of " << minutes << ": expected "
@@ -112,7 +114,7 @@ std::optional<Asked> run(const Request& request, int minutes) {
 
 int main() {
     constexpr struct { const char* timeframe; int periods; } requests[] = {
-        {"120", 15}, {"240", 10}, {"1440", 5}, {"D", 5}, {"W", 1}};
+        {"120", 15}, {"240", 10}, {"1440", 5}, {"D", 5}, {"W", 1}, {"M", 0}};
     constexpr const char* names[] = {"", ", with lookahead", ", with lookahead and gaps"};
     bool ok = true;
     for (const bool listed : {true, false}) {

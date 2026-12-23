@@ -777,6 +777,65 @@ bool source::PineStrategyHost::request_input_excluded(
     return outside_request_data(requested_open_ms(timeframe, input_ms, aggregator));
 }
 
+bool source::PineStrategyHost::request_input_excluded(
+        const SecurityEvalState& state, int64_t input_ms, internal::BarGrid& excluded) const {
+    if (request_waits_for_script(state)) return true;
+    if (state.feed_count && !outside_request_data(input_ms)) return false;
+    if (excluded.holds(input_ms)) return true;
+    const auto open = requested_open_ms(state.tf, input_ms, &state.aggregator);
+    if (!outside_request_data(open)) return false;
+    excluded.from = input_ms;
+    excluded.until = same_period_until(state.tf, input_ms, open);
+    return true;
+}
+
+// Up to where the inputs from `input_ms` on have the opening that requested_open_ms
+// gave for it, `open`. `input_ms` itself where each has to be asked for.
+int64_t source::PineStrategyHost::same_period_until(
+        const std::string& timeframe, int64_t input_ms, int64_t open) const {
+    const auto unit = calendar_period_for(timeframe);
+    const auto request = native_calendar::parse_timeframe(timeframe);
+    if (unit == CalendarPeriod::NONE || !request || foreign_context_
+        || (unit == CalendarPeriod::DAY && request->count() > 1)) return input_ms;
+    const auto& tz = syminfo_.timezone;
+    const auto& session = syminfo_.session;
+    const auto trading_days = scoped_trading_days();
+    const auto single = internal::TradingCalendarScope::corrected_day(input_ms, tz, session);
+    auto until = internal::TradingCalendarScope::unchanged_until(input_ms, tz, session);
+    // The instants of a listed day belong to one week or month, unless an official
+    // daily feed cuts them otherwise.
+    if (!symbol_calendar_.empty()) {
+        const auto* day = dated_session(symbol_calendar_, input_ms);
+        if (!day) return input_ms;
+        const auto group = internal::TradingPeriod::at(input_ms, tz, session, unit, request->count());
+        if (group && group->next_open) until = std::min({until, *group->last_close, *group->next_open});
+        return std::min(until, day->second);
+    }
+    // So do those of a usual session day of one window.
+    const auto& hours = session_flag_calendar_;
+    if (single || !hours || hours->dated() || hours->windows().size() > 1 || trading_days.daily_feed()
+        || open >= input_ms || session_covered_instant_ms(input_ms, tz, session) != input_ms) return input_ms;
+    if (unit != CalendarPeriod::DAY) {
+        // The first known print can move the opening of a week or a month.
+        bool printed = false, finer = false;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+        finer = !aux_security_bars_.empty();
+        const auto row = aux_security_bars_.lower_bound_time(open);
+        printed = row < aux_security_bars_.size() && aux_security_bars_.timestamp(row) <= input_ms;
+#endif
+        const int official = requested_feed_index(native_security_feeds_, timeframe);
+        if (!printed && (finer || official >= 0)) return input_ms;
+        if (official >= 0) {
+            // A finer bar may not count. An official one can still come then, with its label.
+            const auto& bars = native_security_feeds_[static_cast<std::size_t>(official)].bars;
+            const auto next = std::upper_bound(bars.begin(), bars.end(), input_ms,
+                [](int64_t at, const Bar& bar) { return at < bar.timestamp; });
+            if (next != bars.end()) until = std::min(until, next->timestamp);
+        }
+    }
+    return std::min(until, session_period_close_ms(input_ms, tz, session, CalendarPeriod::DAY));
+}
+
 int64_t source::PineStrategyHost::requested_open_ms(
         const std::string& timeframe, int64_t input_ms,
         const TimeframeAggregator* aggregator) const {
@@ -1265,6 +1324,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     auto& request = request_inputs(state);
     request.site = &pine;
     request.rest = Rest::ask;
+    request.rest_until = std::numeric_limits<int64_t>::max();
     const bool chart_input = !scheduler_uses_aux_security_feed()
         && !NativeExecutionConsumer::bound(*this).joins_input();
     // The previous contributor must see the next held chart opening,
@@ -1322,7 +1382,16 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     }
     // Arrays are filtered at the opens of the assembled rows.
     // Scalars must be filtered before their aggregators see any input.
-    if (request_input_excluded(state, input_bar.timestamp)) return;
+    if (request_input_excluded(state, input_bar.timestamp, request.periods.excluded)) {
+        // So are the next ones in the same stretch, where nothing else waits for them. One that
+        // waits for the script's first bar has no stretch: each of them is asked for.
+        if (request.periods.excluded.holds(input_bar.timestamp)
+            && native >= native_security_feeds_.size() && !pine.calling_open_latches_first) {
+            request.rest = Rest::nothing;
+            request.rest_until = request.periods.excluded.until;
+        }
+        return;
+    }
     // A requested EMA waits for a full window even when the timeframe changes per bar.
     internal::AmbientEmaSeedingScope _na_warmup_scope(
         NativeExecutionConsumer::bound(*this).pump_ambient(), true);
@@ -1476,8 +1545,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         // The chart bar's later inputs are only counted. In a forming period one can move the value.
         const auto& held = pine.historical_projections;
         if (!outside_request_data(input_bar.timestamp)) request.rest = Rest::count;
-        request.counted_until = held.size() < 2 || held.front().is_complete
-            ? std::numeric_limits<int64_t>::max() : held[1].first_child_ms;
+        if (held.size() > 1 && !held.front().is_complete) request.rest_until = held[1].first_child_ms;
         return;
     }
 

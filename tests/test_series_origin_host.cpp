@@ -193,12 +193,15 @@ struct Requested {
     std::vector<double> read;    // its value on each bar of the script
     bool lookahead = false;
     bool rows = false;  // it has a feed of its own, a hundred above the chart
+    bool before_1970 = false;  // the feed begins an hour before that year, so its times are negative
 };
 
 void requested_row(const Requested& asked) {
     row = asked.name;
     const int before = failures;
-    const auto bars = chart_feed();
+    auto bars = chart_feed();
+    if (asked.before_1970)
+        for (Bar& bar : bars) bar.timestamp -= 2 * kHour;
     RequestingHost host(asked.last, asked.timeframe, asked.lookahead);
     if (asked.rows) {
         std::vector<Bar> own;
@@ -387,6 +390,8 @@ int main() {
         {"f an empty text is the chart's timeframe", "", 4, "1", {26, 18, 42, 30}, {26, 18, 42, 30}},
         {"f the same length in other words", "60S", 4, "1", {26, 18, 42, 30}, {26, 18, 42, 30}},
         {"f with lookahead", "1", 4, "1", {26, 18, 42, 30}, {26, 18, 42, 30}, true},
+        {"f before 1970", "1", 4, "1", {26, 18, 42, 30}, {26, 18, 42, 30}, false, false, true},
+        {"f before 1970, with lookahead", "1", 4, "1", {26, 18, 42, 30}, {26, 18, 42, 30}, true, false, true},
         {"f chart bars of two inputs", "2", 2, "2", {18, 30}, {18, 30}},
         {"f a feed of its own", "1", 4, "1", {126, 118, 142, 130}, {126, 118, 142, 130}, false, true},
         {"f a feed of its own, with lookahead", "1", 4, "1",

@@ -721,9 +721,10 @@ void PineStrategyHost::read_projected_periods(
     const PineScheduler::InputView confirmed(input.data(), held.confirmed);
     const bool forming_tail = confirmed.size() < input.size();
     if (start) {
+        internal::BarGrid excluded;
         while (at < input.size()
                && (!periods.holds(input[at].timestamp, script_tf_)
-                   || request_input_excluded(state, child_instant_ms(at)))) {
+                   || request_input_excluded(state, child_instant_ms(at), excluded))) {
             ++at;
         }
         if (at == input.size()) return;

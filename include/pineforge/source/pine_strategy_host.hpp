@@ -1878,8 +1878,8 @@ private:
     // What the calendar answered for the last inputs of a request, and what
     // holds for all the finer bars of one chart bar.
     struct RequestInputs {
-        // What a whole step has settled for the chart bar's later bars: each asks for
-        // itself, is only counted, joins an array's rows, or does nothing.
+        // What a whole step has settled for the chart bar's later bars, up to `rest_until`:
+        // each asks for itself, is only counted, joins an array's rows, or does nothing.
         enum class Rest { ask, count, collect, nothing };
 
         internal::KeptPeriods periods;
@@ -1887,7 +1887,7 @@ private:
         bool served = false;   // the bars that come now are this request's
         bool stepped = false;  // it took a whole step for this chart bar
         Rest rest = Rest::ask;
-        std::int64_t counted_until = 0;     // Rest::count holds for the bars before it
+        std::int64_t rest_until = 0;
         std::optional<bool> reads_periods;  // reads_request_periods, one answer for the run
         // Where the bucket opens that holds the first finer bar of a chart bar,
         // and up to when that stands for later chart bars.
@@ -1930,7 +1930,7 @@ private:
         case RequestInputs::Rest::ask:
             return request.stepped && merge_request_input(state, request, bar, calling_bar_complete, next);
         case RequestInputs::Rest::count:
-            if (bar.timestamp >= request.counted_until) return false;
+            if (bar.timestamp >= request.rest_until) return false;
             ++state.feed_count;
             ++state.current_sub_bar_count;
             return true;
@@ -1938,7 +1938,7 @@ private:
             request.site->lower_tf_input_buffer.push_back(bar);
             return true;
         case RequestInputs::Rest::nothing:
-            return true;
+            return bar.timestamp < request.rest_until;
         }
         return false;
     }
@@ -2022,6 +2022,10 @@ private:
     bool request_input_excluded(const std::string& timeframe, int64_t input_ms,
                                 const TimeframeAggregator* aggregator, bool begun) const;
     bool request_input_excluded(const SecurityEvalState&, int64_t input_ms) const;
+    // The same for inputs that go forward in time: `excluded` keeps a yes for those
+    // that surely belong to the same requested period.
+    bool request_input_excluded(const SecurityEvalState&, int64_t input_ms, internal::BarGrid& excluded) const;
+    int64_t same_period_until(const std::string& timeframe, int64_t input_ms, int64_t open) const;
     // However it is written: "D" and "1D" are one timeframe. An empty text is the chart's.
     bool is_chart_timeframe(const std::string& timeframe) const;
     // A request of the chart's own bars has no bar before the script's first one.

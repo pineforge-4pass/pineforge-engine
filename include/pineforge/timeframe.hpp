@@ -621,6 +621,7 @@ struct KeptPeriods {
     CalendarMark mark;
     const SessionDates::value_type* day = nullptr;  // the listed day found last
     BarGrid target, input;
+    BarGrid excluded;  // inputs left out because their period opened before the data
     MergeRange merges;
 
     // An answer given under another mark is no longer good.
