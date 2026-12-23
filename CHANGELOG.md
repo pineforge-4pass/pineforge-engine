@@ -22,6 +22,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: a bar on which nothing can trade asks the order book once and opens no round. Results are unchanged.
 - Changed: a price that reaches no waiting order no longer reads the order index. A run with orders that wait for a long time takes less time. Results are unchanged.
 - Changed: a run with finer bars makes their digest only when it records state hashes. Results are unchanged.
+- Changed: with the bar magnifier on, a run asks the calendar about its finer bars once for each stretch of trading hours. It asked about every bar, several times over. Results are unchanged.
 - Changed: a run asks its calendar once for a stretch of bars that follow each other without a break, not for every bar. Runs take less time. Results are unchanged.
 - Changed for native hosts: the decision context of a callback is read where the run keeps it. The reference is valid during the call only; take a copy to keep it.
 - Changed: in a native C++ run a fill or a cancel no longer reads every waiting order. A program that keeps thousands of orders waiting takes less time. Results are unchanged.

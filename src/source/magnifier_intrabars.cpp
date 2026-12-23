@@ -49,15 +49,36 @@ const cal::Timeframe& path_clock(const cal::Timeframe& input, const cal::Timefra
 }
 
 // An input that trades across a slot boundary belongs to the slot on its right.
-std::int64_t input_cut(const cal::SessionCalendar& calendar, const cal::Timeframe& input,
-                       std::int64_t boundary, cal::SessionDayMemo& memo) {
-    const auto cell = cal::interval_containing(calendar, input, boundary, memo);
+// `cell` is the input at the boundary.
+std::int64_t input_cut(const std::optional<cal::NativeInterval>& cell, std::int64_t boundary) {
     return cell && cell->last_traded_close_ms > boundary ? cell->eligible_open_ms : boundary;
 }
+std::int64_t input_cut(const cal::SessionCalendar& calendar, const cal::Timeframe& input,
+                       std::int64_t boundary, cal::SessionDayMemo& memo) {
+    return input_cut(cal::interval_containing(calendar, input, boundary, memo), boundary);
+}
+
+// The intervals of one timeframe, asked in order. The calendar's answer holds
+// for the ones that follow without a break too, so most take an addition.
+struct Intervals {
+    cal::IntervalStretch held;
+
+    std::optional<cal::NativeInterval> containing(const cal::SessionCalendar& calendar,
+                                                  const cal::Timeframe& tf, std::int64_t t,
+                                                  cal::SessionDayMemo& memo) {
+        if (!held.holds(t)) {
+            const auto found = cal::interval_stretch(calendar, tf, tf, t, memo);
+            if (!found) return std::nullopt;
+            held = *found;
+        }
+        return held.at(t);
+    }
+};
 
 // Consecutive input opens up to the next cut belong to the same lower slot, and
 // those up to a cut of its own to the same chart bar.
 struct InputOwners {
+    Intervals inputs, slots, charts;
     std::optional<cal::NativeInterval> chart, slot, owner;
     std::int64_t next_slot_input = 0, next_chart_input = 0;
 
@@ -65,13 +86,16 @@ struct InputOwners {
                 const cal::Timeframe& lower_tf, const cal::Timeframe& chart_tf,
                 std::int64_t t, cal::SessionDayMemo& memo) {
         if (!slot || t >= next_slot_input) {
-            const auto cell = cal::interval_containing(calendar, input_tf, t, memo);
+            const auto cell = inputs.containing(calendar, input_tf, t, memo);
             if (!cell || cell->last_traded_close_ms <= cell->eligible_open_ms) return false;
-            slot = cal::lower_owner(calendar, path_clock(input_tf, lower_tf), *cell, memo);
+            // A smaller bar belongs to the one that holds its last traded instant.
+            slot = slots.containing(calendar, path_clock(input_tf, lower_tf),
+                                    cell->last_traded_close_ms - 1, memo);
             if (!slot || slot->last_traded_close_ms <= slot->open_ms) return false;
-            owner = cal::lower_owner(calendar, chart_tf, *slot, memo);
+            const auto close = slot->last_traded_close_ms;
+            owner = charts.containing(calendar, chart_tf, close - 1, memo);
             if (!owner) return false;
-            next_slot_input = input_cut(calendar, input_tf, slot->last_traded_close_ms, memo);
+            next_slot_input = input_cut(inputs.containing(calendar, input_tf, close, memo), close);
         }
         if (!chart || t >= next_chart_input) {
             chart = cal::chart_for_input(calendar, chart_tf, input_tf, t, memo);
