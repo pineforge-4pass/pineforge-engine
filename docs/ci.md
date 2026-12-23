@@ -1793,7 +1793,9 @@ the exact hosted image of each pinned job or the exact native profile runner mat
 Fork PRs on hosted runners run without our secrets, so the VM-only fork-refusal hook is not needed.
 Pinned verification jobs carry no deployment secrets, effective id-token permissions or environment and declare no job container or services; pull_request workflows cannot name `gke-*` or `gkp-*` routing. All current workflow jobs use hosted images and need no runner-group entry. The exact legacy isolated and hosted-matrix release forms remain admitted for rollback; restoring a protected route also requires its live group membership and committed mirror entry.
 Retired GCP main/post labels and paid larger-runner labels remain refused.
-The contract admits `macos-26` for one job only, `build` of `macos.yml`, without a credential. It links the tutorial's strategies with every object of the library loaded, because Apple's linker refuses names that a Linux link leaves open. It runs no test suite.
+The contract admits `macos-26` for five jobs only, none with a credential: `build` of `macos.yml`; `play`, `mac-archive` and `guide` of `macos-parity.yml`; and `prebuilt-macos` of `release.yml`. `build` of `macos.yml` links the tutorial's strategies with every object of the library loaded, because Apple's linker refuses names that a Linux link leaves open. It runs no test suite.
+`macos-parity.yml` is the one workflow that both a pull request and a manual dispatch may start. It may only read the repository and use no secret, and only its job `play` may take its image from a matrix, of both systems and four parts.
+`release.yml` may have two further sets of jobs, each whole or not at all: `prebuilt-macos` and `upload-macos` with the input `mac_build_fails`, and `prebuilt-live-x86` (`ubuntu-22.04`), `prebuilt-live-arm` (`ubuntu-22.04-arm`) and `upload-live` with the input `live_build_fails`. The contract pins each of their steps, and no other job may wait for them.
 
 The four post build checks are `build (ubuntu-24.04, Release)`,
 `build (ubuntu-24.04, Debug)`, `build (ubuntu-24.04-arm, Release)` and

@@ -2082,7 +2082,41 @@ class OptionCAdmission(unittest.TestCase):
 
 
 class MacosJobRunner(unittest.TestCase):
-    """One pull request job may run on macOS: build of macos.yml, without a credential."""
+    """The macOS jobs, without a credential: build of macos.yml; play, mac-archive, guide of macos-parity.yml."""
+
+    PARITY = '''name: macOS parity
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/macos-parity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  play:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, ubuntu-24.04]
+        part: [1, 2, 3, 4]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: python3 scripts/macos_parity.py play --part ${{ matrix.part }}
+  compare:
+    needs: play
+    runs-on: ubuntu-24.04
+    steps:
+      - run: python3 scripts/macos_parity.py compare
+  mac-archive:
+    runs-on: macos-26
+    steps:
+      - run: bash scripts/build_prebuilt_macos.sh v2.0.0 2.0.0 made
+  guide:
+    needs: mac-archive
+    runs-on: macos-26
+    steps:
+      - run: source page.sh
+'''
 
     WORKFLOW = '''name: macOS build
 on:
@@ -2112,6 +2146,42 @@ jobs:
                 self.assertNotEqual(changed, self.WORKFLOW)
                 self.assertTrue(ci_preflight.runner_findings({'macos.yml': changed}))
         self.assertTrue(ci_preflight.runner_findings({'other.yml': self.WORKFLOW}))
+
+    def test_the_parity_jobs_are_admitted(self):
+        self.assertEqual(ci_preflight.runner_findings({'macos-parity.yml': self.PARITY}), [])
+
+    def test_only_play_with_its_exact_matrix_takes_its_image_from_a_matrix(self):
+        path = '.github/workflows/macos-parity.yml'
+        self.assertEqual(admit_yaml_findings({path: self.PARITY}), [])
+        for before, after in (
+                ('part: [1, 2, 3, 4]', 'part: [1]'),
+                ('    needs: mac-archive\n    runs-on: macos-26\n',
+                 '    needs: mac-archive\n    runs-on: ${{ matrix.runner }}\n')):
+            with self.subTest(after=after):
+                changed = self.PARITY.replace(before, after, 1)
+                self.assertNotEqual(changed, self.PARITY)
+                self.assertRegex('\n'.join(admit_yaml_findings({path: changed})),
+                                 'every runs-on must be a literal value')
+        self.assertTrue(admit_yaml_findings({'.github/workflows/other.yml': self.PARITY}))
+
+    def test_another_matrix_job_event_right_or_secret_is_refused(self):
+        for before, after in (
+                ('[macos-26, ubuntu-24.04]', '[macos-26]'),
+                ('[macos-26, ubuntu-24.04]', '[macos-latest, ubuntu-24.04]'),
+                ('part: [1, 2, 3, 4]', 'part: [1]'),
+                ('runs-on: ${{ matrix.runner }}', 'runs-on: macos-26'),
+                ('  play:\n', '  other:\n'),
+                ('  compare:\n', '  other:\n'),
+                ('  workflow_dispatch:\n', '  push:\n'),
+                ('contents: read', 'contents: write'),
+                ('    steps:\n', '    environment: release\n    steps:\n'),
+                ('    steps:\n', '    permissions:\n      id-token: write\n    steps:\n'),
+                ('play --part', 'play --token ${{ secrets.DEPLOY_TOKEN }} --part')):
+            with self.subTest(before=before, after=after):
+                changed = self.PARITY.replace(before, after, 1)
+                self.assertNotEqual(changed, self.PARITY)
+                self.assertTrue(ci_preflight.runner_findings({'macos-parity.yml': changed}))
+        self.assertTrue(ci_preflight.runner_findings({'other.yml': self.PARITY}))
 
 
 class HostedReleaseAdmission(unittest.TestCase):
@@ -2288,13 +2358,15 @@ class WorkflowEventFleets(unittest.TestCase):
 
     def test_workflow_inventories_match_live_files_and_orphans_still_fail(self):
         workflows = self.workflows()
+        # Its rules reach main before its file does (docs/ci.md).
+        announced = {ci_preflight.MAC_PARITY_WORKFLOW}
         for name, inventory in (
                 ('commands', JOB_COMMANDS),
                 ('hosted and GKE pins', ci_preflight.HOSTED_JOB_RUNNERS),
                 ('GKE pins', ci_preflight.GKE_JOB_RUNNERS),
                 ('release pins', ci_preflight.RELEASE_JOB_RUNNERS)):
             with self.subTest(inventory=name):
-                self.assertEqual(set(inventory) - workflows.keys(), set())
+                self.assertEqual(set(inventory) - workflows.keys() - announced, set())
         action_sources = {
             path.relative_to(ROOT).as_posix()
             for path in (ROOT / '.github/actions').rglob('*')
@@ -2320,6 +2392,8 @@ class WorkflowEventFleets(unittest.TestCase):
                 continue
             if not events & post_events:
                 continue
+            if name == ci_preflight.MAC_PARITY_WORKFLOW:
+                continue  # A pull request starts it, too. MacosJobRunner has its controls.
             self.assertNotIn('pull_request', events, name)
             for job, body in _jobs(workflow).items():
                 if ci_preflight._job_values(body, 'uses'):
@@ -2370,7 +2444,8 @@ class WorkflowEventFleets(unittest.TestCase):
             if 'pull_request' not in events:
                 continue
             checked += 1
-            self.assertFalse(events & {'push', 'schedule', 'workflow_dispatch'}, name)
+            both = {'workflow_dispatch'} if name == ci_preflight.MAC_PARITY_WORKFLOW else set()
+            self.assertLessEqual(events & {'push', 'schedule', 'workflow_dispatch'}, both, name)
             self.assertNotIn('gkp-', workflow, name)
             self.assertIsNone(ci_preflight._RETIRED_VM_LABEL.search(workflow), name)
         self.assertGreater(checked, 0)
@@ -7737,6 +7812,8 @@ exit "$lookup_exit"
                           'rerun-preempted.yml': {'rerun': 'ubuntu-24.04'},
                           'prebuilt-hosted-diagnostic.yml': {'observe': 'ubuntu-24.04'},
                           'macos.yml': {'build': 'macos-26'},
+                          'macos-parity.yml': {'play': '${{ matrix.runner }}', 'compare': HOSTED_X86,
+                                               'mac-archive': 'macos-26', 'guide': 'macos-26'},
                           'docs-post.yml': {'authz': HOSTED_X86, 'build': HOSTED_X86},
                           'native-live.yml': {'authz': HOSTED_X86,
                                               **EXPECTED_GKE_JOBS['native-live.yml'],
@@ -9614,8 +9691,11 @@ finally:
                                source).group()
         self.assertNotIn('timeout', stage_call)
         self.assertNotIn('TimeoutExpired', source)
-        workflows = {name: (ROOT / '.github/workflows' / name).read_text()
-                     for name in JOB_COMMANDS}
+        # The rules for this one reach main before its file does (docs/ci.md).
+        parity = ci_preflight.MAC_PARITY_WORKFLOW
+        workflows = {parity: MacosJobRunner.PARITY,
+                     **{name: (ROOT / '.github/workflows' / name).read_text()
+                        for name in JOB_COMMANDS if name != parity}}
         self.assertEqual(ci_preflight.runner_findings(workflows), [])
         for workflow, jobs in JOB_COMMANDS.items():
             for job in jobs:
@@ -14323,6 +14403,130 @@ class SplitHostedReleaseAdmission(unittest.TestCase):
             self.assertIn(finding, ci_preflight.runner_findings({'release.yml': changed}))
             self.assertIn(finding, main_admission_data_findings(
                 {'gke-pr.yml': self.gke, 'release.yml': changed}))
+
+
+class ReleaseExtraFiles(unittest.TestCase):
+    """The release builds the Mac archive and the live programs in jobs that nothing waits for."""
+
+    def setUp(self):
+        # These rules reach main before the jobs do (docs/ci.md), so a set that the
+        # shipped workflow does not have yet is written here from the contract.
+        self.workflow = (ROOT / '.github/workflows/release.yml').read_text()
+        present = ci_preflight._release_extra_sets(_jobs(self.workflow))
+        for name, extra in ci_preflight.SPLIT_RELEASE_EXTRA_JOB_RUNNERS.items():
+            if name in present:
+                continue
+            self.workflow = self.workflow.replace(
+                '\npermissions:\n', ci_preflight.RELEASE_SPLIT_EXTRA_INPUTS[name] + '\npermissions:\n', 1)
+            jobs = ''.join(f'  {job}:\n{ci_preflight.RELEASE_SPLIT_HEADERS[job]}\n    steps:\n'
+                           + '\n\n'.join(ci_preflight._release_split_steps(job)) + '\n\n' for job in extra)
+            self.workflow = self.workflow.replace('  # Notify the pineforge-release',
+                                                  jobs + '  # Notify the pineforge-release', 1)
+
+    def without(self, workflow, *jobs):
+        for job in jobs:
+            workflow = workflow.replace(f'  {job}:' + _jobs(workflow)[job], '', 1)
+        return workflow
+
+    def assert_refused(self, changed):
+        self.assertNotEqual(changed, self.workflow)
+        self.assertTrue(ci_preflight.release_prebuilt_workflow_findings(changed))
+        self.assertTrue(ci_preflight.runner_findings({'release.yml': changed}))
+
+    def test_every_set_is_admitted_and_no_other_job_waits_for_it(self):
+        jobs = _jobs(self.workflow)
+        extra_sets = ci_preflight.SPLIT_RELEASE_EXTRA_JOB_RUNNERS
+        self.assertEqual(ci_preflight._release_extra_sets(jobs), list(extra_sets))
+        self.assertEqual(ci_preflight.release_prebuilt_workflow_findings(self.workflow), [])
+        self.assertEqual(ci_preflight.release_credential_findings(self.workflow), [])
+        self.assertEqual(ci_preflight.runner_findings({'release.yml': self.workflow}), [])
+        for extra in extra_sets.values():
+            for job in jobs.keys() - extra.keys() - {'release'}:
+                needs = set(ci_preflight._needs(jobs[job]))
+                self.assertIn('release', needs)
+                self.assertFalse(needs & extra.keys(), job)
+
+    def test_a_release_without_one_of_the_sets_is_admitted(self):
+        for name, extra in ci_preflight.SPLIT_RELEASE_EXTRA_JOB_RUNNERS.items():
+            with self.subTest(without=name):
+                changed = self.without(self.workflow, *extra)
+                self.assert_refused(changed)  # its input is left over
+                changed = changed.replace(ci_preflight.RELEASE_SPLIT_EXTRA_INPUTS[name], '', 1)
+                self.assertEqual(ci_preflight.release_prebuilt_workflow_findings(changed), [])
+                self.assertEqual(ci_preflight.runner_findings({'release.yml': changed}), [])
+
+    def test_a_waiting_job_or_a_weakened_extra_job_is_refused(self):
+        for job, before, after in (
+                ('upload', 'prebuilt-arm]', 'prebuilt-arm, prebuilt-macos]'),
+                ('upload', 'prebuilt-arm]', 'prebuilt-arm, prebuilt-live-x86]'),
+                ('notify-hub', 'upload]', 'upload, upload-live]'),
+                ('prebuilt-macos', 'runs-on: macos-26', 'runs-on: macos-latest'),
+                ('prebuilt-macos', 'scripts/build_prebuilt_macos.sh', 'scripts/other.sh'),
+                ('prebuilt-macos', '      contents: read', '      contents: write'),
+                ('upload-macos', "needs.release.result == 'success'", 'true'),
+                ('upload-macos', '| sha256sum --check --strict -', '| cat'),
+                ('upload-macos', 'its build failed', 'all is well'),
+                ('prebuilt-live-x86', 'runs-on: ubuntu-22.04', 'runs-on: ubuntu-24.04'),
+                ('prebuilt-live-arm', 'runs-on: ubuntu-22.04-arm', 'runs-on: ubuntu-24.04-arm'),
+                ('prebuilt-live-x86', '      contents: read', '      contents: write'),
+                ('prebuilt-live-x86', 'ref: ${{ steps.feed.outputs.commit }}', 'ref: main'),
+                ('prebuilt-live-arm', 'HEAD)" = "${FEED_COMMIT}"', 'HEAD)" != ""'),
+                ('prebuilt-live-arm', 'scripts/build_prebuilt_live.sh', 'scripts/other.sh'),
+                ('upload-live', "needs.release.result == 'success'", 'true'),
+                ('upload-live', '| sha256sum --check --strict -', '| cat'),
+                ('upload-live', 'their build failed', 'all is well')):
+            with self.subTest(job=job, before=before):
+                self.assert_refused(in_job(self.workflow, job, before, after))
+        for name, extra in ci_preflight.SPLIT_RELEASE_EXTRA_JOB_RUNNERS.items():
+            for job in extra:
+                with self.subTest(missing=job):
+                    self.assert_refused(self.without(self.workflow, job))
+            with self.subTest(input=name):
+                self.assert_refused(self.workflow.replace(f'      {name}_build_fails:\n', '      other:\n', 1))
+
+    def test_only_an_archive_with_the_sum_of_its_build_is_added(self):
+        script = job_script(self.workflow, 'upload-live', 'Verify the live programs against the build outputs')
+        name = 'pineforge-live-v2.0.0-linux-x86_64.tar.gz'
+        digest = hashlib.sha256(b'programs').hexdigest()
+        for content, result, passes in ((b'programs', 'success', True), (b'others', 'success', False),
+                                        (None, 'success', False), (None, 'failure', True)):
+            with self.subTest(content=content, result=result), tempfile.TemporaryDirectory() as folder:
+                live = Path(folder) / 'artifacts/live'
+                live.mkdir(parents=True)
+                if content:
+                    (live / name).write_bytes(content)
+                ran = subprocess.run(['bash', '-c', script], cwd=folder, capture_output=True, text=True, env={
+                    'PATH': os.environ['PATH'], 'TAG': 'v2.0.0', 'X86_RESULT': result, 'X86_SHA256': digest,
+                    'ARM_RESULT': 'failure', 'ARM_SHA256': ''})
+                self.assertEqual(ran.returncode == 0, passes, ran.stdout + ran.stderr)
+                if passes and content:
+                    self.assertEqual((live / (name + '.sha256')).read_text(), f'{digest}  {name}\n')
+
+    def test_the_notes_name_missing_live_programs_while_their_build_has_failed(self):
+        script = job_script(self.workflow, 'upload-live', 'Say which live programs this release does not have')
+        x86, arm = (f'This release has no ready live programs for Linux on {kind}; their build failed.\n'
+                    for kind in ('x86_64', 'arm64'))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            page, summary, edits = root / 'page.md', root / 'summary.md', root / 'edits'
+            stand_in = root / 'gh'
+            stand_in.write_text('#!/bin/bash\nif [[ "$2" == view ]]; then cat page.md; exit; fi\n'
+                                'cp "$5" page.md\necho "$2 $3" >> edits\n')
+            stand_in.chmod(0o755)
+
+            def say(x86_result, arm_result, dry_run='false'):
+                summary.write_text('')
+                subprocess.run(['bash', '-c', script], cwd=root, check=True, env={
+                    'PATH': f'{root}:{os.environ["PATH"]}', 'TAG': 'v2.0.0', 'DRY_RUN': dry_run,
+                    'X86_RESULT': x86_result, 'ARM_RESULT': arm_result, 'GITHUB_STEP_SUMMARY': str(summary)})
+                return page.read_text(), summary.read_text(), edits.read_text().count('edit v2.0.0\n')
+
+            page.write_text('Changes\n')
+            edits.write_text('')
+            self.assertEqual(say('failure', 'cancelled', dry_run='true'), ('Changes\n', x86 + arm, 0))
+            self.assertEqual(say('success', 'failure'), ('Changes\n\n' + arm, arm, 1))
+            self.assertEqual(say('success', 'failure'), ('Changes\n\n' + arm, arm, 1))
+            self.assertEqual(say('success', 'success'), ('Changes\n\n', '', 2))
 
 
 class GkeSmokeOutputAdmission(unittest.TestCase):
