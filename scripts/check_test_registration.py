@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Name every test source that no test of a build profile in CI runs.
 
-A C or C++ source (tests/**/test_*.c, test_*.cpp) counts as run when CMake
-compiles it or when a compiled source includes it. A Python or shell test counts
-as run when a CMake command, the preflight stages, the verifier or a workflow
-names it, or when a discovery run covers its directory. A CMake block that needs
-PINEFORGE_BUILD_CORPUS_STRATEGIES does not count: no build profile sets it.
-Private fixtures that are not in the public tree are not asked for.
+A C or C++ source (tests/**/test_*.c, test_*.cpp) counts as run when it is on the
+test lists, in a library, or in a program that a test row starts or hands on, and
+when such a source includes it. To build a program is not enough: a program
+test_* that no row starts is named too, whatever its sources are called. A Python
+or shell test counts as run when a CMake command, the preflight stages, the
+verifier or a workflow names it, or when a discovery run covers its directory. A
+CMake block that needs PINEFORGE_BUILD_CORPUS_STRATEGIES does not count: no build
+profile sets it. Private fixtures that are not in the public tree are not asked
+for.
 
 scripts/unregistered_tests.txt lists the known exceptions. A line starting with
 "reason:" holds for the paths below it. A listed path that is run after all, or
@@ -47,6 +50,7 @@ TEST_GLOBS = (
 )
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+"([^"]+)"', re.MULTILINE)
 WORD = re.compile(r'[A-Za-z0-9_]+')
+TARGET_FILE = re.compile(r'\$<TARGET_FILE:([^>]+)>')
 
 
 def _read(root: Path, path: str) -> str:
@@ -117,21 +121,35 @@ def _loop(args: list[str], variables: dict[str, list[str]]) -> tuple[str, list[s
     return '${' + args[0] + '}', _expand_args(values, variables)
 
 
-def _in_loops(item: str, loops: list[tuple[str, list[str]]]) -> list[str]:
-    """The item once for each value of the loop variables it names."""
-    found = [item]
-    for name, values in loops:
-        if name in item:
-            found = [text.replace(name, value) for text in found for value in values]
-    return found
+def _calls(args: list[str], loops: list[tuple[str, list[str]]],
+           variables: dict[str, list[str]]) -> list[list[str]]:
+    """The arguments of a command, once for each value of the loops around it. A
+    variable that the build files do not tell stays as it is written."""
+    def passes(calls: list[list[str]]) -> list[list[str]]:
+        for name, values in loops:
+            calls = [[item.replace(name, value) for item in call] for call in calls
+                     for value in (any(name in item for item in call) and values) or [name]]
+        return calls
+
+    return passes([[part for item in call for part in _expand_args([item], variables) or [item]]
+                   for call in passes([args])])
 
 
-def read_cmake(root: Path) -> tuple[set[str], set[str], list[str]]:
-    """(compiled sources, words in CMake commands, discovered directories)."""
+def _started(call: list[str]) -> set[str]:
+    """The programs that a test row starts or hands on."""
+    first = call.index('COMMAND') + 1 if 'COMMAND' in call else 1
+    return {*call[first:first + 1], *(name for item in call for name in TARGET_FILE.findall(item))}
+
+
+def read_cmake(root: Path) -> tuple[set[str], set[str], list[str], dict[str, tuple[str, set[str]]]]:
+    """(sources of the tests, words in CMake commands, discovered directories,
+    programs without a test row with their CMake file and sources)."""
     files = [(MAIN_CMAKE, 'tests')]
     files += [(_relative(root, lane), 'tests') for lane in sorted(root.glob(LANE_GLOB))]
     files += [(path, base) for path, base in OTHER_CMAKE if (root / path).is_file()]
     variables: dict[str, list[str]] = {}
+    programs: dict[str, tuple[str, set[str]]] = {}
+    started: set[str] = set()
     compiled: set[str] = set()
     words: set[str] = set()
     discovered: list[str] = []
@@ -160,17 +178,25 @@ def read_cmake(root: Path) -> tuple[set[str], set[str], list[str]]:
                 compiled.update(f'tests/{name}.cpp'
                                 for name in _expand_args(args[:1], variables))
             elif command in ('add_executable', 'add_library', 'target_sources'):
-                compiled.update(_resolve(source, base)
-                                for item in _expand_args(args[1:], variables)
-                                if item.endswith(('.c', '.cpp'))
-                                for source in _in_loops(item, loops))
-            elif command == 'add_test' and 'discover' in args and '-s' in args[:-1]:
-                discovered.append(_resolve(args[args.index('-s') + 1], ''))
+                for name, *parts in _calls(args, loops, variables):
+                    sources = {_resolve(part, base) for part in parts
+                               if part.endswith(('.c', '.cpp'))}
+                    if command == 'add_executable' or name in programs:
+                        programs.setdefault(name, (path, set()))[1].update(sources)
+                    else:
+                        compiled.update(sources)
+            elif command in ('add_test', 'pineforge_add_twin_test'):
+                for call in _calls(args, loops, variables):
+                    started.update(_started(call))
+                if 'discover' in args and '-s' in args[:-1]:
+                    discovered.append(_resolve(args[args.index('-s') + 1], ''))
     if 'TEST_SOURCES' not in variables:
         raise NotCompared(f'{MAIN_CMAKE}: no set(TEST_SOURCES ...) found')
     registered = variables['TEST_SOURCES'] + variables.get('_pf_private_fixture_rows', [])
     compiled.update(f'tests/{name}.cpp' for name in registered)
-    return compiled, words, discovered
+    idle = {name: built for name, built in programs.items() if name not in started}
+    compiled.update(*(sources for name, (_, sources) in programs.items() if name in started))
+    return compiled, words, discovered, idle
 
 
 def with_includes(root: Path, compiled: set[str]) -> set[str]:
@@ -213,8 +239,9 @@ def source_files(root: Path) -> list[str]:
                   if path not in files and not path.startswith(directories))
 
 
-def run_sources(root: Path, sources: list[str]) -> set[str]:
-    compiled, words, discovered = read_cmake(root)
+def run_sources(root: Path, sources: list[str]) -> tuple[set[str], dict[str, tuple[str, set[str]]]]:
+    """(the sources that are run, the programs without a test row)."""
+    compiled, words, discovered, idle = read_cmake(root)
     compiled = with_includes(root, compiled)
     harness = False
     texts = [root / path for path in RUNNERS]
@@ -237,7 +264,7 @@ def run_sources(root: Path, sources: list[str]) -> set[str]:
         elif (posixpath.splitext(name)[0] in words or directory in discovered
               or (harness and directory == 'docker' and name.startswith('run_json_'))):
             run.add(path)
-    return run
+    return run, idle
 
 
 def read_exceptions(root: Path) -> dict[str, str]:
@@ -267,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
         sources = source_files(root)
         if not sources:
             raise NotCompared('no test source found')
-        run = run_sources(root, sources)
+        run, idle = run_sources(root, sources)
         listed = read_exceptions(root)
     except (NotCompared, OSError) as error:
         print(f'{PREFIX}NOT COMPARED: {error}', file=sys.stderr)
@@ -279,11 +306,19 @@ def main(argv: list[str] | None = None) -> int:
         elif path in run:
             print(f'{PREFIX}note {path}: listed, but it is run')
     for path in missing:
-        print(f'{PREFIX}FAIL {path}: no build profile in CI runs it and {LIST_PATH} '
-              f'does not list it')
+        built = sorted(name for name, (_, parts) in idle.items() if path in parts)
+        why = (f'no test row starts {", ".join(built)}, the program built from it,' if built
+               else 'no build profile in CI runs it')
+        print(f'{PREFIX}FAIL {path}: {why} and {LIST_PATH} does not list it')
+    # A program whose sources tell nothing: other names, or run in another program.
+    told = {*missing, *listed}
+    bare = sorted(name for name, (_, parts) in idle.items()
+                  if name.startswith('test_') and not parts & told)
+    for name in bare:
+        print(f'{PREFIX}FAIL {idle[name][0]}: no test row starts the program {name}')
     print(f'{PREFIX}sources={len(sources)} run={len(run)} listed={len(listed)} '
-          f'missing={len(missing)}')
-    return 1 if missing else 0
+          f'missing={len(missing) + len(bare)}')
+    return 1 if missing or bare else 0
 
 
 if __name__ == '__main__':

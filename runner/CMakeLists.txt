@@ -25,7 +25,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
         target_link_options(pineforge-run PRIVATE "-Wl,--exclude-libs,ALL")
     endif()
     if(PINEFORGE_BUILD_TESTS)
-        add_executable(test_batch_scan EXCLUDE_FROM_ALL batch_scan_test.cpp batch_scan.cpp batch_json.cpp)
+        add_executable(test_batch_scan batch_scan_test.cpp batch_scan.cpp batch_json.cpp)
         target_include_directories(test_batch_scan PRIVATE ${PROJECT_SOURCE_DIR}/src)
         target_link_libraries(test_batch_scan PRIVATE PineForge::pineforge)
         # The same program with what only a test sets: its clock, its container, how its supervisor
@@ -1536,4 +1536,11 @@ if(TARGET pineforge-run AND TARGET report_rows_strategy AND CMAKE_SYSTEM_NAME ST
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_report_rows_once.py
             $<TARGET_FILE:pineforge-run> $<TARGET_FILE:report_rows_strategy>
             $<TARGET_FILE:report_rows_left_strategy> $<TARGET_FILE:count_allocations>)
+endif()
+
+# A damaged file of a report sink. The program only reads the file, as the batch runner does.
+if(PINEFORGE_BUILD_BATCH_RUNNER AND PINEFORGE_BUILD_TESTS)
+    add_test(NAME test_batch_scan
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_scan.py
+            $<TARGET_FILE:test_batch_scan>)
 endif()
