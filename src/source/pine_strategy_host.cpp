@@ -3919,8 +3919,8 @@ void source::PineRuntimeSecurityCursor::feed(
     }
     const auto previous_input = prior_input;
     if (!event.has_row && !calling) return;
-    const auto begins_chart = [&] {
-        if (prior_input == std::numeric_limits<std::int64_t>::min()) return true;
+    // Whether rows at these times lie in different bars of the chart.
+    const auto leaves_chart_bar = [&](std::int64_t from, std::int64_t to) {
         if (owner && !parent.requested_body && chart_timeframe == owner->script_tf_) {
             // Each input is a chart bar, or the run cuts them. An input can start a new day or
             // week inside one that holds several days or a holiday's trading and the next day.
@@ -3928,20 +3928,21 @@ void source::PineRuntimeSecurityCursor::feed(
             if (frame && frame->is_calendar()) {
                 const auto& run = NativeExecutionConsumer::bound(*owner);
                 if (!run.joins_input()) return true;
-                const auto before = run.script_calendar_interval(prior_input);
-                const auto now = run.script_calendar_interval(event.bar.timestamp);
+                const auto before = run.script_calendar_interval(from);
+                const auto now = run.script_calendar_interval(to);
                 if (before && now) return before->open_ms != now->open_ms;
-                return owner->tf_change(prior_input, event.bar.timestamp, chart_timeframe, timezone, session);
+                return owner->tf_change(from, to, chart_timeframe, timezone, session);
             }
         }
-        return pineforge::tf_change(prior_input, event.bar.timestamp, chart_timeframe, timezone, session);
+        return pineforge::tf_change(from, to, chart_timeframe, timezone, session);
     };
     // The bar of a registered request calls the ones inside it. It can hold several days,
     // begin inside a row or bring none. The event behind the rows opens it then.
     const bool opens = calling
         ? chart_open < calling->open_ms && (!event.has_row
             || session_covered_instant_ms(event.bar.timestamp, timezone, session) >= calling->open_ms)
-        : begins_chart();
+        : prior_input == std::numeric_limits<std::int64_t>::min()
+            || leaves_chart_bar(prior_input, event.bar.timestamp);
     if (opens) {
         chart_open = event.has_row ? event.bar.timestamp : calling->open_ms;
         if (calling) chart_open = std::max(chart_open, calling->open_ms);
@@ -4060,7 +4061,7 @@ void source::PineRuntimeSecurityCursor::feed(
     // bar's end ends with this row then (PineStrategyHost::request_ends_without_row).
     if (next && completed_only && !lower_array && aggregator.has_pending_bucket()
         && *next - aggregator.input_seconds() * 1000 > event.bar.timestamp
-        && pineforge::tf_change(event.bar.timestamp, *next, chart_timeframe, timezone, session)) {
+        && leaves_chart_bar(event.bar.timestamp, *next)) {
         const auto trading_days = owner->scoped_trading_days();
         const auto close = owner->chart_bar_close_ms(event.bar.timestamp);
         if (!is_na(close) && !aggregator.close_ahead(event.bar.timestamp, close))

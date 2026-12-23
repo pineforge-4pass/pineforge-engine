@@ -35,6 +35,11 @@ struct Twins final : source::PineStrategyHost {
     std::size_t next = 0;
     Array written, chosen, history;
     Arrays registered, runtime;
+    // The plain request for the same bars, chosen in the same way: it reads the last of them.
+    bool plainly = false;
+    std::optional<source::PineRuntimeSecurityCursor> plain;
+    double latest = 0;
+    Array values;
 
     Twins(const std::vector<Bar>& bars, const std::string& tf) : inputs(bars), requested(tf) {
         set_syminfo_timezone("UTC");
@@ -56,20 +61,25 @@ struct Twins final : source::PineStrategyHost {
 
     void on_source_bar(const Bar&) override {
         if (!cursor) cursor.emplace(make_runtime_security_cursor(requested, false, false, true));
+        if (plainly && !plain) plain.emplace(make_runtime_security_cursor(requested, false, false, false));
         const auto end = chart_time_close();
         while (next < inputs.size() && inputs[next].timestamp < end) {
             cursor->feed({inputs[next], next, next + 1}, [&](const Bar& bar, bool complete) {
                 if (complete) chosen.push_back(bar.close);
             }, [&] { chosen.clear(); });
+            if (plain) plain->feed({inputs[next], next, next + 1}, [&](const Bar& bar, bool complete) {
+                if (complete) latest = bar.close;
+            }, [] {});
             ++next;
         }
         registered.push_back(written);
         runtime.push_back(chosen);
+        values.push_back(latest);
     }
 
     void check(const char* input, const char* chart, const Arrays& expected) {
         run(inputs.data(), static_cast<int>(inputs.size()), input, chart);
-        const auto label = requested + " on " + chart;
+        const auto label = requested + " on " + chart + " from " + input;
         if (!last_error().empty() || registered.size() != expected.size() || next != inputs.size())
             throw std::runtime_error("NOT COMPARED: " + label + " error '" + last_error()
                 + "'/empty, chart bars " + std::to_string(registered.size()) + "/"
@@ -87,6 +97,9 @@ struct Twins final : source::PineStrategyHost {
                         + " registered/chosen/expected " + std::to_string(registered[i][j]) + "/"
                         + std::to_string(runtime[i][j]) + "/" + std::to_string(expected[i][j]));
             }
+            if (plainly && values[i] != expected[i].back())
+                throw std::runtime_error("FAIL: " + where + ", the plain request: chosen/expected "
+                    + std::to_string(values[i]) + "/" + std::to_string(expected[i].back()));
         }
     }
 };
@@ -241,7 +254,9 @@ void monthly_charts() {
     // Half a year has three pairs of months, joined from days or from months.
     const Arrays pairs{{60, 121, 182}, {244, 305, 366}};
     const auto year = rows(366, day);
-    Twins(year, "2M").check("1D", "6M", pairs);
+    Twins from_days(year, "2M");
+    from_days.plainly = true;
+    from_days.check("1D", "6M", pairs);
     std::vector<Bar> closes;
     double before = 0;
     for (const double end : {31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366}) {
@@ -249,7 +264,10 @@ void monthly_charts() {
                           monday + static_cast<std::int64_t>(before) * day});
         before = end;
     }
-    Twins(closes, "2M").check("1M", "6M", pairs);
+    // January is not the last month of its half year, so it doesn't end the first pair.
+    Twins from_months(closes, "2M");
+    from_months.plainly = true;
+    from_months.check("1M", "6M", pairs);
 }
 
 void chart_timeframe() {
