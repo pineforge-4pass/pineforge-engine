@@ -413,6 +413,11 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--report-replay-sink") { o.replay = true; o.replay_path = arg(); }
         else if (key == "--spill-dir") o.directory = std::filesystem::absolute(arg()).string();
         else if (key == "--run-id") o.identity = arg();
+        else if (key == "--report-sink-format") {
+            auto format = arg();
+            if (format != "1" && format != "2") throw Unsupported(key);
+            o.blocks = format == "2";
+        }
         else if (!supervised && controls.count(key)) arg();
         else throw Unsupported(key);
     }
@@ -466,6 +471,8 @@ Options options(int argc, char** argv, int output, bool supervised,
         if (o.phase_fd == o.sink_fd)
             invalid_request("error: --report-sink-fd and --run-phase-fd require different descriptors",2);
     }
+    if (o.blocks && o.sink.empty() && !o.rows_out && !o.capabilities)
+        invalid_request("error: --report-sink-format 2 requires --report-sink PATH or --report-sink-fd N",2);
     if (!o.metrics.empty() && (o.selected || o.bench || o.outputs || o.capabilities || o.sink_fd >= 0 ||
         !o.index.empty() || !o.sink.empty() ||
         !o.inventory.empty() || o.phase_fd >= 0 || !o.window.keys.empty()))
@@ -618,7 +625,7 @@ int main(int argc, char** argv) {
         if (private_writer) private_writer->finish();
         if (!phases.enabled) clock.finish();
         publishing = true;
-        result.publish(output);
+        result.publish([&](string_view bytes) { write_all(output,bytes); });
         phases.advance(4);
         if (phases.enabled) clock.finish();
         closed = result.closed;

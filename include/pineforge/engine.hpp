@@ -3448,6 +3448,9 @@ private:
     struct ReportSinkState {
         bool enabled = false;
         bool trade_history_streamable = false;
+        // A result file in blocks, and the mark `more` in its end. Its origin
+        // stands behind the name in run_id, after the zero byte.
+        bool blocks = false, more = false;
         int trade_totals_fd = -1; // borrowed report companion, indexed by global row
         std::string path, run_id, scratch_dir;
         int fd = -1; // borrowed stream; -1 selects the owned path writer

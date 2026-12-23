@@ -70,7 +70,7 @@ def supervisor_fixture(directory, *, main_finalizer=False, main_catalog=False, t
     destination = Path(directory) / "docker"
     destination.mkdir()
     for name in ("pineforge_report_supervise.py", "pineforge_report_deadlines.py",
-                 "pineforge_sink_finalize.py", "pf_sink.py", "run_failure_codes.json"):
+                 "pineforge_sink_finalize.py", "pf_sink.py", "pineforge_result_file.py", "run_failure_codes.json"):
         source = ROOT / "docker" / name
         data = (main_blob("docker/" + name)
                 if (main_finalizer and name in ("pineforge_sink_finalize.py", "pf_sink.py"))

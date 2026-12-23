@@ -47,10 +47,10 @@ modules = [input_file(build / "lib" / name) for name in ("replay_rq_strategy.so"
 for path in ("run_json.py", "pf_sink.py", "run_phase_transport.py", "run_execution_observer.py",
              "selected_window_plan.py", "selected_window_report.py", "request_feed_inventory.py",
              "pineforge_report_supervise.py", "pineforge_report_deadlines.py",
-             "pineforge_sink_finalize.py", "run_failure_codes.json"):
+             "pineforge_sink_finalize.py", "pineforge_result_file.py", "run_failure_codes.json"):
     input_file(root / "docker" / path)
 for path in ("bind_compiled_inventory.py", "pf_bars.py", "pineforge_report_supervise.py", "pineforge_report_deadlines.py",
-             "pineforge_sink_finalize.py", "pf_sink.py", "run_failure_codes.json"):
+             "pineforge_sink_finalize.py", "pf_sink.py", "pineforge_result_file.py", "run_failure_codes.json"):
     input_file(prefix / "bin" / path)
 sys.path[:0] = [str(helper.parent), str(root / "docker")]
 import test_native_run_bytes as proof

@@ -169,6 +169,11 @@ and --report-sink-fd 5 is reserved for the arena in every profile.
 An older library missing either admission API is a typed incompatibility.
 The default profile is unjailed.
 See docs/pages/scratch-tables.md for the policy tier and remaining jail work.
+
+--report-sink-format 2 makes the sink one small binary result file: the strategy
+library writes the rows, this host adds the report exactly as it prints it, and a
+last block closes the file. Nobody here reads the rows again. "report_sink" in the
+report names the file's schema, its rows by table and the check sum of the rows.
 """
 from __future__ import annotations
 
@@ -185,6 +190,7 @@ import math
 import mmap
 import os
 import re
+import select
 import signal
 import stat
 import struct
@@ -4553,6 +4559,8 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     bar_magnifier, vw_on = _magnifier_settings(lib, bar_magnifier, args.magnifier_volume_weighted)
     syminfo_applied: dict = {}
     price_step_named = False  # by the --syminfo file
+    if getattr(args, "report_sink_format", 1) == 2:
+        args._sink_origin = _result_origin(args, source_values_sha256)
 
     def _make_state():
         """A fresh, fully configured strategy state (the ordinary run's setup without the
@@ -4728,7 +4736,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             applied_runtime,
             source_feed_sha256=source_values_sha256,
         )
-        provenance["codegen"]["generated_cpp_sha256"] = _generated_cpp_sha256(args.generated_cpp)
+        provenance["codegen"]["generated_cpp_sha256"] = _script_sha256(args)
         provenance = normalize_release_provenance(provenance, settings_receipt, checked)
         provenance["schema_version"] = swr.FINGERPRINT_VERSION
         fingerprint = build_fingerprint(provenance)
@@ -4738,7 +4746,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         # native curve at the strategy's initial capital: all checked before serialization.
         swr.check_report_placements(out, window)
         initial_capital = provenance["strategy"].get("initial_capital")
-        if sink is not None and not getattr(sink, "fd_mode", False):
+        if sink is not None and not _rows_elsewhere(sink):
             # verify() checked every record and the receipt. The engine's
             # selected latches own the window observations; only the anchor
             # and trailer count are needed here, including the M = 0 case.
@@ -4751,15 +4759,17 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             swr.check_selected_curve(out["equity_curve"], request.start_ms,
                                      plan["window_script_bars"], initial_capital,
                                      report_replay=bool(replay_options))
-        # Fd mode trusts the native selected presentation and the checked
-        # observation/counts. No E point is available for a Python anchor
-        # recheck: the stream goes directly to the trusted finalizer.
+        # Fd mode and a result file trust the native selected presentation and
+        # the checked observation/counts. No E point is available for a Python
+        # anchor recheck: a stream goes directly to the trusted finalizer.
         # 6. Serialization begins; the timing is known now and is outside the provenance.
         _advance(phases, "serialization")
         out["diagnostics"]["phase_timing"] = phases.writer.phase_timing()
         buffer = _prepare_report_json(_noted_trades(out), binary_inputs, args, sink)
         if output_files is not None:
             output_files.close()  # surface column close failures before report publication
+        if getattr(sink, "blocks", False):
+            _finish_result_file(sink, buffer)
     except Exception as error:
         # Once the engine has acknowledged result_assembly (the REAL writer phase), an
         # unclassified failure is report_post_execution_failed{phase, reason}; typed faults,
@@ -4968,10 +4978,14 @@ def _main(argv, binary_inputs) -> int:
     ap.add_argument("--verify-bin", choices=("full", "sidecar"), default="full",
                     help="Binary verification: full checks SHA-256; sidecar checks metadata. Both check order.")
     ap.add_argument("--report-sink", type=Path, default=None, metavar="PATH",
-                    help="Write the body run's pf-report-sink/v1 file to PATH and emit summary JSON.")
+                    help="Write the lists of the body run to the file PATH and emit summary JSON.")
     ap.add_argument("--report-sink-fd", type=int, default=None, metavar="N",
-                    help="Write pf-report-sink/v1 to inherited FIFO/AF_UNIX stream fd N; "
+                    help="Write the lists to inherited FIFO/AF_UNIX stream fd N; "
                          "emit summary JSON without report files and close N after capture.")
+    ap.add_argument("--report-sink-format", type=int, choices=(1, 2), default=1,
+                    help="What the sink gets: 1 (default) is text, one JSON line for each row "
+                         "(pf-report-sink/v1); 2 is a small binary result file with the report in it "
+                         "(suggested ending .pfr).")
     ap.add_argument("--report-replay", action="store_true",
                     help="Include authoritative settlement and equity replay operands.")
     ap.add_argument("--report-replay-sink", type=Path, default=None, metavar="PATH",
@@ -5126,6 +5140,8 @@ def _main(argv, binary_inputs) -> int:
     aux_feed = (_AuxSecurityFeed(lib, args.aux_security_feed, args.aux_security_input_tf)
                 if args.aux_security_feed else None)
     metrics = _MetricsOnlyRun(lib, args, checked) if args.metrics_only is not None else None
+    if args.report_sink_format == 2:
+        args._sink_origin = _result_origin(args, source_feed_sha256)
     def _make_state(*, body=False, metrics_legacy=False):
         """Fully configure a fresh handle outside the timed run_backtest_full call.
         Match the validation harness's setup and free a state whose
@@ -5332,7 +5348,7 @@ def _main(argv, binary_inputs) -> int:
             )
             provenance["codegen"]["generated_cpp_sha256"] = (
                 metrics.generated_cpp_sha256() if metrics is not None
-                else _generated_cpp_sha256(args.generated_cpp))
+                else _script_sha256(args))
             provenance = normalize_release_provenance(provenance, settings_receipt, checked)
             out["fingerprint"] = build_fingerprint(provenance)
         except Exception as error:
@@ -5357,6 +5373,8 @@ def _main(argv, binary_inputs) -> int:
             raise
         if output_files is not None:
             output_files.close()  # detect column close errors before report publication
+        if getattr(sink, "blocks", False):
+            _finish_result_file(sink, buffer)
     except Exception as error:
         # Preserve classification outside phase transport.
         classified = _post_boundary_failure(error, phases)
@@ -5397,6 +5415,18 @@ class ReportSinkFdC(ctypes.Structure):
     """Exact native-aligned pf_report_sink_fd_v1; the engine borrows fd."""
     _fields_ = [("struct_size", ctypes.c_uint32), ("version", ctypes.c_uint32),
                 ("fd", ctypes.c_int), ("run_id", ctypes.c_char_p)]
+
+
+class ReportSinkBlocksC(ctypes.Structure):
+    """Exact pf_report_sink_blocks_v1, for a result file; the setter takes its first member."""
+    _fields_ = [("sink", ReportSinkC), ("origin", ctypes.c_char_p),
+                ("more", ctypes.c_uint32), ("reserved", ctypes.c_uint32)]
+
+
+class ReportSinkFdBlocksC(ctypes.Structure):
+    """Exact pf_report_sink_fd_blocks_v1, the same for a stream."""
+    _fields_ = [("sink", ReportSinkFdC), ("origin", ctypes.c_char_p),
+                ("more", ctypes.c_uint32), ("reserved", ctypes.c_uint32)]
 
 
 class ReportSinkReceiptC(ctypes.Structure):
@@ -5568,6 +5598,9 @@ def _validate_sink_options(args):
                 and int(args.run_phase_fd) == fd):
             raise _request_invalid("error: --report-sink-fd and --run-phase-fd require "
                                    "different descriptors", "arguments", exit_status=2)
+    if args.report_sink_format == 2 and args.report_sink is None and fd is None:
+        raise _request_invalid("error: --report-sink-format 2 requires --report-sink PATH or "
+                               "--report-sink-fd N", "arguments", exit_status=2)
     # Reject C-string truncation and non-UTF-8 argv before loading a library.
     for name in ("report_sink", "run_id", "spill_dir"):
         value = getattr(args, name)
@@ -5583,10 +5616,26 @@ def _validate_sink_options(args):
             raise _request_invalid(f"error: {label} must not contain NUL", "arguments")
 
 
+def _script_sha256(args):
+    """The check sum of the generated source, read once for a run; None without the file."""
+    if not hasattr(args, "_script_digest"):
+        args._script_digest = _generated_cpp_sha256(args.generated_cpp)
+    return args._script_digest
+
+
+def _result_origin(args, source_feed_sha256):
+    """Where a run comes from, for the head of its result file: two objects of its fingerprint."""
+    known = build_provenance({}, None, parse_bool(args.transpiled), {}, {}, None,
+                             source_feed_sha256=source_feed_sha256)
+    known["codegen"]["generated_cpp_sha256"] = _script_sha256(args)
+    return json.dumps({name: known[name] for name in ("codegen", "feed")}, separators=(",", ":"))
+
+
 def _new_report_sink(lib, state, args, *, body=True):
     _refuse_jailed_path_sink(args)
     _validate_metrics_only_options(args)
     jailed = getattr(args, "profile", "unjailed") == "jailed"
+    origin = getattr(args, "_sink_origin", None)  # only a result file has one
     if getattr(args, "report_sink_fd", None) is not None:
         names = ("pf_report_sink_version", "strategy_set_report_sink_fd_v1",
                  "strategy_report_sink_receipt_v1", "strategy_report_sink_summary_v1",
@@ -5602,7 +5651,7 @@ def _new_report_sink(lib, state, args, *, body=True):
             else _InheritedSinkFd(args.report_sink_fd))
         return _FdReportSink(lib, state, fd=args.report_sink_fd,
                              run_id=getattr(args, "run_id", ""),
-                             owner=args._sink_fd_owner)
+                             owner=args._sink_fd_owner, origin=origin)
     if jailed or getattr(args, "metrics_only", None) is not None:
         return None
     names = ("pf_report_sink_version", "strategy_set_report_sink_v1",
@@ -5621,9 +5670,31 @@ def _new_report_sink(lib, state, args, *, body=True):
         raise RunFailure("the supervised internal sink handoff is unavailable",
                          "run_isolation_unavailable", {"reason": "descriptor"})
     # Only the body run may create/truncate the caller's sink.
-    return _ReportSink(lib, state, directory=getattr(args, "spill_dir", None),
-                       run_id=getattr(args, "run_id", ""),
-                       path=getattr(args, "report_sink", None) if body else None)
+    kind = _ReportSink if origin is None else _ResultFileSink
+    return kind(lib, state, directory=getattr(args, "spill_dir", None),
+                run_id=getattr(args, "run_id", ""),
+                path=getattr(args, "report_sink", None) if body else None, origin=origin)
+
+
+def _refuses_sink(install, state, lines, blocks_type, origin):
+    """Whether the library refuses this sink. For a result file it gets the larger descriptor,
+    and a library that takes only this one was compiled before there was such a file."""
+    if origin is None:
+        return install(state, ctypes.byref(lines)) != 0
+    blocks = blocks_type(lines, origin.encode("utf-8"), 1, 0)
+    blocks.sink.struct_size, blocks.sink.version = ctypes.sizeof(blocks), 2
+    if install(state, ctypes.byref(blocks.sink)) == 0:
+        return False
+    if install(state, ctypes.byref(lines)) == 0:
+        raise StrategyLibraryError(
+            "the strategy library only knows the text form of a report sink; compile it again "
+            "with this engine to use --report-sink-format 2", {"reason": "abi_mismatch"})
+    return True
+
+
+def _rows_elsewhere(sink):
+    """The rows went to a descriptor or into a result file: nobody here reads them."""
+    return getattr(sink, "fd_mode", False) or getattr(sink, "blocks", False)
 
 
 class _InheritedSinkFd:
@@ -5648,17 +5719,19 @@ class _FdReportSink:
 
     fd_mode, named = True, True
 
-    def __init__(self, lib, state, *, fd, run_id, owner=None):
+    def __init__(self, lib, state, *, fd, run_id, owner=None, origin=None):
         self.fd = fd
         self._owner = owner if owner is not None else _InheritedSinkFd(fd)
         self.run_id = run_id
+        self.blocks = origin is not None
         self.counts = {}
         self.summary = None
         self.diagnostics = None
         try:
             descriptor = ReportSinkFdC(ctypes.sizeof(ReportSinkFdC), 1, fd,
                                        run_id.encode("utf-8"))
-            if lib.strategy_set_report_sink_fd_v1(state, ctypes.byref(descriptor)) != 0:
+            if _refuses_sink(lib.strategy_set_report_sink_fd_v1, state, descriptor,
+                             ReportSinkFdBlocksC, origin):
                 failure = run_failure(lib, state)
                 if failure is not None and failure[1]:
                     raise RunFailure(*failure)
@@ -5702,7 +5775,10 @@ class _FdReportSink:
                 or (diagnostics.count_e and diagnostics.last.time_ms < diagnostics.first.time_ms)):
             raise _engine_invariant("the report sink diagnostics differ from its engine receipt")
         self.counts, self.summary, self.diagnostics = counts, summary, diagnostics
-        if self._owner is _SUPERVISED_NATIVE_SINK_OWNER:
+        if self.blocks:
+            # It stays open for the report: _finish_result_file.
+            self.reference = _result_reference(self, receipt)
+        elif self._owner is _SUPERVISED_NATIVE_SINK_OWNER:
             # The engine borrows K. Receipt checks finish capture; EOF must
             # precede candidate serialization and final strategy cleanup.
             self.close()
@@ -6233,7 +6309,7 @@ class _ReportSink:
 
     fd_mode = False
 
-    def __init__(self, lib, state, *, directory=None, run_id="", path=None):
+    def __init__(self, lib, state, *, directory=None, run_id="", path=None, origin=None):
         self.directory = _disk_report_directory(directory)
         self.header, self.counts, self.sha256 = {}, {}, ""
         self._identity = None
@@ -6262,7 +6338,8 @@ class _ReportSink:
                 os.close(handle)  # the engine and every reader open the path themselves
             descriptor = ReportSinkC(ctypes.sizeof(ReportSinkC), 1, os.fsencode(_own_file(self.path)),
                                      run_id.encode("utf-8"), os.fsencode(self.directory))
-            if lib.strategy_set_report_sink_v1(state, ctypes.byref(descriptor)) != 0:
+            if _refuses_sink(lib.strategy_set_report_sink_v1, state, descriptor,
+                             ReportSinkBlocksC, origin):
                 failure = run_failure(lib, state)
                 recorded = engine_failure_code(lib, state)
                 if failure is not None and recorded is not None and recorded[0]:
@@ -6716,6 +6793,142 @@ class _ReportSink:
 
 # The harness uses the temporary-only spelling with no caller-owned path.
 _TemporaryReportSink = _ReportSink
+
+
+class _ResultFileSink(_ReportSink):
+    """A result file with a path. As with a descriptor, the sums come from the engine's receipts."""
+
+    blocks = True
+    verify = _FdReportSink.verify
+
+
+# The tables of a result file in its order: name, tag of its count in the receipt, and the number in
+# the receipt's reserved[0] that says whether the file has it (0 where every file does).
+_RESULT_TABLES = (("equity", "E", 0), ("trades", "T", 0), ("series", "O", 1), ("events", "V", 1),
+                  ("constant", "K", 1), ("trace", "X", 2), ("hashes", "H", 4))
+
+
+def _result_reference(sink, receipt):
+    """What the report says about its result file."""
+    has = receipt.reserved[0]
+    if has > 7 or any(sink.counts[tag] for _, tag, number in _RESULT_TABLES
+                      if number and not has & number):
+        raise _engine_invariant(
+            "the report sink receipt counts rows of tables that it does not name")
+    return {
+        **({} if sink.fd_mode else {"path": sink.path}),
+        "schema": "pineforge-result",
+        "version": 1,
+        "run_id": sink.run_id,
+        "counts": {name: sink.counts[tag] for name, tag, number in _RESULT_TABLES
+                   if not number or has & number},
+        "sha256": receipt.sha256_hex.decode("ascii"),
+    }
+
+
+# What begins a block of a result file that has no columns: magic, version, flags, bytes of this
+# head and of the whole block, rows, kind, columns, 0.
+_RESULT_BLOCK = struct.Struct("<8sHHIQQ8sII")
+
+
+def _result_block(kind, content):
+    return _RESULT_BLOCK.pack(b"PFRESULT", 1, 0, _RESULT_BLOCK.size, _RESULT_BLOCK.size + content,
+                              1, kind, 0, 0)
+
+
+def _sink_failure(what, error):
+    """The words of the library for its part of a sink."""
+    return RunFailure(
+        f"report sink {what}: {os.strerror(error.errno)}", "report_sink_failed",
+        {"reason": "sink_peer_closed" if error.errno in (errno.EPIPE, errno.ECONNRESET)
+         else "sink_io"})
+
+
+class _NextResultPart:
+    """What a result file gets behind an end block. The next check sum covers that block's own one too."""
+
+    def __init__(self, fd, sha256):
+        self.fd, self.digest = fd, hashlib.sha256(bytes.fromhex(sha256))
+
+    def add(self, data):
+        self.digest.update(data)
+        self._write(data)
+
+    def add_sum(self):
+        self._write(self.digest.digest())
+
+    def _write(self, data):
+        rest = memoryview(data)
+        while rest:
+            try:
+                written = os.write(self.fd, rest)
+                if not written:
+                    raise OSError(errno.EIO, os.strerror(errno.EIO))
+                rest = rest[written:]
+            except BlockingIOError:
+                ready = select.poll()
+                ready.register(self.fd, select.POLLOUT)
+                ready.poll()  # the next write says what is wrong
+            except OSError as error:
+                raise _sink_failure("write failed", error) from error
+
+
+def _add_result_report(fd, sink, report, size, last):
+    """The report exactly as it is printed, and the last block."""
+    part, written = _NextResultPart(fd, sink.reference["sha256"]), 0
+
+    def add(text):
+        nonlocal written
+        part.add(text.encode("ascii"))
+        written += len(text)
+
+    part.add(_result_block(b"report", size))
+    if isinstance(report, _DirectReport):
+        report.publish(add)
+    else:
+        while chunk := report.read(1024 * 1024):
+            add(chunk)
+        report.seek(0)  # it is still to be printed
+    if written != size:
+        raise RuntimeError("the report differs from its size")
+    part.add(last)
+    part.add_sum()
+
+
+def _finish_result_file(sink, report):
+    """Add the report and the last block to a result file, and let go of it."""
+    size, counts = _report_size(report), sink.reference["counts"]
+    tables = struct.pack("<II", 0, len(counts)) + b"".join(  # 0: nothing follows
+        struct.pack("<8sQ", name.encode("ascii"), rows) for name, rows in counts.items())
+    last = _result_block(b"end", len(tables) + 32) + tables
+    if sink.fd_mode:
+        _add_result_report(sink.fd, sink, report, size, last)
+        sink.close()
+        return
+    try:
+        fd = os.open(sink.path, os.O_WRONLY | os.O_APPEND)
+    except OSError as error:
+        raise _sink_failure("open failed", error) from error
+    try:
+        before = os.fstat(fd).st_size
+        try:
+            if _PROCESS_MEMORY is not None and _PROCESS_MEMORY.file_most is not None:
+                end = before + _RESULT_BLOCK.size + size + len(last) + 32
+                now, then = (-(-length // 4096) * 4096 for length in (before, end))
+                _PROCESS_MEMORY.sum_files(end - before, then - now, artifact="sink")
+                _PROCESS_MEMORY.refuse_files()
+            _add_result_report(fd, sink, report, size, last)
+            try:
+                os.fsync(fd)
+            except OSError as error:
+                raise _sink_failure("synchronize failed", error) from error
+        except BaseException:
+            # The file ends again where the library's part does, so that nobody takes it for a whole one.
+            with suppress(OSError):
+                os.ftruncate(fd, before)
+            raise
+    finally:
+        os.close(fd)
 
 
 def _free_sink_run(lib, state, report, sink):
@@ -7568,7 +7781,9 @@ class _DirectReport:
         self.closed = False
 
     def publish(self, send):
+        """The whole text, each time."""
         self.send = send
+        self.parts, self.size = [], 0
         _stream_json(self.document, self)
         self.write("\n")
         if self.size:
@@ -7615,7 +7830,7 @@ def _prepare_report_json(document, resources, args, sink):
         # Serialize once without keeping the text: whatever refuses the document
         # does it here, before the first byte. The rows stay in the run.
         _stream_json(document, _DroppedText())
-        if fd_mode:
+        if fd_mode and not getattr(sink, "blocks", False):
             # The caller may read the rows of the run to their end before it reads the report.
             sink.close()
         report = _DirectReport(document)
@@ -7668,14 +7883,14 @@ def _sink_summary(report, sink, *, records=None):
     wins, losses = int(report.metrics.all.num_wins), int(report.metrics.all.num_losses)
     cum, peak, max_dd = 0.0, 0.0, 0.0
     best, worst = 0.0, 0.0
-    fd_mode = getattr(sink, "fd_mode", False)
-    if not fd_mode and records is None:
+    elsewhere = _rows_elsewhere(sink)
+    if not elsewhere and records is None:
         if sink.summary_failure is not None:
             raise sink.summary_failure
         if sink.summary is None:
             raise _engine_invariant("the engine's report sink summary is incomplete")
         return dict(sink.summary)
-    if fd_mode:
+    if elsewhere:
         summary = sink.summary
         if summary is None or summary.complete != 1 or summary.count_t != sink.counts["T"]:
             raise _engine_invariant("the engine's report sink summary is incomplete")
@@ -7706,7 +7921,7 @@ def _sink_summary(report, sink, *, records=None):
         closed = n - int(summary.open_count)
         best, worst = float(summary.best_trade), float(summary.worst_trade)
         max_dd = float(summary.max_drawdown)
-    for record in () if fd_mode else records:
+    for record in () if elsewhere else records:
         trade = record if isinstance(record, dict) else _sink_trade(record)
         if trade["n"] != n + 1:
             raise _engine_invariant("the report sink trade rows are out of report order")
@@ -7750,7 +7965,7 @@ def _build_sink_report(report, ohlcv_path, n_bars, first_ts, last_ts, elapsed,
                             window_anchor=window_anchor,
                             initial_capital=initial_capital)
     out["summary"] = _sink_summary(report, sink)
-    if getattr(sink, "fd_mode", False):
+    if _rows_elsewhere(sink):
         _validate_report_result(out)  # the engine's summary checked every T
         diagnostics = sink.diagnostics
         endpoints = [
@@ -7762,6 +7977,12 @@ def _build_sink_report(report, ohlcv_path, n_bars, first_ts, last_ts, elapsed,
         out["diagnostics"].update(
             _annualization_block(
                 endpoints, out["metrics"], first_bar_trade, window_anchor, initial_capital))
+        if getattr(sink, "blocks", False):
+            return {
+                ("report_sink" if key == "trades" else key):
+                    (sink.reference if key == "trades" else value)
+                for key, value in out.items() if key != "equity_curve"
+            }
         # stdout.json has the small report only. The wrapper/finalizer owns
         # the stream's artifact and receipt; no child-local path names it.
         out.pop("trades")
@@ -7988,7 +8209,7 @@ def _sink_outputs_block(lib, state, sink, resources, *, summary_only=False):
             and getattr(sink, "_fused_outputs", None) is not None):
         return _fused_sink_outputs_block(
             lib, state, sink, summary_only=summary_only)
-    if getattr(sink, "fd_mode", False):
+    if _rows_elsewhere(sink):
         if sink.counts.get("K") != 1:
             raise _engine_invariant("the report sink must contain one output constants record")
         slots = int(lib.strategy_outputs_series_count(state))
@@ -8580,14 +8801,16 @@ class _ReplayCapture:
 
     def verify(self, lib, state, sink):
         from pf_sink import ReplaySinkReader, ReplaySinkFormatError, _replay_bits
-        if sink is not None and getattr(sink, "fd_mode", False):
+        primary = self.primary_path
+        if sink is not None and _rows_elsewhere(sink):
+            primary = None
             receipt = ReportSinkReceiptC()
             receipt.struct_size, receipt.version = ctypes.sizeof(receipt), 1
             if lib.strategy_report_sink_receipt_v1(state, ctypes.byref(receipt)) != 0 or receipt.complete != 1:
                 raise _engine_invariant("the primary receipt is incomplete for replay binding")
             sink.sha256 = bytes(receipt.sha256_hex).decode("ascii")
         try:
-            with ReplaySinkReader(self.path, primary_path=self.primary_path) as reader:
+            with ReplaySinkReader(self.path, primary_path=primary) as reader:
                 for record in reader:
                     record = _replay_record_finite(record)
                     if record.tag == "S":

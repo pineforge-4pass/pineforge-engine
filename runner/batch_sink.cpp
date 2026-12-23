@@ -2,11 +2,14 @@
 #include "batch.hpp"
 #include <cerrno>
 #include <dirent.h>
+#include <fcntl.h>
 #include <filesystem>
 #include <limits>
 #include <new>
+#include <poll.h>
 #include <set>
 #include <sys/stat.h>
+#include <system_error>
 #include <unistd.h>
 
 namespace pineforge::batch {
@@ -71,6 +74,62 @@ int temporary(const string& dir, string& path) {
     if (fd < 0) throw Failure("report sink open failed", "report_sink_failed", object({{"reason","sink_io"}}));
     return fd;
 }
+// The words of the library for its part of a sink.
+[[noreturn]] void sink_failure(const char* what, int number) {
+    throw Failure(string("report sink ") + what + ": " + std::generic_category().message(number),
+                  "report_sink_failed",
+                  object({{"reason",number == EPIPE || number == ECONNRESET ? "sink_peer_closed" : "sink_io"}}));
+}
+// The lowest byte first.
+void number(string& out, std::uint64_t value, int bytes) {
+    for (; bytes; --bytes, value >>= 8) out += static_cast<char>(value & 255);
+}
+// What begins a block of a result file that has no columns.
+constexpr int block_head = 48;
+string block(string_view kind, std::uint64_t content) {
+    string head = "PFRESULT";
+    number(head, 1, 4); // version 1, no flags
+    number(head, block_head, 4);
+    number(head, block_head + content, 8);
+    number(head, 1, 8); // rows
+    head += kind;
+    head.resize(block_head, '\0');
+    return head;
+}
+// What a result file gets behind an end block. The next check sum covers that block's own one too.
+class NextPart {
+    int fd_;
+    report_sink::Sha256 hash_;
+    void write(string_view bytes) {
+        while (!bytes.empty()) {
+            const auto written = ::write(fd_, bytes.data(), bytes.size());
+            if (written > 0) {
+                bytes.remove_prefix(static_cast<std::size_t>(written));
+                continue;
+            }
+            const int error = written ? errno : EIO;
+            if (error == EAGAIN || error == EWOULDBLOCK) {
+                pollfd ready{fd_, POLLOUT, 0};
+                ::poll(&ready, 1, -1); // the next write says what is wrong
+            } else if (error != EINTR) sink_failure("write failed", error);
+        }
+    }
+public:
+    NextPart(int fd, const string& sum) : fd_(fd) {
+        string raw;
+        for (std::size_t i = 0; i < sum.size(); i += 2)
+            raw += static_cast<char>(std::stoi(sum.substr(i, 2), nullptr, 16));
+        hash_.update(raw);
+    }
+    void add(string_view bytes) {
+        hash_.update(bytes);
+        write(bytes);
+    }
+    void add_sum() {
+        const auto sum = hash_.digest();
+        write({reinterpret_cast<const char*>(sum.data()), sum.size()});
+    }
+};
 }
 
 void limit_own_files(std::uint64_t bytes) {
@@ -119,11 +178,9 @@ void Column::append(string_view row) {
         return;
     }
     auto f = file_.get();
-    if (work_files.limit) {
-        const auto length = row.size() + 1;
-        work_files.admit(blocks(bytes_ + length) - blocks(bytes_), length);
-        bytes_ += length;
-    }
+    const auto length = row.size() + 1;
+    if (work_files.limit) work_files.admit(blocks(bytes_ + length) - blocks(bytes_), length);
+    bytes_ += length;
     if (std::fwrite(row.data(), 1, row.size(), f) != row.size() || std::fputc('\n', f) == EOF)
         throw std::runtime_error("report column write failed");
     ++size;
@@ -140,6 +197,7 @@ void Column::append_rows(string_view rows, std::size_t count) {
     }
     if (std::fwrite(rows.data(), 1, rows.size(), file_.get()) != rows.size())
         throw std::runtime_error("report column write failed");
+    bytes_ += rows.size();
     size += count;
 }
 void Column::rewind() {
@@ -154,7 +212,7 @@ Value Column::read() {
     check(n > 0 && line[n-1] == '\n', "incomplete replay column");
     return parse({line, static_cast<std::size_t>(n-1)}, true);
 }
-void Column::publish(int fd) {
+void Column::publish(const Write& write) {
     if (again_) {
         string piece;
         std::size_t rows = 0;
@@ -162,26 +220,27 @@ void Column::publish(int fd) {
             if (rows++) piece += ',';
             piece += row;
             if (piece.size() < piece_bytes) return;
-            write_all(fd, piece);
+            write(piece);
             piece.clear();
         });
         check(rows == size, "column read failed");
-        write_all(fd, piece);
+        write(piece);
         return;
     }
     if (!file_) {
-        for (const auto& piece : pieces_) write_all(fd,piece);
+        for (const auto& piece : pieces_) write(piece);
         return;
     }
+    rewind();
     // Replace only the inter-record separators, withhold the final LF or comma.
     std::array<char, 65536> data;
     bool pending = false;
     while (auto n = std::fread(data.data(), 1, data.size(), file_.get())) {
-        if (pending) write_all(fd, ",");
+        if (pending) write(",");
         pending = data[n-1] == '\n' || data[n-1] == ',';
         if (pending) --n;
         std::replace(data.data(), data.data()+n, '\n', ',');
-        write_all(fd, {data.data(),n});
+        write({data.data(),n});
     }
     check(!std::ferror(file_.get()) && (size == 0 || pending), "column read failed");
 }
@@ -198,24 +257,24 @@ std::uint64_t Report::bytes() const {
     for (const auto& [list, after] : lists) total += list.published() + after.size();
     return total;
 }
-void Report::publish(int fd) {
+void Report::publish(const Write& write) {
     string_view rest = start;
     for (auto& list : warnings) {
         const auto place = rest.find('\n');
-        write_all(fd, rest.substr(0, place));
-        list.publish(fd);
+        write(rest.substr(0, place));
+        list.publish(write);
         rest.remove_prefix(place + 1);
     }
-    write_all(fd, rest);
+    write(rest);
     if (!middle.empty()) {
-        trades.publish(fd);
-        write_all(fd, middle);
-        equity.publish(fd);
+        trades.publish(write);
+        write(middle);
+        equity.publish(write);
     }
-    write_all(fd, end);
+    write(end);
     for (auto& [list, after] : lists) {
-        list.publish(fd);
-        write_all(fd, after);
+        list.publish(write);
+        write(after);
     }
 }
 
@@ -242,7 +301,23 @@ Capture::~Capture() {
     if (own_primary) ::unlink(primary.c_str());
     if (own_companion) ::unlink(companion.c_str());
 }
-void Capture::configure(const Options& o, const Library& lib, pf_strategy_t state, bool body) {
+// Whether the library refuses this sink. For a result file it gets the larger descriptor, and a
+// library that takes only this one was compiled before there was such a file.
+template<class Blocks, class Sink, class Set>
+static bool refused(Set set, pf_strategy_t state, const Sink& lines, const Options& o, const string& origin) {
+    if (!o.blocks) return set(state, &lines) != 0;
+    Blocks blocks{lines, origin.c_str(), 1, 0};
+    blocks.sink.struct_size = sizeof blocks;
+    blocks.sink.version = 2;
+    if (!set(state, &blocks.sink)) return false;
+    if (!set(state, &lines))
+        throw Failure("the strategy library only knows the text form of a report sink; compile it again with this "
+                      "engine to use --report-sink-format 2",
+                      "strategy_library_incompatible",object({{"reason","abi_mismatch"}}));
+    return true;
+}
+void Capture::configure(const Options& o, const Library& lib, pf_strategy_t state, bool body,
+                        const string& origin) {
     auto version = PF_BATCH_OPTION(lib, pf_report_sink_version);
     auto set = PF_BATCH_OPTION(lib, strategy_set_report_sink_v1);
     auto get = PF_BATCH_OPTION(lib, strategy_report_sink_receipt_v1);
@@ -265,7 +340,7 @@ void Capture::configure(const Options& o, const Library& lib, pf_strategy_t stat
             throw Failure("the strategy library has an incompatible report sink ABI","engine_invariant");
         writer = o.private_writer ? o.private_writer : std::make_shared<SinkWriter>(o.sink_fd);
         const pf_report_sink_fd_v1 descriptor{sizeof descriptor,1,writer->fd,o.identity.c_str()};
-        if (send(state,&descriptor)) {
+        if (refused<pf_report_sink_fd_blocks_v1>(send,state,descriptor,o,origin)) {
             check_engine_status(lib,state);
             throw Failure("report sink fd setup failed","report_sink_failed",object({{"reason","sink_io"}}));
         }
@@ -281,7 +356,8 @@ void Capture::configure(const Options& o, const Library& lib, pf_strategy_t stat
         }
         const pf_report_sink_v1 sink{sizeof(pf_report_sink_v1), 1, primary.c_str(),
                                      o.identity.c_str(), o.directory.c_str()};
-        check(!set(state, &sink), "the fresh strategy refused its report sink");
+        check(!refused<pf_report_sink_blocks_v1>(set, state, sink, o, origin),
+              "the fresh strategy refused its report sink");
     } else if (!o.sink.empty()) throw Unsupported("report sink API");
     if (body && o.replay) {
         if (o.jailed)
@@ -304,6 +380,52 @@ void Capture::configure(const Options& o, const Library& lib, pf_strategy_t stat
               "the fresh strategy refused report replay");
     }
     work_files.sinks = {primary, companion};
+}
+void Capture::finish(Report& report) {
+    auto sink = writer;
+    int64_t before = -1; // the length of a file
+    if (!sink) {
+        const int fd = ::open(primary.c_str(), O_WRONLY | O_APPEND | O_CLOEXEC);
+        if (fd < 0) sink_failure("open failed", errno);
+        sink = std::make_shared<SinkWriter>(fd);
+        struct stat file{};
+        if (::fstat(fd, &file)) sink_failure("stat failed", errno);
+        before = file.st_size;
+    }
+    const auto& counts = report.sink.at("counts");
+    string tables;
+    number(tables, 0, 4); // nothing follows
+    number(tables, counts.keys.size(), 4);
+    for (std::size_t i = 0; i < counts.keys.size(); ++i) {
+        tables += counts.keys[i];
+        tables.append(8 - counts.keys[i].size(), '\0');
+        number(tables, counts.items[i].integer(), 8);
+    }
+    const auto size = report.bytes();
+    const auto last = block("end", tables.size() + 32) + tables;
+    try {
+        if (before >= 0 && work_files.limit) {
+            const auto length = block_head + size + last.size() + 32;
+            work_files.look(length, blocks(before + length) - blocks(before), "sink");
+        }
+        NextPart part(sink->fd, report.sink.at("sha256").value);
+        part.add(block("report", size));
+        std::uint64_t written = 0;
+        report.publish([&](string_view bytes) {
+            part.add(bytes);
+            written += bytes.size();
+        });
+        check(written == size, "the report differs from its size");
+        part.add(last);
+        part.add_sum();
+        if (before >= 0 && ::fsync(sink->fd)) sink_failure("synchronize failed", errno);
+        sink->finish();
+    } catch (...) {
+        // The file ends again where the library's part does, so that nobody takes it for a whole one.
+        if (before >= 0 && sink->fd >= 0)
+            while (::ftruncate(sink->fd, before) && errno == EINTR) {}
+        throw;
+    }
 }
 
 void Rows::trade(Value row) {
@@ -403,7 +525,7 @@ bool Rows::take_lines(const Capture& capture, const Options& o, const Library& l
 }
 void Rows::load(const Capture& capture, const Options& o, const Library& lib,
                 pf_strategy_t state, const pf_report_t& r) {
-    if (capture.writer) {
+    if (capture.writer || o.blocks) {
         external = true;
         pf_report_sink_receipt_v1 receipt{};
         pf_report_sink_summary_v1 fold{};
@@ -427,7 +549,7 @@ void Rows::load(const Capture& capture, const Options& o, const Library& lib,
             receipt.count_e != diag.count_e || diag.trade_at_start > 1 ||
             (diag.count_e && diag.first.time_ms > diag.last.time_ms))
             throw Failure("the report sink diagnostics differ from its engine receipt","engine_invariant");
-        if (o.supervised) capture.writer->finish();
+        if (o.supervised && !o.blocks) capture.writer->finish();
         if (o.outputs && receipt.count_k != 1)
             throw Failure("the report sink must contain one output constants record","engine_invariant");
         if (r.trades || r.trades_len || r.equity_curve || r.equity_curve_len)
@@ -445,6 +567,31 @@ void Rows::load(const Capture& capture, const Options& o, const Library& lib,
         report.trades.size = receipt.count_t;
         report.equity.size = receipt.count_e;
         if (replay) check(replay->binding == receipt.sha256_hex,"replay companion binding mismatch");
+        if (o.blocks) {
+            // The tables of the file in its order. The receipt says which of them it has, also without a row.
+            const int has = receipt.reserved[0];
+            bool right = has < 2*PF_REPORT_SINK_HAS_HASHES;
+            auto counts = object({{"equity",receipt.count_e},{"trades",receipt.count_t}});
+            const auto table = [&](int number, const char* name, int64_t rows) {
+                if (has & number) counts[name] = rows;
+                else right &= !rows;
+            };
+            table(PF_REPORT_SINK_HAS_OUTPUTS,"series",receipt.count_o);
+            table(PF_REPORT_SINK_HAS_OUTPUTS,"events",receipt.count_v);
+            table(PF_REPORT_SINK_HAS_OUTPUTS,"constant",receipt.count_k);
+            table(PF_REPORT_SINK_HAS_TRACE,"trace",receipt.count_x);
+            table(PF_REPORT_SINK_HAS_HASHES,"hashes",receipt.count_h);
+            if (!right)
+                throw Failure("the report sink receipt counts rows of tables that it does not name","engine_invariant");
+            reference = object();
+            if (!o.sink.empty()) reference["path"] = o.sink;
+            reference["schema"] = "pineforge-result";
+            reference["version"] = 1;
+            reference["run_id"] = o.identity;
+            reference["counts"] = std::move(counts);
+            reference["sha256"] = receipt.sha256_hex;
+            report.sink = reference;
+        }
     } else if (capture.primary.empty()) {
         auto incarnation = PF_BATCH_OPTION(lib, strategy_closed_trade_entry_incarnation);
         for (int i = 0; i < r.trades_len; ++i) {

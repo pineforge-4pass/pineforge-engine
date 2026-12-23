@@ -194,6 +194,37 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                 add_test(NAME test_batch_price_step_native
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_price_step.py
                         native $<TARGET_FILE:pineforge-run> $<TARGET_FILE:report_rows_strategy>)
+                # The same run written as text and as blocks, in both programs.
+                add_library(result_file_strategy MODULE ${PROJECT_SOURCE_DIR}/tests/result_file_strategy.cpp)
+                target_link_libraries(result_file_strategy PRIVATE PineForge::pineforge)
+                target_link_options(result_file_strategy PRIVATE
+                    "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+                target_compile_options(result_file_strategy PRIVATE -ffp-contract=off)
+                foreach(case trades no_trade open_trade outputs window trace_and_hashes many_rows)
+                    add_test(NAME test_result_file_runs_${case}
+                        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_result_file_runs.py
+                            ${case} $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:result_file_strategy>
+                            $<TARGET_FILE:pineforge_window_plan>)
+                endforeach()
+                # A strategy in a library from before there was a result file: its own two setters
+                # stand in front of those in the engine's archive.
+                add_library(batch_lines_only_strategy MODULE
+                    ${PROJECT_SOURCE_DIR}/tests/batch_cash_fee_strategy.cpp)
+                target_link_libraries(batch_lines_only_strategy PRIVATE PineForge::pineforge)
+                target_link_options(batch_lines_only_strategy PRIVATE "-Wl,--allow-multiple-definition")
+                target_compile_definitions(batch_lines_only_strategy PRIVATE TEST_LINES_ONLY=1)
+                target_compile_options(batch_lines_only_strategy PRIVATE -ffp-contract=off)
+                foreach(case trades replay bench full reader_gone usage outputs jailed supervised stopped old_library)
+                    set(_pf_result_module batch_cash_fee_strategy)
+                    if(case MATCHES "^(outputs|jailed|supervised|stopped)$")
+                        set(_pf_result_module batch_outputs_strategy)
+                    elseif(case STREQUAL "old_library")
+                        set(_pf_result_module batch_lines_only_strategy)
+                    endif()
+                    add_test(NAME test_batch_result_file_${case}
+                        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_result_file.py
+                            ${case} $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:${_pf_result_module}>)
+                endforeach()
             endif()
         endif()
         # The peak is that of the plain program, so not under a checker that adds its own:
@@ -233,6 +264,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
         ${PROJECT_SOURCE_DIR}/docker/pineforge_report_deadlines.py
         ${PROJECT_SOURCE_DIR}/docker/pineforge_sink_finalize.py
         ${PROJECT_SOURCE_DIR}/docker/pf_sink.py
+        ${PROJECT_SOURCE_DIR}/docker/pineforge_result_file.py
         ${PROJECT_SOURCE_DIR}/docker/run_failure_codes.json
         DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT batch)
     # The image stages the batch host once, before per-request strategy compilation.
@@ -1503,6 +1535,10 @@ if(PINEFORGE_BUILD_BATCH_RUNNER AND PINEFORGE_BUILD_TESTS AND TARGET replay_rq_s
                 ${case} $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:replay_rq_strategy>
                 $<TARGET_FILE:pineforge_window_plan> $<TARGET_FILE:batch_window_planner>)
     endforeach()
+    add_test(NAME test_batch_result_file_window
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_result_file.py
+            window $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:replay_rq_strategy>
+            $<TARGET_FILE:pineforge_window_plan>)
 endif()
 
 # A CSV of bars is read one time, by the runner and by both Python programs with a strategy library.

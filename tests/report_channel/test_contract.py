@@ -21,6 +21,7 @@ from host import (
     require_supervisor, sink_receipt, sink_wire, supervisor_fixture, validator_observer,
 )
 
+RESULT_FILE = ROOT / "tests/fixtures/result_file/whole.pfr"  # all tables, a report and two ends
 HANG_GUARD_ENVIRONMENT = "PINEFORGE_REPORT_TEST_HANG_GUARD_SECONDS"
 
 
@@ -2142,6 +2143,51 @@ class Contract(unittest.TestCase):
         self.assertEqual(capture.sink, b"", msg=msg)
         self.assertEqual(record["channels"]["sink"]["accepted_bytes"], len(native), msg=msg)
         self.assertEqual(record["channels"]["sink"]["written_bytes"], 0, msg=msg)
+
+    def test_result_file_is_delivered_on_both_routes(self):
+        native = RESULT_FILE.read_bytes()
+        request = {"inherited_sink": True, "native_sink": encoded(native), "fragment_bytes": 1000}
+        expected = reference(request)
+        # The check sum is the end of the first block of the kind `end` and covers all bytes before it.
+        begin = end = 0
+        while native[begin + 32:begin + 40] != b"end\0\0\0\0\0":
+            begin, end = end, end + int.from_bytes(native[end + 16:end + 24], "little")
+        logical = hashlib.sha256(native[:end - 32]).hexdigest()
+        self.assertEqual(native[end - 32:end].hex(), logical)
+        with validator_observer() as observer:
+            for profile in ("unjailed", "jailed"):
+                with self.subTest(profile=profile):
+                    capture = launch(
+                        request, sink=True, planned_sink_bytes=len(native), observer=observer,
+                        environment={"PINEFORGE_RUN_JSON_PROFILE": profile})
+                    msg = capture.failure_context()
+                    record = self.assert_fixture_delivery(capture, msg=msg)
+                    self.assertEqual(capture.report, expected.stdout, msg=msg)
+                    self.assertEqual(capture.sink, native, msg=msg)
+                    self.assertEqual(record["channels"]["sink"]["logical_sha256"], logical, msg=msg)
+                    self.assertEqual(record["sink_verification"], {
+                        "exit_status": 0, "signal": None, "complete": True,
+                        "counts": {"E": 300, "T": 40, "O": 300, "V": 4, "K": 1, "X": 200, "H": 300},
+                        "sha256": logical, "finalizer_version": "1.1.0"}, msg=msg)
+
+    def test_result_file_that_is_refused_is_not_published(self):
+        native = RESULT_FILE.read_bytes()
+        bound = len(native) - 1
+        with validator_observer() as observer:
+            for sent, status, code, args in (
+                    (native[:bound], 6, "report_channel_failed", {"channel": "sink", "reason": "protocol"}),
+                    (native, 8, "report_sink_failed", {
+                        "reason": "sink_exhausted", "sink_bytes": bound + 1, "cap_bytes": bound})):
+                with self.subTest(status=status):
+                    capture = launch(
+                        {"inherited_sink": True, "native_sink": encoded(sent)},
+                        sink=True, planned_sink_bytes=bound, observer=observer,
+                        environment={"PINEFORGE_RUN_JSON_PROFILE": "jailed"})
+                    msg = capture.failure_context()
+                    record = self.refusal(
+                        capture, code, args, exit_class="transport_failure", status=1, msg=msg)
+                    self.assertEqual(record["sink_verification"]["exit_status"], status, msg=msg)
+                    self.assertEqual(capture.sink, b"", msg=msg)
 
     def test_validator_environment_is_explicit_and_excludes_supervisor_variable(self):
         request = {"closes": [6, 12, 8], "inherited_sink": True}

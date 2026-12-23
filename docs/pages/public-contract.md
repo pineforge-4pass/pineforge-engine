@@ -294,8 +294,8 @@ The selected-window path is **PUBLIC for walk-forward use** through the
 A walk-forward driver such as the HPO native layer may submit successive
 non-overlapping windows over one chart, for example `[T0, T1)` followed by
 `[T1, T2)`. Each window is one independent request. The CLI creates a fresh
-strategy state for its request in `_make_state` (`docker/run_json.py:5823`)
-inside `_selected_run` (`docker/run_json.py:5725`).
+strategy state for its request in `_make_state` (`docker/run_json.py:5826`)
+inside `_selected_run` (`docker/run_json.py:5726`).
 
 ### Public request and capability surface
 
@@ -309,12 +309,12 @@ These are the selected-window options declared by the CLI:
 | `--preroll-bars` | Requested warm-up N in script bars, zero or more. | `add_argument` (`docker/run_json.py:6294`) |
 | `--fed-start-ms` | Frozen start F of the supplied primary feed; F <= T. | `add_argument` (`docker/run_json.py:6296`) |
 | `--capabilities-json` | With `--so LIB`, report runtime support without reading OHLCV or running a strategy. | `add_argument` (`docker/run_json.py:6298`) |
-| `--validate-window-only` | Validate and plan the request; return `report_window` with `applied: false`, without executing a strategy. | `add_argument` (`docker/run_json.py:6301`) |
+| `--validate-window-only` | Validate and plan the request; return `report_window` with `applied: false`, without executing a strategy. | `add_argument` (`docker/run_json.py:6307`) |
 | `--run-phase-fd` | Inherited AF_UNIX SOCK_STREAM descriptor N >= 3 for phase transport v1. | `add_argument` (`docker/run_json.py:6304`) |
 | `--request-feed-inventory` | Accepted and not read: a range works with every request. | `add_argument` (`docker/run_json.py:6307`) |
 | `--report-shape` | This build offers `full/v1` for selected-window requests. | `add_argument` (`docker/run_json.py:6310`) |
-| `--curve-point-budget` | Refused by this build, which does not offer a compact shape. | `add_argument` (`docker/run_json.py:6312`) |
-| `--results-digest` | Refused by this build, which does not offer a results digest. | `add_argument` (`docker/run_json.py:6315`) |
+| `--curve-point-budget` | Refused by this build, which does not offer a compact shape. | `add_argument` (`docker/run_json.py:6318`) |
+| `--results-digest` | Refused by this build, which does not offer a results digest. | `add_argument` (`docker/run_json.py:6321`) |
 
 An execution request supplies the policy, all four window arguments and
 explicit `--input-tf` and `--script-tf` values, as checked by
@@ -385,8 +385,8 @@ variables, the C functions and the errors.
 
 Before relying on the CLI path, probe the library with
 `docker/run_json.py --so LIB --capabilities-json`. The probe is
-`_capabilities_main` (`docker/run_json.py:5708`); its support decision is
-`_runtime_supports_selected_window` (`docker/run_json.py:5679`), which checks
+`_capabilities_main` (`docker/run_json.py:5709`); its support decision is
+`_runtime_supports_selected_window` (`docker/run_json.py:5680`), which checks
 the selected-window ABI, execution observer, phase transport and planner.
 The capability record is built by
 `capabilities_record` (`docker/selected_window_report.py:772`).
@@ -419,7 +419,6 @@ These options are gone:
 | Option | Give in its place |
 | --- | --- |
 | `--report-mode` | Nothing. Each run returns the full report, as `--report-mode FULL` did. |
-| `--report-sink-format` | Nothing. A report sink always has format 1. |
 | `--metrics-only legacy` | `--metrics-only`. The numbers are the same. |
 | `--tv-compat`, or the variable `PINEFORGE_TV_COMPAT` | The limits that it stood for: `--max-symbol-feeds 256`, `--max-inventory-bytes 8388608` and `--limit-ta-lookback 15000`. In the container set `PINEFORGE_MAX_SYMBOL_FEEDS=256`, `PINEFORGE_MAX_INVENTORY_BYTES=8388608` and `PINEFORGE_LIMIT_TA_LOOKBACK=15000`. The refusal names them. Any value of the variable is refused, `0` too; an empty one counts as unset. |
 | `--parser`, `--parser-config` of `pineforge-live` | Nothing. 1.16.0 refused them already. Convert the feed outside the program into the [feed format](../../runner/README.md#feed-format). |
@@ -504,7 +503,7 @@ does not establish execution success. Request or execution failures have a
 nonzero harness status and the typed `code` / `args` failure line described in
 @ref run_failure_codes. If stdout cannot take a whole report, the harness
 returns 1 with the reason on stderr and no second JSON document, as enforced by
-`_write_report` (`docker/run_json.py:5625`).
+`_write_report` (`docker/run_json.py:5626`).
 
 **Functions and flags are append-only.** No published function or flag above
 is removed or renamed within a major version; new ones are added. The C layout rules above

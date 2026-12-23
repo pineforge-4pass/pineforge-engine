@@ -177,7 +177,7 @@ void install(Run& r, const Options& o, const Inputs& inputs, bool checked) {
 }
 void configure(Run& r, const Options& o, const Inputs& inputs, bool checked, bool body) {
     install(r, o, inputs, checked);
-    r.capture.configure(o, r.lib, r.state, body);
+    r.capture.configure(o, r.lib, r.state, body, inputs.origin);
 }
 
 // Asks the engine on a handle with the settings of the run, which never runs. No
@@ -509,6 +509,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         if (!inputs.aux_security.count) // else the plan of a range has read it
             inputs.aux_security = load_aux_security_bars(o.aux_feed, inputs.rows_of(o.aux_feed));
     }
+    if (o.blocks) set_origin(o, inputs);
     const auto batch = PF_BATCH_API(lib, run_backtest_full);
     auto invoke = [&](Run& r) {
         handoff(inputs.chart, false);
@@ -599,6 +600,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
             auto fn = std::exchange(registration.observe,nullptr);
             check(!fn(run.state,nullptr), "observer removal failed");
         }
+        if (o.blocks) run.capture.finish(result);
         if (!result.warnings.empty() && result.warnings.front().needs_run()) {
             // The caller may read the rows of the run to their end before it reads the report.
             run.capture.writer.reset();

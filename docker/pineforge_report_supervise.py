@@ -70,6 +70,9 @@ and names --planned-sink-bytes. On a jailed profile the arena is fixed, so an
 unlimited sink has no meaning there. Unjailed with unlimited R retains FILE
 mode without --max-bytes, including when a sink size was planned.
 S publishes the verified sink to N before R. N stays solely in S.
+A sink comes in lines or as a run's result file (docs/pages/result-file.md);
+its first bytes tell. S hashes a result file up to the check sum in its first
+end, the one that V's receipt has to name.
 Named sinks and the automatic internal snapshot handoff remain fail-closed.
 Until that handoff exists, supervised execution of a sink-capable module needs
 an external sink fd; its full projection is unavailable without one.
@@ -123,6 +126,7 @@ INT_MAX = (1 << 31) - 1
 TERMINAL_BYTES = 65536
 QUEUE_BYTES = 65536
 CLAIM_BYTES = 8192
+BLOCK = b"PFRESULT"  # each block of a result file begins with it
 DEFAULT_POST_EXIT_DRAIN_MS = 1000
 DEFAULT_STOP_GRACE_MILLISECONDS = 1000
 DIMENSIONS = ("report_bytes", "diagnostic_bytes", "wall_ms", "stall_ms",
@@ -1201,15 +1205,35 @@ class Supervisor:
         if self.deadline.expired():
             raise TransferError(channel, "deadline", wall=True)
 
+    def first_sum(self, read, length):
+        """The place of the check sum in the first end of a result file. read(at) gives the 40 bytes from `at` on."""
+        at = 0
+        while at + 40 <= length:
+            self.check_cancelled()
+            if self.deadline.expired():
+                self.latch("run_deadline_exceeded", {"stage": "finalize"})
+                raise ProtocolError("wall expired during result-file verification")
+            frame = bytes(read(at))
+            size = int.from_bytes(frame[16:24], "little")
+            if not frame.startswith(BLOCK) or not 40 <= size <= length - at:
+                break
+            if frame[32:] == b"end\0\0\0\0\0":
+                return at + size - 32
+            at += size
+        raise ProtocolError("result file without an end")
+
     def sink_hashes(self):
         """Hash the retained wire independently of V's receipt."""
         whole, logical = hashlib.sha256(), hashlib.sha256()
         if self.sink_buffer is not None:
             length = len(self.sink_buffer)
-            if not self.sink_buffer.endswith(b"\n"):
-                raise ProtocolError("incomplete buffered sink")
-            prefix_end = self.sink_buffer.rfind(b"\n", 0, length - 1) + 1
             view = memoryview(self.sink_buffer)
+            if self.sink_buffer.startswith(BLOCK):
+                prefix_end = self.first_sum(lambda at: view[at:at + 40], length)
+            elif self.sink_buffer.endswith(b"\n"):
+                prefix_end = self.sink_buffer.rfind(b"\n", 0, length - 1) + 1
+            else:
+                raise ProtocolError("incomplete buffered sink")
             for offset in range(0, length, QUEUE_BYTES):
                 self.check_cancelled()
                 if self.deadline.expired():
@@ -1221,10 +1245,13 @@ class Supervisor:
             return length, whole.hexdigest(), logical.hexdigest()
         with open(self.sink_target, "rb") as source:
             length = os.fstat(source.fileno()).st_size
-            source.seek(max(0, length - 1))
-            if source.read(1) != b"\n":
-                raise ProtocolError("incomplete retained sink")
-            position, prefix_end = max(0, length - 1), 0
+            if source.read(len(BLOCK)) == BLOCK:
+                position, prefix_end = 0, self.first_sum(lambda at: os.pread(source.fileno(), 40, at), length)
+            else:
+                source.seek(max(0, length - 1))
+                if source.read(1) != b"\n":
+                    raise ProtocolError("incomplete retained sink")
+                position, prefix_end = max(0, length - 1), 0
             while position:
                 self.check_cancelled()
                 start = max(0, position - QUEUE_BYTES)

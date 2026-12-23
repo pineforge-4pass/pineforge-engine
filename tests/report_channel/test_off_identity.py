@@ -42,7 +42,7 @@ CHANNEL_OPTIONS = {
 }
 # BASE still has these. docs/pages/public-contract.md lists them under
 # "Options that 2.0.0 removed".
-REMOVED_OPTIONS = {b"--report-mode", b"--report-sink-format", b"--tv-compat"}
+REMOVED_OPTIONS = {b"--report-mode", b"--tv-compat"}
 
 # Only the child's clock observations are fixed. Its actual script entry point,
 # _host_main, native execution, report writers and encoders remain in charge.

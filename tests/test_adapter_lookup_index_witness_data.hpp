@@ -857,7 +857,7 @@
 // expectation corrected: state hashes only; they now fold the order machine's state and no longer the empty adapter tables (own record of the layout)
 // expectation corrected: broker-state v20 -> v21, because the domain is folded
 // before the fixed execution word (docs/pages/native-engine.md:1999,
-// docs/pages/abi-stability.md:799). Only broker fingerprints below are updated.
+// docs/pages/abi-stability.md:810-811). Only broker fingerprints below are updated.
 constexpr std::uint64_t kFlip_rows[] = {
     4190145713803405551ull, 12376949756283546999ull, 5479172830486295056ull,
     8770789403461404778ull, 10356646619324676806ull, 12456081489626654603ull,

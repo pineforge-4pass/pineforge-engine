@@ -115,6 +115,11 @@ the inherited stream N. The launcher supplies and drains that endpoint;
 Python closes its owned descriptor before publishing the success document.
 The new fields do not change sink records, receipts or fingerprint versions.
 
+With `--report-sink-format 2` the stream, or the file of `--report-sink PATH`,
+is a [result file](../docs/pages/result-file.md) instead: the same rows in small
+binary blocks, and behind them the success document itself. The document names
+the file's rows and check sum in `report_sink`, for a stream too.
+
 ## Run
 
 ```bash
@@ -472,7 +477,10 @@ mode with a positive bound: `--planned-sink-bytes`
 run is refused before launch when neither exists. The supervisor holds up to
 that bound in memory until the validator exits 0 with a complete receipt, so an
 operator who sets a very large report allowance on a jailed profile lets the
-supervisor grow to that size.
+supervisor grow to that size. A result file (`--report-sink-format 2`) is
+validated in the same way. It has the report in it, so whoever sets
+`--planned-sink-bytes` counts the whole file; in the text form the report was
+never part of the sink.
 
 ### Transpile only (Pine → C++, no backtest)
 

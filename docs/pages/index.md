@@ -70,7 +70,9 @@ the one a host programs against.
   `pf_metrics_t` field with units, NaN rules, and TV / quant-library
   validation status — alongside the
   **[Report schema](@ref report_schema)** for the surrounding
-  `pf_report_t` layout and the equity curve.
+  `pf_report_t` layout and the equity curve. To read runs with a program of
+  your own, take **[The result file](@ref result_file)**: everything that a run
+  reports in one small file, with a reader in Python and one in C.
 
 - <b class="tab-title">I'm a transpiler / backend author</b>
   Read **[Order execution model](@ref fill_model)** for native ownership,
@@ -158,6 +160,9 @@ The public C surface is **191 `PF_API` declarations** across the eight installed
 - `<pineforge/selected_window_plan.h>` — three: the selected-window planner's version reader,
   `pf_plan_selected_primary_v1` and `pf_plan_selected_primary_with_days_v1`.
 
+`<pineforge/result_file.h>` declares none. It reads [the small binary file](@ref result_file) that a run can leave: the
+whole reader is in the header, for C99 and C++17, and needs no library.
+
 `scripts/check_c_abi_runtime.py` pins both export inventories (125 and 43);
 `scripts/check_native_c_api_surface.py` separately pins the host COVERAGE block.
 
@@ -237,6 +242,7 @@ Build the generated strategy module with the repository recipe (or
 | [Scratch tables](@ref scratch_tables) | Disk or bounded memory, the default admission policy, jailed host/HPO setup, typed resource failures and planned jail proof. |
 | [Memory management](@ref memory_management) | How much memory a run can use: the controls, the fixed resident bounds, the scratch formula with a worked example, and what grows with bars, trades and open orders. |
 | [Report schema](@ref report_schema) | `pf_report_t` field by field, including the equity curve. |
+| [The result file](@ref result_file) | The small binary file with everything that a run reports: how to get it, two readers, the format byte by byte. |
 | [Report sink golden vectors](@ref sink_vectors) | Byte-exact v1 streams and reader results for independent sink implementations. |
 | [Run-failure codes](@ref run_failure_codes) | The stable code and typed arguments beside a failed run's text: the getters, the rules, every code, and the catalog and per-release diff each release publishes. |
 | [Trading metrics reference](@ref metrics) | Every `pf_metrics_t` field: units, NaN rules, validation status. |

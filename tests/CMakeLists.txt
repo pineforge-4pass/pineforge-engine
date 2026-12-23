@@ -9526,6 +9526,16 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     target_compile_definitions(test_request_bars_together PRIVATE PINEFORGE_LIBRARY_DEBUG_CHECKS=$<CONFIG:Debug>)
 endif()
 # --- lane request-bars-together end ---
+
+# --- lane result-file begin ---
+# One half of this test is C99, the other C++17. The header has to compile in both without a warning.
+target_sources(test_result_file PRIVATE test_result_file_c.c)
+set_target_properties(test_result_file PROPERTIES
+    C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_compile_options(test_result_file PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Werror)
+target_compile_definitions(test_result_file PRIVATE
+    PINEFORGE_RESULT_FILES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/result_file")
+# --- lane result-file end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

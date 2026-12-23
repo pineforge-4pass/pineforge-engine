@@ -866,7 +866,10 @@ sum is taken after the writes, so here `used` is above `limit`:
 - `resource` is `scratch_bytes`;
 - `stage` is `execution` when the engine was writing. `artifact` is then `sink`
   for the file of the report sink, else `table`;
-- `stage` is `assembly` and `artifact` is `json` when the program was writing;
+- `stage` is `assembly` and `artifact` is `json` when the program was writing.
+  `artifact` is `sink` when it was about to add the report to a
+  [result file](@ref result_file), and `requested` is then the size of all that it
+  adds;
 - `stage` is `publication` and `artifact` is `stdout` when the finished report does
   not fit. That is so only with a [limit for a container](@ref memory_container),
   where the files of the run have a share of it. `requested` is then the size of the

@@ -690,8 +690,8 @@ def test_helper_source_reimplements_nothing_and_loads_no_library():
 # --- The entrypoint ---------------------------------------------------------------
 
 def assert_runner_refusal(box, result):
-    # Usage errors: docs/pages/run-failure-codes.md:509-511, docker/README.md:256-258,924.
-    # The entrypoint maps the status and keeps the failure on stdout (docker/README.md:273,519).
+    # Usage errors: docs/pages/run-failure-codes.md:509-511, docker/README.md:261-263,932.
+    # The entrypoint maps the status and keeps the failure on stdout (docker/README.md:278,527).
     assert result.returncode == 4, result
     assert box.logged("run_json.status.json") == 2, result
     assert json.loads(result.stdout)["code"] == "run_request_invalid", result
@@ -754,7 +754,7 @@ def test_entrypoint_runner_refuses_empty_lookback(runner_box):
     put_cpp(runner_box)
     result = run_entrypoint(runner_box, {"PINEFORGE_LIMIT_TA_LOOKBACK": ""})
     assert normalized(runner_box.logged("run_json.argv.json")) == old_argv("false")
-    # An empty lookback is a usage error (docker/README.md:777-782,902-903,924).
+    # An empty lookback is a usage error (docker/README.md:785-790,910-911,932).
     assert_runner_refusal(runner_box, result)
 
 
@@ -859,7 +859,7 @@ def test_entrypoint_runner_refuses_invalid_report_sink_fd(runner_box, value):
     observed = f"observed runner argv: {argv!r}\n{result!r}"
     assert normalized(argv) == old_argv("false") + ["--report-sink-fd", value], observed
     assert argv.count("--report-sink-fd") == 1, observed
-    # Descriptor limits and failure status: docker/README.md:256-258,515-519.
+    # Descriptor limits and failure status: docker/README.md:261-263,523-527.
     assert_runner_refusal(runner_box, result)
 
 

@@ -1782,6 +1782,7 @@ _INSTALLED_HARNESS_FILES = (
     "run_json.py",
     "pineforge_sink_finalize.py",
     "pf_sink.py",
+    "pineforge_result_file.py",
     "pf_bars.py",
     "run_phase_transport.py",
     "run_execution_observer.py",

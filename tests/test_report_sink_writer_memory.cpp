@@ -82,15 +82,16 @@ std::size_t cached_pages(const std::string& path) {
     return count;
 }
 
-Sample sample(const std::string& path, int count) {
+Sample sample(const std::string& path, int count, bool blocks) {
     // Width exercises the old record/string allocation as well as the 64 KiB
     // boundary; no input allocation belongs to the measured writer.
     const std::string message(70001, '\n');
     const pf_report_sink_v1 config{sizeof(config), 1, path.c_str(), "R19", nullptr};
+    const pf_report_sink_blocks_v1 larger{{sizeof(larger), 2, path.c_str(), "R19", nullptr}, nullptr, 0, 0};
     allocation_probe::calls = allocation_probe::traffic = allocation_probe::peak = 0;
     allocation_probe::enabled = true;
     {
-        pineforge::report_sink::LineWriter writer(config);
+        pineforge::report_sink::LineWriter writer(blocks ? larger.sink : config);
         writer.write_header({false, true, false, 0, 0});
         for (int index = 0; index < count; ++index)
             writer.write_x({1700000000000LL + index, index, 0, -0.}, message);
@@ -106,7 +107,7 @@ Sample sample(const std::string& path, int count) {
     std::size_t rows = 0;
     std::string line;
     while (std::getline(artifact, line)) ++rows;
-    if (rows != static_cast<std::size_t>(count) + 2)
+    if (!blocks && rows != static_cast<std::size_t>(count) + 2)
         throw std::runtime_error("R19 stream population differs from the receipt");
     return {allocation_probe::calls, allocation_probe::traffic, allocation_probe::peak, cached};
 }
@@ -120,16 +121,19 @@ int main() {
         if (!mkdtemp(directory.data())) throw std::runtime_error("R19 disk directory creation failed");
         const auto small_path = directory + "/small.sink";
         const auto large_path = directory + "/large.sink";
-        const auto small = sample(small_path, 8);
-        const auto large = sample(large_path, 256);
-        std::printf("R19 calls=%zu/%zu traffic=%zu/%zu retained_peak=%zu/%zu cache_pages=%zu/%zu\n",
-                    small.calls, large.calls, small.traffic, large.traffic, small.peak, large.peak,
-                    small.cached, large.cached);
-        if (large.calls != small.calls || large.traffic != small.traffic
-                || large.peak != small.peak || large.peak > 2 * 1024 * 1024)
-            throw std::runtime_error("R19 allocation traffic/retained bound grows with records");
-        if (small.cached > 1 || large.cached > 1)
-            throw std::runtime_error("R19 output data cache grows with the record stream");
+        // Lines, then the blocks of a result file: more rows than one of them takes.
+        for (const bool blocks : {false, true}) {
+            const auto small = sample(small_path, 8, blocks);
+            const auto large = sample(large_path, blocks ? 1800 : 256, blocks);
+            std::printf("R19 calls=%zu/%zu traffic=%zu/%zu retained_peak=%zu/%zu cache_pages=%zu/%zu\n",
+                        small.calls, large.calls, small.traffic, large.traffic, small.peak, large.peak,
+                        small.cached, large.cached);
+            if (large.calls != small.calls || large.traffic != small.traffic
+                    || large.peak != small.peak || large.peak > 2 * 1024 * 1024)
+                throw std::runtime_error("R19 allocation traffic/retained bound grows with records");
+            if (small.cached > 1 || large.cached > 1)
+                throw std::runtime_error("R19 output data cache grows with the record stream");
+        }
         std::remove(small_path.c_str());
         std::remove(large_path.c_str());
         rmdir(directory.c_str());

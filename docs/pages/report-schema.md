@@ -6,7 +6,8 @@
 meaning and units, and defines the opt-in `pineforge-report/v1` envelope for
 FULL, SUMMARY_ONLY and STREAMED reports. Native C++ mode selection and
 envelope reads are implemented, subject to the eligibility and completion
-limitations below.
+limitations below. A run can also leave the printed report and all of its rows in
+one small binary file: see [The result file](@ref result_file).
 
 @see #pf_report_t for the verbatim struct declaration.
 
@@ -555,6 +556,15 @@ present in exactly this order, matching `REFERENCE_KEYS` in
 `E` and `T` are always enabled. `O`, `V`, `K` carry requested outputs;
 `X` and `H` carry enabled trace/hash recording. The reference counts and digest
 match the complete trailer and engine receipt.
+
+With `--report-sink-format 2` the sink is a [result file](@ref result_file), and
+the same members describe that file. `schema` is `"pineforge-result"` and `version`
+is `1`. `counts` has the names of the tables in the place of the tags: `equity`,
+`trades`, `series`, `events`, `constant`, `trace` and `hashes`. `sha256` is the
+check sum of the file's first `end`. It covers all that the engine wrote, but not
+the printed report, which stands behind it. Such a report has `report_sink` with
+`--report-sink-fd N` too, without `path`; the text form in a descriptor is not named
+in the report.
 
 Every member of `summary` is present:
 

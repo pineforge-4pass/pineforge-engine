@@ -591,7 +591,7 @@ def arena(size):
 
 
 def capture_release(command, args, dest, *, strict=None, inherited=False, jailed=False,
-                    supervised=False, reference_side=False, negative=False):
+                    supervised=False, reference_side=False, negative=False, planned_sink=0):
     dest.mkdir(parents=True)
     scratch = dest / "scratch"
     scratch.mkdir()
@@ -645,7 +645,8 @@ def capture_release(command, args, dest, *, strict=None, inherited=False, jailed
                              "--terminal-status-fd", str(status_fd), "--attempt-id", attempt])
             # It vouches for the run, which no host does yet.
             start = str(ROOT / "tests/report_channel/attested_start.py")
-            env["PF_REPORT_TEST_ATTESTATION"] = "{}"
+            env["PF_REPORT_TEST_ATTESTATION"] = json.dumps(
+                {"planned_sink_bytes": planned_sink} if planned_sink else {})
             if reference_side:
                 command = [sys.executable, "-B", start,
                            str(REFERENCE.with_name("pineforge_report_supervise.py")),
@@ -756,7 +757,7 @@ def release_cases(binary, chart, out):
         announce(path)
     for directory in (REFERENCE.parent, binary.parent):
         for file in ("pineforge_report_supervise.py", "pineforge_report_deadlines.py",
-                     "pineforge_sink_finalize.py", "pf_sink.py", "run_failure_codes.json"):
+                     "pineforge_sink_finalize.py", "pf_sink.py", "pineforge_result_file.py", "run_failure_codes.json"):
             announce(allowed(file, directory))
     args = ["--so", str(existing), "--ohlcv", str(chart), "--input-tf", "1", "--script-tf", "1"]
     old = ["--so", str(legacy), *args[2:]]

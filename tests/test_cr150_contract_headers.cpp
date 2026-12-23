@@ -42,6 +42,17 @@ static_assert(sizeof(pf_report_sink_fd_v1)
 static_assert(std::is_same_v<decltype(&strategy_set_report_sink_fd_v1),
     int (*)(pf_strategy_t, const pf_report_sink_fd_v1*)>);
 
+// The two larger descriptors of a result file begin with the ones above.
+template<class Blocks, class Sink>
+constexpr bool blocks_layout = std::is_standard_layout_v<Blocks>
+    && offsetof(Blocks, sink) == 0 && std::is_same_v<decltype(Blocks::sink), Sink>
+    && offsetof(Blocks, origin) == sizeof(Sink)
+    && offsetof(Blocks, more) == sizeof(Sink) + sizeof(const char*)
+    && offsetof(Blocks, reserved) == sizeof(Sink) + sizeof(const char*) + 4
+    && sizeof(Blocks) == sizeof(Sink) + sizeof(const char*) + 8;
+static_assert(blocks_layout<pf_report_sink_blocks_v1, pf_report_sink_v1>);
+static_assert(blocks_layout<pf_report_sink_fd_blocks_v1, pf_report_sink_fd_v1>);
+
 static_assert(std::is_standard_layout_v<pf_report_sink_receipt_v1>);
 static_assert(sizeof(pf_report_sink_receipt_v1) == 144);
 static_assert(offsetof(pf_report_sink_receipt_v1, struct_size) == 0);

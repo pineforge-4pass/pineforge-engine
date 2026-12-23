@@ -439,6 +439,13 @@ Sockets use `send(..., MSG_NOSIGNAL)`. A FIFO host must ignore SIGPIPE
 closed reader becomes `report_sink_failed`. The library does not change
 process-wide SIGPIPE handling. A successful new inherited-arena attach sets SIGXFSZ to `SIG_IGN` process-wide; detach does not restore it. Hosts relying on their SIGXFSZ handler or default termination must account for this before attaching an arena.
 
+For a [result file](@ref result_file) `report_sink.h` has two larger descriptors,
+`pf_report_sink_blocks_v1` for a path and `pf_report_sink_fd_blocks_v1` for a
+stream. The first member, `sink`, is the descriptor of the text form, with the
+size of the whole in `struct_size` and 2 in `version`. Its address goes to the same
+two setters. The receipt keeps its layout; its `reserved[0]`, which stays 0 for the
+text form, says which tables the file has. A library from before 2.0.0 answers -1.
+
 ## Report sink summary receipt
 
 The additive `strategy_report_sink_diagnostics_v1` query supplies annualization
@@ -967,6 +974,16 @@ the ABI boundary alone is not a claim that every execution path is unchanged.
 If you find yourself reaching for any of these from outside the PineForge
 transpiler (`pineforge-codegen`), you're holding it wrong — file an issue and we'll
 lift the missing surface into the public ABI.
+
+## The header that reads a result file
+
+`<pineforge/result_file.h>` has no `PF_API` declaration. The whole reader is in the header, as `static inline`
+functions for C99 and C++17: a program that uses it needs no library, and none of its structs crosses the border of a
+strategy module. A newer reader is taken by compiling the program again.
+
+[The file](@ref result_file) has versions of its own, one for each kind of block. A reader passes over kinds that it
+doesn't know and refuses a later version of a kind that it knows. So an older program either reads the file of a newer
+engine or says that it can't; it never takes a value for something else.
 
 ## Version macros
 

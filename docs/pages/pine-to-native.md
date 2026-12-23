@@ -1149,7 +1149,7 @@ cmake -S . -B build-kernel -DPINEFORGE_BUILD_SOURCE_LAYER=OFF -DPINEFORGE_BUILD_
 ```
 
 `PINEFORGE_BUILD_SOURCE_LAYER` CMakeLists.txt:43 OFF leaves `libpineforge.a`
-holding exactly the objects of `PineForge::kernel` CMakeLists.txt:194, and
+holding exactly the objects of `PineForge::kernel` CMakeLists.txt:196, and
 every example already links that target, so a source-layer symbol reaching an
 example is a link error in the default build too.
 
@@ -1184,7 +1184,7 @@ is what makes the engine's protected presentation-error string (returned by
 
 Two example modules are built twice — as executables by
 `PINEFORGE_BUILD_EXAMPLES` CMakeLists.txt:37, and as the runner's MODULE
-targets `native_market_example` runner/CMakeLists.txt:272 and `native_selected_example` runner/CMakeLists.txt:278 — from the same sources.
+targets `native_market_example` runner/CMakeLists.txt:304 and `native_selected_example` runner/CMakeLists.txt:310 — from the same sources.
 
 ## Verifying parity {#pine_to_native_parity}
 

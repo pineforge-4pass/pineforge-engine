@@ -171,8 +171,7 @@ def test_decimal_limits_use_the_value_after_leading_zeroes(convert):
 # option that it does not know before it reads an input or loads the library, with exit
 # status 2."
 @pytest.mark.parametrize("option", [
-    ["--report-mode", "FULL"], ["--report-mode", "SUMMARY_ONLY"], ["--report-mode", "STREAMED"],
-    ["--report-sink-format", "1"], ["--report-sink-format", "2"]])
+    ["--report-mode", "FULL"], ["--report-mode", "SUMMARY_ONLY"], ["--report-mode", "STREAMED"]])
 def test_removed_option_is_refused_by_its_name(monkeypatch, option):
     status, failure, stderr, library = ordinary.bars.invoke(
         monkeypatch, "--ohlcv", "unread.csv", *option)

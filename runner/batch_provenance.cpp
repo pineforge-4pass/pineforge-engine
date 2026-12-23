@@ -143,15 +143,30 @@ Value untold_settings(Value& strategy) {
     }
     return resolution;
 }
+Value feed_of(const Inputs& in) {
+    return object({{"canonicalization","pf-ohlcv-barc-le-v1"},{"source_values_sha256",in.chart.digest}});
+}
+Value codegen_of(const Options& o, const Value& digest) {
+    return object({{"version",env("PINEFORGE_CODEGEN_VERSION","unknown")},
+                   {"generated_cpp_sha256",digest},{"transpiled_from_pine",o.transpiled}});
+}
 } // namespace
+
+void set_origin(const Options& o, Inputs& in) {
+    if (!o.cpp.empty()) {
+        // Without the file the sum is missing here, and the fingerprint later.
+        try { in.script = file_sha(o.cpp); } catch (const std::runtime_error&) {}
+    }
+    in.origin = object({{"codegen",codegen_of(o,in.script)},{"feed",feed_of(in)}}).dump();
+}
 
 Value fingerprint(const Options& o, const Inputs& in, const Run& run, const Value& runtime) {
     try {
         auto strategy = seed();
         Value inputs = o.inputs, overrides = o.overrides;
         for (const auto& key : overrides.keys) strategy[key] = overrides.at(key);
-        Value digest;
-        if (!o.cpp.empty()) digest = file_sha(o.cpp);
+        Value digest = in.script;
+        if (!o.cpp.empty() && digest.null()) digest = file_sha(o.cpp);
         Value declared, resolution;
         if (PF_BATCH_OPTION(run.lib, strategy_settings_api_version)) {
             declared = declarations(o, run.settings, inputs);
@@ -160,11 +175,8 @@ Value fingerprint(const Options& o, const Inputs& in, const Run& run, const Valu
             declared = untold_inputs(inputs);
             resolution = untold_settings(strategy);
         }
-        auto feed = object({{"canonicalization","pf-ohlcv-barc-le-v1"},{"source_values_sha256",in.chart.digest}});
-        auto codegen = object({{"version",env("PINEFORGE_CODEGEN_VERSION","unknown")},
-                               {"generated_cpp_sha256",digest},{"transpiled_from_pine",o.transpiled}});
         auto applied = object({{"inputs",inputs},{"overrides",overrides}});
-        auto provenance = object({{"engine",engine_version(run.lib)},{"feed",feed},{"codegen",codegen},
+        auto provenance = object({{"engine",engine_version(run.lib)},{"feed",feed_of(in)},{"codegen",codegen_of(o,digest)},
             {"strategy",strategy},{"inputs",declared},{"applied",applied},{"runtime",runtime}});
         if (!resolution.keys.empty()) provenance["strategy_resolution"] = std::move(resolution);
         if (o.selected) provenance["schema_version"] = 2;

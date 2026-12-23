@@ -12,11 +12,9 @@ import csv
 import json
 import os
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 import tempfile
-from unittest import mock
 
 
 def require(condition: bool, message: str) -> None:
@@ -50,8 +48,7 @@ def main() -> None:
     require(len(population) == expected["input_bars"], "fixture bar population changed")
     require(options.module.is_file(), f"required real legacy provider missing: {options.module}")
     command = [
-        sys.executable, "-B", str(Path(__file__).resolve()), "--run-json", str(options.runner),
-        "--so", str(options.module),
+        sys.executable, "-B", str(options.runner), "--so", str(options.module),
         "--ohlcv", str(feed), "--input-tf", "1", "--script-tf", "1",
     ]
     with tempfile.TemporaryDirectory(prefix="o1-contract-") as temporary:
@@ -103,13 +100,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "--run-json":
-        runner = Path(sys.argv[2]).resolve()
-        sys.argv = [str(runner), *sys.argv[3:]]
-        sys.path.insert(0, str(runner.parent))
-        # Preserve the complete JSON, including elapsed_seconds, when
-        # comparing two executions of the real populated legacy provider.
-        with mock.patch("time.time", return_value=10.0):
-            runpy.run_path(str(runner), run_name="__main__")
-    else:
-        main()
+    main()

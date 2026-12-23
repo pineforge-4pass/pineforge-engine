@@ -29,7 +29,7 @@ ENV_NAMES = {
 }
 HARNESS_FILES = (
     "run_json.py", "pf_bars.py", "pf_sink.py", "pineforge_sink_finalize.py",
-    "pineforge_sink_to_json.py", "replay_rq_support.py",
+    "pineforge_result_file.py", "pineforge_sink_to_json.py", "replay_rq_support.py",
     "request_feed_inventory.py", "bind_compiled_inventory.py",
     "selected_window_plan.py", "selected_window_report.py",
 )

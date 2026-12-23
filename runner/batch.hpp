@@ -54,6 +54,8 @@ string sha(string_view bytes);
 string real(double value);
 double round4(double value);
 void write_all(int fd, string_view bytes);
+// Takes a text piece by piece.
+using Write = std::function<void(string_view)>;
 
 // Parallel key/value vectors keep insertion order and store array items without keys.
 struct Value {
@@ -139,6 +141,7 @@ struct Options {
     std::optional<std::uint64_t> chart_bars, aux_bars; // a plan takes them in place of a file
     std::optional<std::uint64_t> area; // the size of a scratch area that the caller has made
     bool rows_out = false; // the rows of the report go to a descriptor of the caller
+    bool blocks = false;   // the sink gets a result file, whose rows nobody here reads again
     int sink_fd = -1, output = -1;
     std::shared_ptr<SinkWriter> private_writer;
     bool contained() const { return container_auto || container_limit; }
@@ -209,6 +212,9 @@ struct Inputs {
         const auto at = csv_rows.find(path);
         return at == csv_rows.end() ? 0 : static_cast<std::size_t>(at->second);
     }
+    // For the head of a result file: where the run comes from, and the sum of its generated source.
+    string origin;
+    Value script;
 };
 // expected: the rows of a CSV file if they are counted, else 0. The array for the bars gets that much room.
 Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected,
@@ -245,14 +251,14 @@ void note_price_step(const Library&, Inputs&);
 class Column {
 public:
     // Hands every row to its argument.
-    using Reading = std::function<void(const std::function<void(string_view)>&)>;
+    using Reading = std::function<void(const Write&)>;
 private:
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file_{nullptr, &std::fclose};
     // Without a file. A full piece stays where it is, so the text is there once.
     vector<string> pieces_;
     // Or the rows stay with the engine. They are only counted here, and read again at the end.
     Reading again_;
-    std::uint64_t bytes_ = 0; // of these rows; of those in a file only beside a limit
+    std::uint64_t bytes_ = 0; // of these rows, and of those in a file
 public:
     static constexpr std::size_t piece_bytes = 16 * 1024;
     std::size_t size = 0;
@@ -263,8 +269,8 @@ public:
     void append_rows(string_view rows, std::size_t count); // each with a comma behind it
     void rewind();
     Value read();
-    void publish(int fd);
-    std::uint64_t published() const; // bytes, of a file only beside a limit
+    void publish(const Write& write); // all rows, each time
+    std::uint64_t published() const;  // the bytes of that
 };
 struct Report {
     string start, middle, end;
@@ -274,13 +280,14 @@ struct Report {
     // The lists of the recorded outputs come behind the end, each with the text after it.
     vector<std::pair<Column, string>> lists;
     std::optional<int64_t> closed; // trades, without those still open at the end
+    Value sink; // what it says about its result file, whose last block says the same
     // The bars, the library and the run, for a list whose rows are still with the engine. The
     // last one is freed first.
     std::array<std::shared_ptr<void>, 3> run;
     explicit Report(const string& dir) : trades(dir), equity(dir) {}
     string& tail() { return lists.empty() ? end : lists.back().second; }
-    void publish(int fd);
-    std::uint64_t bytes() const; // that publish() writes
+    void publish(const Write& write); // the same text each time
+    std::uint64_t bytes() const;      // of that text
 };
 struct Capture {
     string primary, companion;
@@ -289,7 +296,9 @@ struct Capture {
     Capture() = default;
     Capture(const Capture&) = delete;
     ~Capture();
-    void configure(const Options&, const Library&, pf_strategy_t, bool body);
+    void configure(const Options&, const Library&, pf_strategy_t, bool body, const string& origin);
+    // Adds the report and the last block to a result file, and lets go of it.
+    void finish(Report& report);
 };
 void check_engine_status(const Library&, pf_strategy_t, const Failure* fallback = nullptr);
 struct Wire {
@@ -389,6 +398,8 @@ struct Window {
 Value report_shape(std::size_t points, std::size_t trades);
 void check_window(const Value&, const Value&, const Value&, const Rows&);
 Value fingerprint(const Options&, const Inputs&, const Run&, const Value& runtime);
+// The script and the bars as the fingerprint names them, before the run begins.
+void set_origin(const Options&, Inputs&);
 Report assemble(const Options&, const Inputs&, const Run&, double elapsed, const Value& samples, Phases&);
 Report execute(Options&, Clock&, Phases&, Window&);
 } // namespace pineforge::batch

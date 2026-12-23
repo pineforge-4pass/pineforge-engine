@@ -567,7 +567,7 @@ non-command certificates exactly.
 
 These formulas apply to the EngineRecorded streamed invocation. The
 selected recorder appends its anchor and selected observations in one
-writer (`equity_scratch` at `src/engine_report.cpp:1881` and `:2117`),
+writer (`equity_scratch` at `src/engine_report.cpp:1885` and `:2122`),
 and capture transfers that writer as `metric_curve` instead of copying
 its prefix (`src/native_execution_consumer.cpp:15729`).
 HostRecorded array presentation and a second full curve are outside this
@@ -642,26 +642,26 @@ nX = S*tracePerBar + traceFixed            if trace else 0
 nH = S*hashesPerBar + hashesFixed          if hashes else 0
 ```
 
-K is at most one by `src/report_sink_writer.cpp:722`. The compiler can
+K is at most one by `expect_constants` (`src/report_sink_format.hpp:167-169`). The compiler can
 tighten other counts only with a proof; finite E/T does not bound event
 or trace calls made inside an unknown loop.
 
 Safe signed JSON integers use <=17 characters, hash64 is 18 quoted
 characters, and f64 conservatively uses <=64 characters: the formatter
-`f64` at `src/report_sink_writer.cpp:318` (its worker `real` at `src/report_sink_writer.cpp:73`) builds scientific output with a fixed
+`f64` at `src/report_sink_writer.cpp:197` (its worker `real` at `src/report_sink_writer.cpp:43`) builds scientific output with a fixed
 buffer then performs bounded exponent relayout. Each input string byte
 becomes at most six JSON bytes, plus two quotes; see
 `src/report_sink_writer.cpp:126`. Counting delimiters and the LF gives:
 
 | Tag | Maximum line bytes, before taking the hard ceiling | Builder |
 | --- | --- | --- |
-| E | 154 | `src/report_sink_writer.cpp:643` |
+| E | 154 | `src/report_sink_writer.cpp:377` |
 | T | 675 + 12*L + 6*commentBytes | `src/report_sink_writer.cpp:664` |
 | O | 60 + 65*seriesSlots | `src/report_sink_writer.cpp:686` |
-| V | 239 + 6*messageBytes | `src/report_sink_writer.cpp:699` |
-| K | 6 + 65*constantSlots | `src/report_sink_writer.cpp:719` |
-| X | 110 + 6*traceNameBytes | `src/report_sink_writer.cpp:728` |
-| H | 25 | `src/report_sink_writer.cpp:857` |
+| V | 239 + 6*messageBytes | `src/report_sink_writer.cpp:432` |
+| K | 6 + 65*constantSlots | `src/report_sink_writer.cpp:551` |
+| X | 110 + 6*traceNameBytes | `src/report_sink_writer.cpp:561` |
+| H | 25 | `src/report_sink_writer.cpp:570` |
 
 For variable-width rows use min(expression,1048576). Missing comment,
 message or trace-name byte proofs use the existing full-line ceiling,

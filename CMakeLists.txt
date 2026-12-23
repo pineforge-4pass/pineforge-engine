@@ -167,6 +167,8 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/timezone.cpp
     src/native_calendar.cpp
     src/report_sink_writer.cpp
+    src/report_sink_blocks.cpp
+    src/report_sink_output.cpp
     src/sha256.cpp
     src/bar_csv.cpp
     src/native_run_spec.cpp
