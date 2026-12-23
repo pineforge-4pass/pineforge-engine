@@ -184,7 +184,7 @@ void test_slot_lookahead_on_depends_on_sub_bar_count() {
 }
 
 // ---- Partial-eval harness (lines 380-381) ----
-// HTF request.security with lookahead_on=true. Each input bar inside an
+// HTF request.security with lookahead_on=true. In a live run each input bar inside an
 // aggregation group that does NOT complete the HTF bar must trigger a
 // partial (is_complete=false) evaluate_security call.
 struct PartialEvalHarness : public pineforge::source::PineStrategyHost {
@@ -209,8 +209,10 @@ struct PartialEvalHarness : public pineforge::source::PineStrategyHost {
     void on_source_bar(const Bar&) override {}
 };
 
-// 4. Eight 15m input bars => two complete 60m HTF bars. With lookahead_on
-//    each group emits 3 partials + 1 complete, so 6 partials + 2 completes.
+// 4. Eight 15m input bars => two 60m chart bars, and a request of the chart's
+//    own timeframe. Over history it takes each chart bar once, whole. A live
+//    run also shows the bar that still forms: with lookahead_on each group
+//    emits 3 partials + 1 complete, so 6 partials + 2 completes.
 //    The partial close tracks the running aggregate close (== the latest
 //    input bar's close at the time, since each input bar's close becomes
 //    the partial bar's close). We pin both the counts and the per-step
@@ -222,9 +224,15 @@ void test_htf_lookahead_emits_partial_evals() {
         double c = 100.0 + i;  // closes 100..107
         bars.push_back({c, c, c, c, 10.0, static_cast<int64_t>(i) * 900000});
     }
-    strat.run(bars.data(), static_cast<int>(bars.size()),
-              "15", "60", false, 4, MagnifierDistribution::ENDPOINTS);
-    assert(strat.last_error().empty());
+    PartialEvalHarness history;
+    history.run(bars.data(), static_cast<int>(bars.size()), "15", "60");
+    assert(history.last_error().empty());
+    assert((history.dispatches == std::vector<std::pair<double, bool>>{{103.0, true}, {107.0, true}}));
+
+    bool taken = strat.stream_begin(bars.data(), 1, "15", "60");
+    for (std::size_t i = 1; i < bars.size(); ++i) taken = strat.stream_push_bar(bars[i]) && taken;
+    taken = strat.stream_end() && taken;
+    assert(taken && strat.last_error().empty());
 
     // 8 input bars -> 8 dispatches (one per fed input bar).
     assert(strat.dispatches.size() == 8);
