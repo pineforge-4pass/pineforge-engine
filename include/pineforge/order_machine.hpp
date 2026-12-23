@@ -2209,6 +2209,9 @@ private:
     struct Withdrawals;
 
     Market market_;
+    // The last two prices that mark() has put on their tick.
+    struct Marked { double price = std::numeric_limits<double>::quiet_NaN(), tick = 0; };
+    mutable Marked marked_[2];
     PriceSteps grid_;
     Rank rank_;
     Money* money_;

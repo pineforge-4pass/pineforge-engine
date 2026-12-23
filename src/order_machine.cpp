@@ -1103,10 +1103,16 @@ bool Machine::erase_covers(Predicate drop) {
 }
 
 double Machine::mark(double price) const {
+    if (!(market_.tick > 0)) return price;
+    // A walk asks again and again for the price it comes to and for the one it has left.
+    for (const auto& last : marked_)
+        if (price == last.price) return last.tick;
 #ifndef NDEBUG
     if (auto* work = order_action::TradeWork::active) ++work->marks;
 #endif
-    return order_action::nearest_tick(price, market_.tick, 0).mark;
+    marked_[1] = marked_[0];
+    marked_[0] = {price, order_action::nearest_tick(price, market_.tick, 0).mark};
+    return marked_[0].tick;
 }
 
 Price Machine::trigger(Price price, Side side, const Instruction& terms) const {
