@@ -676,6 +676,12 @@ and a sum that meets such a value is `null` as well.
 A trade's `qty` is not a calculated value: `pineforge-run` and `run_json.py`
 print no trade without it and fail with `report_result_invalid`.
 
+The names and comments of a trade are not in this struct and not in the JSON
+report. A C host reads them with `strategy_closed_trade_entry_id`,
+`strategy_closed_trade_exit_id`, `strategy_closed_trade_entry_comment` and
+`strategy_closed_trade_exit_comment`. `pineforge-run --trade-text PATH` writes
+them to a file of their own.
+
 For path and fd report sinks, an `E` record with nonfinite `equity` or
 `open_profit` is written with `null` in that column.
 The v1 E descriptor keeps the nullable `f64?` for byte

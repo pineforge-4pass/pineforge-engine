@@ -17,12 +17,12 @@
 namespace pineforge {
 namespace report {
 
-// A separate finished-report stream. read_capacity is a transfer quantum,
-// supplied explicitly; it never limits a field, record or complete stream.
-// Write must consume every supplied byte or throw. No execution state changes.
-template<class Write>
+// A separate finished-report stream. read_capacity is a transfer quantum, supplied explicitly;
+// it never limits a field, record or complete stream. Write must consume every supplied byte or
+// throw. No execution state changes. The source is asked for a text's size before it is read.
+template<class Write, class Source>
 void write_trade_text_companion_to(Write&& write, std::string_view run_id,
-                                    const TradeSourceV1& source,
+                                    const Source& source,
                                     std::size_t read_capacity) {
     if (!read_capacity) throw std::invalid_argument("trade text read capacity must be positive");
     std::vector<char> buffer(read_capacity);

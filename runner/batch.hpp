@@ -115,6 +115,7 @@ struct Options {
     string so, chart, cpp, info, index, input_tf, script_tf, zone, distribution = "endpoints";
     string aux_feed, aux_input_tf;
     string sink, replay_path, identity, directory;
+    string trade_text;            // a file of its own for the names and comments of the trades
     std::optional<bool> magnify;  // empty: not given, so the script's declaration counts
     bool weighted = false, transpiled = false, replay = false;
     bool binary = false, verify = true, bench = false;
@@ -352,6 +353,8 @@ struct Run {
     void release();
     void check_status() const;
 };
+// Writes the file of --trade-text, once the run is over.
+void write_trade_text(const Options&, const Run&);
 // What a run recorded. Every value goes into the column of its list as soon as
 // its row is read. The manifest, the constants and the horizontal lines stay in
 // memory: they do not grow with the run.

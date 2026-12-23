@@ -525,7 +525,8 @@ The engine implementers and the hosting layer **MUST** retain the following froz
 The finished-report text companion is an independent JSONL channel with
 schema `pf-trade-text`, version 1. It is off by default. The live runner
 enables it with `run --trade-text PATH`; PATH must be new and must not overlap
-an input or ledger artifact. The option does not change the primary report,
+an input or ledger artifact. The batch runner has the same option,
+`pineforge-run --trade-text PATH`. The option does not change the primary report,
 stdout, sink-v1, legacy structs or continuation state. A successful run with
 the option absent performs no companion reads or writes.
 
@@ -549,8 +550,9 @@ Both indices and incarnations are unsigned decimal integers. All four text
 fields are present, including empty strings. Numeric-looking text is always
 a string and is never parsed, rounded or reformatted.
 
-The caller supplies the run ID. The runner uses the report's deployment ID,
-a colon, and its final decimal `inputs_committed` cursor. Consumers join
+The caller supplies the run ID. The live runner uses the report's deployment ID,
+a colon, and its final decimal `inputs_committed` cursor. The batch runner uses the
+text of its `--run-id`, empty without it. Consumers join
 against that deployment/cursor's report and the row index, checking the
 incarnation and IDs as well. The channel describes that finished invocation's
 report generation; it does not combine generations or emit per-input deltas.
@@ -590,13 +592,15 @@ null buffer with positive capacity throws `std::invalid_argument`.
 `EngineReportTradeSourceV1` uses the existing public report row accessors to
 include the range-end suffix. Both adapters borrow a generation: their owners
 must remain alive and unmodified. Existing retired-history refusals propagate.
+The batch runner has no engine of its own. It reads the same rows through the
+`strategy_closed_trade_*` functions of the strategy library.
 The adapters reuse owning getters and may temporarily allocate a whole field
 or row; bounded caller transfers do not establish a bounded allocation claim.
 
 There is no field, record, line or aggregate size cap on this channel.
 The writer takes an explicit positive read capacity without a default; it is
-a transfer quantum, never an admission limit or truncation threshold. The
-runner passes 4096 bytes. Text can span arbitrarily many reads, and the
+a transfer quantum, never an admission limit or truncation threshold. Both
+runners pass 4096 bytes. Text can span arbitrarily many reads, and the
 writer carries incomplete UTF-8 sequences between them. The primary sink's
 existing limits and bytes remain frozen.
 

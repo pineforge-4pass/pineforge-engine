@@ -1586,3 +1586,15 @@ if(PINEFORGE_BUILD_BATCH_RUNNER AND PINEFORGE_BUILD_TESTS)
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_scan.py
             $<TARGET_FILE:test_batch_scan>)
 endif()
+
+# The names and comments of the trades in a file of their own (--trade-text of the batch runner).
+if(PINEFORGE_BUILD_BATCH_RUNNER AND PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
+    add_library(batch_trade_text_strategy MODULE ${PROJECT_SOURCE_DIR}/tests/batch_trade_text_strategy.cpp)
+    target_link_libraries(batch_trade_text_strategy PRIVATE PineForge::pineforge)
+    target_compile_options(batch_trade_text_strategy PRIVATE -ffp-contract=off)
+    foreach(case rows refusals)
+        add_test(NAME test_batch_trade_text_${case}
+            COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_trade_text.py
+                ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_trade_text_strategy>)
+    endforeach()
+endif()

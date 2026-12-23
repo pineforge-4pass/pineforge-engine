@@ -50473,7 +50473,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace report #1",
-    "template < class Write > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const TradeSourceV1 & source , std :: size_t read_capacity ) #1"
+    "template < class Write , class Source > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const Source & source , std :: size_t read_capacity ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < char >",
@@ -50485,7 +50485,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace report #1",
-    "template < class Write > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const TradeSourceV1 & source , std :: size_t read_capacity ) #1",
+    "template < class Write , class Source > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const Source & source , std :: size_t read_capacity ) #1",
     "const auto text = [ & ] ( LogicalIndexV1 index , TradeTextV1 field ) #1"
    ],
    "cls": "decl",
@@ -50498,7 +50498,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace report #1",
-    "template < class Write > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const TradeSourceV1 & source , std :: size_t read_capacity ) #1",
+    "template < class Write , class Source > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const Source & source , std :: size_t read_capacity ) #1",
     "const auto text = [ & ] ( LogicalIndexV1 index , TradeTextV1 field ) #1",
     "while ( offset < length ) #1"
    ],
@@ -50512,7 +50512,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace report #1",
-    "template < class Write > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const TradeSourceV1 & source , std :: size_t read_capacity ) #1",
+    "template < class Write , class Source > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const Source & source , std :: size_t read_capacity ) #1",
     "const auto text = [ & ] ( LogicalIndexV1 index , TradeTextV1 field ) #1",
     "while ( offset < length ) #1"
    ],
@@ -50526,7 +50526,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace report #1",
-    "template < class Write > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const TradeSourceV1 & source , std :: size_t read_capacity ) #1",
+    "template < class Write , class Source > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const Source & source , std :: size_t read_capacity ) #1",
     "const auto text = [ & ] ( LogicalIndexV1 index , TradeTextV1 field ) #1",
     "while ( offset < length ) #1"
    ],
@@ -50540,7 +50540,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace report #1",
-    "template < class Write > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const TradeSourceV1 & source , std :: size_t read_capacity ) #1",
+    "template < class Write , class Source > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const Source & source , std :: size_t read_capacity ) #1",
     "+ + index ) #1"
    ],
    "cls": "temp",
@@ -50553,7 +50553,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace report #1",
-    "template < class Write > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const TradeSourceV1 & source , std :: size_t read_capacity ) #1",
+    "template < class Write , class Source > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const Source & source , std :: size_t read_capacity ) #1",
     "+ + index ) #1"
    ],
    "cls": "temp",
@@ -50566,7 +50566,7 @@
    "scope": [
     "namespace pineforge #1",
     "namespace report #1",
-    "template < class Write > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const TradeSourceV1 & source , std :: size_t read_capacity ) #1"
+    "template < class Write , class Source > void write_trade_text_companion_to ( Write && write , std :: string_view run_id , const Source & source , std :: size_t read_capacity ) #1"
    ],
    "cls": "temp",
    "spelling": "std :: to_string ( . . . )",

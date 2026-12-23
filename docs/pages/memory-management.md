@@ -288,9 +288,9 @@ sizes. With `--memory-limit M` they get up to M bytes: `auto` and
 Both programs count the [jailed profile](#memory_closed). `pineforge-run` cannot
 combine the plan, the limit, the [limit for a container](#memory_container), the
 [record](#memory_record) or
-[`--work-file-limit auto`](#memory_work_files) with `--bench`, `--report-replay` or
-`--metrics-only`. Its plan also refuses `--report-sink-fd`, `--capabilities-json`
-and `--validate-window-only`. `run_json.py` refuses the plan
+[`--work-file-limit auto`](#memory_work_files) with `--bench`, `--report-replay`,
+`--metrics-only` or `--trade-text`. Its plan also refuses `--report-sink-fd`,
+`--capabilities-json` and `--validate-window-only`. `run_json.py` refuses the plan
 together with `--validate-window-only` or `--run-phase-fd`.
 
 A strategy library can be too old to count its memory. A run with a limit or with

@@ -59,6 +59,28 @@ without their own feed can use the supplied daily bars. A period with no
 matching bar keeps its chart aggregate. `applied_runtime.own_feeds` records
 the count, first and last timestamps and values digest for each supplied timeframe.
 
+## Batch runner names and comments
+
+A trade in the report of `pineforge-run` has no names and no comments. With
+`--trade-text PATH` the program writes them to a file of their own: the entry ID, the
+exit ID, the entry comment and the exit comment of every trade, also of a lot that is
+still open at the end. The file has the same form as that of
+`pineforge-live run --trade-text PATH` ([below](#cumulative-reports)). The report stays
+the same. Row 0 of the file is the first trade of the report, `n` 1, and so on, and both
+have the same `entry_incarnation`. The run ID in the file is the text of `--run-id`, or
+empty without it.
+
+The path must be new, and its folder must exist and be writable. Otherwise the run is
+refused before a bar is read. The file is written when the run is over, before the
+report. Use it only when it has its closing line and the program ended with status 0.
+
+The engine can drop the trades that it has sent to a report sink. So a run with this
+option has no sink and keeps the rows of its report until the end. It can't be combined
+with `--report-sink`, `--report-sink-fd`, a report channel, `--metrics-only` or the
+jailed profile. It also refuses a memory plan, a memory record and a limit for the
+process or the container, because these rows have no number there. When you need the
+texts, run once more without them: without the sink, the channel or the limit.
+
 ## Cumulative reports
 
 ```sh

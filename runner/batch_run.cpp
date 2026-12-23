@@ -596,6 +596,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         if (o.selected) window.verify(run);
         note_price_step(run.lib, inputs);
         Report result = assemble(o,inputs,run,elapsed,samples,phases);
+        if (!o.trade_text.empty()) write_trade_text(o,run);
         if (registration.observe) {
             auto fn = std::exchange(registration.observe,nullptr);
             check(!fn(run.state,nullptr), "observer removal failed");

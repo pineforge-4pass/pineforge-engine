@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
+#include "trade_text_writer.hpp"
 #include <cerrno>
 #include <dirent.h>
 #include <fcntl.h>
@@ -23,7 +24,7 @@ struct WorkFiles {
     static constexpr std::uint64_t step = 15 * 64 * 1024;
     std::optional<std::uint64_t> limit;
     std::set<std::pair<dev_t, ino_t>> callers; // open before the run
-    std::array<string, 2> sinks;               // the files of the library that have a path
+    std::array<string, 3> sinks;               // the files that have a path: two of the library and --trade-text
     std::uint64_t unseen = step, peak = 0;
 
     static void each_open(const std::function<void(const struct stat&)>& take) {
@@ -330,6 +331,8 @@ void Capture::configure(const Options& o, const Library& lib, pf_strategy_t stat
         get = nullptr;
     }
 #endif
+    // A sink lets the engine drop the trades that it has sent there. The names for --trade-text are
+    // read when the run is over, so that run has no sink.
     if (o.sink_fd >= 0) {
         auto send = PF_BATCH_OPTION(lib,strategy_set_report_sink_fd_v1);
         if (!version || !send || !get || !PF_BATCH_OPTION(lib,strategy_report_sink_summary_v1) ||
@@ -344,7 +347,7 @@ void Capture::configure(const Options& o, const Library& lib, pf_strategy_t stat
             check_engine_status(lib,state);
             throw Failure("report sink fd setup failed","report_sink_failed",object({{"reason","sink_io"}}));
         }
-    } else if (!o.jailed && o.metrics.empty() && (version || set || get)) {
+    } else if (!o.jailed && o.metrics.empty() && o.trade_text.empty() && (version || set || get)) {
         check(version && set && get && version() == 1, "incompatible report sink ABI");
         if (o.supervised)
             throw Failure("the supervised internal sink handoff is unavailable",
@@ -379,7 +382,54 @@ void Capture::configure(const Options& o, const Library& lib, pf_strategy_t stat
         check(!PF_BATCH_API(lib, strategy_set_report_replay_v1)(state, companion.c_str(), o.identity.c_str()),
               "the fresh strategy refused report replay");
     }
-    work_files.sinks = {primary, companion};
+    work_files.sinks = {primary, companion, o.trade_text};
+}
+
+namespace {
+// The trades of the report, each with the names that its library shows.
+class FinishedTrades {
+    const Run& run_;
+    const std::array<decltype(&strategy_closed_trade_entry_id), 4> texts_; // in the order of TradeTextV1
+    const decltype(&strategy_closed_trade_entry_incarnation) incarnation_;
+    mutable string_view text_; // the library keeps it until the run is freed
+public:
+    explicit FinishedTrades(const Run& run)
+        : run_(run), texts_{PF_BATCH_API(run.lib, strategy_closed_trade_entry_id),
+                            PF_BATCH_API(run.lib, strategy_closed_trade_entry_comment),
+                            PF_BATCH_API(run.lib, strategy_closed_trade_exit_id),
+                            PF_BATCH_API(run.lib, strategy_closed_trade_exit_comment)},
+          incarnation_(PF_BATCH_API(run.lib, strategy_closed_trade_entry_incarnation)) {}
+    std::uint64_t size() const { return static_cast<std::uint64_t>(run_.report.trades_len); }
+    report::TradeRowV1 at(std::uint64_t row) const {
+        report::TradeRowV1 trade;
+        trade.entry_incarnation = incarnation_(run_.state, static_cast<int>(row));
+        return trade;
+    }
+    std::uint64_t text_size(std::uint64_t row, report::TradeTextV1 field) const {
+        const char* text = texts_.at(static_cast<std::size_t>(field))(run_.state, static_cast<int>(row));
+        if (!text) throw std::runtime_error("the library has no names for trade " + std::to_string(row + 1));
+        text_ = text;
+        return text_.size();
+    }
+    std::size_t read_text(std::uint64_t, report::TradeTextV1, std::uint64_t from, char* out, std::size_t room) const {
+        return text_.copy(out, room, static_cast<std::size_t>(from));
+    }
+};
+}
+void write_trade_text(const Options& o, const Run& run) {
+    const auto failed = [&] {
+        return Failure("cannot write " + o.trade_text + ": " + std::strerror(errno), "report_sink_failed",
+                       object({{"reason","sink_io"}}));
+    };
+    const int fd = ::open(o.trade_text.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) throw failed();
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> file(::fdopen(fd, "wb"), &std::fclose);
+    check(bool(file), "cannot open the file of --trade-text");
+    report::write_trade_text_companion_to([&](string_view bytes) {
+        if (work_files.limit) work_files.admit(bytes.size(), bytes.size());
+        if (std::fwrite(bytes.data(), 1, bytes.size(), file.get()) != bytes.size()) throw failed();
+    }, o.identity, FinishedTrades(run), 4096);
+    if (std::fclose(file.release())) throw failed();
 }
 void Capture::finish(Report& report) {
     auto sink = writer;

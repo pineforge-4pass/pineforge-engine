@@ -263,8 +263,8 @@ std::optional<std::uint64_t> system_limit() {
 // container. Only a run that could take the limit of a container is looked at.
 void look_at_files(const Options& o) {
     if (o.contained() || o.work_limited() || o.memory_plan || o.jailed || o.capabilities || o.validate_only ||
-        o.bench || o.replay || !o.metrics.empty() || o.supervised || std::getenv("PF_SCRATCH_ARENA_FD") ||
-        env("PF_RUN_QUOTA_MODE") == "managed") return;
+        o.bench || o.replay || !o.metrics.empty() || !o.trade_text.empty() || o.supervised ||
+        std::getenv("PF_SCRATCH_ARENA_FD") || env("PF_RUN_QUOTA_MODE") == "managed") return;
     const auto size = o.process_limited() ? std::nullopt : system_limit();
     if (!o.process_limited() && !size) return;
     string folder = o.directory;
@@ -279,6 +279,22 @@ void look_at_files(const Options& o) {
     std::fprintf(stderr, "pineforge-run: the container has %s, and the files of this run count in it, because "
                  "they are memory too; %s auto, or %s=auto, keeps the run and its files inside\n",
                  in_mib(*size).c_str(), container_option, container_name);
+}
+// The file is written when the run is over, so all that can stand in its way is looked at first.
+void check_trade_text(const Options& o) {
+    if (o.jailed) invalid_request("error: --profile jailed refuses --trade-text: a jailed run writes no file");
+    if (!o.sink.empty() || o.sink_fd >= 0 || o.supervised)
+        invalid_request("error: --trade-text cannot be combined with --report-sink, --report-sink-fd or a report "
+                        "channel: the engine can drop the trades that it has sent there; write the texts in a run "
+                        "of its own, without them", 2);
+    namespace fs = std::filesystem;
+    std::error_code error;
+    const auto file = fs::absolute(o.trade_text), folder = file.parent_path();
+    if (fs::exists(fs::symlink_status(file, error)) || (!o.replay_path.empty() &&
+        fs::weakly_canonical(file) == fs::weakly_canonical(fs::absolute(o.replay_path))))
+        invalid_request("error: --trade-text requires a new output path", 2);
+    if (!fs::is_directory(folder, error) || ::access(folder.c_str(), W_OK | X_OK))
+        invalid_request("error: --trade-text parent directory must exist and be writable", 2);
 }
 Options options(int argc, char** argv, int output, bool supervised,
                 const std::shared_ptr<SinkWriter>& sink) {
@@ -411,6 +427,10 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--report-sink") o.sink = arg();
         else if (key == "--report-replay") o.replay = true;
         else if (key == "--report-replay-sink") { o.replay = true; o.replay_path = arg(); }
+        else if (key == "--trade-text") {
+            o.trade_text = equals == token.npos && i+1 == argc ? string() : arg();
+            if (o.trade_text.empty()) invalid_request("error: --trade-text path must not be empty", 2);
+        }
         else if (key == "--spill-dir") o.directory = std::filesystem::absolute(arg()).string();
         else if (key == "--run-id") o.identity = arg();
         else if (key == "--report-sink-format") {
@@ -473,8 +493,9 @@ Options options(int argc, char** argv, int output, bool supervised,
     }
     if (o.blocks && o.sink.empty() && !o.rows_out && !o.capabilities)
         invalid_request("error: --report-sink-format 2 requires --report-sink PATH or --report-sink-fd N",2);
+    if (!o.trade_text.empty()) check_trade_text(o);
     if (!o.metrics.empty() && (o.selected || o.bench || o.outputs || o.capabilities || o.sink_fd >= 0 ||
-        !o.index.empty() || !o.sink.empty() ||
+        !o.index.empty() || !o.sink.empty() || !o.trade_text.empty() ||
         !o.inventory.empty() || o.phase_fd >= 0 || !o.window.keys.empty()))
         throw Unsupported("--metrics-only combination");
     constexpr auto process_name = "PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES";
@@ -508,6 +529,7 @@ Options options(int argc, char** argv, int output, bool supervised,
             {o.bench, "--bench: it repeats the run"},
             {o.replay, "--report-replay: the engine keeps rows for it that have no number"},
             {!o.metrics.empty(), "--metrics-only: the engine keeps the report rows, which have no number"},
+            {!o.trade_text.empty(), "--trade-text: the engine keeps the report rows, which have no number"},
             {o.capabilities, "--capabilities-json"}, {o.validate_only, "--validate-window-only"},
             {o.memory_plan && o.sink_fd >= 0, "--report-sink-fd: a plan writes no rows"},
             {shared && supervised, "a report channel: it keeps files of its own"},
@@ -520,7 +542,9 @@ Options options(int argc, char** argv, int output, bool supervised,
                                      o.contained() ? container_option :
                                      o.limited() ? "the process memory limit" :
                                      o.memory_record ? "the memory record" : "--work-file-limit auto")
-                                     + " cannot be combined with " + reason, 2);
+                                     + " cannot be combined with " + reason
+                                     + (string(reason).rfind("--trade-text", 0) == 0
+                                            ? "; run without the limit when you need the texts" : ""), 2);
     }
     if (o.container_auto) {
         o.container_limit = system_limit();
