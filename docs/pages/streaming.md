@@ -75,6 +75,14 @@ batch knows from the next bar that the period is over. A stream has no such bar
 yet, and refuses it when it comes, because bars could have been lost before it. So
 give the list (`session_holidays`, `session_corrections`) before the stream begins.
 
+For overnight hours such as `1800-1700`, supply the exchange's trading days
+before #strategy_stream_begin. Include days off with #strategy_add_syminfo_session_holiday.
+If only the evening trades, a backtest can see that the following day had no
+bars and count the evening toward the next date with daytime trading. Without
+the calendar, a live run uses the date due by the usual hours: it cannot know
+that the day will be quiet. The trading date, day, week or month boundaries
+and `session.isfirstbar` can then differ.
+
 This is the runtime model used by a continuously running strategy:
 
 1. Call #strategy_stream_begin with every confirmed historical input bar.
