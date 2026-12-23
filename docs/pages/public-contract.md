@@ -414,9 +414,9 @@ two headers:
 | `include/pineforge/selected_window.h` | `pf_selected_window_version` (`include/pineforge/selected_window.h:61`) | Selected-window ABI version, currently 1. |
 | `include/pineforge/selected_window.h` | `strategy_set_selected_window_v1` (`include/pineforge/selected_window.h:84`) | Copy pending bounds, or clear selection with a null descriptor, for the next admitted generation. |
 | `include/pineforge/selected_window.h` | `strategy_selected_window_counts_v1` (`include/pineforge/selected_window.h:99`) | Read counts belonging to the latest attempt's successful selected Results generation. |
-| `include/pineforge/selected_window_plan.h` | `pf_selected_plan_version` (`include/pineforge/selected_window_plan.h:117`) | Planner bridge version, currently 1. |
-| `include/pineforge/selected_window_plan.h` | `pf_plan_selected_primary_v1` (`include/pineforge/selected_window_plan.h:134`) | Plan one request over primary rows, without loading or running a strategy. |
-| `include/pineforge/selected_window_plan.h` | `pf_plan_selected_primary_with_days_v1` (`include/pineforge/selected_window_plan.h:167`) | The same plan for a market that lists days off, hours of single dates or trading days, and for a chart of several days made from other bars. Older planner libraries lack it. |
+| `include/pineforge/selected_window_plan.h` | `pf_selected_plan_version` (`include/pineforge/selected_window_plan.h:130`) | Planner bridge version, currently 1. |
+| `include/pineforge/selected_window_plan.h` | `pf_plan_selected_primary_v1` (`include/pineforge/selected_window_plan.h:147`) | Plan one request over primary rows, without loading or running a strategy. |
+| `include/pineforge/selected_window_plan.h` | `pf_plan_selected_primary_with_days_v1` (`include/pineforge/selected_window_plan.h:180`) | The same plan for a market that lists days off, hours of single dates or trading days, and for a chart of several days made from other bars. Older planner libraries lack it. |
 
 For direct C use, check the relevant version getter returns 1 and initialize
 each descriptor's `struct_size` and `version` exactly as its header requires.

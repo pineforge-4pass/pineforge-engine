@@ -193,6 +193,73 @@ std::optional<nc::NativeInterval> start_period_at(const Clock& clock, nc::Sessio
                                    clock.tolerant && clock.passthrough, start_ms, memo);
 }
 
+// Whether the market lists the day of `ms` as off, and no row shows trading on it.
+bool on_day_off(const Clock& clock, std::int64_t ms) {
+    using Days = internal::TradingCalendarScope;
+    if (!clock.days) return false;
+    const auto& tz = clock.calendar.timezone();
+    const auto& session = clock.calendar.literal();
+    const auto day = Days::corrected_day(ms, tz, session);
+    // A day that only opens late is no day off.
+    return day && day->carried && Days::day_off(ms, tz, session);
+}
+
+// The chart openings before and behind `at`, by the plan's own clock. A bar opens at
+// the time that it shows, and none of days, weeks or months opens on a day off. Nothing
+// where a bar opens at `at` itself, and where the openings are not known.
+std::optional<std::pair<std::int64_t, std::int64_t>> openings_around(
+        const Clock& clock, nc::SessionDayMemo& memo, const Bar* rows, std::size_t count,
+        std::int64_t at) {
+    const auto& tf = clock.script_tf;
+    const auto first_row = [&](std::int64_t from) {
+        return std::lower_bound(rows, rows + count, from,
+            [](const Bar& row, std::int64_t ms) { return row.timestamp < ms; });
+    };
+    // A row that is a chart bar of its own opens at its own time.
+    const bool own_bars = clock.tolerant && clock.passthrough;
+    if (own_bars) {
+        const Bar* const row = first_row(at);
+        if (row != rows + count && row->timestamp == at) return std::nullopt;
+    }
+    // The trading dates count this chart's bars, but nobody has counted them.
+    if (clock.days && clock.days->chart_bars && !clock.periods) return std::nullopt;
+
+    const auto period_at = [&](std::int64_t ms) {
+        return clock.periods ? counted_bar(clock, ms)
+                             : nc::interval_containing(clock.calendar, tf, ms, memo);
+    };
+    const auto held = period_at(at);
+    if (!held) return std::nullopt;
+    if (tf.is_fixed()) {
+        if (held->open_ms == at) return std::nullopt;
+        return std::make_pair(held->open_ms, held->next_period_open_ms);
+    }
+
+    const bool several_days = tf.unit() != nc::TimeframeUnit::Day || tf.count() > 1;
+    const auto opens = [&](const nc::NativeInterval& bar) {
+        const Bar* const row = first_row(bar.open_ms);
+        const auto first = row == rows + count ? bar.next_period_open_ms : row->timestamp;
+        // The chart's own weeks and months come with the opening of their first trading day.
+        return own_bars && several_days
+            ? nc::first_day_open(clock.calendar, clock.symbol, bar, first)
+            : bar_label(clock, bar, first);
+    };
+    auto before = held;
+    while (opens(*before) > at || on_day_off(clock, opens(*before))) {
+        const auto earlier = period_at(before->open_ms - 1);
+        if (!earlier || earlier->open_ms >= before->open_ms) return std::nullopt;
+        before = earlier;
+    }
+    if (opens(*before) == at) return std::nullopt;
+    auto behind = held;
+    while (opens(*behind) < at || on_day_off(clock, opens(*behind))) {
+        const auto later = period_at(behind->next_period_open_ms);
+        if (!later || later->open_ms <= behind->open_ms) return std::nullopt;
+        behind = later;
+    }
+    return std::make_pair(opens(*before), opens(*behind));
+}
+
 // The consumer's script bucket, replayed without its OHLC aggregate: the same
 // has-data / key / interval / last-accepted-input state that contribute_input,
 // seal_stale_script, seal_script and pump_batch's closing rule read, so the
@@ -462,6 +529,18 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
     // A pre-T group nothing seals is completed once at T from its own retained
     // aggregate: only when it is a kept group.
     plan.complete_pending_preroll_at_horizon = used != 0 && walk.pending_before();
+    // The end first, then the fed start: one that is no chart opening is named with
+    // the two around it.
+    const std::pair<int, std::int64_t> bounds[] = {{1, end_ms}, {2, fed_start_ms}};
+    for (const auto& [bound, at] : bounds) {
+        const auto around = openings_around(clock, memo, rows, count, at);
+        if (!around) continue;
+        plan.bound = bound;
+        plan.value_ms = at;
+        plan.previous_boundary_ms = around->first;
+        plan.next_boundary_ms = around->second;
+        break;
+    }
     return plan;
 }
 
@@ -478,14 +557,16 @@ SelectedPrimaryPlan plan_listed_rows(const Bar* rows, std::size_t count,
     internal::TradingCalendarScope::find_early_openings(days.symbol, rows, count, openings);
     const internal::TradingCalendarScope in_force(nullptr, &days.trading_days, &days.symbol, &openings);
     // Rows out of order are refused by the walk, which names them.
-    if (days.chart_bars && count != 0
+    if (days.chart_bars
         && std::adjacent_find(rows, rows + count, [](const Bar& one, const Bar& next) {
                return next.timestamp <= one.timestamp;
            }) == rows + count) {
         clock.periods = days.chart_bars(rows, count);
-        if (!clock.periods)
-            return refusal(SelectedPlanStatus::CalendarUnsupported, "rows", -1, rows[0].timestamp);
-        clock.first_ms = rows[0].timestamp;
+        if (count != 0) {
+            if (!clock.periods)
+                return refusal(SelectedPlanStatus::CalendarUnsupported, "rows", -1, rows[0].timestamp);
+            clock.first_ms = rows[0].timestamp;
+        }
     }
     return plan_rows(rows, count, request, clock, first_open);
 }
@@ -519,6 +600,13 @@ SelectedPrimaryPlan plan_listed(const Bar* rows, std::size_t count, const Select
             kept.trim_index = first;
             kept.supplied_first_data_ms = whole.supplied_first_data_ms;
             kept.shortfall = whole.shortfall;
+            if (kept.bound == -1 && whole.bound == 2) {
+                // The fed start lies before the rows that the run gets.
+                kept.bound = whole.bound;
+                kept.value_ms = whole.value_ms;
+                kept.previous_boundary_ms = whole.previous_boundary_ms;
+                kept.next_boundary_ms = whole.next_boundary_ms;
+            }
             return kept;
         }
         if (kept.available_script_bars > whole.used_script_bars || first == 0) break;

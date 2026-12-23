@@ -223,9 +223,11 @@ pineforge::SelectedPrimaryPlan plan_with_days(const pineforge::SelectedPlanReque
     if (input && chart && chart->unit() == nc::TimeframeUnit::Day && chart->count() >= 2
         && nc::compatibility(*input, *chart).pairing != nc::TimeframePairing::Passthrough) {
         days.chart_bars = [&](const pineforge::Bar* kept, std::size_t n) -> Bars {
-            if (n == 0 || n > static_cast<std::size_t>(std::numeric_limits<int>::max())) return nullptr;
+            if (n > static_cast<std::size_t>(std::numeric_limits<int>::max())) return nullptr;
             source::MultiDayFeeds feeds;
             feeds.days = chart->count();
+            /* Without rows the scheduled dates count, as in a run before its first bar. */
+            if (n == 0) feeds.scheduled_from = request.fed_start_ms;
             feeds.chart = kept;
             feeds.n_chart = static_cast<int>(n);
             feeds.daily_chart = pineforge::internal::tf_to_clock_seconds(request.input_tf) == 86400;
@@ -233,12 +235,13 @@ pineforge::SelectedPrimaryPlan plan_with_days(const pineforge::SelectedPlanReque
             feeds.n_aux = static_cast<std::size_t>(listed.security_row_count);
             feeds.tz = symbol.timezone;
             feeds.session = symbol.session;
-            feeds.exchange_calendar = trading_days.empty()
+            feeds.exchange_calendar = n != 0 && trading_days.empty()
                 && pineforge::internal::trades_in_listed_sessions(symbol.type)
                 && source::held_dates_count(feeds, symbol, request.input_tf);
             Bars ordinary = source::make_multi_day_period_source(feeds);
             if (!ordinary) return nullptr;
-            const PlannedMarket market{symbol, trading_days, hours ? &*hours : nullptr, kept[n - 1].timestamp};
+            const PlannedMarket market{symbol, trading_days, hours ? &*hours : nullptr,
+                                       n != 0 ? kept[n - 1].timestamp : std::numeric_limits<std::int64_t>::max()};
             return source::multi_day_detail::make_owned<source::CountedDates<PlannedMarket>>(
                 market, *chart, std::move(ordinary));
         };

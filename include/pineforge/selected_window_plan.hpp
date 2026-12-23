@@ -54,6 +54,15 @@
 // after E. A row there that opens a later period is refused.
 // T itself stays the report anchor.
 //
+// With status Ok the plan names an E, or else an F, at which no chart bar opens:
+// bound 1 or 2, value_ms = that time, previous_boundary_ms and next_boundary_ms = the
+// chart openings before and behind it. T is never named. With E and F at openings
+// bound is -1 and the three are zero. The openings are those of the plan's own bars:
+// by the hours, the market's own days and the count of weeks and months in each year,
+// at the times that the bars show. An intraday chart's go on in even steps outside the
+// hours. They need no rows. Only a chart whose bars the trading dates count has them
+// from the rows, and from the scheduled dates where there are none.
+//
 // On a refusal only status, option, bound, value_ms, previous_boundary_ms and
 // next_boundary_ms are set; every count is zero. `option` names the faulty
 // request member:
@@ -133,8 +142,8 @@ struct SelectedPlanDays {
     const SymInfo& symbol;
     const SessionDates& trading_days;  // every one in order, or none
     // The bars of a chart that the trading dates count, such as one of three
-    // days from daily bars, made from the rows that a run gets. Empty for
-    // every other chart.
+    // days from daily bars, made from the rows that a run gets. With none it
+    // answers the scheduled bars or null. Empty for every other chart.
     std::function<std::shared_ptr<TimeframeAggregator::PeriodSource>(const Bar* rows, std::size_t count)>
         chart_bars;
 };

@@ -44,6 +44,15 @@ appended `pf_trade_t::open_at_end`, and the ABI v4 fields of `pf_report_t`
 were appended between v0.13.1 and v1.0.0. Each growth bumped `PF_ABI_VERSION`, so a consumer checks
 `pf_abi_version() == PF_ABI_VERSION` before it runs a strategy.
 
+`pf_plan_selected_primary_v1` answers differently from 2.0.0 on. Up to 1.16.0 it
+refused a start, an end or a fed start inside a chart bar with status 3 and
+named the chart openings around it. It takes all of them now, with status 0, and
+the last bar of the range is whole. A program that learned the openings from
+status 3 reads `bound` at status 0 instead: 1 says that no chart bar opens at
+the end, 2 the same of the fed start. `value_ms`, `previous_boundary_ms` and
+`next_boundary_ms` then hold that time and the openings before and behind it.
+With both at openings `bound` is -1. The start is not named.
+
 ## What this means in practice
 
 A strategy `.so` contains its own statically linked runtime (`libpineforge.a`).

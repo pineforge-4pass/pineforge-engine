@@ -70,6 +70,19 @@ typedef struct pf_selected_plan_request_v1 {
  *  bound is -1 (no boundary detail), 0 (T), 1 (E) or 2 (F). Every other field
  *  has the meaning and the equalities of the C++ SelectedPrimaryPlan.
  *
+ *  With status 0 the same fields name a bound at which no chart bar opens: bound is
+ *  1 for end_ms, else 2 for fed_start_ms, value_ms is that time, and
+ *  previous_boundary_ms and next_boundary_ms are the chart openings before and
+ *  behind it. Such an end is taken, with its last bar whole. start_ms is never
+ *  named. With end_ms and fed_start_ms at openings bound is -1 and the three are 0.
+ *
+ *  The openings need no rows: a program can ask with count 0. The market's days off
+ *  and the hours of single dates move them, so give those with the question
+ *  (pf_plan_selected_primary_with_days_v1). Only a chart of several days that is
+ *  made from other bars (3D from 1D) is counted by its rows. Without rows the same
+ *  function counts the scheduled trading dates. Where the market lists no days off,
+ *  give it the run's own rows, from the first one to the end.
+ *
  *  present_mask bit i (0..7) says whether the i-th of the eight optional
  *  timestamps is present, in their field order below: preroll_first_bar_ms,
  *  preroll_last_bar_ms, supplied_first_data_ms, supplied_last_data_ms,
