@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (2.0.0)
 
+- Added: `bars_outside_named_hours` warns once when an intraday chart has bars outside its session. To start the day with the first early bar, give the hours the chart covers as `syminfo.session`.
 - Added: a run warns once, `quantity_step_missing`, when the strategy sizes its orders in percent of equity or in cash and the run names no quantity step. Without one a size keeps six digits, and the trades can differ from a chart in the last digits.
 - Runs also write engine_trades_full.csv: the trade list with prices, quantities and money values at full precision.
 - Added: `scripts/run_strategy.py` takes a symbol's days off and short days from `inputs.json`, as `session_holidays` and `session_corrections` in `runtime_overrides`, in the forms of the `--syminfo` file. It ignored these names before. A list or a date that cannot be used stops the run.
@@ -561,7 +562,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: `time()` with a negative `timeframe_bars_back` past the last bar gives the time the session expects, and the search no longer stops at 100,000 bars.
 - Fixed: on the day the clocks go forward, intraday bars count the real hours since the local open; 1.16.0 was one hour off.
 - Fixed: on a chart of a symbol without trading hours, in a time zone other than UTC, `time_close` ends the bar where `time_close(timeframe.period)` does; 1.16.0 counted from midnight UTC.
-- Changed: `timeframe.change(tf)` is true exactly where `time(tf)` shows a new opening, also on a chart with early and late bars. Where the run gives only the regular hours, a day, or several, begin with the first bar inside them; 1.16.0 had the day begin with the first early bar. Give the extended hours as the session and the day begins there.
+- Changed: `timeframe.change(tf)` is true exactly where `time(tf)` shows a new opening, also on a chart with early and late bars. Where the run gives only the regular hours, a day, or several, begin with the first bar inside them; 1.16.0 had the day begin with the first early bar. Give the extended hours as the session and the day begins there. A run whose chart has bars outside those hours says so once in its diagnostics (`bars_outside_named_hours`).
 - Fixed: `session.ispremarket` and `session.ispostmarket` begin and end with the symbol's `extended_hours`, and the first and the last bar of the day follow. 1.16.0 had 04:00 and 20:00 for every market; these stay where no such hours are given.
 - Fixed: on a chart with early and late bars that has only the regular hours, a request of another symbol shows that symbol's early and late bars on the chart bar that ends with them; 1.16.0 showed them one chart bar late.
 - Fixed: `session.ispremarket` is right for a session that ends at `0000`; 1.16.0 always gave false.

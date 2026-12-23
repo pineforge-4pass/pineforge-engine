@@ -91,6 +91,12 @@ sizes keep six significant digits and can differ from the chart. Give the
 instrument's step in the `--syminfo` JSON file, for example `{"mincontract":0.001}`
 or `{"mincontract":1}` for whole units. An explicit `qty_step` takes precedence.
 
+`bars_outside_named_hours` appears once if an intraday chart bar opens
+outside the session on a trading day. `args.session` gives the hours the
+run used. To start the day with the first early bar, set `session` in
+the `--syminfo` JSON file to the hours the chart covers, for example
+`{"session":"0400-2000"}`. Setting `extended_hours` alone does not do this.
+
 The marker records the checked host profile and successful native admission.
 It is not independent OS jail proof or a fresh backend query at report time;
 off Linux admission accepts any attached arena. Neither arena sizes nor

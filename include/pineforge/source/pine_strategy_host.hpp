@@ -2346,6 +2346,7 @@ protected:
         std::optional<CalendarPeriod> period;
         // Early or late bars came in this run.
         bool extended = false;
+        bool warned_outside_hours = false;
         // For requests of the chart's own symbol and the time of its other bars; made on first read.
         std::shared_ptr<RequestedSession> request;
     };

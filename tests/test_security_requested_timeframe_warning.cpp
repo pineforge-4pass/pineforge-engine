@@ -506,6 +506,60 @@ void session_days_live() {
     require(host.stream_end(), "stream did not end");
 }
 
+constexpr const char* outside_warning =
+    R"([{"args":{"session":"0930-1600"},"code":"bars_outside_named_hours"}])";
+
+// On this Monday in January, local midnight is 05:00 UTC.
+std::vector<Bar> five_minute_bars(int first, int last) {
+    auto bars = tape((last - first) / 5 + 1, hour_ms / 12);
+    for (auto& bar : bars) bar.timestamp += 5 * hour_ms + first * (hour_ms / 60);
+    return bars;
+}
+
+void chart_hours(const char* session, const std::vector<Bar>& bars, const char* expected,
+                 const char* timeframe = "5") {
+    SecurityHost host;
+    host.requests.clear();
+    host.set_syminfo_timezone("America/New_York");
+    host.set_syminfo_session(session);
+    run_success(host, bars, timeframe, timeframe);
+    const auto observed = warnings(host);
+    require(observed.text == expected, "expected " + std::string(expected) + ", got " + observed.text);
+}
+
+void outside_hours_each_run() {
+    SecurityHost host;
+    host.requests.clear();
+    host.set_syminfo_timezone("America/New_York");
+    host.set_syminfo_session("0930-1600");
+    // These hours describe the early and late bars but do not set the day's opening.
+    require(host.set_syminfo_string("extended_hours", "0400-2000"), "could not set extended hours");
+    const auto bars = five_minute_bars(8 * 60, 17 * 60);
+    for (const char* run : {"first", "second"}) {
+        run_success(host, bars, "5", "5");
+        const auto observed = warnings(host);
+        require(observed.text == outside_warning, std::string(run) + " run gave " + observed.text);
+    }
+}
+
+void outside_hours_live() {
+    SecurityHost host;
+    host.requests.clear();
+    host.set_syminfo_timezone("America/New_York");
+    host.set_syminfo_session("0930-1600");
+    const auto bars = five_minute_bars(15 * 60 + 45, 16 * 60 + 5);
+    require(host.stream_begin(bars.data(), 3, "5", "5"), "stream begin failed: " + host.last_error());
+    expect_count(warnings(host), 0);
+    // 15:55 opens inside the session. The first bar outside it opens at 16:00.
+    for (std::size_t i = 3; i < bars.size(); ++i) {
+        require(host.stream_push_bar(bars[i]) && host.stream_is_realtime(),
+                "live bar was refused: " + host.last_error());
+        const auto observed = warnings(host);
+        require(observed.text == outside_warning, "live bar gave " + observed.text);
+    }
+    require(host.stream_end(), "stream did not end");
+}
+
 constexpr const char* percent_warning =
     R"([{"args":{"default_qty_type":"percent_of_equity"},"code":"quantity_step_missing"}])";
 constexpr const char* cash_warning =
@@ -817,6 +871,34 @@ int main(int argc, char** argv) {
         {"refused_attempt", refused_attempt}, {"live_stream", live_stream},
         {"session_days", session_days}, {"session_days_each_run", session_days_each_run},
         {"session_days_live", session_days_live},
+        {"outside_hours", [] {
+            chart_hours("0930-1600", five_minute_bars(8 * 60, 17 * 60), outside_warning);
+        }},
+        {"wider_hours", [] {
+            chart_hours("0400-2000", five_minute_bars(8 * 60, 17 * 60), "[]");
+        }},
+        {"inside_hours", [] {
+            chart_hours("0930-1600", five_minute_bars(9 * 60 + 30, 15 * 60 + 55), "[]");
+        }},
+        {"all_hours", [] {
+            chart_hours("24x7", five_minute_bars(8 * 60, 17 * 60), "[]");
+        }},
+        {"break_between_windows", [] {
+            // Both windows trade on Monday, but neither includes the noon break.
+            chart_hours("0930-1200,1300-1600:23456", five_minute_bars(11 * 60 + 55, 13 * 60),
+                        R"([{"args":{"session":"0930-1200,1300-1600:23456"},"code":"bars_outside_named_hours"}])");
+        }},
+        {"day_not_named", [] {
+            // The hours name Tuesday through Friday. These Monday bars are on a day off.
+            chart_hours("0930-1600:3456", five_minute_bars(8 * 60, 10 * 60), "[]");
+        }},
+        {"whole_day_from_evening", [] {
+            // Monday's full day ends at 17:00. Tuesday is not named.
+            chart_hours("1700-1700:2", five_minute_bars(17 * 60, 18 * 60), "[]");
+        }},
+        {"daily_hours", [] { chart_hours("0930-1600", tape(3, 24 * hour_ms), "[]", "D"); }},
+        {"outside_hours_each_run", outside_hours_each_run},
+        {"outside_hours_live", outside_hours_live},
         {"percent_without_step", [] { quantity_step(QtyType::PERCENT_OF_EQUITY, 0, percent_warning); }},
         {"cash_without_step", [] { quantity_step(QtyType::CASH, 0, cash_warning); }},
         {"fractional_step", [] { quantity_step(QtyType::PERCENT_OF_EQUITY, 0.001, "[]"); }},

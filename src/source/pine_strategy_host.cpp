@@ -4717,6 +4717,17 @@ std::optional<native_calendar::SessionCalendar> hours_at_hand(
     return hours;
 }
 
+// A closed weekday is not a gap in the hours. A session that spans midnight
+// can also be closed by the next day's mask even though its hours cover the bar.
+bool outside_named_hours(const native_calendar::SessionCalendar& calendar, std::int64_t at) {
+    std::tm local{};
+    decompose_ms_local(at, calendar.timezone(), local);
+    const auto date = native_calendar::native_civil_days(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
+    const auto& hours = calendar.on_day(date);
+    if (!(hours.trading_days() & (1u << (local.tm_wday + 1)))) return false;
+    return !native_calendar::in_session(hours.without_day_mask(), at);
+}
+
 }  // namespace
 
 void source::PineStrategyHost::scheduler_update_session_state() {
@@ -4728,6 +4739,22 @@ void source::PineStrategyHost::scheduler_update_session_state() {
     // it, also when no script reads its flags. Its label is out of session.
     if (!chart_clock_.extended && (!bar.in_session || bar.script_interval.eligible_open_ms > bar.script_bar_open_ms))
         (void)chart_session_flags();
+
+    // The chart has the first say: an eligible opening can be later than its
+    // label. A break between two windows counts even without early or late bars.
+    if (bar.in_session || chart_clock_.warned_outside_hours || !session_flag_calendar_
+        || script_tf_seconds_ <= 0 || script_tf_seconds_ >= kSecPerDay) return;
+    try {
+        if (chart_session_flags().market
+            || !outside_named_hours(*session_flag_calendar_, bar.script_bar_open_ms)) return;
+        chart_clock_.warned_outside_hours = true;
+        std::string args = "{\"session\":";
+        internal::canonical_json::append_json_string(args, syminfo_.session);
+        args.push_back('}');
+        detail::run_consumer(*this).record_live_run_warning(-1, "bars_outside_named_hours", std::move(args));
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(*this);
+    }
 }
 
 const source::PineStrategyHost::SessionFlags& source::PineStrategyHost::chart_session_flags() const {

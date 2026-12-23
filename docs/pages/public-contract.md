@@ -232,6 +232,15 @@ A short day listed with #strategy_add_syminfo_session_correction brings the valu
 on the day itself and does not count. A live run goes on counting, so a later read
 can give a higher number.
 
+`bars_outside_named_hours` appears once per historical or live run,
+on the first intraday chart bar that opens outside every window of
+`syminfo.session` on a trading day. Its only argument, `session`, is the
+string the run used. Daily and longer charts and sessions that cover the
+whole day do not raise it. `time("D")` and `timeframe.change("D")` begin
+the day with the first bar inside the session. To include early and late
+bars, give the hours the chart covers as `syminfo.session`. Setting
+`extended_hours` alone does not change the session.
+
 The accessor returns
 `[]` before a run and after a later
 attempt refused before admission, while live-stream warnings remain readable.

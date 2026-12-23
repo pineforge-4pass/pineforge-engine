@@ -504,6 +504,14 @@ A bar of another symbol ends at the close that was given with it, so a short day
 needs its real close there. A live run goes on counting. Hours round the clock never
 give this warning, nor does a request with lookahead on.
 
+`bars_outside_named_hours` appears once when an intraday chart bar opens
+outside every window of `syminfo.session` on a trading day. `args.session`
+is the session string the run used. With `0930-1600`, `time("D")` and
+`timeframe.change("D")` begin the day at the first bar inside those hours.
+If the chart runs from 04:00 to 20:00 and the day should start with the
+early bars, set `syminfo.session` to `0400-2000`. Setting `extended_hours`
+alone does not move the start of the day.
+
 An absent getter or an empty list leaves the report byte-identical to the earlier
 shape, with no `warnings` key. Unknown codes and their argument objects are
 preserved; extra element keys are ignored and malformed elements are dropped.

@@ -457,6 +457,22 @@ def test_native_engine_reports_hours_that_name_no_days(tmp_path):
         {"args": {"session": hours}, "code": "session_days_not_named"}]
 
 
+def test_native_engine_reports_bars_outside_named_hours(tmp_path):
+    # The five hourly bars open from 00:00 through 04:00 UTC, on both sides of these hours.
+    hours = "0100-0400"
+    syminfo = tmp_path / "syminfo.json"
+    syminfo.write_text(json.dumps({"timezone": "UTC", "session": hours}), encoding="utf-8")
+    with contextlib.redirect_stdout(io.StringIO()) as stdout:
+        status = run_json.main([
+            "--so", os.environ["PF_OWN_FEEDS_SO"],
+            "--ohlcv", str(csv_file(tmp_path, step=3_600_000)),
+            "--input-tf", "60", "--script-tf", "60", "--syminfo", str(syminfo),
+        ])
+    assert status == 0, stdout.getvalue()
+    assert json.loads(stdout.getvalue())["diagnostics"].get("warnings") == [
+        {"args": {"session": hours}, "code": "bars_outside_named_hours"}]
+
+
 @pytest.mark.parametrize("facts", [{}, {"mincontract": 1}], ids=["missing", "whole-unit"])
 def test_native_engine_reports_missing_quantity_step(tmp_path, facts):
     # The strategy declares percent of equity even when the entry supplies its own units.
