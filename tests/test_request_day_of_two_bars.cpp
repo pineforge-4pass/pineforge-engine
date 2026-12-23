@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -49,6 +50,7 @@ struct Row {
     std::vector<int> days;   // the trading day of each chart bar, or its week or month
     std::vector<int> hours;  // how many hourly bars it holds
     const char* request = "1D";
+    bool joined = false;  // the run makes the chart's bars of hourly ones
 };
 
 // The last two choose their timeframe while the script runs.
@@ -58,10 +60,11 @@ constexpr const char* site_names[] = {"without lookahead", "with lookahead", "ch
 using Shown = std::array<std::optional<Bar>, Sites>;
 
 struct Host final : source::PineStrategyHost {
-    Host(const char* request, bool with_lookahead) : asked(request), ahead(with_lookahead) {}
+    Host(const char* request, bool with_lookahead, bool choosing)
+        : asked(request), ahead(with_lookahead), chooses(choosing) {}
 
     const std::string asked;  // the requested timeframe
-    const bool ahead;
+    const bool ahead, chooses;
     Shown now;
     std::vector<Shown> seen;  // by chart bar
     std::array<std::optional<source::PineRuntimeSecurityCursor>, Sites> cursors;
@@ -75,8 +78,8 @@ struct Host final : source::PineStrategyHost {
         if (complete || site == On) now[static_cast<std::size_t>(site)] = bar;
     }
     void on_source_bar(const Bar& bar) override {
-        choose(ChosenOff, bar);
-        if (ahead) choose(ChosenOn, bar);
+        if (chooses) choose(ChosenOff, bar);
+        if (chooses && ahead) choose(ChosenOn, bar);
         seen.push_back(now);
     }
     void choose(Site site, const Bar& bar) {
@@ -159,7 +162,8 @@ std::string text(const std::optional<Bar>& bar, std::int64_t start) {
 // `finer`: the run also has hourly bars, from this chart bar on. `listed`: and a list of its days.
 bool matches(const Row& row, bool ahead, std::optional<std::size_t> finer = std::nullopt, bool listed = false) {
     const auto chart = chart_of(row);
-    Host host(row.request, ahead);
+    const auto rows = row.joined ? hours_of(row, chart, 0) : chart;
+    Host host(row.request, ahead, !row.joined);
     host.set_syminfo_timezone(row.zone);
     host.set_syminfo_session(row.session);
     host.set_syminfo_type("futures");
@@ -169,7 +173,7 @@ bool matches(const Row& row, bool ahead, std::optional<std::size_t> finer = std:
         ready = ready && host.set_aux_security_feed(hours.data(), static_cast<int>(hours.size()), "60");
     }
     if (listed) ready = ready && host.set_symbol_calendar(days_of(row));
-    if (ready) host.run(chart.data(), static_cast<int>(chart.size()), row.chart, row.chart);
+    if (ready) host.run(rows.data(), static_cast<int>(rows.size()), row.joined ? "60" : row.chart, row.chart);
     const char* const more = listed ? ", hourly bars and listed days"
         : finer ? (*finer ? ", hourly bars from the third bar on" : ", hourly bars")
         : ahead ? "" : ", none with lookahead";
@@ -182,7 +186,7 @@ bool matches(const Row& row, bool ahead, std::optional<std::size_t> finer = std:
     for (std::size_t i = 0; i < chart.size(); ++i) {
         for (const Site site : {Off, On, ChosenOff, ChosenOn}) {
             const bool looks_ahead = site == On || site == ChosenOn;
-            if (looks_ahead && !ahead) continue;
+            if ((looks_ahead && !ahead) || (site >= ChosenOff && !host.chooses)) continue;
             const auto want = expected(row, chart, i, looks_ahead);
             const auto& got = host.seen[i][site];
             if (same(want, got)) continue;
@@ -231,8 +235,30 @@ int main() {
         }
         return row;
     }();
+    // Friday, 3 April, is off. The night before it, on Thursday evening, counts for Monday.
+    const auto night = [](bool joined) {
+        Row row{joined ? "a night before a Friday off, the chart made of hourly bars" : "a night before a Friday off",
+                "240", "Etc/GMT-8", "1500-0500,0845-1345", 20260403, {}, {}, {}, "1D", joined};
+        int number = 0;
+        const auto add = [&](int day, int minutes, int hours) {  // by the clock of the zone, from 31 March on
+            row.opens.push_back(at(2026, 3, 31, 24 * day - 8, minutes));
+            row.days.push_back(number);
+            row.hours.push_back(hours);
+        };
+        // The evening that opens each trading day, and its date.
+        constexpr std::pair<int, int> trading[]{{0, 1}, {1, 2}, {2, 6}, {6, 7}};
+        for (const auto& [evening, date] : trading) {
+            for (const int opens : {900, 1140, 1380}) add(evening, opens, 4);
+            add(evening, 1620, 2);
+            add(date, 525, 4);
+            add(date, 765, 1);
+            ++number;
+        }
+        return row;
+    };
+    const Row own_bars = night(false), hourly_bars = night(true);
     bool ok = true;
-    for (const Row* row : {&holiday, &parts, &shorter, &week, &month})
+    for (const Row* row : {&holiday, &parts, &shorter, &week, &month, &own_bars, &hourly_bars})
         for (const bool ahead : {false, true}) ok &= matches(*row, ahead);
     // Before the hourly bars begin, a chart bar stands in for them.
     ok &= matches(holiday, true, 2);

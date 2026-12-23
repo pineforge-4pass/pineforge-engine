@@ -749,9 +749,10 @@ void PineStrategyHost::read_projected_periods(
     };
     const NativeDayPartitionScope active_days(held.active_days);
     const auto period = calendar_period_for(state.tf);
-    // A daily period asks for each bar of the chart whether its hours hold it.
-    const internal::TradingCalendarScope trading_days(held.daily_feed, &symbol_calendar_, &syminfo_, nullptr,
-                                                      early_openings(period == CalendarPeriod::DAY));
+    // A day, a week or a month asks for each bar of the chart whether its hours hold it. Only the
+    // openings tell of a later bar that its day began with trading on a day off.
+    const internal::TradingCalendarScope trading_days(held.daily_feed, &symbol_calendar_, &syminfo_,
+                                                      early_openings(period != CalendarPeriod::NONE));
     const native_calendar::CalendarUse use(chart_clock_.symbol, syminfo_.session, syminfo_.timezone);
     const auto requested = native_calendar::parse_timeframe(state.tf);
     const HistoricalPeriods periods(state.aggregator, internal::tf_to_clock_seconds(state.tf), period,
