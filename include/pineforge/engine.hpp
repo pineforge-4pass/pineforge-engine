@@ -3638,7 +3638,7 @@ protected:
     // Reports and actions read a detached row. The report space includes
     // terminal marks so a host can display both on the same bar coordinates.
     virtual Trade presented_closed_trade(std::size_t index) const {
-        if (index < trades_.size()) return trades_.at(index);
+        if (index < trades_.size()) return trades_.read_once(index);
         trades_.check_not_released();
         return range_end_trades_.marked_row(index - trades_.size());
     }

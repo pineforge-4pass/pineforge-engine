@@ -51,6 +51,13 @@ struct ReportSinkEquityTestAccess {
 }
 #endif
 
+// A run gives its closed rows up only for a program that says it never reads them by
+// number. The programs here say that they do, except where a case sets this to zero.
+static int reads_closed_rows = 1;
+extern "C" __attribute__((visibility("default"))) int strategy_reads_trade_history() {
+    return reads_closed_rows;
+}
+
 namespace {
 using namespace pineforge;
 constexpr std::int64_t start_ms = INT64_C(1736121600000);
@@ -613,6 +620,8 @@ struct Reversals final : source::PineStrategyHost {
     }
     bool every_row;
     std::size_t base = 0, seals = 0;
+    // Each block of decoded rows that the ledger has asked for, and the table of them.
+    std::uint64_t blocks() const { return trades_.read_cache_stats().allocation_attempt_count; }
     void observe() {
         // Each successful seal advances the global base exactly once.
         if (base != trades_.base()) {
@@ -633,9 +642,9 @@ struct Reversals final : source::PineStrategyHost {
 
 void seal_cadence() {
     Directory directory;
-    const auto bars = tape(9 * 16 + 2);
     Reversals reference(true), bulk(false);
-    const auto run = [&](Reversals& host, Report& report) {
+    const auto run = [&](Reversals& host, Report& report, std::size_t closes = 9 * 16) {
+        const auto bars = tape(static_cast<int>(closes) + 2);
         const auto path = directory.file();
         install(host, path);
         tail_files = 0;
@@ -643,8 +652,8 @@ void seal_cadence() {
         require(host.last_error().empty(), latched_error(host));
         host.observe();
         host.fill_report(&report.value);
-        require(receipt(host).complete && host.closed_trade_count() == 144,
-                "expected sixteen cycles with nine closes each");
+        require(receipt(host).complete && host.closed_trade_count() == closes,
+                "expected nine closes in each cycle");
         return read(path);
     };
     Report one, many;
@@ -656,6 +665,24 @@ void seal_cadence() {
     require(tail_files == 1 && bulk.seals > 0 && bulk.seals <= bulk.closed_trade_count() / 4 + 1,
             "position-tail files=" + std::to_string(tail_files)
             + " seals=" + std::to_string(bulk.seals));
+
+    // Now the rows really go. Whenever some go, the ledger's decoded rows go with them, so
+    // a step that decodes a row on its way out asks for a new block each time. The
+    // report, the memory of the open position and the next close must need none.
+    reads_closed_rows = 0;
+    Reversals few(false), more(false);
+    Report given, longer;
+    const auto gave_up = run(few, given);
+    (void)run(more, longer, 9 * 64);
+    reads_closed_rows = 1;
+    invariant([&] { (void)few.closed_trade(0); });
+    require(gave_up == expected, "giving the rows up changed the serialized report");
+    compare_summary(one.value, given.value);
+    require(few.seals == bulk.seals && more.seals > 3 * few.seals,
+            "expected as many seals with the rows kept, and more for a longer tape");
+    require(few.blocks() == more.blocks(),
+            "blocks of decoded rows: " + std::to_string(few.blocks()) + " for 144 closes, "
+            + std::to_string(more.blocks()) + " for 576");
 }
 #endif
 

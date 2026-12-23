@@ -1974,6 +1974,11 @@ Trade TradeLedger::at(size_type global) const {
     state_->check(global);
     return read(global);
 }
+Trade TradeLedger::read_once(size_type global) const {
+    if (!state_->retiring) return at(global);
+    state_->check(global);
+    return state_->decode(state_->descriptor(global)).row;
+}
 
 Trade TradeLedger::back() const {
     state_->check_not_released();
@@ -2197,6 +2202,8 @@ void TradeLedger::push_back(const Trade& trade, double outstanding) {
     if (state_->count == kResidentRows) {
         const auto& oldest = state_->window[0].rows[state_->head];
         state_->before_resident_percent.add(oldest.pnl, oldest.pnl_pct);
+        // The report has yet to read this row. It must not come back from the file for that.
+        if (state_->retiring) state_->remember(state_->resident_first, oldest);
         state_->evict();
     }
     state_->window[0].rows[(state_->head + state_->count) % kResidentRows] = record;
@@ -2204,7 +2211,9 @@ void TradeLedger::push_back(const Trade& trade, double outstanding) {
     ++state_->end;
     state_->total_percent.add(record.pnl, record.pnl_pct);
     state_->sync_cache_mode();
-    if (state_->cache) state_->remember(state_->end - 1, record, &trade);
+    // The window holds the new row. Where rows are given up, the next of them would take
+    // a second copy along, with its whole page.
+    if (state_->cache && !state_->retiring) state_->remember(state_->end - 1, record, &trade);
 }
 
 void TradeLedger::push_back(Trade&& trade) { push_back(static_cast<const Trade&>(trade)); }
