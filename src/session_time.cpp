@@ -2571,8 +2571,11 @@ static LabelledSession labelled_session(int64_t label, const std::string& tz, co
     const auto before = label == std::numeric_limits<int64_t>::min() ? label : label - 1;
     const auto listed = internal::TradingCalendarScope::listed_close(before, kDay, tz, session);
     const auto day_end = listed ? *listed : session_period_close_ms(before, tz, session, CalendarPeriod::DAY);
+    // A day that the hours leave out, as a Sunday, ends without a session. The next one can
+    // have opened before the stamp all the same, with the trading on a day off.
     const bool closing = day_end == label
-        && session_period_open_ms(label, tz, session, CalendarPeriod::DAY) != label;
+        && session_period_open_ms(label, tz, session, CalendarPeriod::DAY) != label
+        && (listed || session_trades_at(session, tz, before));
     return {session_covered_instant_ms(closing ? before : label, tz, session), closing};
 }
 
