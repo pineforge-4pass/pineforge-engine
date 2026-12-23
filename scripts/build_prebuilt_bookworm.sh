@@ -136,14 +136,12 @@ check_bookworm_toolchain() {
     grep -Eq '^#define EIGEN_MINOR_VERSION[[:space:]]+0[[:space:]]*$' "$macros"
 }
 
-# Libraries compiled from counts are packed only if the training programs write the same
-# reports with them and every C++ test passes with them. The tests link the very libraries
-# that are packed: cmp stops the release if the build with the tests has changed one.
-check_counted() {
+# Runs every C++ test with the very libraries that are packed: cmp stops the build if the
+# tests have changed one. It takes hours on four processors and 10 GB of disk.
+test_libraries() {
     local stage=$1 library
-    cmake --build /output/build --target pineforge_profile
-    # More than two thousand programs. Without their names and the functions that they never
-    # call they fit on the runner's disk.
+    # More than two thousand programs, without their names and the functions that they never
+    # call.
     cmake /output/build -DPINEFORGE_BUILD_TESTS=ON "-DCMAKE_EXE_LINKER_FLAGS=-s -Wl,--gc-sections"
     cmake --build /output/build -j 4
     for library in libpineforge.a libpineforge_kernel.a; do
@@ -185,7 +183,7 @@ inside_build() {
         -DCMAKE_INSTALL_LIBDIR=lib \
         -DCMAKE_INSTALL_PREFIX="$stage"
     grep -Fx 'Eigen3_DIR:PATH=/usr/share/eigen3/cmake' /output/build/CMakeCache.txt
-    if [[ "$counted" == true ]]; then
+    if [[ "$counted" != false ]]; then
         # These libraries count which way their branches go while the training programs
         # run. The build below makes them again from the counts.
         cmake /output/build -DPINEFORGE_PROFILE=count
@@ -201,7 +199,9 @@ inside_build() {
         [[ -s "$stage/lib/$library" && -f "$stage/lib/$library" && ! -L "$stage/lib/$library" ]] \
             || fail "missing installed library: $library"
     done
-    if [[ "$counted" == true ]]; then check_counted "$stage"; fi
+    # The training once more, with the libraries from the counts: a changed report stops it.
+    if [[ "$counted" != false ]]; then cmake --build /output/build --target pineforge_profile; fi
+    if [[ "$counted" == tested ]]; then test_libraries "$stage"; fi
 }
 
 inside_consume() {
@@ -287,8 +287,8 @@ consume_archive() {
 }
 
 counted=false
-if [[ "${1:-}" == --inside-counted ]]; then
-    counted=true
+if [[ "${1:-}" == --inside-counted || "${1:-}" == --inside-tested ]]; then
+    counted=${1#--inside-}
     set -- --inside "${@:2}"
 fi
 if [[ "${1:-}" == --inside ]]; then
@@ -317,13 +317,14 @@ source_sha=$3
 version=$4
 tag=$5
 dry_run=$6
-# true: the libraries are compiled from counts (cmake/PineForgeProfile.cmake) and tested
-# before they are packed. Left out or false: the ordinary build.
+# true: the libraries are compiled from counts (cmake/PineForgeProfile.cmake) and packed only
+# if the training programs report the same with them. tested: every C++ test has to pass with
+# them, too. Left out or false: the ordinary build.
 counted=${7-false}
 valid_version "$version"
 [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$tag" == "v$version" && "$dry_run" =~ ^(true|false)$ ]] \
     || fail "invalid emitted source identity or dry-run flag"
-[[ "$counted" =~ ^(true|false)$ ]] || fail "invalid counted flag"
+[[ "$counted" =~ ^(true|false|tested)$ ]] || fail "invalid counted flag"
 shared_directory "$workspace"
 shared_directory "$runner_temp"
 [[ -w "$runner_temp" ]] || fail "runner temp is not writable"
@@ -441,9 +442,11 @@ shared_directory "$source_dir"
 shared_directory "$output_dir"
 inside=--inside
 test_mounts=()
-if [[ "$counted" == true ]]; then
-    # The C++ tests write below /tmp and /var/tmp, and the image is read-only.
+if [[ "$counted" != false ]]; then
+    # What runs there with these libraries may write below /tmp and /var/tmp, and the image
+    # is read-only.
     inside=--inside-counted
+    if [[ "$counted" == tested ]]; then inside=--inside-tested; fi
     mkdir "$run_root/tmp" "$run_root/var-tmp"
     test_mounts=(--mount "type=bind,source=$run_root/tmp,target=/tmp"
                  --mount "type=bind,source=$run_root/var-tmp,target=/var/tmp")

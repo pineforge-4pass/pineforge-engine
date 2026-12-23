@@ -242,21 +242,23 @@ class BookwormTransport(unittest.TestCase):
 
     def test_the_build_from_counts_is_its_own_command_with_two_more_mounts(self):
         runs = {}
-        for counted in (None, "false", "true"):
+        for counted in (None, "false", "true", "tested"):
             ran = self.invoke(counted=counted)
             self.assertEqual(ran.returncode, 0, ran.stderr)
             run = [row for row in self.commands() if row[1:2] == ["run"]][-1]
             # Every run has a folder of its own.
             runs[counted] = [re.sub(r"/prebuilt-bookworm\.\w+/", "/run/", word) for word in run]
-        ordinary, from_counts = runs[None], runs["true"]
+        ordinary = runs[None]
         self.assertEqual(runs["false"], ordinary)
         at = ordinary.index("--workdir")
         expected = [*ordinary[:at],
                     "--mount", f"type=bind,source={self.temp}/run/tmp,target=/tmp",
                     "--mount", f"type=bind,source={self.temp}/run/var-tmp,target=/var/tmp",
                     *ordinary[at:]]
-        expected[expected.index("--inside")] = "--inside-counted"
-        self.assertEqual(from_counts, expected)
+        inside = expected.index("--inside")
+        for counted, word in (("true", "--inside-counted"), ("tested", "--inside-tested")):
+            expected[inside] = word
+            self.assertEqual(runs[counted], expected)
 
     def test_absent_digest_has_named_canary_dependency_and_preserves_child_status(self):
         ran = self.invoke(controls={"inspect_rc": 17})

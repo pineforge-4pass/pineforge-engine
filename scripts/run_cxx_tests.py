@@ -4,10 +4,10 @@
     python3 scripts/run_cxx_tests.py --build build [--jobs 4]
 
 A row of the test list belongs to them if its command is a program that the folder has
-built. A release from counts runs them against the very libraries that it packs
-(scripts/build_prebuilt_bookworm.sh). The other rows are scripts, and they ask for a
-checkout and for tools that the release's image doesn't have. A program that hands over
-to pytest is left out where there is no pytest, and that is said.
+built. scripts/build_prebuilt_bookworm.sh, with `tested` as its last word, runs them with
+the very libraries that it packs. The other rows are scripts, and they ask for a checkout
+and for tools that the release's image doesn't have. A program that hands over to pytest
+is left out where there is no pytest, and that is said.
 """
 import argparse
 import importlib.util
