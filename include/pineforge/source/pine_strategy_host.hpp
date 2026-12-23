@@ -1984,6 +1984,9 @@ private:
         }
         return false;
     }
+    // Hands over several finer bars at once: those from `first` on, up to `last`, that no
+    // request needs a whole step for. Returns the first one that is left.
+    std::size_t feed_settled_inputs(const Bar* bars, std::size_t first, std::size_t last);
     // A chart bar opens with the row at `first_row_ms`. The period that holds this
     // row is the one that a longer request with lookahead reads on the whole chart
     // bar. With gaps on its value is taken away here, and dispatch_pine_request takes

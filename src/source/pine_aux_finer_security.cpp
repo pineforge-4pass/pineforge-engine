@@ -170,6 +170,7 @@ void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_i
         request.rest = RequestInputs::Rest::ask;
     }
     for (std::size_t i = begin; i < end; ++i) {
+        i = feed_settled_inputs(bars.data(), i, end - 1);
         const auto& bar = bars[i];
         std::optional<std::int64_t> next;
         if (i + 1 < bars.size()) next = bars.timestamp(i + 1);

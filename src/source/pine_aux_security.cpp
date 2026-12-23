@@ -5,6 +5,7 @@
 
 #include "../engine_internal.hpp"
 #include "../native_execution_consumer.hpp"
+#include "pine_host_reads.hpp"
 #include <pineforge/run_failure.hpp>
 
 #include <pineforge/ta.hpp>
@@ -286,6 +287,72 @@ void source::PineStrategyHost::feed_aux_history(
     }
 }
 
+#ifndef NDEBUG
+thread_local std::uint64_t source::detail::request_rounds_for_test = 0;
+#endif
+
+// An expression runs only in a whole step. So up to the first bar that needs one, a request
+// can take all of its bars before the next request takes its own.
+std::size_t source::PineStrategyHost::feed_settled_inputs(
+        const Bar* bars, std::size_t first, std::size_t last) {
+#ifndef NDEBUG
+    ++detail::request_rounds_for_test;
+#endif
+    using Rest = RequestInputs::Rest;
+    std::size_t count = last - first;
+    // A bar needs none if it opens before `until` and the one after it before `next_until`.
+    auto until = std::numeric_limits<int64_t>::max(), next_until = until;
+    for (std::size_t at = 0; at < security_eval_states_.size() && count; ++at) {
+        const auto& request = request_inputs_[at];
+        if (!request.served) continue;
+        // Behind a bar that is held back the others are held back, too.
+        if (!request.site->deferred_aux.empty()) return first;
+        if (request.rest != Rest::ask) {
+            until = std::min(until, request.settled_until());
+            continue;
+        }
+        if (!request.stepped || request.site->lookahead_on) return first;
+        next_until = std::min(next_until, request.settled_until());
+        count = std::min(count, security_eval_states_[at].aggregator.room(request.periods.merges));
+    }
+    // The bars stand in order, so the last one mostly answers for all of them.
+    const auto opened = [](const Bar* rows, std::size_t size, int64_t time) {
+        if (!size || rows[size - 1].timestamp < time) return size;
+        return static_cast<std::size_t>(std::lower_bound(rows, rows + size, time,
+            [](const Bar& row, int64_t at) { return row.timestamp < at; }) - rows);
+    };
+    bars += first;
+    count = opened(bars, opened(bars + 1, count, next_until), until);
+    if (!count) return first;
+    for (std::size_t at = 0; at < security_eval_states_.size(); ++at) {
+        const auto& request = request_inputs_[at];
+        if (!request.served) continue;
+        auto& state = security_eval_states_[at];
+        switch (request.rest) {
+        case Rest::ask:
+            state.feed_count += static_cast<int64_t>(count);
+            state.current_bar = state.aggregator.merge(bars, count);
+            state.current_sub_bar_count = state.aggregator.merged_bars();
+            // A request with gaps is emptied for each of these bars, as if they came one by one.
+            if (request.site->gaps_on)
+                for (std::size_t i = 0; i < count; ++i) clear_gapped_request(state, *request.site);
+            break;
+        case Rest::count:
+            state.feed_count += static_cast<int64_t>(count);
+            state.current_sub_bar_count += static_cast<int>(count);
+            break;
+        case Rest::collect: {
+            auto& rows = request.site->lower_tf_input_buffer;
+            rows.insert(rows.end(), bars, bars + count);
+            break;
+        }
+        case Rest::nothing:
+            break;
+        }
+    }
+    return first + count;
+}
+
 void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) {
     const std::size_t idx = static_cast<std::size_t>(chart_index);
     if (idx >= aux_security_chart_begin_.size()
@@ -363,6 +430,8 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
 
     // Keep the native chart slice intact across session and date boundaries.
     for (std::size_t i = begin; i < end; ++i) {
+        // The last one can end a period together with the chart bar, so it goes by itself.
+        i = feed_settled_inputs(aux_security_bars_.data(), i, end - 1);
         const Bar aux_bar = aux_security_bars_[i];  // a copy: a request can read other rows meanwhile
         const bool calling_bar_complete = (i + 1 == end);
         // The next input can belong to the next chart bar.

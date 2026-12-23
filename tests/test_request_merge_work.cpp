@@ -33,7 +33,7 @@ constexpr int dusk = 17 * 60, night = 25 * 60;      // on the trading day before
 constexpr int weeks = 2, friday = -3;               // the first day of the month, before the chart
 
 struct Asked {
-    std::uint64_t texts = 0, searches = 0, lookups = 0, steps = 0;
+    std::uint64_t texts = 0, searches = 0, lookups = 0, steps = 0, rounds = 0;
 };
 
 // When a request reads a period: once it has ended, or whole with its first bar,
@@ -63,7 +63,8 @@ private:
     }
     void on_source_bar(const Bar&) override {
         asked.push_back({Scope::timeframes_read_for_test, Scope::days_searched_for_test,
-                         Scope::calendar_lookups_for_test, source::detail::request_steps_for_test});
+                         Scope::calendar_lookups_for_test, source::detail::request_steps_for_test,
+                         source::detail::request_rounds_for_test});
     }
 
     const char* const request_;
@@ -136,7 +137,7 @@ std::optional<Asked> run(const Request& request, int minutes) {
     }
     const auto &first = host.asked.front(), &last = host.asked.back();
     return Asked{last.texts - first.texts, last.searches - first.searches, last.lookups - first.lookups,
-                 last.steps - first.steps};
+                 last.steps - first.steps, last.rounds - first.rounds};
 }
 
 std::optional<std::int64_t> next_open(const void* bars, std::size_t position) {
@@ -186,14 +187,17 @@ int main() {
                     ok = false;
                     continue;
                 }
+                // Finer bars go round the requests several at a time. The chart's own don't go round.
                 const bool same = one->texts <= five->texts && one->searches <= five->searches
-                    && one->lookups <= five->lookups && one->steps <= five->steps;
+                    && one->lookups <= five->lookups && one->steps <= five->steps
+                    && one->rounds <= five->rounds && (one->rounds == 0) == own;
                 (same ? std::cout : std::cerr)
                     << (same ? "" : "FAIL ") << timeframe << symbol << name
-                    << ": texts read, days searched, calendars looked up and whole steps: "
+                    << ": texts read, days searched, calendars looked up, whole steps and rounds: "
                     << five->texts << ", " << five->searches << ", " << five->lookups << ", " << five->steps
-                    << " with bars of five minutes, " << one->texts << ", " << one->searches << ", " << one->lookups
-                    << ", " << one->steps << " with bars of one, expected no more\n";
+                    << ", " << five->rounds << " with bars of five minutes, " << one->texts << ", " << one->searches
+                    << ", " << one->lookups << ", " << one->steps << ", " << one->rounds
+                    << " with bars of one, expected no more\n";
                 ok = ok && same;
             }
         }

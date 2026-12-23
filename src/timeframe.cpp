@@ -1668,6 +1668,14 @@ void TimeframeAggregator::merge_into_current(const Bar& bar) {
     ++sub_bar_count_;
 }
 
+const Bar& TimeframeAggregator::merge(const Bar* bars, std::size_t count) {
+    Bar merged = current_bar_;
+    for (std::size_t i = 0; i < count; ++i) merge_bar_values(merged, bars[i]);
+    current_bar_ = merged;
+    sub_bar_count_ += static_cast<int>(count);
+    return current_bar_;
+}
+
 bool TimeframeAggregator::supports_fixed_completion() const {
     return mode_ == Mode::RATIO && input_seconds_ > 0
         && target_seconds_ > input_seconds_;

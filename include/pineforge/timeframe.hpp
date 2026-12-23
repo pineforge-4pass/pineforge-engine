@@ -774,11 +774,17 @@ public:
     bool merges(const MergeRange& range, int64_t next) const {
         return next < range.until && sub_bar_count_ + 1 < range.below;
     }
+    // How many bars in a row can merge before the one that fills the bucket.
+    std::size_t room(const MergeRange& range) const {
+        return sub_bar_count_ + 1 < range.below ? static_cast<std::size_t>(range.below - 1 - sub_bar_count_) : 0;
+    }
     // The merge alone, for a bar in such a range. Hands out the bucket so far.
     const Bar& merge(const Bar& bar) {
         merge_into_current(bar);
         return current_bar_;
     }
+    // The same for `count` bars, one after the other.
+    const Bar& merge(const Bar* bars, std::size_t count);
     // The bars in the bucket in progress.
     int merged_bars() const { return sub_bar_count_; }
 

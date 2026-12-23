@@ -358,6 +358,8 @@ extern thread_local std::uint64_t lower_tf_index_lookups_for_test;
 extern thread_local bool force_lower_tf_index_lookup_for_test;
 // Bars that a request took with a whole step.
 extern thread_local std::uint64_t request_steps_for_test;
+// How often the finer bars of a chart bar went round its requests, one or several at a time.
+extern thread_local std::uint64_t request_rounds_for_test;
 #endif
 
 // The chart's native day partition around one requested evaluation of the

@@ -9527,6 +9527,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER AND UNIX
     set_target_properties(range_closes_strategy PROPERTIES PREFIX "" SUFFIX ".so")
 endif()
 # --- lane range-every-timeframe end ---
+# --- lane request-bars-together begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    # The rounds are counted in the debug library. The test's own flags don't tell which one it is.
+    target_compile_definitions(test_request_bars_together PRIVATE PINEFORGE_LIBRARY_DEBUG_CHECKS=$<CONFIG:Debug>)
+endif()
+# --- lane request-bars-together end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

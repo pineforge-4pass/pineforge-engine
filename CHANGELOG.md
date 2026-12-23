@@ -29,6 +29,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: a request on finer bars whose periods end inside a bar of the chart no longer reads the symbol's hours and the time frame of the finer bars from their texts at every bar. Results are unchanged.
 - Changed: a chart whose bars are put together from smaller ones asks the calendar only where one of its bars can end. It asked at every smaller bar. Results are unchanged.
 - Changed: a script with many requests on finer bars keeps the numbers of those bars in few rows. Three such scripts take 11 to 19 percent less time than on 1.16.0. Values are unchanged.
+- Changed: a request that is put together from finer bars than the chart's takes all the bars at once that only join its period. Results are unchanged.
 - Changed: when a script moves all its lines, boxes and labels on every bar, the engine no longer reads the records of removed ones that are older than all that still stand. 1.16.0 read each of them every time. One such script takes 0.87 of its time on 1.16.0. Drawings and values are unchanged.
 - Changed: a run asks its calendar once for a stretch of bars that follow each other without a break, not for every bar. Runs take less time. Results are unchanged.
 - Changed for native hosts: the decision context of a callback is read where the run keeps it. The reference is valid during the call only; take a copy to keep it.
