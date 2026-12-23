@@ -4003,6 +4003,10 @@ void source::PineRuntimeSecurityCursor::feed(
             // A requested week or month is dated by the day on which it opens.
             NativeCloseConfirmation confirmation{completed_only && aggregator.supports_fixed_completion()};
             confirmation.dated_by_first_bar = false;
+            // Only with the texts does the aggregator count several months.
+            if (owner && period_ == CalendarPeriod::MONTH && tf_multiplier(timeframe) > 1)
+                return aggregator.feed(event.bar, std::nullopt, std::nullopt, owner->input_tf_, timeframe,
+                                       confirmation);
             return aggregator.feed(event.bar, std::nullopt, std::nullopt, confirmation);
         }
         const auto trading_days = owner->scoped_trading_days();

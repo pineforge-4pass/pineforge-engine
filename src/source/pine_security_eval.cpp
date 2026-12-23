@@ -1236,9 +1236,14 @@ std::size_t source::PineStrategyHost::publish_lower_tf_range(
         else kept.input.until = std::min(kept.input.until, Days::unchanged_until(ms, tz, session));
         return close;
     };
+    // The aggregator tells months apart one by one, time() several of them together.
+    const bool several_months = state.aggregator.calendar_period() == CalendarPeriod::MONTH
+        && tf_multiplier(state.tf) > 1;
     const auto bucket = [&](const Bar& child) {
         const auto close = input_close(child);
         const auto last = is_na(close) ? child.timestamp : close - 1;
+        if (several_months)
+            return timeframe_time(last, state.tf, "", "", state.tf, syminfo_.timezone, syminfo_.session);
         return kept.target.holds(last) ? kept.target.at(last).open
                                        : state.aggregator.bucket_open_ms(last, kept.target);
     };

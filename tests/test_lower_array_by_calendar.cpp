@@ -219,6 +219,19 @@ void monthly_charts() {
     if (!parts.set_aux_security_feed(half_year.data(), static_cast<int>(half_year.size()), "1D"))
         throw std::runtime_error("NOT COMPARED: daily feed installed 0/1: " + parts.last_error());
     parts.check("3M", "3M", month_ends);
+
+    // Half a year has three pairs of months, joined from days or from months.
+    const Arrays pairs{{60, 121, 182}, {244, 305, 366}};
+    const auto year = rows(366, day);
+    Twins(year, "2M").check("1D", "6M", pairs);
+    std::vector<Bar> closes;
+    double before = 0;
+    for (const double end : {31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366}) {
+        closes.push_back({before + 1, end, before + 1, end, end - before,
+                          monday + static_cast<std::int64_t>(before) * day});
+        before = end;
+    }
+    Twins(closes, "2M").check("1M", "6M", pairs);
 }
 
 void chart_timeframe() {
