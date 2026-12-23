@@ -56,17 +56,18 @@ You see `Successfully installed pineforge-codegen-2.0.0`.
 
 The example is the MACD strategy of the engine's tutorial, seven days of
 15-minute BTC prices, and the program that runs a strategy and writes its report
-(two Python files).
+(`run_json.py` and two files it uses).
 
 ```bash
 curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/tutorial/macd/strategy.pine
 curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/tutorial/data/btcusdt_15m_7d.csv
 curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/docker/run_json.py
 curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/docker/pf_bars.py
+curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/docker/pf_sink.py
 ls
 ```
 
-You see those four files, beside the archive and the `converter` folder.
+You see those five files, beside the archive and the `converter` folder.
 
 ## 5. From Pine to C++
 
