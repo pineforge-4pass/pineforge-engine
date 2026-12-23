@@ -6410,9 +6410,8 @@ std::optional<std::int64_t> source::PineStrategyHost::counted_time(
         if (!last) return std::nullopt;
         kept->last = last->open;
     }
-    // The last date can end with its last input, as on a one-day chart.
-    return pine_time_close(*kept->last, date, own ? none : session, own ? none : tz, date,
-                           syminfo_.timezone, syminfo_.session);
+    return timeframe_time_close(*kept->last, date, own ? none : session, own ? none : tz, date,
+                                syminfo_.timezone, syminfo_.session);
 }
 
 // A call that wrote its hours itself skips a period of several days, a week or a month if
@@ -6544,24 +6543,9 @@ std::int64_t source::PineStrategyHost::pine_time_close(
     const auto& asked = tf.empty() ? chart : clock_frame(tf);
     if (is_na(own) || sym_tz != syminfo_.timezone || sym_session != syminfo_.session) return own;
     if (!shows_text_period(bar_ms, asked, session, tz)) return na<std::int64_t>();
-    if (const auto counted = counted_time(bar_ms, asked, session, tz, chart, 0, true)) return *counted;
-    if (!session.empty() || !tf_is_daily_or_higher(chart) || !tf_is_daily_or_higher(asked)
-        || hours_end_requests() || own <= bar_ms) return own;
-
-    // When the bars themselves end the day, an input in the next session
-    // establishes the last one in this session. The feed ending does not.
-    // For a week or month only the final session can shorten the period.
-    const auto& input = foreign_context_ ? foreign_context_->tf : input_tf_;
-    if (!internal::tf_is_shorter_than_day(input)) return own;
-    const auto bars = calendar_input();
-    const auto next = std::lower_bound(bars.begin(), bars.end(), own,
-        [](const Bar& bar, std::int64_t t) { return bar.timestamp < t; });
-    if (next == bars.begin() || next == bars.end()) return own;
-    const auto last = std::prev(next)->timestamp;
-    if (last < session_period_open_ms(own - 1, sym_tz, sym_session, CalendarPeriod::DAY)) return own;
-    const auto close = session_intraday_bucket_end_ms(last, internal::tf_to_clock_seconds(input),
-                                                       sym_tz, sym_session);
-    return close >= bar_ms && close < own ? close : own;
+    // Only the hours and the lists end a day. Where its last bars are missing, it ends at the
+    // usual time all the same, as recorded on TradingView.
+    return counted_time(bar_ms, asked, session, tz, chart, 0, true).value_or(own);
 }
 
 // The bars show which listed holidays were traded, and which evening beside a

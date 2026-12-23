@@ -208,8 +208,8 @@ bool close_stamps() {
     ok &= close_at(corrected, "Tuesday's hours", corrected.add_session_correction(20300108, "0930-1300"),
                    labels, "1D", "1D", early, early);
     ok &= close_at(regular, "usual hours", true, labels, "1D", "1D", usual, usual);
-    // With no list the last half hour and the following session show
-    // where trading stopped. Only a type whose bars end the day uses it.
+    // Tuesday's bars stop at 13:00, and no list says so. Then the day ends at the usual
+    // time for every type, as recorded on TradingView (no_bar_in_the_last_hour).
     const auto bars = bars_of({"an early stop", "UTC", "0930-1600",
                                {{at(1, 7, 9, 30), at(1, 7, 16)}, {at(1, 8, 9, 30), early},
                                 {at(1, 9, 9, 30), usual}}}, 30);
@@ -217,7 +217,7 @@ bool close_stamps() {
     observed.set_syminfo_type("stock");
     scheduled.set_syminfo_type("cfd");
     observed.label = scheduled.label = early;
-    ok &= close_at(observed, "last half hour", true, bars, "30", "1D", early, early);
+    ok &= close_at(observed, "last half hour", true, bars, "30", "1D", early, at(1, 8, 16));
     ok &= close_at(scheduled, "usual end", true, bars, "30", "1D", early, at(1, 8, 16));
     return ok;
 }
@@ -313,8 +313,46 @@ bool last_day_short() {
         ok &= close_at(listed, "all days", listed.set_symbol_calendar(dates), bars, "30", chart, stamp, early);
         ok &= close_at(corrected, "Friday's hours", corrected.add_session_correction(20300118, "0930-1300"),
                        bars, "30", chart, stamp, early);
-        ok &= close_at(observed, "last half hour", true, bars, "30", chart, stamp, early);
+        // Without a list Friday ends at the usual time, as Tuesday does in close_stamps.
+        ok &= close_at(observed, "last half hour", true, bars, "30", chart, stamp, usual);
         ok &= close_at(scheduled, "usual end", true, bars, "30", chart, stamp, usual);
+    }
+    return ok;
+}
+
+// An index trades from 22:00 to 18:00 in New York, and no bar comes in the last hour of a day.
+// A requested day ends at 18:00 all the same, as recorded on TradingView on a chart of 60
+// minutes. A week ends with its last day.
+bool no_bar_in_the_last_hour() {
+    Example example{"no bar in the last hour", "America/New_York", "2200-1800", {}};
+    // Monday 7 to Friday 11 January, and the Monday behind them.
+    for (int date : {7, 8, 9, 10, 11, 14}) example.days.push_back({at(1, date, 3), at(1, date, 22)});
+    const auto bars = bars_of(example, 60);
+    bool ok = true;
+    for (const char* request : {"1D", "1W"}) {
+        const bool week = request[1] == 'W';
+        DayReader host;
+        host.requested = request;
+        host.set_syminfo_type("index");
+        host.set_syminfo_timezone(example.zone);
+        host.set_syminfo_session(example.hours);
+        host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+        if (host.last_run_status() || !host.last_error().empty() || host.request.size() < (week ? 1u : 5u)) {
+            std::cerr << "NOT COMPARED [" << example.name << ", request " << request
+                      << "] expected the bars up to Friday without error, got " << host.request.size()
+                      << " and '" << host.last_error() << "'\n";
+            ok = false;
+            continue;
+        }
+        for (const auto& row : host.request) {
+            const auto day = row.stamp + 20 * 60 * minute, end = week ? at(1, 11, 23) : day;
+            if (row.close == end && row.daily.close == day) continue;
+            std::cerr << "FAIL [" << example.name << ", request " << request << "] at " << row.stamp
+                      << ": expected time_close " << end << " and that of 1D " << day << ", got " << row.close
+                      << " and " << row.daily.close << '\n';
+            ok = false;
+            break;
+        }
     }
     return ok;
 }
@@ -326,5 +364,6 @@ int main() {
     for (int first : {1, 2, 3}) ok &= june(first, false);
     ok &= june(1, true);
     ok &= last_day_short();
+    ok &= no_bar_in_the_last_hour();
     return ok ? 0 : 1;
 }
