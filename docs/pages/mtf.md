@@ -68,6 +68,9 @@ bars of an auxiliary feed don't change it. Where `strategy_set_chart_bars` hands
 chart's bars in, the request has those. Bars installed for this timeframe with
 `strategy_set_native_security_feed` go first.
 
+A chart bar for which the auxiliary feed holds no bar counts as one bar itself in every
+request of a longer timeframe, on Heikin-Ashi bars too. A finer request has no bar there.
+
 A request can be longer than the chart's timeframe and no multiple of it, such
 as `"90"` on a 60-minute chart. Its periods can end inside a chart bar, so they
 are built from rows that are finer than the chart and divide the request (the

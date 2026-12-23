@@ -1,5 +1,6 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -313,6 +314,53 @@ bool longer_requests(bool late) {
     return live(late, so_far) && ok;
 }
 
+// An hour without finer bars is one bar itself, with the prices of the chart's bar. So a
+// request of whole hours reads what it reads without the gap, and one of six rows takes
+// the whole hour where that hour opens in it.
+bool empty_hours() {
+    const auto hours = bars_of(chart_rows, false), halves = bars_of(2, false);
+    // The second hour ends a bar of 120 minutes. The fifth one begins a new bar of 120 and
+    // of 240 minutes.
+    const auto without_two = [](std::vector<Bar> bars) {
+        bars.erase(std::remove_if(bars.begin(), bars.end(), [](const Bar& bar) {
+            const auto hour = (bar.timestamp - start) / (60 * minute);
+            return hour == 1 || hour == 4;
+        }), bars.end());
+        return bars;
+    };
+    const auto fine = without_two(bars_of(1, false)), coarse = without_two(halves);
+
+    std::vector<Request> longer;
+    add(longer, {"120", true, {{0, 7}, {0, 7}, {8, 15}, {8, 15}, {16, 23}, {16, 23}, {24, 31}, {24, 31}}});
+    add(longer, {"120", false, {none, {0, 7}, {0, 7}, {8, 15}, {8, 15}, {16, 23}, {16, 23}, {24, 31}}});
+    add(longer, {"240", true, {{0, 15}, {0, 15}, {0, 15}, {0, 15}, {16, 31}, {16, 31}, {16, 31}, {16, 31}}});
+    add(longer, {"240", false, {none, none, none, {0, 15}, {0, 15}, {0, 15}, {0, 15}, {16, 31}}});
+    // The bar of 0:00 to 1:30 takes the hour of 1:00, and that of 3:00 to 4:30 the hour of 4:00.
+    add(longer, {"90", true, {{0, 7}, {0, 7}, {8, 11}, {12, 19}, {12, 19}, {20, 23}, {24, 29}, {24, 29}}});
+    add(longer, {"90", false, {none, {0, 7}, {8, 11}, {8, 11}, {12, 19}, {20, 23}, {20, 23}, {24, 29}}});
+
+    bool ok = check("a feed that lacks two hours", longer, [&](Host& host) {
+        host.input = &hours;
+        if (!host.set_aux_security_feed(fine.data(), count(fine), "15")) return false;
+        host.run(hours.data(), count(hours), "60", "60");
+        return true;
+    });
+    ok &= check("a feed that lacks two hours, and a finer input", longer, [&](Host& host) {
+        host.input = &halves;
+        if (!host.set_chart_bars(hours.data(), count(hours))
+            || !host.set_aux_security_feed(fine.data(), count(fine), "15")) return false;
+        host.run(halves.data(), count(halves), "30", "60");
+        return true;
+    });
+    ok &= check("two feeds that lack two hours", longer, [&](Host& host) {
+        if (!host.set_aux_security_feed(coarse.data(), count(coarse), "30")
+            || !host.set_aux_security_finer_feed(fine.data(), count(fine), "15")) return false;
+        host.run(hours.data(), count(hours), "60", "60");
+        return true;
+    });
+    return ok;
+}
+
 // The other symbol has all of its rows. The chart bar's own times decide what it
 // shows of them, also when the chart bar trades late. A live run takes no bars of
 // another symbol.
@@ -380,6 +428,7 @@ int main() {
     ok &= finer_requests(true);
     ok &= longer_requests(false);
     ok &= longer_requests(true);
+    ok &= empty_hours();
     ok &= other_symbol_requests(false);
     ok &= other_symbol_requests(true);
     return ok ? 0 : 1;
