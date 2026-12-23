@@ -2087,9 +2087,10 @@ struct FeedPeriod {
     }
 
     int64_t key(int64_t ms, CalendarPeriod period) const {
-        if (period == CalendarPeriod::DAY && !quiet.holds(ms)) {
+        // Trading on a listed holiday belongs to the period of its trading date.
+        if (!quiet.holds(ms)) {
             if (const auto day = internal::TradingCalendarScope::corrected_day(ms, *zone_text, *session_text);
-                day && day->carried) return first_day(day->filed_at, period);
+                day && day->carried) ms = day->filed_at;
         }
         const auto first = first_day(ms, period);
         if (period == CalendarPeriod::DAY) return first;
@@ -2116,10 +2117,10 @@ struct FeedPeriod {
     int64_t settled_until(int64_t ms, int64_t label, CalendarPeriod period, int64_t width) const {
         const bool day = period == CalendarPeriod::DAY;
         if (!clock) return quiet.holds(ms) ? std::min(shared_until, quiet.until) : ms;
-        if (!clock->generation || grouped || (day && (clock->masked || !quiet.holds(ms)))) return ms;
+        if (!clock->generation || grouped || !quiet.holds(ms) || (day && clock->masked)) return ms;
         const auto* span = day_span(ms);
         if (!span) return ms;
-        const auto end = day ? std::min(span->end, quiet.until) : span->end;
+        const auto end = std::min(span->end, quiet.until);
         if (key(label, period) != key(ms, period)) return ms;
         if (!clock->trading) return end;
         // A day that begins at night ends with its last whole slot.
@@ -2198,9 +2199,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     const bool has_later_input = next_input_ms && *next_input_ms > input_bar.timestamp;
     auto* calendar = period.clock;
     // The bar and its neighbours mostly lie in one time without a listed date.
-    // Only these periods ask for one.
-    if (cal_period == CalendarPeriod::DAY || interval)
-        period.quiet = internal::TradingCalendarScope::quiet_around(input_bar.timestamp, atz, asess);
+    period.quiet = internal::TradingCalendarScope::quiet_around(input_bar.timestamp, atz, asess);
     const auto listed = [&](int64_t at) {
         return period.quiet.holds(at) ? std::nullopt
             : internal::TradingCalendarScope::corrected_day(at, atz, asess);
@@ -2258,7 +2257,9 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
             return {s.last_completed_bar, true, result.earlier_completion->sub_bar_count, false, std::nullopt, merges};
         return {s.current_bar, false, s.sub_bar_count, false, std::nullopt, merges};
     };
-    const auto dated = cal_period == CalendarPeriod::DAY ? listed(input_bar.timestamp) : std::nullopt;
+    // A served feed says itself which week or month holds the trading of a holiday.
+    const auto dated = cal_period == CalendarPeriod::DAY || !native_periods
+        ? listed(input_bar.timestamp) : std::nullopt;
     if (s.sub_bar_count == 0 || boundary) {
         // On a continuous calendar the first trade sets the prices, not the period's open.
         if (!boundary && !interval && !native_periods && !s.confirmation.dated_by_first_bar
@@ -2277,15 +2278,21 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
                     s.last_completed_bar.close, s.sub_bar_count);
             }
         }
-        if (dated && dated->carried) s.period_open = s.agg->bucket_open_ms(input_bar.timestamp);
+        if (cal_period == CalendarPeriod::DAY && dated && dated->carried)
+            s.period_open = s.agg->bucket_open_ms(input_bar.timestamp);
         feed_reset_current(s, input_bar);
     } else {
         feed_merge_into_current(s, input_bar);
     }
 
-    // These prices belong to the following day, which cannot finish on
-    // a holiday print even if that print is the last available input.
-    if (dated && dated->carried) return pending_result();
+    // These prices belong to the following day. That day, its week and its month cannot
+    // finish on a holiday print even if that print is the last available input. A bar of
+    // whole days holds the following day as well, and a daily one ends with it.
+    const bool carried = dated && dated->carried;
+    const bool whole_days = cal_period != CalendarPeriod::DAY
+        && (s.confirmation.daily_input || input_seconds > kSecPerDay);
+    if (carried && !whole_days) return pending_result();
+    const int64_t counted_at = carried ? dated->filed_at : input_bar.timestamp;
     // Nor can a period end where every question below still has its answer.
     if (auto open = pending_result();
         only_merges(open.merges, input_bar.timestamp, next_input_ms, s.sub_bar_count)) return open;
@@ -2315,7 +2322,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     // the series fed from the bucket advanced once per bar.
     if (s.current_emitted_complete) return pending_result();
     const auto nominal_close = [&] {
-        int64_t instant = input_bar.timestamp;
+        int64_t instant = counted_at;
         if (calendar) return period.last_close(instant, cal_period);
         if (weeks > 1) {
             const auto group = week_group(instant, atz, asess, weeks, s.agg->week_count());
@@ -2368,7 +2375,8 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
             && reaches_close(input_bar.timestamp, input_seconds * 1000,
                              counted_close ? *counted_close : nominal_close());
     } else if (input_seconds > 0) {
-        const int64_t next_ms = calendar_sum(input_bar.timestamp, input_seconds * 1000);
+        const int64_t next_ms = calendar_sum(
+            s.confirmation.daily_input ? counted_at : input_bar.timestamp, input_seconds * 1000);
         complete = crosses(input_bar.timestamp, next_ms)
             || (cal_period == CalendarPeriod::DAY && last_slot() > 0);
         // The last traded close can precede the next period's open.

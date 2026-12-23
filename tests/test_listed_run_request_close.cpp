@@ -220,6 +220,16 @@ int main() {
                 {at(13, 1800), at(14, 1800), at(15, 1800), at(16, 1800), at(20, 1800),
                  at(21, 1800), at(22, 1800), at(23, 1800), at(27, 1800)},
                 {0, 0, 0, 4, 4, 4, 4, 4, 8});
+    // Friday, the 18th, is off instead. Its trading opens Monday's bar on the evening of the
+    // 17th, and that bar opens the next week. So the week before ends with Thursday's bar, and
+    // the new one goes on after Monday's, also when the chart stops there.
+    const std::vector<Stamp> friday_off{
+        at(13, 1800), at(14, 1800), at(15, 1800), at(16, 1800), at(17, 1800),
+        at(21, 1800), at(22, 1800), at(23, 1800), at(24, 1800), at(27, 1800)};
+    ok &= weeks("a daily chart with a Friday off", "1D", "1800-1700:23456", 20300118, friday_off,
+                {0, 0, 0, 4, 4, 4, 4, 4, 9, 9});
+    ok &= weeks("a daily chart that stops on that Monday", "1D", "1800-1700:23456", 20300118,
+                {friday_off.begin(), friday_off.begin() + 5}, {0, 0, 0, 4, 4});
     // As before: a day that begins at night ends with its last whole slot, 13:30 to 13:45.
     ok &= weeks("hours that begin at night", "15", "1500-0500,0845-1350:23456", 20300201,
                 {at(16, 1500), at(17, 1315), at(17, 1330), at(17, 1500), at(18, 1315),

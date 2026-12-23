@@ -8,9 +8,14 @@
 // lookahead the second bar does, and the first one still reads the day before. This holds for
 // a second bar that the day cuts short, too, also when the run has hourly bars.
 //
-// Recorded on TradingView: the week with the holiday, and the two bars in every day of a
-// session with two parts. The chart of 900 minutes has no recording and follows the same
-// rule. All prices are made up.
+// Weeks and months hold whole trading days. The bar of a Friday off counts for Monday, so with
+// "1W" it opens the next week, and with "1M" it can open the next month. The week before ends
+// with Thursday's bar, and the new one counts once.
+//
+// Recorded on TradingView: the week with the holiday, the two bars in every day of a session
+// with two parts, and the number of weeks over two such Fridays. The month and the chart of
+// 900 minutes have no recording and follow the same rule. All prices are made up, and so is
+// the holiday in July.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -41,8 +46,9 @@ struct Row {
     const char* session;
     int holiday;        // a listed date, 0 without one
     std::vector<std::int64_t> opens;
-    std::vector<int> days;   // the trading day of each chart bar
+    std::vector<int> days;   // the trading day of each chart bar, or its week or month
     std::vector<int> hours;  // how many hourly bars it holds
+    const char* request = "1D";
 };
 
 // The last two choose their timeframe while the script runs.
@@ -52,8 +58,9 @@ constexpr const char* site_names[] = {"without lookahead", "with lookahead", "ch
 using Shown = std::array<std::optional<Bar>, Sites>;
 
 struct Host final : source::PineStrategyHost {
-    explicit Host(bool with_lookahead) : ahead(with_lookahead) {}
+    Host(const char* request, bool with_lookahead) : asked(request), ahead(with_lookahead) {}
 
+    const std::string asked;  // the requested timeframe
     const bool ahead;
     Shown now;
     std::vector<Shown> seen;  // by chart bar
@@ -61,8 +68,8 @@ struct Host final : source::PineStrategyHost {
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(Off, "1D", input_tf_, false, false);
-        if (ahead) register_security_eval(On, "1D", input_tf_, true, false);
+        register_security_eval(Off, asked, input_tf_, false, false);
+        if (ahead) register_security_eval(On, asked, input_tf_, true, false);
     }
     void evaluate_security(int site, const Bar& bar, bool complete) override {
         if (complete || site == On) now[static_cast<std::size_t>(site)] = bar;
@@ -74,7 +81,7 @@ struct Host final : source::PineStrategyHost {
     }
     void choose(Site site, const Bar& bar) {
         auto& cursor = cursors[site];
-        if (!cursor) cursor.emplace(make_runtime_security_cursor("1D", site == ChosenOn, false, false));
+        if (!cursor) cursor.emplace(make_runtime_security_cursor(asked, site == ChosenOn, false, false));
         const auto index = static_cast<std::uint64_t>(seen.size());
         cursor->feed({bar, index, index + 1}, [&](const Bar& requested, bool) { now[site] = requested; }, [] {});
     }
@@ -114,8 +121,8 @@ SessionDates days_of(const Row& row) {
     return dates;
 }
 
-// What chart bar `i` reads: its whole day, or without lookahead the last day that has ended.
-// Nothing stands for na.
+// What chart bar `i` reads: its whole day, week or month, or without lookahead the last one
+// that has ended. Nothing stands for na.
 std::optional<Bar> expected(const Row& row, const std::vector<Bar>& chart, std::size_t i, bool ahead) {
     const bool ends = i + 1 == chart.size() || row.days[i + 1] != row.days[i];
     const int number = ahead || ends ? row.days[i] : row.days[i] - 1;
@@ -152,7 +159,7 @@ std::string text(const std::optional<Bar>& bar, std::int64_t start) {
 // `finer`: the run also has hourly bars, from this chart bar on. `listed`: and a list of its days.
 bool matches(const Row& row, bool ahead, std::optional<std::size_t> finer = std::nullopt, bool listed = false) {
     const auto chart = chart_of(row);
-    Host host(ahead);
+    Host host(row.request, ahead);
     host.set_syminfo_timezone(row.zone);
     host.set_syminfo_session(row.session);
     host.set_syminfo_type("futures");
@@ -205,8 +212,27 @@ int main() {
                       {at(2026, 11, 23, 0), at(2026, 11, 23, 15), at(2026, 11, 24, 0), at(2026, 11, 24, 15),
                        at(2026, 11, 25, 0), at(2026, 11, 25, 15)},
                       {0, 0, 1, 1, 2, 2}, {15, 9, 15, 9, 15, 9}};
+    // Friday, 19 June, is off. Its bar opens on Thursday evening.
+    const Row week{"a week that begins on a holiday", "1440", "America/Chicago", "1700-1600", 20260619,
+                   {at(2026, 6, 14, 22), at(2026, 6, 15, 22), at(2026, 6, 16, 22), at(2026, 6, 17, 22),
+                    at(2026, 6, 18, 22), at(2026, 6, 21, 22), at(2026, 6, 22, 22), at(2026, 6, 23, 22),
+                    at(2026, 6, 24, 22), at(2026, 6, 25, 22)},
+                   {0, 0, 0, 0, 1, 1, 1, 1, 1, 1}, {23, 23, 23, 23, 19, 23, 23, 23, 23, 23}, "1W"};
+    // July and August, with Friday, 31 July, off. No bar opens on a Friday or a Saturday evening.
+    const Row month = [] {
+        Row row{"a month that begins on a holiday", "1440", "America/Chicago", "1700-1600", 20260731,
+                {}, {}, {}, "1M"};
+        const auto august = at(2026, 7, 30, 22);
+        for (auto open = at(2026, 6, 30, 22); open <= at(2026, 8, 30, 22); open += 24 * hour) {
+            if ((open / (24 * hour) + 4) % 7 > 4) continue;  // 0 is a Sunday
+            row.opens.push_back(open);
+            row.days.push_back(open < august ? 0 : 1);
+            row.hours.push_back(open == august ? 19 : 23);
+        }
+        return row;
+    }();
     bool ok = true;
-    for (const Row* row : {&holiday, &parts, &shorter})
+    for (const Row* row : {&holiday, &parts, &shorter, &week, &month})
         for (const bool ahead : {false, true}) ok &= matches(*row, ahead);
     // Before the hourly bars begin, a chart bar stands in for them.
     ok &= matches(holiday, true, 2);
@@ -214,5 +240,7 @@ int main() {
     ok &= matches(parts, false, 0);
     ok &= matches(shorter, false, 0);
     ok &= matches(shorter, false, 0, true);
+    for (const Row* row : {&week, &month})
+        for (const bool ahead : {false, true}) ok &= matches(*row, ahead, 0);
     return ok ? 0 : 1;
 }
