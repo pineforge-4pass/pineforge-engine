@@ -459,17 +459,14 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
     if (is_chart_timeframe(cursor.timeframe) && native_aggregates_input_bars() && !scheduler_.retains_stream()) {
         // The chart's own bar comes with the first of its inputs (takes_chart_bar). It is
         // the one handed in, or else all of its inputs together.
-        const auto& run = NativeExecutionConsumer::bound(*this);
-        const auto hours = run.script_calendar_interval(event.bar.timestamp);
-        if (!hours) return true;
-        const auto own = recorded_chart_bar(run.chart_open_for(hours->open_ms));
-        const auto open = own ? own->timestamp : hours->open_ms;
-        if (cursor.slot_open == open) return true;
+        const auto hours = NativeExecutionConsumer::bound(*this).script_calendar_interval(event.bar.timestamp);
+        if (!hours || cursor.slot_open == hours->open_ms) return true;
+        const auto own = own_chart_bar(hours->open_ms);
         Bar bar = own ? *own : event.bar;
         for (auto at = event.index + 1; !own && at < input.size()
                  && input[at].timestamp < hours->next_period_open_ms; ++at)
             HistoricalPeriods::merge(bar, input[at]);
-        bar.timestamp = open;
+        bar.timestamp = hours->open_ms;
         publish(bar, true);
         return true;
     }

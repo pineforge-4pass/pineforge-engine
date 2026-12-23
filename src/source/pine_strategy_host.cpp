@@ -1062,6 +1062,12 @@ std::optional<Bar> source::PineStrategyHost::recorded_chart_bar(std::int64_t sta
     return chart_bars_[at];
 }
 
+std::optional<Bar> source::PineStrategyHost::own_chart_bar(std::int64_t open) const {
+    auto bar = recorded_chart_bar(detail::run_consumer(*this).chart_open_for(open));
+    if (bar) bar->timestamp = open;
+    return bar;
+}
+
 void source::PineStrategyHost::on_native_bar(
         const Bar& bar, const NativeDecisionContext& context) {
     on_native_recalculate(bar, context, NativeCalculationReason::BarClose, nullptr);
@@ -2152,11 +2158,9 @@ void source::PineStrategyHost::scheduler_prepare_script_run(
     // The value that time has on the chart's last bar, never a finer input's.
     last_bar_time_ = 0;
     const auto& consumer = detail::run_consumer(*this);
-    if (const auto open = consumer.last_script_open(data, bars.size())) {
-        const auto own = recorded_chart_bar(consumer.chart_open_for(*open));
-        last_bar_time_ = own ? own->timestamp : NativeExecutionConsumer::chart_label(
+    if (const auto open = consumer.last_script_open(data, bars.size()))
+        last_bar_time_ = NativeExecutionConsumer::chart_label(
             consumer.run_day_labels(*this, data, static_cast<int>(bars.size())), *open);
-    }
     apply_realtime_tail_horizon(data, static_cast<int>(bars.size()), script_bar_geometry);
     source_last_bar_index_ = last_bar_index_;
 }
@@ -5365,9 +5369,8 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     const auto row_time = [&](std::int64_t ms) -> std::optional<std::int64_t> {
         if (chart_bars_.empty() || !own_timeframe || !daily_chart || input_is_chart || requested)
             return std::nullopt;
-        const auto& run = detail::run_consumer(*this);
-        const auto interval = run.script_calendar_interval(ms);
-        const auto row = interval ? recorded_chart_bar(run.chart_open_for(interval->open_ms)) : std::nullopt;
+        const auto interval = detail::run_consumer(*this).script_calendar_interval(ms);
+        const auto row = interval ? own_chart_bar(interval->open_ms) : std::nullopt;
         if (!row) return std::nullopt;
         return row->timestamp;
     };

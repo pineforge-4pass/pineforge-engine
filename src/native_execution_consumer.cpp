@@ -3819,9 +3819,8 @@ NativeExecutionConsumer::DayLabels NativeExecutionConsumer::resolve_day_labels(
             calendar, timeframe, *covered, memo);
         if (!interval || interval->open_ms <= last_open) continue;
         last_open = interval->open_ms;
-        // A week or month that shows its period's opening keeps it, whatever its
-        // first day that trades is.
-        if (interval->open_ms == label && timeframe.unit() == native_calendar::TimeframeUnit::Day) continue;
+        // A stamp at the period's opening is a label too: the tables that follow in
+        // merge_day_labels don't move its bar.
         if (input_bars != nullptr && n_input > 0) {
             const std::int64_t from = std::min(label, interval->open_ms);
             const std::int64_t to = std::max(label, interval->open_ms);

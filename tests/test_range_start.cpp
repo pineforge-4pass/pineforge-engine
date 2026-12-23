@@ -12,7 +12,8 @@
 // Each case runs the engine over all of its rows, with one calculation a bar and
 // with one at every tick of the history. The planner's counts have to be the
 // engine's, and the last bar that runs has to know that it is the last. Two cases
-// read the money of a range that has bars without rows.
+// read the money of a range that has bars without rows, and one the times that a
+// script can ask for.
 #include <pineforge/engine.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/selected_window.h>
@@ -20,8 +21,10 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -236,6 +239,57 @@ void money_of_bars_without_rows(const char* name, bool buys, double first_open, 
     money("buy-and-hold", equity.buy_hold_return, held);
 }
 
+// The other times that a script reads: time("") of the bar ahead, the one of a request
+// for the chart's own timeframe that is made during the run, and last_bar_time.
+class Times final : public source::PineStrategyHost {
+public:
+    std::vector<std::int64_t> time, ahead, requested, last;
+    explicit Times(const std::vector<Bar>& rows) : rows_(rows) {}
+    void on_source_bar(const Bar& bar) override {
+        if (!request_) request_.emplace(make_runtime_security_cursor("", false, false, false));
+        for (; next_ < rows_.size() && rows_[next_].timestamp < chart_time_close(); ++next_)
+            request_->feed({rows_[next_], next_, next_ + 1},
+                           [&](const Bar& value, bool) { requested_ = value.timestamp; }, [] {});
+        time.push_back(bar.timestamp);
+        ahead.push_back(pine_time_offset(bar.timestamp, -1, "", "", "", 0, false));
+        requested.push_back(requested_);
+        last.push_back(last_bar_time_);
+    }
+
+private:
+    const std::vector<Bar>& rows_;
+    std::optional<source::PineRuntimeSecurityCursor> request_;
+    std::uint64_t next_ = 0;
+    std::int64_t requested_ = 0;
+};
+
+// Two weeks of half hours, and the chart's own bars of them. `opens` are the times that
+// both bars show. They are the same in whatever way the script asks.
+void times_of_two_weeks(const char* name, const std::vector<std::int64_t>& stamps,
+                        const std::vector<std::int64_t>& chart, std::int32_t off, std::int64_t start,
+                        std::int64_t end, const std::vector<std::int64_t>& opens) {
+    const auto rows = bars_at(stamps), own = bars_at(chart);
+    Times host(rows);
+    auto handle = static_cast<pf_strategy_t>(&host);
+    strategy_set_syminfo_timezone(handle, "UTC");
+    strategy_set_syminfo_session(handle, "0930-1600");
+    same(name, "day off", host.add_session_holiday(off), true);
+    same(name, "chart's own bars", host.set_chart_bars(own.data(), static_cast<int>(own.size())), true);
+    const pf_selected_window_config_v1 window{sizeof window, 1, start, end};
+    same(name, "range", strategy_set_selected_window_v1(handle, &window), 0);
+    host.run(rows.data(), static_cast<int>(rows.size()), "30", "1W");
+    if (!host.last_error().empty()) std::printf("%s: %s\n", name, host.last_error().c_str());
+    same(name, "run status", host.last_run_status(), 0);
+    same(name, "chart bars", static_cast<std::int64_t>(host.time.size()), 2);
+    if (host.time.size() != 2) return;
+    for (std::size_t i = 0; i < 2; ++i) {
+        same(name, "time", host.time[i], opens[i]);
+        same(name, "time in the request", host.requested[i], opens[i]);
+        same(name, "last_bar_time", host.last[i], opens[1]);
+    }
+    same(name, "time of the bar ahead", host.ahead[0], opens[1]);
+}
+
 }  // namespace
 
 int main() {
@@ -260,6 +314,11 @@ int main() {
     check({"a daily feed's stamp before the start", "30", "1D", "0930-1600", half_hours(3),
            each_day(3, 0), monday + half_past_nine, monday + 3 * day + half_past_nine,
            {monday + half_past_nine, monday + day, monday + 2 * day}, 0, 0, 39, 3, false, true});
+
+    // The same feed beside the chart's own days, which open at 09:30. Their times lead.
+    check({"the chart's own days beside a daily feed", "30", "1D", "0930-1600", half_hours(3),
+           each_day(3, 0), monday + half_past_nine, monday + 3 * day + half_past_nine,
+           each_day(3, half_past_nine), 0, 0, 39, 3, false, true, each_day(3, half_past_nine)});
 
     // Rows of 2 minutes, chart bars of 15, a start at 00:20. The bar of 00:15 is
     // cut. It begins with the row of 00:14, which trades until 00:16, so 7 rows
@@ -421,6 +480,10 @@ int main() {
     check({"a chart's own bar stamped on the day off", "30", "1W", "0930-1600", three_weeks, {},
            monday + 15 * day, monday + 26 * day, opens, 65, 1, 117, 2, false, true,
            {opens[0], monday + 14 * day + half_past_nine, opens[2]}, {20240115}});
+    times_of_two_weeks("the times of a bar stamped on the day off",
+                       {three_weeks.begin(), three_weeks.begin() + 117},
+                       {opens[0], monday + 14 * day + half_past_nine}, 20240115, monday + 15 * day,
+                       monday + 19 * day, opens);
 
     // Only that week, from the instant at which it opens.
     check({"a range of one week whose Monday is off", "30", "1W", "0930-1600",

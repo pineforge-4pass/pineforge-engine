@@ -855,8 +855,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
         return static_cast<int>(next_index);
     };
     // The chart's own bar has its prices, also before the script starts.
-    const auto open = detail::run_consumer(host).chart_open_for(context.script_bar_open_ms);
-    const auto supplied = host.recorded_chart_bar(open);
+    const auto supplied = host.own_chart_bar(context.script_bar_open_ms);
     if (supplied) current_script_bar_ = *supplied;
     if (!evaluate_chart) {
         (void)next_source_index();

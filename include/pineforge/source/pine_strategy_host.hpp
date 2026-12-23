@@ -1131,6 +1131,9 @@ private:
     friend class PineScheduler;
     friend class PineExecutionAdapter;
     std::optional<Bar> recorded_chart_bar(std::int64_t stamp) const;
+    // The chart's own bar for the one that the run opens at `open`. It shows that
+    // time: a range can leave out the bar's own stamp (merge_day_labels).
+    std::optional<Bar> own_chart_bar(std::int64_t open) const;
     friend class PendingIntentView;
     friend class OrderLink;
     friend class PineRequestCallerScope;
