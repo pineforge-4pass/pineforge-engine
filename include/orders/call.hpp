@@ -390,6 +390,12 @@ public:
 
     // Journal lookups use the same first non-margin ticket as a call.
     Ticket waiting_place(const std::string& key) { return address(key).place; }
+    // How many orders and exits have left since the labels were last retired, and
+    // the ticket of one of them: zero for an exit.
+    std::size_t departed() const noexcept { return departed_.size(); }
+    Ticket departed_order(std::size_t at) const {
+        return departed_[at].owner == Owner::Order ? departed_[at].number : 0;
+    }
     void start() override;
     Results entry(const Call& call, om::Side side, double units, std::size_t cap, Price price = {},
                   std::optional<om::OrderSize> limit = {}) {

@@ -98,6 +98,11 @@ bool declares_leg(const OrderLink::Exit& call) {
         || !std::isnan(call.trail_price) || !std::isnan(call.trail_points);
 }
 
+// Where this one is cancelled the others of its group are cancelled too.
+bool ends_its_group(const order_machine::Order* order) {
+    return order && order->team && order->terms.group.kind == order_machine::Group::Cancel;
+}
+
 } // namespace
 
 order_machine::ExitLevel OrderLink::Run::exit_level() const {
@@ -119,25 +124,19 @@ void OrderLink::Run::withdrawn(order_machine::Ticket place, native_order::Cancel
 template<class Command>
 void OrderLink::Run::call_order(const std::string& id, Command send) {
     const auto before = machine.waiting_place(id);
-    // A call can also withdraw cancel peers, including placements still
-    // awaiting publication in this calculation.
-    struct Peer { order_machine::storage::Text id; order_machine::Ticket place; };
-    order_machine::storage::Rows<Peer> peers(order_pool);
-    if (before) {
-        const auto* target = machine.order_at(before);
-        if (target && target->team && target->terms.group.kind == order_machine::Group::Cancel) {
-            for (const auto& order : machine.orders())
-                if (order.place != before && order.team && order.terms.group == target->terms.group)
-                    peers.push_back({order_pool->save(order.terms.key), order.place});
-        }
-    }
+    const bool grouped = before && ends_its_group(machine.order_at(before));
+    const auto left = machine.departed();
     send();
     const auto after = machine.waiting_place(id);
     if (after == before) return;
     if (before) withdrawn(before, native_order::CancelReason::User);
-    for (const auto& [key, place] : peers)
-        if (!machine.waiting_place(order_pool->load(key)))
+    // A call can also withdraw cancel peers, including placements still
+    // awaiting publication in this calculation. The machine has told who left.
+    for (auto i = left; grouped && i < machine.departed(); ++i) {
+        order_action::count_work(&order_action::TradeWork::asked);
+        if (const auto place = machine.departed_order(i); place && place != before)
             withdrawn(place, native_order::CancelReason::Group);
+    }
 
     // A fresh placement goes to the back. FIFO closes share the id
     // namespace but have no staged acceptance of their own.
@@ -365,10 +364,17 @@ void OrderLink::exit_on_target(const Exit& call, const ExitAlertTexts* alerts) {
 
 void OrderLink::cancel(const std::string& id) {
     auto& run = *run_;
-    run.call_order(id, [&] {
-        pine::orders::cancel(run.machine, id);
-        run.machine.accepted_orders.cancelled();
-    });
+    const auto place = run.machine.waiting_place(id);
+    // The others of its cancel group go with it, in their queue order.
+    order_machine::storage::Rows<order_machine::Ticket> peers(run.order_pool);
+    if (const auto* target = place ? run.machine.order_at(place) : nullptr; ends_its_group(target))
+        for (const auto& order : run.machine.orders())
+            if (order.place != place && order.team && order.terms.group == target->terms.group)
+                peers.push_back(order.place);
+    pine::orders::cancel(run.machine, id);
+    run.machine.accepted_orders.cancelled();
+    if (place) run.withdrawn(place, native_order::CancelReason::User);
+    for (const auto peer : peers) run.withdrawn(peer, native_order::CancelReason::Group);
 }
 
 void OrderLink::cancel_all() {

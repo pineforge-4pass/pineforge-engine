@@ -4,7 +4,7 @@
 // grid lets many entries wait and sends all of them again on every bar. Such an entry
 // has one order to look at, and it costs no more when many others wait: neither where
 // the prices move, nor where some orders have passed their stop and took a new turn,
-// nor where the calls come in another order.
+// nor where the calls come in another order, nor where all wait in one cancel group.
 #include <pineforge/bar.hpp>
 #include <pineforge/order_action.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -22,9 +22,9 @@ namespace {
 using namespace pineforge;
 using order_action::TradeWork;
 
-enum class Way { Same, Moved, Armed, Backwards };
+enum class Way { Same, Moved, Armed, Backwards, Group };
 constexpr const char* words[] = {"as they are", "at other prices", "with every second one past its stop",
-                                 "from the last to the first"};
+                                 "from the last to the first", "at other prices in one cancel group"};
 
 class Grid final : public source::PineStrategyHost {
 public:
@@ -47,7 +47,9 @@ public:
             const int number = way_ == Way::Backwards && bar ? entries_ - 1 - i : i;
             // The price passes the near stops on the second bar and never comes to a limit.
             const double stop = way_ != Way::Armed ? none : number % 2 ? 1'000 : 100.5;
-            strategy_entry("L" + std::to_string(number), true, limit(bar), stop, 1);
+            const bool group = way_ == Way::Group;
+            strategy_entry("L" + std::to_string(number), true, limit(bar), stop, 1, {},
+                           group ? "G" : "", group ? 1 : 0);
         }
     }
 
@@ -79,7 +81,7 @@ public:
         // A call asks for its order a few times, and at worst the first question halves
         // the queue.
         constexpr std::uint64_t most = 20;
-        const auto each = work_.queued / (entries * later);
+        const auto each = (work_.queued + work_.asked) / (entries * later);
         std::printf("%s %d entries sent again %s: %llu orders a call, at most %llu\n",
                     each <= most ? "PASS" : "FAIL", entries_, words[static_cast<int>(way_)],
                     static_cast<unsigned long long>(each), static_cast<unsigned long long>(most));
@@ -87,7 +89,7 @@ public:
     }
 
 private:
-    double limit(int bar) const { return 10 + (way_ == Way::Moved ? bar : 0); }
+    double limit(int bar) const { return 10 + (way_ == Way::Moved || way_ == Way::Group ? bar : 0); }
 
     const int entries_;
     const Way way_;
@@ -97,7 +99,7 @@ private:
 
 int main() {
     bool good = true;
-    for (const auto way : {Way::Same, Way::Moved, Way::Armed, Way::Backwards})
+    for (const auto way : {Way::Same, Way::Moved, Way::Armed, Way::Backwards, Way::Group})
         for (const int entries : {100, 400}) good &= Grid(entries, way).check();
     return good ? 0 : 1;
 }

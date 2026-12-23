@@ -18,7 +18,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: with many open lots, a price reaches only the lots for which it is a new high or low. Results are unchanged.
 - Changed: a script that holds thousands of open lots takes much less time. A fill no longer looks up every open lot. Results are unchanged.
 - Changed: `strategy.close` goes straight to the open lots of its name, and `strategy.exit` with a `from_entry` no longer reads every waiting order, also while its entry still waits. A script that opens many lots, each under a name of its own, and sends an exit for each on every bar takes much less time. Results are unchanged.
-- Changed: correcting a waiting order with `strategy.entry` or `strategy.order` no longer reads every waiting order, except in a cancel group. A script that keeps many orders waiting and sends all of them again on every bar takes much less time. Results are unchanged.
+- Changed: correcting a waiting order with `strategy.entry` or `strategy.order` no longer reads every waiting order. A script that keeps many orders waiting and sends all of them again on every bar takes much less time. Results are unchanged.
 - Changed: a bar on which nothing can trade asks the order book once and opens no round. Results are unchanged.
 - Changed: a price that reaches no waiting order no longer reads the order index. A run with orders that wait for a long time takes less time. Results are unchanged.
 - Changed: a run with finer bars makes their digest only when it records state hashes. Results are unchanged.
