@@ -173,9 +173,13 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
             const auto child = frames.input
                 ? period_at(kept ? &kept->input : nullptr, *frames.input, bar.timestamp) : std::nullopt;
             if (child) {
+                // An input ends at its opening plus its length, wherever it stands on the grid
+                // of the hours. Only the end of its day cuts it.
+                const auto input_end = std::max(child->close, std::min(day->second,
+                    internal::row_end(bar.timestamp, *child, *frames.input, timezone, session)));
                 // The caller may close beyond its final print. Do not spend
                 // that close while another input before it can still come.
-                auto horizon = caller_close ? std::max(child->close, *caller_close) : child->close;
+                auto horizon = caller_close ? std::max(input_end, *caller_close) : input_end;
                 if (day->second == period->close && next && *next >= day->second) {
                     // When this was the last whole slot of the chart, the next input shows that
                     // the clipped one is empty. An unknown next can still be in it.
