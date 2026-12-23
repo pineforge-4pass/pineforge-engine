@@ -858,6 +858,7 @@ and historical action payload bytes remain unchanged.
 ## Build
 
 ```sh
+sudo apt-get update
 sudo apt-get install -y g++ cmake ninja-build curl libeigen3-dev libsqlite3-dev \
   libssl-dev zlib1g-dev tzdata
 bash scripts/build_live_curl.sh build-native-deps 4
@@ -980,9 +981,11 @@ build-feed/pineforge-feed run --venue "$venue" --market "$market" --symbol "$sym
 ```
 
 It names no webhook, so it sends nothing. Its orders fill in the run alone, and the ledger keeps
-them. The example strategy buys once in every four bars and closes two bars later. Put your own
-library behind `--strategy`. For a chart of 15 minutes write `--input-tf 1 --script-tf 15`: the
-runner then makes its bars out of the same minutes.
+them. The example strategy buys once in every four bars and closes two bars later. It is a short
+C++ program without two extensions that the converter writes into every strategy, so the run
+begins with two warnings: `compiled strategy lacks execution capabilities` and `compiled strategy
+lacks checked settings`. Put your own library behind `--strategy`. For a chart of 15 minutes write
+`--input-tf 1 --script-tf 15`: the runner then makes its bars out of the same minutes.
 
 In another terminal the first command prints each order as it fills, and the second one the
 trades, the profit and the equity so far:
