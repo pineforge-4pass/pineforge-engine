@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [macos-26, ubuntu-24.04]
-        part: [1]
+        part: [1, 2, 3, 4]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -64,7 +64,7 @@ jobs:
           git -C corpus lfs pull
 
       - name: Turn the strategies into C++, build them and run them
-        run: python3 -B scripts/macos_parity.py play --codegen codegen --part ${{ matrix.part }} --parts 1 --limit 10 --out parity-out
+        run: python3 -B scripts/macos_parity.py play --codegen codegen --part ${{ matrix.part }} --parts 4 --out parity-out
 
       - name: Keep the trade lists
         if: always()
