@@ -216,7 +216,8 @@ inline double percentrank(const Site& site, int n) {
     if (!site.reaches(n)) return kMissing;
     int count = 0;
     for (int i = 1; i <= n; ++i) count += site.back(i) <= site.back(0);
-    return static_cast<double>(count) / n * 100.0;
+    // expectation corrected: count / n * 100 -> 100 * count / n (recorded on TradingView).
+    return 100.0 * count / n;
 }
 
 // The sum of the last n numbers given, missing while there are fewer.

@@ -524,7 +524,7 @@ private:
             if (float_band_le(history_.value(back), source)) count += age - newer;
             newer = age;
         }
-        return static_cast<double>(count) / static_cast<double>(n) * 100.0;
+        return 100.0 * static_cast<double>(count) / static_cast<double>(n);
     }
 
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();

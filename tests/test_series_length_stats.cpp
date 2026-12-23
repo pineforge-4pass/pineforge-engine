@@ -424,7 +424,8 @@ double percentrank_model(const std::vector<Row>& seen, std::size_t length) {
     for (std::size_t i = seen.size() - 1 - length; i != seen.size() - 1; ++i) {
         if (seen[i].a <= current) ++count;
     }
-    return static_cast<double>(count) / static_cast<double>(length) * 100.0;
+    // expectation corrected: count / length * 100 -> 100 * count / length (recorded on TradingView).
+    return 100.0 * count / static_cast<double>(length);
 }
 
 // ta.percentile_linear_interpolation over the last `length` calls, ranked in

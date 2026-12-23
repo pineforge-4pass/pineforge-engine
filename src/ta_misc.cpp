@@ -83,7 +83,7 @@ double percent_rank(const detail::HeldSamples& window, int length) {
         const double held = *value;
         count += (held <= current) | (std::fabs(held - current) <= kFloatCompareBand);
     }
-    return ((double)count / (double)length) * 100.0;
+    return 100.0 * count / length;
 }
 
 }  // namespace

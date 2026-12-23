@@ -272,6 +272,26 @@ static int test_percentrank_pine_semantics() {
     return fails;
 }
 
+// The last digit of a share, as recorded on TradingView.
+static int test_percentrank_to_the_last_digit() {
+    int fails = 0;
+    struct Share { int count, length; double value; };
+    const Share shares[] = {{7, 25, 28.0}, {14, 25, 56.0}};
+    for (const auto& row : shares) {
+        // The earlier values are the whole numbers below the length, once each,
+        // and `count` of them are at most the newest one.
+        ta::PercentRank rank(row.length);
+        for (int i = 0; i < row.length; ++i) rank.compute(i);
+        const double got = rank.compute(row.count - 1.0);
+        if (got != row.value) {
+            std::printf("FAIL percentrank, %d of %d: got %.17g want %.17g\n",
+                        row.count, row.length, got, row.value);
+            ++fails;
+        }
+    }
+    return fails;
+}
+
 static int test_ema_seeds_from_first_value() {
     int fails = 0;
     ta::EMA ema(5);
@@ -521,6 +541,7 @@ static int test_rci_live_window_values() {
 int main() {
     int fails = test_linreg_na_in_window()
               + test_percentrank_pine_semantics()
+              + test_percentrank_to_the_last_digit()
               + test_ema_seeds_from_first_value()
               + test_ema_ignores_na_inputs()
               + test_sar_matches_pine_reference_initialization()

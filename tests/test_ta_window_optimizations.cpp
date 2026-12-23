@@ -364,7 +364,8 @@ struct RefPercentRank {
                 ++count;
             }
         }
-        return (static_cast<double>(count) / static_cast<double>(length_)) * 100.0;
+        // expectation corrected: count / length * 100 -> 100 * count / length (recorded on TradingView).
+        return 100.0 * count / length_;
     }
 
     int length_;
@@ -770,7 +771,8 @@ void test_walks() {
                 int count = 0;
                 for (std::size_t i = 0; i + 1 < values.size(); ++i)
                     count += values[i] <= src || ref_band_eq(values[i], src);
-                return static_cast<double>(count) / static_cast<double>(values.size() - 1) * 100.0;
+                // expectation corrected: count / length * 100 -> 100 * count / length (recorded on TradingView).
+                return 100.0 * count / static_cast<double>(values.size() - 1);
             }));
         check_played_again("CMO replayed", length, ta::CMO(length), RefCMO(length));
         check_played_again("MFI replayed", length,
