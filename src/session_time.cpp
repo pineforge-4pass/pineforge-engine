@@ -3773,9 +3773,10 @@ KeptDays& kept_days() noexcept {
 }
 
 // Until when, from `ms` on, a bar has the trading date of `ms` and opens in the
-// same day, week and month: `ms` itself where that is not known, and nothing for
-// a bar outside the trading hours, which opens no day.
-std::optional<int64_t> day_settled_until(int64_t ms, const std::string& tz, const std::string& session,
+// same day, week and month: `ms` itself where that is not known. Nothing for a
+// bar outside the trading hours, which opens no day, and for one that no other
+// follows in its window: `step` is how far it lies behind the bar before it.
+std::optional<int64_t> day_settled_until(int64_t ms, int64_t step, const std::string& tz, const std::string& session,
                                          const internal::TradingSessions& dates, bool every_bar,
                                          internal::FeedCalendar& hours) {
     auto end = std::numeric_limits<int64_t>::max();
@@ -3790,16 +3791,32 @@ std::optional<int64_t> day_settled_until(int64_t ms, const std::string& tz, cons
                 return std::nullopt;
         }
         end = window.second;
+        if (ms < end && end - ms <= step) return std::nullopt;
     }
     int64_t until = ms;
     (void)internal::period_open_until(ms, tz, session, CalendarPeriod::DAY, hours, until);
     // A day on file gives the date of its week and its month.
     return std::min({end, until, internal::TradingCalendarScope::settled_until(ms, tz, session, CalendarPeriod::WEEK)});
 }
+
+// Until when, from `ms` on, a bar has the trading date of `ms`: `ms` itself where
+// the chart's own days date the bars, and where a night counts for a later day. A
+// day `on_file` has one date, and without one the exchange's clock counts the days.
+int64_t date_settled_until(int64_t ms, bool on_file, const std::string& tz, const std::string& session) {
+    const auto* charted = active_native_day_partition();
+    if (charted && !charted->empty() && charted->tz == tz && charted->session == session) return ms;
+    auto until = std::numeric_limits<int64_t>::max();
+    if (!on_file) {
+        const auto* hours = native_calendar::window_mask_calendar(session, tz, ms);
+        if (hours && native_calendar::extends_past_midnight(*hours)) return ms;
+        (void)internal::session_trading_day_index(ms, tz, session, until);
+    }
+    return std::min(until, internal::TradingCalendarScope::settled_until(ms, tz, session, CalendarPeriod::WEEK));
+}
 }  // namespace
 
 internal::KeptDay* internal::TradingCalendarScope::kept_day(
-        int64_t ms, const std::string& tz, const std::string& session) {
+        int64_t ms, const std::string& tz, const std::string& session, bool date_alone) {
     const auto* clock = trading_calendar;
     // An input with a day of its own answers by its bounds.
     if (!clock || clock->input_day_ || !clock->matches(tz, session)) return nullptr;
@@ -3833,7 +3850,6 @@ internal::KeptDay* internal::TradingCalendarScope::kept_day(
         *spare = {};
         spare->mark = now;
         std::copy(lists, lists + 2, spare->lists);
-        spare->used_at = ++all.clock;
         spare->last = ms;
         spare->left = windows;
         spare->every_bar = every_bar;
@@ -3841,22 +3857,22 @@ internal::KeptDay* internal::TradingCalendarScope::kept_day(
         spare->lengths[1] = static_cast<std::uint8_t>(session.size());
         std::memcpy(spare->texts, tz.data(), tz.size());
         std::memcpy(spare->texts + tz.size(), session.data(), session.size());
-        return nullptr;
+        place = spare;
     }
     place->used_at = ++all.clock;
     auto& day = place->day;
-    if (day.time.holds(ms)) return &day;
+    if (date_alone || day.time.holds(ms)) return &day;
     // The first bar of a date does not show whether others follow it.
     const auto before = std::exchange(place->last, ms);
     if (floor_div(before, kMsPerDay) != floor_div(ms, kMsPerDay)) place->left = windows;
     else if (before != ms && place->left) {
         FeedCalendar hours;
-        const auto until = day_settled_until(ms, tz, session, dates, every_bar, hours);
+        const auto until = day_settled_until(ms, ms - before, tz, session, dates, every_bar, hours);
         if (!until) return nullptr;
         --place->left;
-        day = {};
         day.time = {ms, *until};
         day.longer = !hours.split;
+        for (auto& open : day.opens) open.reset();
         if (day.time.holds(ms)) return &day;
         place->left = 0;
     }
@@ -3865,13 +3881,18 @@ internal::KeptDay* internal::TradingCalendarScope::kept_day(
 
 int64_t internal::TradingCalendarScope::date_in_force(
         int64_t ms, const std::string& tz, const std::string& session) {
-    auto* const day = kept_day(ms, tz, session);
-    if (day && day->date) return *day->date;
+    auto* const day = kept_day(ms, tz, session, true);
+    const auto before = day ? std::exchange(day->asked, ms) : ms;
+    if (day && day->dated.holds(ms)) return day->date;
     // A bar no day on file holds counts its session day on the trading-date
     // count: the session's shift is one constant, so its own boundaries stay.
     const auto held = held_in_force(ms, tz, session);
     const auto date = held ? *held : session_day_index(ms, tz, session) + session_trading_date_shift_days(session);
-    if (day) day->date = date;
+    // On a chart of days or weeks no other bar has this date.
+    if (day && before < ms && floor_div(ms, kMsPerDay) - floor_div(before, kMsPerDay) < 2 && ms - before < kMsPerDay) {
+        day->dated = {ms, date_settled_until(ms, held.has_value(), tz, session)};
+        day->date = date;
+    }
     return date;
 }
 

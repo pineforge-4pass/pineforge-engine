@@ -1190,13 +1190,16 @@ struct KeptAnswers {
     FeedCalendar clock;
 };
 // The session day of the bars at hand. In `time` every instant has the same
-// trading date and the same openings of its day, its week and its month: who
-// finds one of them out leaves it here for the bars to come.
+// openings of its day, its week and its month: who finds one of them out leaves
+// it here for the bars to come.
 struct KeptDay {
     KeptAnswers::Stretch time;
     bool longer = false;              // its week and its month are known to stay, too
     std::optional<int64_t> opens[3];  // of the day, the week and the month
-    std::optional<int64_t> date;      // in days since the epoch
+    // The trading date has a time of its own: an average asks for nothing else.
+    KeptAnswers::Stretch dated;
+    int64_t date = 0;                 // in days since the epoch
+    int64_t asked = 0;                // the instant whose date was asked for last
 };
 // What the bars tell about openings that the hours leave open. Each row is a
 // trading date and the start of its first window with bars, in order of dates.
@@ -1256,8 +1259,10 @@ public:
     // That date, or the one of the session day that holds `ms`.
     static int64_t date_in_force(int64_t ms, const std::string& tz, const std::string& session);
     // The session day of `ms` under the scope in force. Null for the first bar of
-    // a date, and where the calendar has to be asked for every bar.
-    static KeptDay* kept_day(int64_t ms, const std::string& tz, const std::string& session);
+    // a date, and where the calendar has to be asked for every bar. For the
+    // `date_alone` it is the record as it stands: `dated` tells when its date holds.
+    static KeptDay* kept_day(int64_t ms, const std::string& tz, const std::string& session,
+                             bool date_alone = false);
     // An input with a dated session supplies its bounds even to a read
     // that passes only a timestamp. Outside that session the usual clock applies.
     void bind_input_day(SessionPeriod day) { input_day_ = day; }

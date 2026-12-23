@@ -347,6 +347,10 @@ bool same_days(const Row& row, bool every_bar_counts) {
     auto openings = keeper_of(*hours);
     Scope::find_early_openings(symbol, bars.data(), bars.size(), openings);
     const Scope scope(nullptr, &file, &symbol, &openings);
+    const auto keeps_date = [&](Stamp ms) {
+        const auto* day = Scope::kept_day(ms, symbol.timezone, symbol.session, true);
+        return day && day->dated.holds(ms);
+    };
 
     // Day by day at the same hour: no bar follows another one of its date, so each
     // is looked up by itself.
@@ -357,9 +361,9 @@ bool same_days(const Row& row, bool every_bar_counts) {
         for (std::size_t i = 0; i < instants.size(); ++i) {
             const auto at = i % days * step + i / days;
             fresh[at] = day_of(instants[at], symbol);
-            if (!Scope::kept_day(instants[at], symbol.timezone, symbol.session)) continue;
+            if (!Scope::kept_day(instants[at], symbol.timezone, symbol.session) && !keeps_date(instants[at])) continue;
             std::cerr << "NOT COMPARED " << row.name << ": expected " << instants[at]
-                      << " looked up by itself, got a kept day\n";
+                      << " looked up by itself, got a kept day or date\n";
             return false;
         }
     }
@@ -367,7 +371,7 @@ bool same_days(const Row& row, bool every_bar_counts) {
     bool ok = true;
     for (const auto walk : {Forward, Backward, Jumps}) {
         const Call call;
-        std::size_t kept = 0;
+        std::size_t kept = 0, dates = 0;
         bool equal = true;
         for (std::size_t i = 0; equal && i < instants.size(); ++i) {
             // A jump, and then the two instants that follow there.
@@ -378,6 +382,7 @@ bool same_days(const Row& row, bool every_bar_counts) {
             equal = got == fresh[at];
             if (!equal) std::cerr << "FAIL " << row.name << ' ' << name_of(walk) << ", the day of " << ms
                                   << ": expected " << fresh[at] << "; got " << got << '\n';
+            dates += keeps_date(ms);
             const auto* day = Scope::kept_day(ms, symbol.timezone, symbol.session);
             if (!day) continue;
             ++kept;
@@ -394,9 +399,9 @@ bool same_days(const Row& row, bool every_bar_counts) {
         // night, ask for every bar.
         const bool asks = hours->dated()
             || (hours->windows().size() > 1 && native_calendar::extends_past_midnight(*hours));
-        if (!equal || kept || asks || walk != Forward) continue;
+        if (!equal || (kept && dates) || asks || walk != Forward) continue;
         ok = false;
-        std::cerr << "NOT COMPARED " << row.name << ": expected kept days, got none\n";
+        std::cerr << "NOT COMPARED " << row.name << ": expected kept days and dates, got " << kept << " and " << dates << '\n';
     }
     return ok;
 }

@@ -16,9 +16,10 @@
 // each of its bars: for timeframe.change("D") and that of a week or a month, for
 // time("D"), time("W") and time("M"), for the day of ta.vwap, for a daily request
 // that is built from finer bars, and for the finer bars that a chart of days or
-// weeks shares out among its own. A symbol that lists a holiday and a short day in
-// each month needs no more lookups than one that lists none. The dates and prices
-// are made up.
+// weeks shares out among its own. Where a day has only two bars, nothing is worked
+// out for a third one, and ta.vwap reads the date that the first one found. A symbol
+// that lists a holiday and a short day in each month needs no more lookups than one
+// that lists none. The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -46,7 +47,7 @@ const char* name_of(Shape shape) {
 
 class Host final : public source::PineStrategyHost {
 public:
-    explicit Host(Shape asked) : shape_(asked) {
+    explicit Host(Shape asked, const char* chart = "15") : shape_(asked), chart_(chart) {
         set_syminfo_timezone("UTC");
         set_syminfo_session("0900-1500:23456");
     }
@@ -64,6 +65,7 @@ public:
     int days = 0;                        // the days that began, or the completed daily bars
     int longer = 0;                      // the weeks and months that began
     std::vector<std::uint64_t> lookups;  // as each bar of the chart begins its calculation
+    std::vector<std::uint64_t> asked;    // in each calculation
 
 private:
     void configure_security_evaluators() override {
@@ -84,7 +86,7 @@ private:
         }
         if (shape_ == Openings) {
             const auto opening = [&](const char* tf, Stamp& before) {
-                const Stamp now = pine_time(bar.timestamp, tf, "", "", "15", syminfo_.timezone, syminfo_.session);
+                const Stamp now = pine_time(bar.timestamp, tf, "", "", chart_, syminfo_.timezone, syminfo_.session);
                 return now != std::exchange(before, now);
             };
             days += opening("D", opened_[0]);
@@ -97,9 +99,11 @@ private:
             days += average_.compute(price, 1, bar.timestamp, syminfo_.timezone, syminfo_.session) == price;
         }
         last_ = bar.timestamp;
+        asked.push_back(tz_util::ZoneRestoreScope::calendar_lookups_for_test - lookups.back());
     }
 
     const Shape shape_;
+    const char* const chart_;
     Stamp last_ = 0, opened_[3] = {};
     ta::VWAP average_;
 };
@@ -137,6 +141,28 @@ std::optional<std::uint64_t> count(Shape shape, bool lists) {
     }
     constexpr std::size_t wednesday = 7 * bars_a_day;
     return host.lookups[wednesday + bars_a_day - 2] - host.lookups[wednesday + (shape >= LongerChange ? 2 : 1)];
+}
+
+// A chart of four hours has two bars a day. No third one reads what the second could
+// work out for the day. It needs one lookup more than the first, to see just that,
+// and none for the date alone.
+bool two_bars_a_day(Shape shape) {
+    const auto chart = bars_of(240);
+    Host host(shape, "240");
+    host.run(chart.data(), static_cast<int>(chart.size()), "240", "240");
+    if (host.last_run_status() != 0 || !host.last_error().empty() || host.asked.size() != chart.size() || host.days < 14) {
+        std::cerr << "NOT COMPARED " << name_of(shape) << ", two bars a day: expected " << chart.size()
+                  << " bars, 14 days or more and no error, got " << host.asked.size() << " bars, " << host.days
+                  << " days, '" << host.last_error() << "'\n";
+        return false;
+    }
+    constexpr std::size_t wednesday = 7 * 2;
+    const auto first = host.asked[wednesday], second = host.asked[wednesday + 1];
+    const auto most = shape == Average ? 0 : first + 1;
+    if (first && second <= most) return true;
+    std::cerr << "FAIL " << name_of(shape) << ", two bars a day: expected lookups for the first bar and at most " << most
+              << " for the second, got " << first << " and " << second << '\n';
+    return false;
 }
 
 enum Dates { None, Listed, OnFile };
@@ -273,6 +299,7 @@ int main() {
                   << " lookups for the bars of a day and no more with listed dates, got " << *plain << " and "
                   << *listed << '\n';
     }
+    for (const auto shape : {LongerChange, Openings, Average}) ok = two_bars_a_day(shape) && ok;
     for (const char* chart : {"1D", "1W"}) {
         for (const auto dates : {None, Listed, OnFile}) {
             const auto few = count_before(chart, 30, dates), many = count_before(chart, 1, dates);
