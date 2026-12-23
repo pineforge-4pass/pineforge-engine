@@ -2837,10 +2837,10 @@ runs the site's payload on every bar that this chart bar is the first to show, i
 the requested context: history offsets and TA state over the context's own
 bars, `bar_index` the context's, `time_close` the bar's own close, `syminfo.*`
 the symbol's facts (`syminfo.tickerid` is the string the script passed).
-The `session` fact gives `syminfo.session` its kind. The optional
-`trading_hours` fact gives the clock its local schedule, for example
-`1700-1600` or `24x7`. Without it the clock uses `session` as before;
-when that holds only `regular` or `extended`, the day starts at local midnight.
+The `session` fact gives the clock its local hours, for example `1700-1600` or
+`24x7`, and `session_kind` gives `syminfo.session` its kind. Without hours the
+day starts at local midnight, and a request of minutes or hours that reads
+`session.ismarket` or another `session` flag fails the run closed.
 
 TradingView's merge goes by the chart bar's own period: it shows the bars closed
 by the end of the chart bar's calendar interval (lookahead off) or opened by its

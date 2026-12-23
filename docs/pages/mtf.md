@@ -161,20 +161,22 @@ Inside the request `syminfo.tickerid` is the string the script passes.
 `syminfo.ticker` what stands behind it: `SYN` and `LISTING` for `SYN:LISTING`
 and for `={"session":"extended","symbol":"SYN:LISTING"}`.
 
-Pass the requested symbol's local schedule separately from its session kind:
+Pass the requested symbol's local hours as its `session` and their kind beside them:
 
 ```c
 strategy_set_symbol_facts(s, key, "timezone", "America/New_York");
-strategy_set_symbol_facts(s, key, "session", "regular");
-strategy_set_symbol_facts(s, key, "trading_hours", "1700-1600");
+strategy_set_symbol_facts(s, key, "session", "1700-1600");
+strategy_set_symbol_facts(s, key, "session_kind", "regular");
 ```
 
 Here `syminfo.session` reads `regular`, while the daily VWAP restarts at
-17:00 local time, including across daylight saving changes. `trading_hours`
-accepts the same schedule as the chart, for example `0930-1600:23456` or
-`24x7`. If omitted, the clock still uses `session`. A kind alone starts the
-day at local midnight; an existing schedule in `session` still works. A
-missing kind reads empty. Neither value comes from the chart.
+17:00 local time, including across daylight saving changes. `session`
+accepts the same hours as the chart, for example `0930-1600:23456` or
+`24x7`, and refuses any other text. Without hours the symbol's day starts at
+local midnight, and a request of minutes or hours that reads
+`session.ismarket` or another `session` flag stops the run and names the
+symbol (`symbol_metadata_rejected`). A missing kind reads empty. Neither value
+comes from the chart.
 
 On the chart, set hours with `strategy_set_syminfo_session` and the kind
 with `strategy_set_syminfo_string(s, "session_kind", "extended")`.
@@ -184,10 +186,10 @@ hours only if you give them, as below; without them `"regular"` given to
 `time()` or `time_close()` lets every bar through. The default is `regular`.
 Set `extended` whenever the chart includes bars before the open or after the
 close: on a `regular` chart a requested daily value leaves such bars out.
-`PINEFORGE_HAS_SESSION_KIND_V1` covers both setters' new keys. In a requests
-manifest, add optional `tradingHours`, `regularHours` and `extendedHours`
-text to `symbols[key].facts` alongside `type`, `timezone`, `session`,
-`currency` and `mintick`.
+`PINEFORGE_HAS_SESSION_KIND_V1` covers `session_kind` in both setters. In a
+requests manifest, `symbols[key].facts` has `type`, `timezone`, `session`,
+`currency` and `mintick`; `session` is the kind there. Add optional
+`tradingHours` for the hours, `regularHours` and `extendedHours`.
 
 `timeframe.change(tf)` is true exactly where `time(tf)` shows a new opening, on
 the chart and in a request. With hours that cover the early and late bars, the

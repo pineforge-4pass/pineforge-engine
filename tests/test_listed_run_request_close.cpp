@@ -197,7 +197,7 @@ bool check(const Hours& hours, const char* name, const char* kind, List list, co
     // The list of the other symbol names the holiday alone.
     if (host.other_symbol)
         ok = ok && host.set_symbol_facts("B", "timezone", "UTC")
-            && host.set_symbol_facts("B", "trading_hours", hours.text)
+            && host.set_symbol_facts("B", "session", hours.text)
             && host.set_symbol_facts("B", "session_holidays", "20300121")
             && host.set_symbol_feed("B", "D", feed.days.data(), feed.closes.data(),
                                     static_cast<int>(feed.days.size()));

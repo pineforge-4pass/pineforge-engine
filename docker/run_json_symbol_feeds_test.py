@@ -148,17 +148,17 @@ def test_requested_hours_and_chart_kind_are_independent(tmp_path):
     assert ("strategy_set_syminfo_string", ST, b"session_kind", b"extended") in lib.calls
 
     path = index(tmp_path, {
-        "SYN:A": {"syminfo": {"session": "regular", "trading_hours": "1700-1600"},
+        "SYN:A": {"syminfo": {"session": "1700-1600", "session_kind": "regular"},
                   "feeds": {"D": "a.csv"}},
         "SYN:B": {"syminfo": {"session": "24x7"}, "feeds": {"D": "b.csv"}},
     }, {"a.csv": csv_text(bars(T0, DAY, 2)), "b.csv": csv_text(bars(T0, DAY, 2))})
     symbols = run_json.load_symbol_feeds(path)
     run_json.install_symbol_feeds(lib, ST, symbols)
     assert [c[2:] for c in lib.calls if c[0] == "strategy_set_symbol_facts"] == [
-        (b"SYN:A", b"session", b"regular"), (b"SYN:A", b"trading_hours", b"1700-1600"),
+        (b"SYN:A", b"session", b"1700-1600"), (b"SYN:A", b"session_kind", b"regular"),
         (b"SYN:B", b"session", b"24x7")]
     recorded = run_json.symbol_feeds_record(symbols)["symbols"]
-    assert recorded["SYN:A"]["facts"] == {"session": "regular", "trading_hours": "1700-1600"}
+    assert recorded["SYN:A"]["facts"] == {"session": "1700-1600", "session_kind": "regular"}
 
 
 def test_the_hours_of_both_session_words_reach_the_chart_and_the_request(tmp_path):
@@ -180,6 +180,9 @@ def test_the_hours_of_both_session_words_reach_the_chart_and_the_request(tmp_pat
         with pytest.raises(run_json.SyminfoError, match=r"refused syminfo\.regular_hours"):
             run_json.apply_syminfo(old, ST, chart)
 
+    # The hours in a requested symbol's "session" can be as long.
+    hours = {"session": hours["regular_hours"], **hours}
+    sent = [(key.encode(), text.encode()) for key, text in hours.items()]
     lib = fake_lib()
     symbols = run_json.load_symbol_feeds(index(tmp_path, {"SYN:A": {"syminfo": hours}}))
     run_json.install_symbol_feeds(lib, ST, symbols)
@@ -360,14 +363,14 @@ GOOD = csv_text(bars(T0, H4, 2))
      "syminfo must be an object"),
     ({"E": {"syminfo": {"session": 5}, "feeds": {"240": "f.csv"}}}, {"f.csv": GOOD},
      "syminfo.session must be a non-empty string"),
-    ({"E": {"syminfo": {"trading_hours": 5}, "feeds": {"240": "f.csv"}}}, {"f.csv": GOOD},
-     "syminfo.trading_hours must be a non-empty string"),
+    ({"E": {"syminfo": {"regular_hours": 5}, "feeds": {"240": "f.csv"}}}, {"f.csv": GOOD},
+     "syminfo.regular_hours must be a non-empty string"),
     ({"E": {"feeds": {"240": "f.csv"}}}, {"f.csv": "time,open,high,low,close\n2024-01-02,1,2,3,4\n"},
      "line 2: time is a date without a time, which does not say when the bar opened"),
 ], ids=["4h", "60m", "D-and-1D", "unknown-entry-key", "feeds-list", "empty-symbol",
         "control-char", "empty-path", "missing-file", "missing-column", "not-a-number",
         "infinite-price", "negative-volume", "decreasing", "wrong-timeframe", "mintick-zero",
-        "mintick-string", "syminfo-list", "session-number", "trading-hours-number",
+        "mintick-string", "syminfo-list", "session-number", "regular-hours-number",
         "time-date-only"])
 def test_bad_index_or_feed_is_refused_by_name(tmp_path, symbols, files, message):
     with pytest.raises(run_json.SymbolFeedsError, match=None) as e:

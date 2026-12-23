@@ -136,8 +136,8 @@ Value facts(const Value& doc) {
     if (doc.null()) return out;
     const auto& info = unwrap(doc);
     const vector<string> checked{canonical_key, "type", "timezone", "country", "session", "currency",
-                                 "trading_hours", "regular_hours", "extended_hours", "pro_name",
-                                 "mintick", "pointvalue"};
+                                 "regular_hours", "extended_hours", "pro_name", "mintick",
+                                 "pointvalue"};
     for (const auto& key : checked) {
         const auto& v = info.get(key);
         if (v.null() || (v.kind == Value::Kind::String && v.value.empty())) continue;
@@ -147,7 +147,7 @@ Value facts(const Value& doc) {
         } else {
             check(v.kind == Value::Kind::String, "invalid text fact");
             // Hours may name many early closes.
-            validate_key(v.value, session_word_hours(key) ? 65536 : 256);
+            validate_key(v.value, (key == "session" || session_word_hours(key)) ? 65536 : 256);
             out[key == canonical_key ? "canonical" : key] = v;
         }
     }
@@ -643,7 +643,10 @@ Value install_feeds(const Library& lib, pf_strategy_t state, const Inputs& in) {
         const auto set = PF_BATCH_API(lib, strategy_set_symbol_facts);
         for (const auto& name : facts.keys) {
             auto apply = [&](const Value& v) {
-                check(!set(state, entry.key.c_str(), name.c_str(), v.value.c_str()), "refused feed fact");
+                if (!set(state, entry.key.c_str(), name.c_str(), v.value.c_str())) return;
+                const auto refused = feed_error("the engine refused the " + name + " of " + entry.key,
+                                                "engine_refused");
+                check_engine_status(lib, state, &refused);
             };
             const auto& v = facts.at(name);
             if (v.kind == Value::Kind::Array) for (const auto& row : v.items) apply(row);

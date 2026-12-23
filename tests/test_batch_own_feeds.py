@@ -107,13 +107,15 @@ def run(case, runner, module, work):
         hours = {key: day + "".join(f"#{date}/{early}#{date + 1}/{day}" for date in dates)
                  for key, day, early in (("regular_hours", "0930-1600", "0930-1300"),
                                          ("extended_hours", "0400-2000", "0400-1700"))}
-        index.write_text(json.dumps({"symbols": {"SYN:OTHER": {"syminfo": hours}}}))
+        # The hours in a requested symbol's "session" can be as long.
+        requested = {"session": hours["regular_hours"], **hours}
+        index.write_text(json.dumps({"symbols": {"SYN:OTHER": {"syminfo": requested}}}))
         info = work / "syminfo.json"
         for given in (hours, {"_pineforge_runner_syminfo": {"strings": hours}}):
             info.write_text(json.dumps(given))
             runtime = json.loads(invoke(indexed + ["--syminfo", info]))["applied_runtime"]
             assert runtime["syminfo"] == hours, runtime
-            assert runtime["symbol_feeds"]["symbols"]["SYN:OTHER"]["facts"] == hours, runtime
+            assert runtime["symbol_feeds"]["symbols"]["SYN:OTHER"]["facts"] == requested, runtime
     elif case == "record_fields":
         # Some of these the engine works with, the others only a script reads.
         texts = {"type": "stock", "currency": "EUR", "ticker": "LANTERN", "basecurrency": "JPY",
@@ -138,6 +140,17 @@ def run(case, runner, module, work):
                 assert runtime["syminfo"] == expected, (host, runtime)
                 assert runtime["symbol_feeds"]["symbols"]["SYN:OTHER"]["facts"] == {
                     **texts, **numbers, **table}, (host, runtime)
+    elif case == "refused_fact":
+        # The kind of a session is no hours. Both programs pass on what the engine says.
+        index.write_text(json.dumps({"symbols": {"SYN:OTHER": {"syminfo": {"session": "regular"}}}}))
+        for host in ([runner], [sys.executable, "-B", DOCKER / "run_json.py"]):
+            failure = json.loads(invoke([*host, *indexed[1:]], 1))
+            assert failure == {
+                "engine": "pineforge",
+                "error": "--symbol-feeds: the engine refused the session of SYN:OTHER: "
+                         "strategy_set_symbol_facts: invalid session 'regular': write hours such as "
+                         "0930-1600 or 24x7, and the kind in session_kind",
+                "code": "symbol_metadata_rejected", "args": {"field": "session"}}, (host, failure)
     else:
         raise ValueError(case)
 

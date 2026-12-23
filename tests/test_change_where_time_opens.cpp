@@ -167,10 +167,10 @@ bool give(Reader& host, const Market& market, const Way& way, bool requested) {
         return requested ? host.set_symbol_facts("TEST:B", field, value)
                          : host.set_syminfo_string(chart_field, value);
     };
-    bool ok = fact("session", "session_kind", market.kind);
+    bool ok = fact("session_kind", "session_kind", market.kind);
     if (requested)
         ok = ok && host.set_symbol_facts("TEST:B", "timezone", "UTC")
-            && host.set_symbol_facts("TEST:B", "trading_hours", market.hours);
+            && host.set_symbol_facts("TEST:B", "session", market.hours);
     if (&market == &extended)
         ok = ok && fact("regular_hours", "regular_hours", regular.hours)
             && fact("extended_hours", "extended_hours", extended.hours);

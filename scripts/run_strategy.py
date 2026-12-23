@@ -2378,12 +2378,13 @@ def _read_probe_requests(probe_dir: Path, manifest_path: Path, slug: str,
         if entry["valid"]:
             facts.append(("canonical", entry["canonical"]))
             facts.append(("valid", "true"))
-            for field in ("type", "timezone", "session", "currency"):
-                facts.append((field, entry["facts"][field]))
-            for field, name in (("trading_hours", "tradingHours"),
+            # A manifest names the kind "session" and the hours "tradingHours".
+            for field, name in (("type", "type"), ("timezone", "timezone"),
+                                ("session_kind", "session"), ("currency", "currency"),
+                                ("session", "tradingHours"),
                                 ("regular_hours", "regularHours"),
                                 ("extended_hours", "extendedHours")):
-                if name in entry["facts"]:
+                if entry["facts"].get(name):  # an empty text sets nothing
                     facts.append((field, entry["facts"][name]))
             facts.append(("mintick", repr(float(entry["facts"]["mintick"]))))
             if "pointvalue" in entry["facts"]:

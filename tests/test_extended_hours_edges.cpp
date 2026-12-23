@@ -126,8 +126,8 @@ bool check(const Row& row, Way way) {
         ready = ready && host.stream_end(false);
     } else {
         ready = ready && host.set_symbol_facts("TEST:B", "timezone", "UTC")
-            && host.set_symbol_facts("TEST:B", "session", "extended")
-            && host.set_symbol_facts("TEST:B", "trading_hours", row.hours)
+            && host.set_symbol_facts("TEST:B", "session", row.hours)
+            && host.set_symbol_facts("TEST:B", "session_kind", "extended")
             && host.set_symbol_facts("TEST:B", "extended_hours", row.extended)
             && host.set_symbol_feed("TEST:B", "15", bars.data(), ends.data(), count);
         if (ready) host.run(bars.data(), count, "15", "15");

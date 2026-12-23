@@ -126,8 +126,8 @@ bool check(const Row& row, Asks asks, bool live) {
         for (const auto& bar : feed)
             ends.push_back(std::min(bar.timestamp + step, bar.timestamp - bar.timestamp % day + market.closes));
         ready = ready && host.set_symbol_facts("TEST:B", "timezone", "UTC")
-            && host.set_symbol_facts("TEST:B", "session", market.kind)
-            && host.set_symbol_facts("TEST:B", "trading_hours", market.hours)
+            && host.set_symbol_facts("TEST:B", "session", market.hours)
+            && host.set_symbol_facts("TEST:B", "session_kind", market.kind)
             && host.set_symbol_feed("TEST:B", row.timeframe, feed.data(), ends.data(),
                                     static_cast<int>(feed.size()));
     }

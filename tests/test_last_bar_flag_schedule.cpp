@@ -228,8 +228,8 @@ bool play(const Row& row, const char* hours, const Lists& lists, const char* kin
     if (ok && asks) {
         host.asks = tf;
         ok = host.set_symbol_facts("B", "timezone", "UTC")
-            && host.set_symbol_facts("B", "session", row.requested_kind ? row.requested_kind : kind)
-            && host.set_symbol_facts("B", "trading_hours", hours)
+            && host.set_symbol_facts("B", "session", hours)
+            && host.set_symbol_facts("B", "session_kind", row.requested_kind ? row.requested_kind : kind)
             && give(host, true, row.requested_lists ? *row.requested_lists : lists)
             && host.set_symbol_feed("B", tf, bars.data(), ends.data(), count);
     }

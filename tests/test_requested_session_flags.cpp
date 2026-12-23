@@ -107,8 +107,8 @@ bool check(const char* hours, int step, const std::vector<int>& opens,
     }
     if (!host.set_syminfo_string("tickerid", "TEST:A")
         || !host.set_symbol_facts("TEST:B", "timezone", "UTC")
-        || !host.set_symbol_facts("TEST:B", "session", "regular")
-        || !host.set_symbol_facts("TEST:B", "trading_hours", hours)
+        || !host.set_symbol_facts("TEST:B", "session", hours)
+        || !host.set_symbol_facts("TEST:B", "session_kind", "regular")
         || !host.set_symbol_feed("TEST:B", host.target, feed.data(), ends.data(),
                                  static_cast<int>(feed.size()))) {
         std::fprintf(stderr, "%s NOT COMPARED: setup error '%s', want none\n",
@@ -171,6 +171,96 @@ bool one_bar_without_a_timeframe() {
     Reader host;
     return ran(host, name, bars, "") && compare(name, "chart", host.chart, {expected(bars.front(), 'F')});
 }
+
+// Reads one session flag on each bar of a requested symbol whose record gives no
+// hours, or its price alone.
+class OneFlag final : public source::PineStrategyHost {
+public:
+    std::string target;
+    std::size_t flag = 0;
+    double sum = 0;  // of the prices read
+
+    static constexpr std::array<const char*, 9> names{
+        "close", "session.ismarket", "session.ismarket through its call", "session.ispremarket",
+        "session.ispostmarket", "session.isfirstbar", "session.islastbar",
+        "session.isfirstbar_regular", "session.islastbar_regular"};
+
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, "TEST:B", target, input_tf_, false, false, false);
+    }
+    void evaluate_security(int, const Bar& bar, bool) override {
+        (void)says(bar.timestamp);
+        sum += bar.close;
+    }
+    void on_source_bar(const Bar&) override {}
+
+private:
+    bool says(std::int64_t open) const {
+        const auto& hours = syminfo_.session;
+        const auto& zone = syminfo_.timezone;
+        switch (flag) {
+            case 1: return session_ismarket_;
+            case 2: return pine_session_ismarket(hours, zone, open);
+            case 3: return pine_session_ispremarket(hours, zone, open);
+            case 4: return pine_session_ispostmarket(hours, zone, open);
+            case 5: return session_isfirstbar_;
+            case 6: return session_islastbar_;
+            case 7: return session_isfirstbar_regular_;
+            case 8: return session_islastbar_regular_;
+            default: return false;
+        }
+    }
+};
+
+// Only the hours of a market tell when it is open. A record without them stops a
+// run that asks for it on bars of an hour. A price needs no hours, and neither
+// does a bar of a whole day.
+bool flags_need_hours() {
+    bool ok = true;
+    // Three days of the chart. Both requested bars end before its last day opens.
+    std::vector<Bar> chart;
+    for (const int date : {0, 1440, 2880})
+        for (int open = 540; open < 840; open += 60) chart.push_back(print_at(date + open));
+    for (const char* const target : {"60", "1D"}) {
+        const bool hourly = target[0] == '6';
+        const int first = hourly ? 540 : 0, length = hourly ? 60 : 1440;
+        const std::vector<Bar> feed{print_at(first), print_at(first + length)};
+        const std::vector<std::int64_t> ends{feed[1].timestamp, feed[1].timestamp + length * minute};
+        for (std::size_t flag = 0; flag < OneFlag::names.size(); ++flag) {
+            OneFlag host;
+            host.target = target;
+            host.flag = flag;
+            host.set_syminfo_timezone("UTC");
+            host.set_syminfo_session("0900-1400");
+            const bool ready = host.set_syminfo_string("tickerid", "TEST:A")
+                && host.set_symbol_facts("TEST:B", "timezone", "UTC")
+                && host.set_symbol_facts("TEST:B", "session_kind", "regular")
+                && host.set_symbol_feed("TEST:B", target, feed.data(), ends.data(), 2);
+            if (!ready) {
+                std::fprintf(stderr, "%s in \"%s\" NOT COMPARED: setup error '%s', want none\n",
+                             OneFlag::names[flag], target, host.last_error().c_str());
+                return false;
+            }
+            host.run(chart.data(), static_cast<int>(chart.size()), "60", "60");
+            const std::string error = host.last_error(), code = run_failure_code_of(host);
+            const bool stops = hourly && flag > 0;
+            // Both prices are 10.
+            const bool right = stops
+                ? code == "symbol_metadata_rejected" && error.find("TEST:B") != std::string::npos
+                    && error.find("\"session\"") != std::string::npos
+                : error.empty() && host.last_run_status() == 0 && host.sum == 20;
+            if (right) continue;
+            std::fprintf(stderr, "%s in \"%s\" FAIL: want %s; got error '%s', code '%s', prices %g\n",
+                         OneFlag::names[flag], target,
+                         stops ? "a stop that names TEST:B and its \"session\", code symbol_metadata_rejected"
+                               : "no error and prices of 20",
+                         error.c_str(), code.c_str(), host.sum);
+            ok = false;
+        }
+    }
+    return ok;
+}
 }  // namespace
 
 int main() {
@@ -202,5 +292,6 @@ int main() {
     ok &= check("1100-1200", 60, {600, 660, 720}, "PRQ", true);
     ok &= request_reads_the_charts_flags();
     ok &= one_bar_without_a_timeframe();
+    ok &= flags_need_hours();
     return ok ? 0 : 1;
 }

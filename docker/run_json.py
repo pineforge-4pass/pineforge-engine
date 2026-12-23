@@ -2804,11 +2804,11 @@ _SYMBOL_FEED_HASH_PREFIX = b"pineforge:symbol-feed:barc-close-le:v1\0"
 # The requests manifest's timeframe spelling and caps (scripts/run_strategy.py).
 _SYMBOL_TF_RE = re.compile(r"(?:[1-9][0-9]{0,4}|[1-9][0-9]{0,3}[DWMS])")
 _SYMBOL_KEY_MAX = 256
-_SYMBOL_HOURS_MAX = 65536  # regular_hours and extended_hours may name many early closes
+_SYMBOL_HOURS_MAX = 65536  # hours may name many early closes
 _SYMBOL_STAMP_MAX = 2**53 - 1  # unix ms; the record is fingerprinted as a JSON number
 _SYMBOL_FACT_KEYS = (("tickerid", "canonical"), ("type", "type"), ("timezone", "timezone"),
                      ("country", "country"), ("session", "session"), ("currency", "currency"),
-                     ("trading_hours", "trading_hours"), ("regular_hours", "regular_hours"),
+                     ("regular_hours", "regular_hours"),
                      ("extended_hours", "extended_hours"), ("pro_name", "pro_name"),
                      ("mintick", "mintick"), ("pointvalue", "pointvalue"))
 _SYMBOL_FEED_SETTERS = ("strategy_set_symbol_facts", "strategy_set_symbol_feed")
@@ -3034,7 +3034,7 @@ def _symbol_facts(doc, symbol: str) -> list:
                 raise SyminfoError(message, "symbol_metadata_rejected", {"field": "point_value"})
             facts.append((field, float(value)))
         else:
-            hours = key in ("regular_hours", "extended_hours")
+            hours = key in ("session", "regular_hours", "extended_hours")
             limit = _SYMBOL_HOURS_MAX if hours else _SYMBOL_KEY_MAX
             facts.append((field, _symbol_text(value, f"{symbol}: syminfo.{key}", limit)))
     try:

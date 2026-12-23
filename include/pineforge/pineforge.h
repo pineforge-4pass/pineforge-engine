@@ -1938,7 +1938,7 @@ PF_API int strategy_set_native_security_feed(pf_strategy_t s,
 #define PINEFORGE_HAS_SYMBOL_FEED_COLUMN_V1 1
 /** Feature probe for #strategy_set_symbol_facts. */
 #define PINEFORGE_HAS_SYMBOL_FACTS_V1 1
-/** Separate chart session kind and requested trading hours. */
+/** The kind of a session beside its hours, of the chart and of a requested symbol. */
 #define PINEFORGE_HAS_SESSION_KIND_V1 1
 /** The hours behind "regular" and "extended", of the chart and of a requested symbol. */
 #define PINEFORGE_HAS_SESSION_HOURS_V1 1
@@ -1988,18 +1988,18 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
  *  one of @c "canonical" (or @c "tickerid"), @c "pro_name" (the full id of the pro_name listing of the key's ticker; a key whose pro_name is itself is the listing a request of its bare ticker reads), @c "valid" (@c "true" / @c "false"), @c "type",
  *  @c "timezone", @c "session", @c "currency", @c "country", @c "mintick" or @c "pointvalue".
  *  The last two take positive finite decimals and read na when omitted.
- *  @c "trading_hours" takes local hours such as "1700-1600" or "24x7".
- *  @c "session" supplies the kind for syminfo.session. Without trading hours
- *  the clock still reads "session": a kind alone means local midnight.
+ *  @c "session" takes the local hours, such as "1700-1600" or "24x7". Without them the symbol's day
+ *  begins at local midnight, and a request of minutes or hours that reads session.ismarket or
+ *  another session flag stops the run.
  *  @c "regular_hours" and @c "extended_hours" take the hours behind the words
  *  "regular" and "extended" of this symbol, written as the chart's are with
  *  #strategy_set_syminfo_string. A request never reads the chart's.
- *  An unreadable schedule returns -1 and leaves the earlier facts in place.
+ *  Unreadable hours return -1 and leave the earlier facts in place.
  *  @c "session_corrections" appends a yyyymmdd=session row; @c "session_holidays" a yyyymmdd.
  *  @c "session_calendar" replaces this listing's trading days for every timeframe.
  *  Supply one open_ms,close_ms pair per line in order without overlap, or empty to clear.
- *  @c "session_kind" is @c "regular" or @c "extended". Any other field, such as @c "sector" or
- *  @c "employees", is kept as written, a number as its decimal text.
+ *  @c "session_kind" is @c "regular" or @c "extended", and syminfo.session reads it. Any other field,
+ *  such as @c "sector" or @c "employees", is kept as written, a number as its decimal text.
  *  The site's @c syminfo.* reads these facts; @c syminfo.tickerid reads
  *  @p key itself. A symbol whose @c valid is
  *  @c "false" makes a site with @c ignore_invalid_symbol read na and fails

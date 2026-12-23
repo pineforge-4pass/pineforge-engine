@@ -131,8 +131,8 @@ bool check(const std::string& row, const char* hours, const std::string& chart_t
     if (other) {
         host.other = "TEST:B";
         ready = ready && host.set_symbol_facts(host.other, "timezone", "UTC")
-            && host.set_symbol_facts(host.other, "session", "regular")
-            && host.set_symbol_facts(host.other, "trading_hours", hours);
+            && host.set_symbol_facts(host.other, "session", hours)
+            && host.set_symbol_facts(host.other, "session_kind", "regular");
     }
     if (from == From::extended_chart) ready = ready && host.set_syminfo_string("session_kind", "extended");
     host.ahead = from == From::chart_ahead || from == From::other_ahead;

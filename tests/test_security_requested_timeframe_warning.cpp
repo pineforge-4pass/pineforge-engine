@@ -749,7 +749,7 @@ void late_ends_of_another_symbol() {
             set_hours(host, type, six_hours);
             require(host.set_syminfo_string("tickerid", "TEST:A")
                         && host.set_symbol_facts(host.symbol, "timezone", "UTC")
-                        && host.set_symbol_facts(host.symbol, "trading_hours", six_hours)
+                        && host.set_symbol_facts(host.symbol, "session", six_hours)
                         && host.set_symbol_feed(host.symbol, "1D", days.data(), closes.data(),
                                                 static_cast<int>(days.size())),
                     "the other symbol was refused: " + host.last_error());

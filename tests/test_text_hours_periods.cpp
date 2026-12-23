@@ -172,8 +172,8 @@ bool check(const HourSeries& chart, const HourSeries* request = nullptr) {
         days = feed.size();
         if (request->share != chart.share)
             ready = ready && reader.set_symbol_facts("TEST:B", "timezone", york)
-                && reader.set_symbol_facts("TEST:B", "session", "regular")
-                && reader.set_symbol_facts("TEST:B", "trading_hours", regular)
+                && reader.set_symbol_facts("TEST:B", "session", regular)
+                && reader.set_symbol_facts("TEST:B", "session_kind", "regular")
                 && reader.set_symbol_feed("TEST:B", "1D", feed.data(), ends.data(), static_cast<int>(feed.size()));
     }
     std::vector<Stamp> ends;

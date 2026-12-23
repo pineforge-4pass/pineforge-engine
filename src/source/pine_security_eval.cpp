@@ -1866,8 +1866,7 @@ void source::PineStrategyHost::open_foreign_security_site(
         info.session_corrections = known->session_corrections;
         info.session_holidays = known->session_holidays;
         info.timezone = known->timezone;
-        info.session = known->trading_hours ? *known->trading_hours : known->session;
-        info.session_kind = known->session;
+        info.session = known->session;
         info.regular_hours = known->regular_hours;
         info.extended_hours = known->extended_hours;
         info.currency = known->currency;
@@ -2336,20 +2335,17 @@ bool source::PineStrategyHost::set_symbol_facts(const std::string& key,
             : std::make_shared<const internal::TradingSessions>(std::move(days));
     } else if (field == "timezone") {
         candidate.timezone = value;
-    } else if (field == "session") {
-        candidate.session = value;
-    } else if (field == "trading_hours" || field == "regular_hours" || field == "extended_hours") {
-        if (!native_calendar::parse_session(value, candidate.timezone)) {
-            note_run_failure(*this, "strategy_set_symbol_facts: invalid " + field + " '" + value + "'",
+    } else if (field == "session" || field == "regular_hours" || field == "extended_hours") {
+        const bool usual = field == "session";
+        // The text alone is judged here: the timezone can still follow.
+        if (!native_calendar::parse_session(value, {})) {
+            note_run_failure(*this, "strategy_set_symbol_facts: invalid " + field + " '" + value + "'"
+                                 + (usual ? ": write hours such as 0930-1600 or 24x7, and the kind in session_kind" : ""),
                              RunFailureCode::symbol_metadata_rejected, {{"field", "session"}});
             return false;
         }
-        if (field == "trading_hours")
-            candidate.trading_hours = value;
-        else if (field == "regular_hours")
-            candidate.regular_hours = value;
-        else
-            candidate.extended_hours = value;
+        (usual ? candidate.session : field == "regular_hours" ? candidate.regular_hours
+                                                              : candidate.extended_hours) = value;
     } else if (field == "currency") {
         candidate.currency = value;
     } else if (field == "mintick" || field == "pointvalue") {
@@ -2577,7 +2573,6 @@ std::uint64_t source::PineStrategyHost::calculate_symbol_data_digest(
         hash_symbol_metadata(f, facts);
         f.s(facts.timezone);
         f.s(facts.session);
-        if (facts.trading_hours) f.s(*facts.trading_hours);
         f.s(facts.currency);
         f.d(facts.mintick);
         if (!std::isnan(facts.pointvalue)) f.d(facts.pointvalue);

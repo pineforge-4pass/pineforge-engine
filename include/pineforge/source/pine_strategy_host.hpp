@@ -231,8 +231,7 @@ struct SymbolFacts {
     SessionCorrections session_corrections;
     SessionHolidays session_holidays;
     std::string timezone;
-    std::string session;
-    std::optional<std::string> trading_hours;  // Empty means all day; omission uses session.
+    std::string session;         // The hours; empty when not given. Their kind is in `others`.
     std::string regular_hours;   // The hours of the "regular" kind; empty when not given.
     std::string extended_hours;  // The hours of the "extended" kind; empty when not given.
     std::string currency;
@@ -1010,6 +1009,7 @@ protected:
     bool pine_session_ismarket(const std::string& session,
                                const std::string& timezone,
                                std::int64_t bar_ms) const {
+        if (session.empty()) require_session_hours();
         if (reads_requested_bar(bar_ms)
             && session == syminfo_.session && timezone == syminfo_.timezone)
             return session_ismarket_;
@@ -1018,11 +1018,13 @@ protected:
     bool pine_session_ispremarket(const std::string& session,
                                   const std::string& timezone,
                                   std::int64_t bar_ms) const {
+        if (session.empty()) require_session_hours();
         return session_in_premarket(session, timezone, bar_ms, session_timeframe(), syminfo_.extended_hours);
     }
     bool pine_session_ispostmarket(const std::string& session,
                                    const std::string& timezone,
                                    std::int64_t bar_ms) const {
+        if (session.empty()) require_session_hours();
         return session_in_postmarket(session, timezone, bar_ms, session_timeframe(), syminfo_.extended_hours);
     }
     const std::vector<FixtureIntentRow>& source_pending_view() const;
@@ -2003,6 +2005,7 @@ private:
     void scheduler_update_session_state();
     const SessionFlags& chart_session_flags() const;
     RequestedSession& requested_session() const;  // of the request being read
+    void require_session_hours() const;  // refuses the session flags of a symbol without hours
     const SessionFlags& requested_session_flags(const internal::RequestedBar&) const;
     PineScheduler::InputView requested_input(const ForeignSecuritySite&) const;
     PineScheduler::InputView calendar_input() const;

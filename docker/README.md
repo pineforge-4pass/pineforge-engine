@@ -837,10 +837,10 @@ docker run --rm \
   symbol. `mintick` and `pointvalue` take positive finite numbers. Every number
   reads NaN if omitted, even if the chart has a value.
   Missing string facts read empty.
-- For a requested symbol, use `"session": "regular"` for the kind and
-  `"trading_hours": "1700-1600"` for the local hours. `24x7` means all day.
-  Without `trading_hours`, the clock reads `session` as before. A kind alone
-  starts the day at local midnight. A schedule in `session` still works.
+- As for the chart, `"session": "1700-1600"` gives the symbol's local hours, `24x7` for all day, and
+  `"session_kind": "regular"` or `"extended"` their kind. Any other text in either fails the run.
+  Without hours the symbol's day starts at local midnight, and a request of minutes or hours that
+  reads `session.ismarket` or another `session` flag fails the run: code `symbol_metadata_rejected`.
 - Merge rule (TradingView's): with `lookahead` off a chart bar reads the latest
   requested bar whose close is at or before the chart bar's close; with it on,
   the latest that opened at or before the chart bar's open. A missing requested

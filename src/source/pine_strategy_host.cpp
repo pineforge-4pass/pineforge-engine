@@ -309,11 +309,7 @@ source::PineStrategyHost::PineStrategyHost()
 
 struct source::PineStrategyHost::RequestedSession {
     explicit RequestedSession(const SymInfo& symbol)
-        : calendar(native_calendar::parse_session(symbol.session, symbol.timezone)) {
-        // A session kind without hours supplies no intraday restriction.
-        if (!calendar && (symbol.session == "regular" || symbol.session == "extended"))
-            calendar = native_calendar::parse_session("", symbol.timezone);
-    }
+        : calendar(native_calendar::parse_session(symbol.session, symbol.timezone)) {}
     void read_in(const std::string& tf) {
         if (frame.literal() == tf) return;
         frame = native_calendar::parse_timeframe(tf).value_or(native_calendar::Timeframe{});
@@ -5062,6 +5058,16 @@ std::optional<native_calendar::Timeframe> source::PineStrategyHost::calendar_fra
     return chart_clock_.period ? chart_clock_.frame : native_calendar::parse_timeframe(script_tf_);
 }
 
+// Only its hours tell when a market is open. The chart always has some; the record
+// of a requested symbol can leave them out. A bar of whole days needs none.
+void source::PineStrategyHost::require_session_hours() const {
+    if (!foreign_context_ || !syminfo_.session.empty() || requested_session().frame.is_calendar()) return;
+    throw coded<std::runtime_error>(
+        RunFailureCode::symbol_metadata_rejected, {{"field", "session"}},
+        "request.security: session.ismarket and the other session flags need the hours of symbol '"
+            + foreign_context_->symbol + "': set \"session\" in its record, such as 0930-1600 or 24x7");
+}
+
 const source::PineStrategyHost::SessionFlags&
 source::PineStrategyHost::requested_session_flags(const internal::RequestedBar& bar) const {
     auto& cache = requested_session();
@@ -5069,6 +5075,7 @@ source::PineStrategyHost::requested_session_flags(const internal::RequestedBar& 
     const auto site = request_delivery_stack_.empty() ? RequestedSession::Site{bar.sec_id, 0}
         : RequestedSession::site_of(request_delivery_stack_.back());
     if (cache.at == at && cache.site == site) return cache.flags;
+    require_session_hours();
 
     std::optional<std::int64_t> before;
     // Like the chart, a live request knows its preceding bar even when

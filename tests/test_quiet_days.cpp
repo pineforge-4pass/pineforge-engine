@@ -477,8 +477,8 @@ bool another_symbol() {
     std::vector<Stamp> closes;
     for (const auto& bar : bars) closes.push_back(bar.timestamp + hour_ms);
     both.asks_other = true;
-    ready &= both.set_symbol_facts("B", "timezone", "UTC") && both.set_symbol_facts("B", "session", "regular")
-        && both.set_symbol_facts("B", "trading_hours", "0900-1500:23456")
+    ready &= both.set_symbol_facts("B", "timezone", "UTC") && both.set_symbol_facts("B", "session_kind", "regular")
+        && both.set_symbol_facts("B", "session", "0900-1500:23456")
         && both.set_symbol_facts("B", "session_corrections", "20300115=0600-1500")
         && both.set_symbol_facts("B", "session_holidays", "20300109")
         && both.set_symbol_feed("B", "60", bars.data(), closes.data(), static_cast<int>(bars.size()));

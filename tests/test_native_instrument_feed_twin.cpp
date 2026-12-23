@@ -246,7 +246,7 @@ void twin_foreign_session() {
     CHECK(pine.set_symbol_facts("SYN:DXY", "valid", "true"));
     CHECK(pine.set_symbol_facts("SYN:DXY", "type", "index"));
     CHECK(pine.set_symbol_facts("SYN:DXY", "timezone", "America/New_York"));
-    CHECK(pine.set_symbol_facts("SYN:DXY", "session", "regular"));
+    CHECK(pine.set_symbol_facts("SYN:DXY", "session_kind", "regular"));
     CHECK(pine.set_symbol_facts("SYN:DXY", "currency", "USD"));
     CHECK(pine.set_symbol_facts("SYN:DXY", "mintick", "0.001"));
     if (!run_pine(pine, spec, chart)) return;

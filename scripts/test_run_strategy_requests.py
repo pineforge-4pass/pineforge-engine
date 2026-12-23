@@ -216,7 +216,9 @@ class LoadRequests(unittest.TestCase):
             self.assertEqual(facts["SYN:DXY"]["type"], "index")
             self.assertEqual(facts["SYN:DXY"]["mintick"], "0.001")
             self.assertEqual(facts["SYN:DXY"]["valid"], "true")
-            self.assertNotIn("trading_hours", facts["SYN:DXY"])
+            # The manifest's "session" is the kind. This one names no hours.
+            self.assertEqual(facts["SYN:DXY"]["session_kind"], "regular")
+            self.assertNotIn("session", facts["SYN:DXY"])
             self.assertEqual(facts["SYN:GONE"], {"valid": "false"})
             provenance = probe_requests_provenance(requests)
             self.assertEqual(provenance["feeds"][0]["sha256"], _sha(FEED_CSV))
@@ -410,9 +412,9 @@ class InstallRequests(unittest.TestCase):
             fake = _FakeLibrary()
             _strategy(fake).run(_chart(root), probe_requests=requests)
             facts = [e[1:] for e in fake.events if e[0] == "facts"]
-            self.assertIn(("SYN:DXY", "session", "regular"), facts)
-            self.assertEqual([f for f in facts if f[1] == "trading_hours"],
-                             [("SYN:DXY", "trading_hours", "1700-1600")])
+            self.assertIn(("SYN:DXY", "session_kind", "regular"), facts)
+            self.assertEqual([f for f in facts if f[1] == "session"],
+                             [("SYN:DXY", "session", "1700-1600")])
 
     def test_the_hours_of_both_session_words_reach_the_chart_and_the_request(self) -> None:
         # Four early closes make each text longer than any other fact.

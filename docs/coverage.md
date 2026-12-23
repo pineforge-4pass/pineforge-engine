@@ -724,9 +724,9 @@ With `PINEFORGE_HAS_SYMBOL_SECURITY_LOWER_TF_EVAL_V1`, generated code can call
 `register_security_lower_tf_eval(sec_id, symbol, requested_tf, input_tf, ignore_invalid_symbol)`
 to get an empty array on each bar for an invalid symbol when the last argument
 is true, or `request_symbol_invalid` when it is false or omitted.
-The optional `trading_hours` fact sets the local schedule (`1700-1600` or
-`24x7`, for example), leaving `session` for the kind. Without hours the clock
-uses `session`; a kind alone starts the day at local midnight.
+Its `session` fact gives the local hours (`1700-1600` or `24x7`, for example) and
+`session_kind` their kind. Without hours the day starts at local midnight, and a
+request of minutes or hours that reads a `session` flag stops the run.
 When a chart bar opens, the source host takes every bar of that feed that has
 closed by the chart bar's close (`lookahead_off`) or opened by its open
 (`lookahead_on`), in order, each with the close the feed gives it, whether the

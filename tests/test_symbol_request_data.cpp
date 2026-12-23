@@ -373,34 +373,38 @@ void setters_install_a_foreign_site() {
 void session_fact_hashes() {
     scenario = "optional session facts and run identity";
     const auto chart = daily_chart(2);
-    const auto hash = [&](const char* kind, const char* hours) {
+    const auto hash = [&](const char* kind, const char* hours, const char* requested_kind = nullptr) {
         Reader reader;
         prime(reader);
         reader.read_series = false;
         const auto s = handle(reader);
         if (kind) CHECK(strategy_set_syminfo_string(s, "session_kind", kind) == 0);
-        CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", "regular") == 0);
-        if (hours) CHECK(strategy_set_symbol_facts(s, "SYN:A", "trading_hours", hours) == 0);
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", hours) == 0);
+        if (requested_kind)
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", "session_kind", requested_kind) == 0);
         reader.run(chart.data(), static_cast<int>(chart.size()), "D", "D", false, 4,
                    MagnifierDistribution::ENDPOINTS);
         CHECK(reader.last_error().empty());
-        if (!hours) {
+        if (!requested_kind) {
             // The original request digest for one session fact, no feeds or recordings.
             BrokerStateHashSink legacy;
             legacy.u(0); legacy.u(1);
             legacy.s("SYN:A"); legacy.s(""); legacy.b(false);
-            legacy.s(""); legacy.s(""); legacy.s("regular"); legacy.s("");
+            legacy.s(""); legacy.s(""); legacy.s(hours); legacy.s("");
             legacy.d(na<double>()); legacy.u(0);
             CHECK(reader.data_digest() == legacy.h);
         }
         return reader.broker_state_hash();
     };
-    const auto original = hash(nullptr, nullptr);
-    CHECK(original == hash("regular", nullptr));
-    CHECK(original != hash("extended", nullptr));
+    const auto original = hash(nullptr, "0930-1600");
+    CHECK(original == hash("regular", "0930-1600"));
+    CHECK(original != hash("extended", "0930-1600"));
     const auto evening = hash(nullptr, "1700-1600");
     CHECK(original != evening);
     CHECK(evening != hash(nullptr, "24x7"));
+    const auto named = hash(nullptr, "0930-1600", "regular");
+    CHECK(original != named);
+    CHECK(named != hash(nullptr, "0930-1600", "extended"));
 }
 
 struct SessionReader final : source::PineStrategyHost {
@@ -446,18 +450,25 @@ void requested_trading_hours() {
         const auto s = handle(reader);
         reader.chart_hours = chart_hours;
         reader.requested_kind = kind ? kind : "";
-        reader.requested_hours = hours ? hours : reader.requested_kind;
+        // expectation corrected: the kind -> no hours, for a record that names a kind alone,
+        // because a kind is no hours ("Missing string facts read empty", docker/README.md).
+        reader.requested_hours = hours ? hours : "";
         strategy_set_syminfo_session(s, chart_hours);
         CHECK(strategy_set_syminfo_string(s, "session_kind", "extended") == 0);
         CHECK(strategy_set_syminfo_string(s, "session_kind", "overnight") == -1);
         if (zone) CHECK(strategy_set_symbol_facts(s, "SYN:A", "timezone", zone) == 0);
-        if (kind) CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", kind) == 0);
+        if (kind) CHECK(strategy_set_symbol_facts(s, "SYN:A", "session_kind", kind) == 0);
         if (hours) {
-            CHECK(strategy_set_symbol_facts(s, "SYN:A", "trading_hours", hours) == 0);
-            CHECK(strategy_set_symbol_facts(s, "SYN:A", "trading_hours", "2500-1600") == -1);
-            CHECK(std::string(strategy_get_last_error(s)) ==
-                  "strategy_set_symbol_facts: invalid trading_hours '2500-1600'");
-            CHECK(std::string(strategy_get_last_error_code(s)) == "symbol_metadata_rejected");
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", hours) == 0);
+            // Neither of these is hours. Both leave the hours above in place.
+            for (const std::string text : {"2500-1600", "regular"}) {
+                CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", text.c_str()) == -1);
+                CHECK(std::string(strategy_get_last_error(s)) ==
+                      "strategy_set_symbol_facts: invalid session '" + text
+                          + "': write hours such as 0930-1600 or 24x7, and the kind in session_kind");
+                CHECK(std::string(strategy_get_last_error_code(s)) == "symbol_metadata_rejected");
+                CHECK(std::string(strategy_get_last_error_args(s)) == R"({"field":"session"})");
+            }
         }
 
         std::vector<pf_bar_t> bars;
@@ -993,8 +1004,8 @@ void read_bars(WordReader& reader, const Hours& hours, const Hours* other = null
     std::vector<std::int64_t> closes;
     if (other) {
         CHECK(strategy_set_symbol_facts(s, "SYN:A", "timezone", "America/New_York") == 0);
-        CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", other->kind) == 0);
-        CHECK(strategy_set_symbol_facts(s, "SYN:A", "trading_hours", other->traded) == 0);
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", other->traded) == 0);
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", "session_kind", other->kind) == 0);
         if (other->regular) strategy_set_symbol_facts(s, "SYN:A", "regular_hours", other->regular);
         if (other->extended) strategy_set_symbol_facts(s, "SYN:A", "extended_hours", other->extended);
         for (const int date : other->holidays)
@@ -1453,7 +1464,7 @@ void session_hour_texts() {
         prime(run);
         run.read_series = false;
         const auto h = handle(run);
-        CHECK(strategy_set_symbol_facts(h, "SYN:A", "session", "regular") == 0);
+        CHECK(strategy_set_symbol_facts(h, "SYN:A", "session_kind", "regular") == 0);
         if (key && requested) strategy_set_symbol_facts(h, "SYN:A", key, text);
         if (key && !requested) strategy_set_syminfo_string(h, key, text);
         run.run(chart.data(), static_cast<int>(chart.size()), "D", "D", false, 4,
