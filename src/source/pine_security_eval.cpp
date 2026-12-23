@@ -1743,6 +1743,10 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     };
     if (ab.earlier_completion && already_read(ab.earlier_completion->bar)) ab.earlier_completion.reset();
     if (ab.is_complete && already_read(ab.bar)) ab = {state.aggregator.current(), false, 1};
+    // Behind the end that the hours give a bar more inputs can come for it, as those of a
+    // Saturday for its week. The bar goes on in its place.
+    if (!ab.is_complete && already_read(ab.bar))
+        state.eval_complete_count = pine.last_request_delivery.requested_slot;
     // The hours can also have ended one there that was read as still running. No later input
     // says so again, and the one that opens the next period counts it.
     if (scheduler_.retains_stream() && pine.last_request_delivery.requested_slot == state.eval_complete_count

@@ -556,6 +556,11 @@ Period period(const std::string& timeframe, int at) {
     const Period hours{day + 570, day + (day == 2 * 1440 ? 780 : 960)};
     if (timeframe == "W") return {week, week + 4 * 1440 + 960};
     if (timeframe == "D") return hours;
+    if (timeframe == "2D") {  // Monday is the third day of its year that trades, and opens a pair
+        const auto date = [](int place) { return (place / 5 * 7 + place % 5) * 1440; };
+        const int pair = (week / (7 * 1440) * 5 + (day - week) / 1440) / 2 * 2;
+        return {date(pair), period("D", date(pair + 1)).ends};
+    }
     const int length = std::stoi(timeframe), opens = at - (at - hours.opens) % length;
     return {opens, std::min(opens + length, hours.ends)};
 }
@@ -702,6 +707,37 @@ bool market_with_hours() {
     return ok;
 }
 
+// A requested bar can go on behind Friday's close: a pair of days that opens on Friday with Monday,
+// and a week with a Saturday that trades, which the hours don't tell (recorded on TradingView, see
+// test_request_weekend_date.cpp). With lookahead it stays one bar, also where a live run begins
+// there. So with gaps on only its first chart bar has the value.
+bool bars_that_go_on() {
+    const Week pairs(15, true);
+    Week saturday = pairs;
+    for (int at = 5 * 1440 + 570; at < 5 * 1440 + 960; at += 15)
+        saturday.opens.insert(saturday.opens.begin() + saturday.rows_before(at), at);
+    const struct {
+        const char* timeframe;
+        const Week& week;
+    } asked[]{{"2D", pairs}, {"W", saturday}};
+    bool ok = true;
+    for (const auto& bar : asked) {
+        const auto compare = [&](Way way, int from) {
+            const int known = bar.week.rows_before(from);
+            auto requests = bar.week.requests("60", {bar.timeframe}, known);
+            requests.erase(std::remove_if(requests.begin(), requests.end(),
+                                          [](const Request& request) { return !request.ahead; }), requests.end());
+            return check(std::string(name_of(way)) + ", a bar that goes on behind Friday"
+                             + (way == Way::history ? "" : ", live from minute " + std::to_string(from)),
+                         requests, [&](Host& host) { return bar.week.play(host, "60", way, known); });
+        };
+        ok &= compare(Way::history, 14 * 1440);
+        for (const int from : {4 * 1440, 5 * 1440})  // behind Thursday and behind Friday
+            for (const Way way : {Way::bars, Way::trades}) ok &= compare(way, from);
+    }
+    return ok;
+}
+
 // Bought when the request is above 115.5 and sold when it is above 125.5. Monday's short chart
 // bar reads 125, so the next hour sells, and the row behind it pays.
 bool trades_by_a_short_bar() {
@@ -805,6 +841,7 @@ int main() {
     ok &= own_timeframe_arrays(true);
     ok &= last_rows_missing();
     ok &= market_with_hours();
+    ok &= bars_that_go_on();
     ok &= trades_by_a_short_bar();
     ok &= other_symbol_requests(false);
     ok &= other_symbol_requests(true);

@@ -109,6 +109,8 @@ public:
     bool closes(std::int64_t last, std::int64_t end) const {
         if (end < last) return false;
         if (const auto bounds = scheduled(last)) return end >= bounds->close;
+        // Several days are the next ones that trade, and the aggregator counts them.
+        if (buckets_.counts_days()) return !buckets_.close_ahead(last, end);
         if (calendar_ && requested_) {
             // The default week dates periods without a bar. When only this default
             // leaves out the last bar, its period ends by the same hours on any day.
