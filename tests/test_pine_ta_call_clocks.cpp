@@ -196,6 +196,8 @@ void whole_bars() {
               [](const BarSite& s) { return dmi(s, 3, 2); });
     play_bars("supertrend", [] { return Trend{}; },
               [](const BarSite& s) { return supertrend(s, 2.0, 2); });
+    play_bars("sar", [] { return source::PineSar(0.02, 0.02, 0.2); },
+              [](const BarSite& s) { return fields(sar(s, 0.02, 0.02, 0.2)); });
 }
 
 // The functions below never look at the bars. Their volume, their high and

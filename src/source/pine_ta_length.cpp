@@ -559,9 +559,11 @@ ta::DMIResult PineDmiReference::recompute(double high, double low, double close)
 
 // --- PineSar ---
 
-// ta::SAR::compute statement for statement; the five relational comparisons
-// are Pine's (float_band_gt / float_band_lt), everything else is unchanged.
-double PineSar::step(double high, double low, double close) {
+// ta::SAR::compute statement for statement, but for the start and the five
+// relational comparisons, which are Pine's (float_band_gt / float_band_lt).
+double PineSar::sample(double high, double low, double close, bool advance) {
+    if (bar_.step(advance)) saved_state_ = state_;
+    else state_ = saved_state_;
     if (is_na(high) || is_na(low) || is_na(close)) return na<double>();
     State& s = state_;
     if (is_na(s.prev_close)) {
@@ -573,6 +575,8 @@ double PineSar::step(double high, double low, double close) {
 
     bool first_trend_bar = false;
     if (!s.initialized) {
+        // Only the second bar starts the line. A call that comes later has none.
+        if (ta::bar_context().installed && bar_.bars() != 2) return na<double>();
         s.initialized = true;
         s.is_long = float_band_gt(close, s.prev_close);
         s.ep = s.is_long ? high : low;
@@ -630,13 +634,11 @@ double PineSar::step(double high, double low, double close) {
 }
 
 double PineSar::compute(double high, double low, double close) {
-    saved_state_ = state_;
-    return step(high, low, close);
+    return sample(high, low, close, true);
 }
 
 double PineSar::recompute(double high, double low, double close) {
-    state_ = saved_state_;
-    return step(high, low, close);
+    return sample(high, low, close, false);
 }
 
 // --- TradingView's wording of a length error ---

@@ -413,6 +413,42 @@ inline std::vector<double> supertrend(const BarSite& site, double factor, int n)
     return {line, direction};
 }
 
+// sar(start, step, most): the line starts on the chart's second bar, and a site
+// that this bar skipped has none. Else the calls stand on every bar here.
+inline double sar(const BarSite& site, double start, double step, double most) {
+    const std::vector<long long>& bars = site.bars();
+    if (bars.size() < 2 || bars[0] != 0 || bars[1] != 1) return kMissing;
+    double line = kMissing, extreme = kMissing, speed = start;
+    bool rises = false;
+    for (std::size_t i = 1; i < bars.size(); ++i) {
+        const Quote at = quote(bars[i]), before = quote(bars[i] - 1);
+        bool begins = i == 1;
+        if (begins) {
+            rises = at.close > before.close;
+            line = rises ? before.low : before.high;
+            extreme = rises ? at.high : at.low;
+        }
+        line = line + speed * (extreme - line);
+        if (rises ? line > at.low : line < at.high) {
+            begins = true;
+            rises = !rises;
+            line = rises ? std::min(at.low, extreme) : std::max(at.high, extreme);
+            extreme = rises ? at.high : at.low;
+            speed = start;
+        }
+        if (!begins && (rises ? at.high > extreme : at.low < extreme)) {
+            extreme = rises ? at.high : at.low;
+            speed = std::min(speed + step, most);
+        }
+        // Never above the lows of the two bars before, or below their highs.
+        for (long long back = 1; back <= 2 && back <= bars[i]; ++back) {
+            const Quote held = quote(bars[i] - back);
+            line = rises ? std::min(line, held.low) : std::max(line, held.high);
+        }
+    }
+    return line;
+}
+
 inline int failures = 0;
 
 inline void check(const char* name, const char* stream, const char* how, const Call& call,

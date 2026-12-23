@@ -1067,18 +1067,17 @@ private:
 // site chooses this class to get TradingView's comparisons. (ta.supertrend's
 // built-in compares raw, as ta::Supertrend does, so it has no banded twin.)
 //
-// ta.sar(start, inc, max) with those comparisons. The recipe and its
-// arithmetic are ta::SAR's, statement for statement: na until the second bar
-// with values; the first trend bar is long when close is greater than
-// close[1], takes the bar's high as its extreme (the low when short) and
-// starts the line at the previous low (high); every bar projects the line
-// toward the extreme by the acceleration, reverses when the projection is
-// greater than the bar's low (long) or less than its high (short), steps the
-// acceleration when the bar sets a new extreme (never on a first trend bar),
-// and holds the line behind the previous two bars' lows (highs). The five
-// comparisons named in that sentence are the banded ones; min and max are
-// exact. While no compared pair lies inside the band the answers are
-// ta::SAR's, bit for bit. Same constructor and members as ta::SAR.
+// ta.sar(start, inc, max) with those comparisons, else ta::SAR's recipe and
+// arithmetic, statement for statement. The line starts on the second bar of
+// the chart or of the request: a call that this bar skips is na for the whole
+// run. Without a bar context it starts on the second bar with values. It starts
+// long when close is greater than close[1], at the previous low and with the
+// bar's high as its extreme (short: at the high, with the low). Every bar
+// projects it toward the extreme by the acceleration, reverses it when it
+// passes the bar's low (long) or high (short), steps the acceleration when the
+// bar sets a new extreme (never on a first trend bar), and holds it behind the
+// previous two bars' lows (highs). min and max are exact. With no compared pair
+// inside the band, a call on every bar gives the bits of ta::SAR.
 class PineSar {
 public:
     PineSar(double start, double increment, double maximum)
@@ -1101,11 +1100,12 @@ private:
         double prev_prev_high = na<double>();
         double prev_prev_low = na<double>();
     };
-    double step(double high, double low, double close);
+    double sample(double high, double low, double close, bool advance);
 
     double start_;
     double increment_;
     double maximum_;
+    ::pineforge::detail::CallBar bar_;
     State state_;
     State saved_state_;  // the state before the current bar
 };
