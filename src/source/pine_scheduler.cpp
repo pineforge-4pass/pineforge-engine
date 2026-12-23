@@ -140,7 +140,23 @@ std::size_t chart_bar_at(PineScheduler::InputView bars, std::int64_t ms) {
         [](std::int64_t at, const Bar& bar) { return at < bar.timestamp; }) - bars.begin()) - 1;
 }
 
+// Where the chart bar opens that has an input at `stamp`. A listed day can open later than
+// the chart's usual first bar.
+std::int64_t chart_bar_start(const native_calendar::NativeInterval& chart, const SessionDates& dates,
+                             std::int64_t stamp) {
+    const auto* day = dated_session(dates, stamp);
+    return day ? std::max(chart.open_ms, day->first) : chart.open_ms;
+}
+
 } // namespace
+
+std::optional<std::int64_t> PineStrategyHost::last_period_open(
+        const std::string& timeframe, std::int64_t input_ms) const {
+    if (!scheduler_.retains_stream() || !straddles_chart_bars(timeframe)) return std::nullopt;
+    const auto chart = NativeExecutionConsumer::bound(*this).script_calendar_interval(input_ms);
+    if (!chart) return std::nullopt;
+    return chart_bar_start(*chart, symbol_calendar_, input_ms);
+}
 
 const std::vector<Bar>* PineStrategyHost::official_bars(const std::string& timeframe) const {
     if (native_security_feeds_.empty()) return nullptr;
@@ -159,9 +175,7 @@ std::size_t PineStrategyHost::read_request_periods(
     const HistoricalPeriods periods(aggregator, request_clock_seconds(timeframe),
                                     CalendarPeriod::NONE, requested, symbol_calendar_,
                                     syminfo_.timezone, syminfo_.session);
-    // A listed day can open later than the chart's usual first bar.
-    auto start = chart.open_ms;
-    if (const auto* day = dated_session(symbol_calendar_, stamp)) start = std::max(start, day->first);
+    const auto start = chart_bar_start(chart, symbol_calendar_, stamp);
     // A chart bar before the forming one does not know the forming one's rows.
     const auto input = scheduler_.retained_input();
     const bool tail = historical_tail_enabled() && !input.empty();
@@ -501,7 +515,6 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
         return true;
     }
 
-    if (straddles_chart_bars(cursor.timeframe)) return false;
     const HistoricalPeriods periods(cursor.aggregator, cursor.seconds_, cursor.period_, cursor.requested_,
         symbol_calendar_, cursor.timezone, cursor.session, finer_timeframe(chart_rows.timeframe, script_tf_)
             ? &NativeExecutionConsumer::bound(*this) : nullptr);
@@ -527,6 +540,12 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
     if (!begun) cursor.next_row = opening = at;
     const PineScheduler::InputView known(bars.data(), bars.size() - tail);
     while (cursor.next_row <= opening && cursor.next_row < known.size()) {
+        const auto last_open = last_period_open(cursor.timeframe, cursor.chart_open);
+        if (last_open && periods.label(bars[cursor.next_row].timestamp) > *last_open) {
+            // The chart bar opened in the period before and has no row of it.
+            if (!begun) cursor.slot_open = *last_open;
+            break;
+        }
         std::size_t last;
         Bar whole = periods.collect(known, cursor.next_row, last, script_tf_);
         whole.timestamp = periods.label(whole.timestamp);
@@ -639,7 +658,7 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections() {
 
         // A chart bar can hold the end of one fixed period and the start of the
         // next. read_request_periods reads the rows of such a period one by one.
-        if (straddles_chart_bars(state.tf)) continue;
+        if (reads_request_periods(state.tf, true)) continue;
 
         // An evaluation installs a day partition of its own, and the host can
         // change its feeds during the run. Every period is cut on these two.

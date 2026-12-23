@@ -301,9 +301,11 @@ bool longer_requests(bool late) {
         host.run(hours.data(), count(hours), "60", "60");
         return true;
     });
-    // A bar of six rows can begin inside a chart bar, which finer bars alone show. The
-    // chart bar reads the one that holds its opening.
+    // A bar of six rows can begin inside a chart bar, which finer bars alone show. With
+    // lookahead the chart bar reads the one that holds its opening, without it the last whole one.
+    const Request last_whole{"90", false, {none, six_rows, {6, 11}, {6, 11}, {12, 17}, {18, 23}, {18, 23}, {24, 29}}};
     add(longer, {"90", true, {six_rows, six_rows, {6, 11}, {12, 17}, {12, 17}, {18, 23}, {24, 29}, {24, 29}}});
+    add(longer, last_whole);
     ok &= over_history(late, longer, longer);
 
     // Only the rows received so far are known in a live run: those of the first two chart
@@ -311,6 +313,8 @@ bool longer_requests(bool late) {
     std::vector<Request> so_far;
     add(so_far, {"120", true, {two_bars, two_bars, {8, 11}, {8, 15}, {16, 19}, {16, 23}, {24, 27}, {24, 31}}});
     add(so_far, {"240", true, {two_bars, two_bars, {first, 11}, {first, 15}, {16, 19}, {16, 23}, {16, 27}, {16, 31}}});
+    add(so_far, {"90", true, {six_rows, six_rows, {6, 11}, {12, 15}, {12, 17}, {18, 23}, {24, 27}, {24, 29}}});
+    add(so_far, last_whole);
     return live(late, so_far) && ok;
 }
 

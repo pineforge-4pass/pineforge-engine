@@ -77,12 +77,13 @@ are built from rows that are finer than the chart and divide the request (the
 run's input or an auxiliary feed), or read from a feed installed for that
 timeframe. With lookahead off, a chart bar sees the last period that has ended by
 the chart bar's end. With lookahead on, it sees the period that holds the chart
-bar's start. With trading hours, the periods begin anew at each day's first bar,
-and the short last one ends with the day. Without such rows the periods are put
-together from whole chart bars: a chart bar belongs to the period in which it opens,
-and the chart bar that reaches the period's end completes it. The request, fixed or
-chosen during the run, then adds the warning `request_timeframe_not_multiple`. Where
-an auxiliary feed covers only part of the chart, a chart bar outside it counts whole.
+bar's start, which a live chart bar knows up to its own end. With trading hours,
+the periods begin anew at each day's first bar, and the short last one ends with
+the day. Without such rows the periods are put together from whole chart bars: a chart
+bar belongs to the period in which it opens, and the chart bar that reaches the
+period's end completes it. The request, fixed or chosen during the run, then adds the
+warning `request_timeframe_not_multiple`. Where an auxiliary feed covers only part of
+the chart, a chart bar outside it counts whole.
 
 Inside a request every word of the time and of the session speaks of the
 requested bar, not of the chart's bar: `time`, `time_close`, `hour`,

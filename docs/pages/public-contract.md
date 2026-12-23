@@ -189,9 +189,10 @@ is its compile-time probe; older modules can lack the symbol. For a run whose wa
 site whose requested timeframe is indivisible by its evaluator feed under
 `native_calendar::compatibility`, with `input_tf`, `requested_tf` and integer
 `sec_id` arguments. Compatible pairings and lower-timeframe-array sites remain
-silent. Give finer bars that divide the request; the periods are then exact.
-Finer bars do not change a request on another symbol, a request inside one that is
-chosen during the run or, in a stream, inside any other, or lookahead on in a stream.
+silent. Give finer bars that divide the request, in a stream as the run's input; the
+periods are then exact. They do not change a request on another symbol. A request that
+is longer than the chart's timeframe and stands inside a request chosen during the run
+reads no auxiliary feed.
 `request_bars_not_loaded` names a request, value or array, that is finer than every
 bar the run was given: the value is `na` and the array is empty. Its arguments are
 `symbol`, `requested_tf`, `input_tf` (the finest bars given), integer `sec_id` and

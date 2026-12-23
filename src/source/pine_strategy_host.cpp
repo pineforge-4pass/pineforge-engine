@@ -3806,8 +3806,10 @@ void source::PineRuntimeSecurityCursor::feed(
         return lookahead_on && PineStrategyHost::longer_timeframe(timeframe, chart_timeframe);
     };
     const auto* const calling = owner ? owner->calling_request() : nullptr;
+    // A longer bar that opens behind this is left to the next chart bar (last_period_open).
+    auto last_opening = std::numeric_limits<std::int64_t>::max();
     const auto publish = [&](Bar bar, bool complete, bool shown = true) {
-        if (!complete && completed_only) return;
+        if ((!complete && completed_only) || bar.timestamp > last_opening) return;
         // While trades come for a running bar, the one before it can come again with each.
         if (calling && bar.timestamp < slot_open) return;
         slot_new = bar.timestamp != slot_open;
@@ -3868,9 +3870,14 @@ void source::PineRuntimeSecurityCursor::feed(
     std::optional<std::int64_t> next;
     bool read_ahead = false;
     if (owner && !parent.requested_body && !owner->foreign_context_) {
+        const auto limit = lookahead_on ? owner->last_period_open(timeframe, chart_open) : std::nullopt;
+        if (limit) last_opening = *limit;
         read_ahead = owner->feed_historical_request(*this, event, publish);
         // The live bars go on from those of the warmup, so these are put together all the same.
         if (read_ahead && !owner->scheduler_.retains_stream()) return;
+        // The chart bar before can have left a bar that was over with it. It comes first.
+        if (limit && opens && !read_ahead && aggregator.merged_bars() && !aggregator.has_pending_partial()
+            && aggregator.current().timestamp > slot_open) publish(aggregator.current(), true);
         // Like the other requests, this one knows the next input that the run holds.
         const auto held = owner->scheduler_.retained_input();
         if (held.size() > 1 && event.index < held.size() - 1
@@ -4396,7 +4403,14 @@ void source::PineStrategyHost::scheduler_feed_chart_security(
 }
 
 void source::PineStrategyHost::scheduler_release_held_requests(bool body_has_run) {
-    for (auto& state : security_eval_states_) release_held_request_rows(state, body_has_run);
+    for (auto& state : security_eval_states_) {
+        // The rows held back can open a bar that only the next chart bar reads.
+        if (body_has_run && shows_bar_once(state)) {
+            auto& pine = pine_security_state(state.sec_id);
+            pine.slot_before_chart = pine.last_request_delivery.requested_slot;
+        }
+        release_held_request_rows(state, body_has_run);
+    }
 }
 
 void source::PineStrategyHost::scheduler_finish_security_sequence() {

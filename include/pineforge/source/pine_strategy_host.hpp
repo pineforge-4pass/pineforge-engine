@@ -301,7 +301,7 @@ struct PineSecurityEvalState {
     // lookahead it reads a longer bucket only on the chart bar that takes it first.
     bool gaps_on = false;
     // For that, the last requested slot that an earlier chart bar took
-    // (begin_request_chart_bar), or -1.
+    // (scheduler_release_held_requests), or -1.
     std::int64_t slot_before_chart = -1;
     // Each timeframe chosen per bar uses the same feed as its fixed counterpart.
     bool series_selected_timeframe = false;
@@ -335,7 +335,9 @@ struct PineSecurityEvalState {
     // (recorded, 131 of 131 months). Dense
     // feeds whose final bucket completes on its count are untouched (no
     // partial is pending), and so are lower-TF arrays and calendar /
-    // same-TF requests. False (the default) means "not applicable".
+    // same-TF requests. A live run takes a longer bar that can end inside
+    // a chart bar the same way (straddles_chart_bars). False (the default)
+    // means "not applicable".
     bool calling_close_completes_partial = false;
     // A request strictly finer than the finest bars the host supplied (the
     // chart's own bars, a finer input or the auxiliary slice), e.g. "5S" or
@@ -415,8 +417,9 @@ struct PineSecurityEvalState {
     // ``deferred_aux`` and fed by release_held_request_rows right after
     // the chart body (PineScheduler::bar), so the body reads the
     // first-bucket evaluation while the TA state still sees every
-    // sub-bar, in order, before the next chart bar. False (the default)
-    // means "not applicable".
+    // sub-bar, in order, before the next chart bar. A live run takes a
+    // longer bar that can end inside a chart bar the same way. False (the
+    // default) means "not applicable".
     bool calling_open_latches_first = false;
     // Per calling chart bar: whether this state's first bucket of the
     // slice has been published (the deferral point), and the finer
@@ -1774,12 +1777,17 @@ private:
     // With lookahead on, the script reads a period longer than the chart's to its
     // end, from the first chart bar that opens in it, whichever way the bars came
     // in. The first two prepare that for a registered request and the third is the
-    // step of one chosen in the run. A period that no whole number of chart bars
-    // fills is read row by row (read_request_periods).
+    // step of one chosen in the run. A batch run reads a period that no whole number
+    // of chart bars fills row by row (read_request_periods).
     void prepare_historical_security_lookahead_projections();
     void read_projected_periods(SecurityEvalState&, PineSecurityEvalState&, bool start);
     bool feed_historical_request(PineRuntimeSecurityCursor&, const RuntimeContextEvent&,
                                  const PineRuntimeSecurityCursor::Delivery&);
+    // The opening of the chart bar that holds the input at `input_ms`, for a timeframe
+    // whose bars can open inside a chart bar of a live run: with lookahead the script
+    // reads the bar that holds it, and one that opens behind it on the next chart bar.
+    std::optional<std::int64_t> last_period_open(const std::string& timeframe,
+                                                 std::int64_t input_ms) const;
     // The run's own bar of the timeframe for this opening, where it was given
     // one, or else `bar`.
     const Bar& official_request_bar(const std::string& timeframe, const Bar& bar) const;
@@ -1886,9 +1894,9 @@ private:
         clear_gapped_request(state, *request.site);
         return true;
     }
-    // With gaps on an input that completes no requested bar takes the value away. Of
-    // the bars finer than the chart several close in one chart bar: there it is taken
-    // away when the chart bar opens (begin_request_slice).
+    // With gaps on an input that completes no requested bar takes the value away. Where
+    // a requested bar can close before the chart bar does, it is taken away when the
+    // chart bar opens (begin_request_slice).
     void clear_gapped_request(const SecurityEvalState& state, const PineSecurityEvalState& pine) {
         if (pine.gaps_on && !pine.calling_close_completes_partial) clear_security(state.sec_id);
     }
@@ -1897,6 +1905,9 @@ private:
     // bar. With gaps on its value is taken away here, and dispatch_pine_request takes
     // away what an earlier chart bar took first.
     void begin_request_chart_bar(SecurityEvalState&, std::int64_t first_row_ms);
+    // Whether a longer bar has its value only on the chart bar that takes it first:
+    // with lookahead and gaps on.
+    bool shows_bar_once(const SecurityEvalState&) const;
     void dispatch_partial_request(SecurityEvalState&, Bar, bool ends_with_input = false);
     // A fixed request longer than the chart's timeframe and no multiple of it:
     // one of its periods can end inside a chart bar.

@@ -315,7 +315,7 @@ void source::PineStrategyHost::dispatch_pine_request(
         dispatch_requested_slot(state, pine, bar);
     }
     pine.last_request_delivery = delivery;
-    // An earlier chart bar took this requested bar first (begin_request_chart_bar).
+    // An earlier chart bar took this requested bar first (scheduler_release_held_requests).
     if (requested_slot <= pine.slot_before_chart) clear_security(state.sec_id);
 }
 
@@ -516,12 +516,15 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
             pine.lower_tf_input_aggregation_ratio = requested_seconds / source_seconds;
             pine.lower_tf_ratio = script_seconds / requested_seconds;
             pine.lower_tf_seconds = requested_seconds;
-        } else if (finer_timeframe(state.tf, script_tf_)) {
+        } else if (finer_timeframe(state.tf, script_tf_)
+                   || (scheduler_.retains_stream() && straddles_chart_bars(state.tf))) {
             // Of the finer bars that close in a chart bar the script reads the
             // FIRST one with lookahead and the LAST one without it. TradingView
             // doesn't know how the bars came in, so this holds for one feed of
             // finer bars, for a second feed beside the chart's bars and for a
-            // live run. Every
+            // live run. In a live run a longer bar that can end inside a chart bar
+            // is taken the same way; over history it is read whole
+            // (reads_request_periods). Every
             // completed bar enters the requested history. Two recorded
             // scripts on a 15m chart need just that: with lookahead,
             // request.security(sym, "5", ta.rsi(close, 7)[1]) reads the last
@@ -597,6 +600,9 @@ void source::PineStrategyHost::finish_pending_request_bar(SecurityEvalState& sta
     AggregatedBar tail = state.aggregator.complete_pending_partial();
     if (!tail.is_complete && !ended) return;
     PineSecurityEvalState& pine = pine_security_state(state.sec_id);
+    // The warmup of a live run can have read this bar to its end already.
+    if (!ended && pine.lookahead_on && pine.last_request_delivery.actual_complete
+        && same_requested_bucket(state, tail.bar)) return;
     state.current_sub_bar_count = tail.sub_bar_count;
     substitute_native_security_bar(state, tail.bar);
     pine.apply_heikin_ashi(tail.bar, true);
@@ -607,13 +613,15 @@ void source::PineStrategyHost::finish_pending_request_bar(SecurityEvalState& sta
     dispatch_pine_request(state, tail.bar, true, state.eval_complete_count - 1, true);
 }
 
+bool source::PineStrategyHost::shows_bar_once(const SecurityEvalState& state) const {
+    const PineSecurityEvalState& pine = pine_security_state(state.sec_id);
+    return pine.gaps_on && pine.lookahead_on && longer_timeframe(state.tf, script_tf_);
+}
+
 void source::PineStrategyHost::begin_request_chart_bar(
         SecurityEvalState& state, std::int64_t first_row_ms) {
     request_inputs(state).chart_row_ms = first_row_ms;
-    PineSecurityEvalState& pine = pine_security_state(state.sec_id);
-    if (!pine.gaps_on || !pine.lookahead_on || !longer_timeframe(state.tf, script_tf_)) return;
-    pine.slot_before_chart = pine.last_request_delivery.requested_slot;
-    clear_security(state.sec_id);
+    if (shows_bar_once(state)) clear_security(state.sec_id);
 }
 
 // TradingView merges the requested bar opening at or before the calling bar's
@@ -887,7 +895,7 @@ bool source::PineStrategyHost::straddles_chart_bars(const std::string& timeframe
 // timeframe holds the periods. Without either whole chart bars are put together. With
 // lookahead they are read here too, to the end of the period. A multiple of the chart
 // needs this only for a bar that opens in a break. A batch run holds all its rows. A stream
-// has only those received so far and does without.
+// takes them as they come, by the rules of a finer request (validate_security_timeframes).
 bool source::PineStrategyHost::reads_request_periods(const std::string& timeframe, bool lookahead) const {
     if (scheduler_.retains_stream()) return false;
     const int requested = request_clock_seconds(timeframe);
@@ -1428,7 +1436,12 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (ab.current_reached_end && feed_tf == script_tf_ && state.evaluator_input_tf == feed_tf) {
         ab = state.aggregator.complete_boundary_input(ab);
     }
-    if (read_ahead) return read_final();
+    if (read_ahead) {
+        if (!pine.first_bucket_published) return read_final();
+        // It was held back until the script had run. The next chart bar reads its period.
+        ++state.feed_count;
+        return;
+    }
     // The warmup of a live run can have read a period to its end that none of its inputs
     // ended here. The live input behind it then only opens the next period.
     const auto already_read = [&](const Bar& bar) {
