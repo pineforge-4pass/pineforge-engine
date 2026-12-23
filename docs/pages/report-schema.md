@@ -711,9 +711,10 @@ cells are empty. Cumulative profit uses the initial capital and is rounded
 only after adding the profits and taking the percentage. Without the capital
 that cell is empty.
 
-In some TradingView reports the largest losing percentage matches no trade
-in the list. The reason is unknown. The figures file gives the engine's
-result for the run, even when only part of its list is shown.
+The largest losing trade in percent is the most negative return among the
+closed trades, also where that trade earned money because its entry price was
+below zero. The figures file gives the engine's result for the run, even when
+only part of its list is shown.
 
 ## Bar processing
 
