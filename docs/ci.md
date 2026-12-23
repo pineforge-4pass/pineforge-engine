@@ -1796,6 +1796,7 @@ Retired GCP main/post labels and paid larger-runner labels remain refused.
 The contract admits `macos-26` for five jobs only, none with a credential: `build` of `macos.yml`; `play`, `mac-archive` and `guide` of `macos-parity.yml`; and `prebuilt-macos` of `release.yml`. `build` of `macos.yml` links the tutorial's strategies with every object of the library loaded, because Apple's linker refuses names that a Linux link leaves open. It runs no test suite.
 `macos-parity.yml` is the one workflow that both a pull request and a manual dispatch may start. It may only read the repository and use no secret, and only its job `play` may take its image from a matrix, of both systems and four parts.
 `release.yml` may have two further sets of jobs, each whole or not at all: `prebuilt-macos` and `upload-macos` with the input `mac_build_fails`, and `prebuilt-live-x86` (`ubuntu-22.04`), `prebuilt-live-arm` (`ubuntu-22.04-arm`) and `upload-live` with the input `live_build_fails`. The contract pins each of their steps, and no other job may wait for them.
+It may also have the box `counted`, whole or not at all: the input, its variable in the build step of `prebuilt-x86`, and the last argument of `scripts/build_prebuilt_bookworm.sh`.
 
 The four post build checks are `build (ubuntu-24.04, Release)`,
 `build (ubuntu-24.04, Debug)`, `build (ubuntu-24.04-arm, Release)` and

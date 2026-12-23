@@ -4553,6 +4553,32 @@ RELEASE_SPLIT_DISPATCH = '''on:
         default: false
 '''
 
+# The box for x86_64 libraries that are compiled from counts. A workflow has all of it or
+# nothing: the input, and in the build step its variable and the script's last argument.
+RELEASE_COUNTED_INPUT = '''      counted:
+        description: 'Compile the x86_64 libraries from counts of a training run'
+        required: false
+        type: boolean
+        default: false
+'''
+RELEASE_COUNTED_STEP = {
+    '          DRY_RUN: ${{ inputs.dry_run }}\n':
+        '          DRY_RUN: ${{ inputs.dry_run }}\n          COUNTED: ${{ inputs.counted }}\n',
+    ' "${TAG}" "${DRY_RUN}"\n': ' "${TAG}" "${DRY_RUN}" "${COUNTED}"\n',
+}
+
+
+def _release_has_counted(body: str) -> bool:
+    """One part of the box in the x86 job asks for all the others."""
+    return 'COUNTED' in body
+
+
+def _release_with_counted(steps: str) -> str:
+    for before, after in RELEASE_COUNTED_STEP.items():
+        steps = steps.replace(before, after, 1)
+    return steps
+
+
 # Each optional set adds one rehearsal input: a dry run whose build of it fails.
 RELEASE_SPLIT_EXTRA_INPUTS = {
     'mac': '''      mac_build_fails:
@@ -4571,7 +4597,8 @@ RELEASE_SPLIT_EXTRA_INPUTS = {
 
 
 def _release_split_dispatch(jobs: dict[str, str]) -> str:
-    return RELEASE_SPLIT_DISPATCH + ''.join(
+    counted = RELEASE_COUNTED_INPUT if _release_has_counted(jobs.get('prebuilt-x86', '')) else ''
+    return RELEASE_SPLIT_DISPATCH + counted + ''.join(
         RELEASE_SPLIT_EXTRA_INPUTS[name] for name in _release_extra_sets(jobs))
 
 
@@ -5279,7 +5306,7 @@ RELEASE_SPLIT_UPLOAD_STEPS = r'''      - name: Download x86_64 tarball
 '''
 
 
-def _release_split_build_steps(triple: str) -> list[str]:
+def _release_split_build_steps(triple: str, counted: bool = False) -> list[str]:
     """Reuse each applicable legacy guard, with literal per-job architecture."""
     common = {_step_values(step, 'name')[0]: step.rstrip('\n')
               for step in _steps(RELEASE_PREBUILT_STEPS)}
@@ -5295,7 +5322,8 @@ def _release_split_build_steps(triple: str) -> list[str]:
         "Write the dry run's VERSION")]
     if triple == 'linux-x86_64':
         steps.insert(0, RELEASE_SPLIT_CALLER_STEP)
-        steps += _steps(RELEASE_SPLIT_TOOLCHAIN_STEPS)
+        toolchain = RELEASE_SPLIT_TOOLCHAIN_STEPS
+        steps += _steps(_release_with_counted(toolchain) if counted else toolchain)
     else:
         steps.append(shared('Install Eigen3 (Linux)'))
         steps += [shared(name, unconditional=True) for name in (
@@ -5336,10 +5364,10 @@ def _release_split_extra_build_steps(job: str) -> list[str]:
     return [step.rstrip('\n') for step in steps]
 
 
-def _release_split_steps(job: str) -> list[str]:
+def _release_split_steps(job: str, counted: bool = False) -> list[str]:
     if job in ('prebuilt-x86', 'prebuilt-arm'):
         return _release_split_build_steps(
-            'linux-x86_64' if job == 'prebuilt-x86' else 'linux-aarch64')
+            'linux-x86_64' if job == 'prebuilt-x86' else 'linux-aarch64', counted)
     if job in RELEASE_SPLIT_EXTRA_BUILDS:
         return _release_split_extra_build_steps(job)
     template = {'release': RELEASE_SPLIT_RELEASE_STEPS,
@@ -5370,7 +5398,7 @@ def _release_split_job_findings(job: str, body: str) -> list[str]:
         findings.append(f'release.yml {job} must retain its reviewed header, permissions, '
                         'dependencies and outputs')
     steps = _steps(body)
-    reviewed = _release_split_steps(job)
+    reviewed = _release_split_steps(job, _release_has_counted(body))
     if [step.rstrip('\n') for step in steps] != reviewed:
         findings.append(f'release.yml {job} must retain exactly its reviewed ordered steps')
     for required_step in reviewed:

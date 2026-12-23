@@ -1787,6 +1787,8 @@ class OptionCAdmission(unittest.TestCase):
         for job, expected in ci_preflight.RELEASE_OPTION_C_JOBS.items():
             with self.subTest(template=job):
                 actual = _jobs(self.workflow)[job]
+                if ci_preflight._release_has_counted(actual):
+                    expected = ci_preflight._release_with_counted(expected)
                 self.assertEqual(ci_preflight._code(actual), ci_preflight._code(expected))
                 self.assertEqual(
                     [step.rstrip('\n') for step in ci_preflight._steps(actual)],
@@ -14403,6 +14405,55 @@ class SplitHostedReleaseAdmission(unittest.TestCase):
             self.assertIn(finding, ci_preflight.runner_findings({'release.yml': changed}))
             self.assertIn(finding, main_admission_data_findings(
                 {'gke-pr.yml': self.gke, 'release.yml': changed}))
+
+
+class ReleaseCountedBox(unittest.TestCase):
+    """The box for libraries from counts stands in the release whole, or not at all."""
+
+    def setUp(self):
+        # These rules reach main before the box does (docs/ci.md), so the form that the
+        # shipped workflow does not have is written here from the contract.
+        shipped = (ROOT / '.github/workflows/release.yml').read_text()
+        dispatch = ci_preflight.RELEASE_SPLIT_DISPATCH
+        self.parts = {dispatch: dispatch + ci_preflight.RELEASE_COUNTED_INPUT,
+                      **ci_preflight.RELEASE_COUNTED_STEP}
+        self.without = self.whole = shipped
+        for before, after in self.parts.items():
+            if after in shipped:
+                self.without = self.without.replace(after, before, 1)
+            else:
+                self.whole = self.whole.replace(before, after, 1)
+
+    def findings(self, workflow):
+        return (ci_preflight.release_prebuilt_workflow_findings(workflow)
+                + ci_preflight.release_credential_findings(workflow)
+                + ci_preflight.runner_findings({'release.yml': workflow}))
+
+    def assert_refused(self, workflow, before, after):
+        changed = workflow.replace(before, after, 1)
+        self.assertNotEqual(changed, workflow)
+        self.assertTrue(self.findings(changed))
+
+    def test_all_of_the_box_or_nothing_of_it_is_admitted(self):
+        for workflow in (self.whole, self.without):
+            self.assertEqual(self.findings(workflow), [])
+        for before, after in self.parts.items():
+            with self.subTest(missing=after[-50:]):
+                self.assert_refused(self.whole, after, before)
+            with self.subTest(alone=after[-50:]):
+                self.assert_refused(self.without, before, after)
+
+    def test_a_box_that_is_ticked_by_itself_or_not_read_is_refused(self):
+        entry = ci_preflight.RELEASE_COUNTED_INPUT
+        for before, after in (
+                (entry, entry.replace('default: false', 'default: true')),
+                (entry, entry.replace('type: boolean', 'type: string')),
+                ('COUNTED: ${{ inputs.counted }}', 'COUNTED: true'),
+                # `tested` runs every C++ test, too: hours, so never in the release.
+                ('COUNTED: ${{ inputs.counted }}', 'COUNTED: tested'),
+                ('"${DRY_RUN}" "${COUNTED}"', '"${DRY_RUN}" true')):
+            with self.subTest(after=after[-50:]):
+                self.assert_refused(self.whole, before, after)
 
 
 class ReleaseExtraFiles(unittest.TestCase):
