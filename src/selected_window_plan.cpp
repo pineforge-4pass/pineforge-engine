@@ -196,8 +196,10 @@ public:
                         std::int64_t first_ms = std::numeric_limits<std::int64_t>::min()) noexcept
         : start_ms_(start_ms), first_ms_(first_ms) {}
 
-    // Return whether this input opened a new group.
-    bool feed(const nc::NativeInterval& input, const nc::NativeInterval& script) noexcept {
+    // Return whether this input opened a new group. `stamp` is the input's row and `next` the
+    // row behind it, if there is one.
+    bool feed(const nc::NativeInterval& input, const nc::NativeInterval& script,
+              const Clock& clock, nc::SessionDayMemo& memo, std::int64_t stamp, const Bar* next) {
         const std::int64_t script_key = script.open_ms;
         // seal_stale_script: the first input of a later group seals a pending
         // one (LazyComplete) before it contributes.
@@ -225,8 +227,11 @@ public:
         }
         input_ = input;
         // contribute_input: an input that reaches the script interval's next
-        // period open seals the group (Confirmed).
-        if (input.next_period_open_ms >= script_.next_period_open_ms) seal();
+        // period open seals the group (Confirmed), unless a session cut the bar
+        // short and the next row still belongs to it.
+        if (input.next_period_open_ms >= script_.next_period_open_ms
+            && !continues(clock, memo, stamp, next))
+            seal();
         return opened;
     }
 
@@ -259,6 +264,20 @@ private:
         return clock.symbol
             ? nc::trading_ends_with(clock.calendar, *clock.symbol, script_, input_, at, memo)
             : nc::trading_ends_with(clock.calendar, script_, input_, at, memo);
+    }
+
+    // A session can end inside a chart bar. As consume_confirmed_input does, keep the bar's own
+    // end and wait for the last row that shares its open.
+    bool continues(const Clock& clock, nc::SessionDayMemo& memo, std::int64_t stamp,
+                   const Bar* next) const {
+        if (!next || clock.passthrough || clock.periods || !clock.script_tf.is_fixed()
+            || !clock.calendar.has_grid_marks()
+            || script_.next_input_open_ms <= script_.next_period_open_ms
+            || next->timestamp <= stamp || next->timestamp >= script_.next_input_open_ms)
+            return false;
+        const auto owner = nc::chart_for_input(clock.calendar, clock.script_tf, clock.input_tf,
+                                               next->timestamp, memo);
+        return owner && owner->open_ms == key_;
     }
 
     // A group before T is completed at T, whatever its hours are.
@@ -322,7 +341,7 @@ std::optional<SelectedPrimaryPlan> walk_rows(const Bar* rows, std::size_t count,
         if (at >= end_ms && script.open_ms >= end_ms) {
             return refusal(Status::FeedRangeInvalid, "rows", 1, at, floor_ms.value_or(0), end_ms);
         }
-        walk.feed(input, script);
+        walk.feed(input, script, clock, memo, at, i + 1 < count ? &rows[i + 1] : nullptr);
         last_fed_ms = at;
         if (first_window_row == count && at >= start_ms) first_window_row = i;
     }
@@ -377,8 +396,8 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
             if (!resolve_row(clock, memo, at, input, script)) {
                 return refusal(Status::InternalError, "rows", -1, at);
             }
-            if (again.feed(input, script) && script.open_ms < start_ms
-                && again.opened_before() == trimmed + 1) {
+            if (again.feed(input, script, clock, memo, at, i + 1 < count ? &rows[i + 1] : nullptr)
+                && script.open_ms < start_ms && again.opened_before() == trimmed + 1) {
                 found = true;
                 trim_index = i;
                 trim_key = again.opened_key();

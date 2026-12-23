@@ -1841,6 +1841,7 @@ list(APPEND TEST_SOURCES
     test_selected_window_report_integration
     test_selected_window_routes
     test_selected_window_bar_opens
+    test_selected_window_days_off
     test_selected_production_routes
     test_value_admission_arith
     test_order_link_value_overflow
@@ -4332,6 +4333,9 @@ set_tests_properties(${_pf_ownership_control_shards}
 # (src/selected_window_plan_c.cpp) is not in the kernel archive. The loop above
 # supplies pineforge and the -ffp-contract=off and -UNDEBUG flags.
 target_link_libraries(test_selected_window_plan_c PRIVATE pineforge_window_plan)
+if(TARGET test_selected_window_days_off)
+    target_link_libraries(test_selected_window_days_off PRIVATE pineforge_window_plan)
+endif()
 
 # R5 PERF-L4: the witness's two references. The source layer is compiled
 # twice more, with the kernel archive below it: once with every quiet-bar gate

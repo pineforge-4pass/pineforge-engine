@@ -12,6 +12,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: a comparison without a recorded range begins at the first bar of the price file and runs once. When the strategy enters before the first trade of the list it is compared with, the runner says so. To begin later, declare `ohlcv_start_ms` in `inputs.json`; the runner's usage example shows this instead of `--disable-trading-before-window`.
 - Changed: the work a run does for each new trade no longer grows with the number of trades before it. Results are unchanged.
 - Changed: cancelling an order no longer reads every waiting order again. A run that keeps hundreds of orders waiting and changes some of them on every bar takes less time. Results are unchanged.
+- Fixed: where a session's hours end a day inside a chart bar, the plan of a date range counts that bar as the run does; it counted one chart bar more.
 - Changed: with many open lots, a price reaches only the lots for which it is a new high or low. Results are unchanged.
 - Changed: a script that holds thousands of open lots takes much less time. A fill no longer looks up every open lot, cancelling an order looks only at lots that have exits, and the open trades at the end of a run are written in one pass. Results are unchanged.
 - Changed: a bar on which nothing can trade asks the order book once and opens no round. Results are unchanged.

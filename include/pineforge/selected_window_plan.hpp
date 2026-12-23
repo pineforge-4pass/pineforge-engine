@@ -31,6 +31,7 @@
 // reaches the script interval's next_period_open, the first input of a later
 // group, and, at the end of the batch, a final input that reaches the script
 // interval's last_traded_close or is the print at the close, a group of its own.
+// A bar that a session cuts short keeps the rows that still share its open.
 // The market's own days (SelectedPlanDays) can end the last group before its
 // usual hours do. A final window group none of them seals is never executed and
 // is not counted.
