@@ -2082,7 +2082,32 @@ class OptionCAdmission(unittest.TestCase):
 
 
 class MacosJobRunner(unittest.TestCase):
-    """One pull request job may run on macOS: build of macos.yml, without a credential."""
+    """Two jobs may run on macOS, without a credential: build of macos.yml and play of macos-parity.yml."""
+
+    PARITY = '''name: macOS parity
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/macos-parity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  play:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, ubuntu-24.04]
+        part: [1, 2, 3, 4]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: python3 scripts/macos_parity.py play --part ${{ matrix.part }}
+  compare:
+    needs: play
+    runs-on: ubuntu-24.04
+    steps:
+      - run: python3 scripts/macos_parity.py compare
+'''
 
     WORKFLOW = '''name: macOS build
 on:
@@ -2112,6 +2137,30 @@ jobs:
                 self.assertNotEqual(changed, self.WORKFLOW)
                 self.assertTrue(ci_preflight.runner_findings({'macos.yml': changed}))
         self.assertTrue(ci_preflight.runner_findings({'other.yml': self.WORKFLOW}))
+
+    def test_the_parity_jobs_are_admitted(self):
+        live = (ROOT / '.github/workflows/macos-parity.yml').read_text()
+        for workflow in (self.PARITY, live):
+            self.assertEqual(ci_preflight.runner_findings({'macos-parity.yml': workflow}), [])
+
+    def test_another_matrix_job_event_right_or_secret_is_refused(self):
+        for before, after in (
+                ('[macos-26, ubuntu-24.04]', '[macos-26]'),
+                ('[macos-26, ubuntu-24.04]', '[macos-latest, ubuntu-24.04]'),
+                ('part: [1, 2, 3, 4]', 'part: [1]'),
+                ('runs-on: ${{ matrix.runner }}', 'runs-on: macos-26'),
+                ('  play:\n', '  other:\n'),
+                ('  compare:\n', '  other:\n'),
+                ('  workflow_dispatch:\n', '  push:\n'),
+                ('contents: read', 'contents: write'),
+                ('    steps:\n', '    environment: release\n    steps:\n'),
+                ('    steps:\n', '    permissions:\n      id-token: write\n    steps:\n'),
+                ('play --part', 'play --token ${{ secrets.DEPLOY_TOKEN }} --part')):
+            with self.subTest(before=before, after=after):
+                changed = self.PARITY.replace(before, after, 1)
+                self.assertNotEqual(changed, self.PARITY)
+                self.assertTrue(ci_preflight.runner_findings({'macos-parity.yml': changed}))
+        self.assertTrue(ci_preflight.runner_findings({'other.yml': self.PARITY}))
 
 
 class HostedReleaseAdmission(unittest.TestCase):
@@ -7736,6 +7785,7 @@ exit "$lookup_exit"
                           'rerun-preempted.yml': {'rerun': 'ubuntu-24.04'},
                           'prebuilt-hosted-diagnostic.yml': {'observe': 'ubuntu-24.04'},
                           'macos.yml': {'build': 'macos-26'},
+                          'macos-parity.yml': {'play': '${{ matrix.runner }}', 'compare': HOSTED_X86},
                           'docs-post.yml': {'authz': HOSTED_X86, 'build': HOSTED_X86},
                           'native-live.yml': {'authz': HOSTED_X86,
                                               **EXPECTED_GKE_JOBS['native-live.yml'],

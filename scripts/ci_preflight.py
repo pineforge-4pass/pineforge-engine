@@ -110,9 +110,11 @@ PR_FAST_ROWS_SHA256 = '2cb4ca445fbf30f813a8bc036e5a88e7b157be40496d9502445581dcd
 # standard x86 image and the reviewed released-archive comparison.
 HOSTED_X86_RUNNER = 'ubuntu-24.04'
 HOSTED_ARM_RUNNER = 'ubuntu-24.04-arm'
-# Only the pull request job of macos.yml, which builds the library on macOS
-# without a credential.
+# Only two jobs run on macOS, both without a credential: the pull request job of
+# macos.yml, which builds the library there, and the play job of
+# macos-parity.yml, which runs the public strategies there and on Linux.
 HOSTED_MAC_RUNNER = 'macos-26'
+MAC_PARITY_WORKFLOW = 'macos-parity.yml'
 PR_RUNNER = HOSTED_X86_RUNNER
 POST_RUNNER = HOSTED_X86_RUNNER
 # The probe, promotion and both release forms keep their release-only events
@@ -191,6 +193,11 @@ POST_CI_EVENTS = '''on:
 MATRIX_RUNNER = '${{ fromJSON(matrix.platform.runner) }}'
 MATRIX_LINUX_RUNNER = f"'{PR_RUNNER}'"
 HOSTED_MATRIX_RUNNER = '${{ matrix.runner }}'
+MAC_PARITY_STRATEGY = ('    strategy:\n'
+                       '      fail-fast: false\n'
+                       '      matrix:\n'
+                       f'        runner: [{HOSTED_MAC_RUNNER}, {HOSTED_X86_RUNNER}]\n'
+                       '        part: [1, 2, 3, 4]\n')
 # Strategies preserve existing check names without using events to route a job.
 BUILD_STRATEGY = ('    strategy:\n'
                   '      fail-fast: false\n'
@@ -317,6 +324,7 @@ JOB_COMMANDS = {
     'corpus-parity.yml': {'authz': None, 'corpus-parity': PARITY, 'corpus-parity-subset': PARITY},
     'docs.yml': {'authz': None, 'build': None},
     'docs-post.yml': {'authz': None, 'build': None},
+    MAC_PARITY_WORKFLOW: {'play': None, 'compare': None},
 }
 GKE_PR_ARM_JOB_COMMANDS = {**JOB_COMMANDS['gke-pr.yml'], 'build-arm': None}
 GKE_PR_CORPUS_JOB_COMMANDS = {'corpus-gitlink-result': None}
@@ -334,6 +342,7 @@ HOSTED_JOB_RUNNERS = {
     'rerun-preempted.yml': {'rerun': 'ubuntu-24.04'},
     'prebuilt-hosted-diagnostic.yml': {'observe': 'ubuntu-24.04'},
     'macos.yml': {'build': HOSTED_MAC_RUNNER},
+    MAC_PARITY_WORKFLOW: {'play': HOSTED_MATRIX_RUNNER, 'compare': HOSTED_X86_RUNNER},
     'promote-baseline.yml': GKE_JOB_RUNNERS['promote-baseline.yml'],
     'release-ruleset-probe.yml': GKE_JOB_RUNNERS['release-ruleset-probe.yml'],
 }
@@ -2886,12 +2895,15 @@ def workflow_fleet_findings(workflows: dict[str, str]) -> list[str]:
         reachable = routes[name]
         if events is None:
             findings.append(f'{name} must use readable events for fleet routing')
-        if 'pull_request' in reachable and reachable & POST_EVENTS:
+        # The one workflow that a pull request and a manual dispatch both start:
+        # it holds no credential and its jobs name their images themselves.
+        both = name == MAC_PARITY_WORKFLOW and reachable == {'pull_request', 'workflow_dispatch'}
+        if 'pull_request' in reachable and reachable & POST_EVENTS and not both:
             findings.append(f'{name} must split pull_request and post-merge events into separate workflows')
         runner = POST_RUNNER if reachable & POST_EVENTS else PR_RUNNER
         event_class = 'post-merge events' if reachable & POST_EVENTS else 'pull_request'
         fixed_hosted = {job: label for job, label in HOSTED_JOB_RUNNERS.get(name, {}).items()
-                        if label in (HOSTED_X86_RUNNER, HOSTED_MAC_RUNNER)
+                        if label in (HOSTED_X86_RUNNER, HOSTED_MAC_RUNNER) or name == MAC_PARITY_WORKFLOW
                         or (reachable & POST_EVENTS and 'pull_request' not in reachable)}
         if not reachable:
             findings.append(f'{name} must have a reachable event for fleet routing')
@@ -3298,6 +3310,22 @@ def _gke_cap_findings(workflows: dict[str, str]) -> list[str]:
     return findings
 
 
+def mac_parity_workflow_findings(workflow: str) -> list[str]:
+    """The play of the public strategies: both systems, four parts, read only, no secret."""
+    findings = []
+    jobs = _jobs(workflow)
+    if _job_block(jobs.get('play', ''), 'strategy') != _code(MAC_PARITY_STRATEGY):
+        findings.append(f'{MAC_PARITY_WORKFLOW} play must run four parts on {HOSTED_MAC_RUNNER} '
+                        f'and on {HOSTED_X86_RUNNER}')
+    if (_job_values(workflow, 'permissions') != ['contents: read']
+            or any(_job_values(body, 'permissions') not in ([], ['contents: read'])
+                   for body in jobs.values())):
+        findings.append(f'{MAC_PARITY_WORKFLOW} must only read the repository')
+    if re.search(r'\bsecrets\b', '\n'.join(_code(workflow))):
+        findings.append(f'{MAC_PARITY_WORKFLOW} must use no secret')
+    return findings
+
+
 def runner_findings(workflows: dict[str, str]) -> list[str]:
     """Enforce event-derived fleets, release forms and command/core pins."""
     findings = workflow_fleet_findings(workflows) + _gke_cap_findings(workflows)
@@ -3325,7 +3353,8 @@ def runner_findings(workflows: dict[str, str]) -> list[str]:
         if arm_variant or corpus_variant:
             hosted_pins = {**hosted_pins, **gke_pins}
         fixed_hosted = {job: label for job, label in hosted_pins.items()
-                        if label in (HOSTED_X86_RUNNER, HOSTED_MAC_RUNNER) or name == 'gke-pr.yml'
+                        if label in (HOSTED_X86_RUNNER, HOSTED_MAC_RUNNER)
+                        or name in ('gke-pr.yml', MAC_PARITY_WORKFLOW)
                         or (routes[name] & POST_EVENTS and 'pull_request' not in routes[name])}
         if _LARGER_RUNNER_LABEL.search(code):
             findings.append(f'{name} must not use larger-runner labels; use the GCP fleet or hosted exceptions')
@@ -3582,6 +3611,8 @@ def runner_findings(workflows: dict[str, str]) -> list[str]:
                 findings.append(f'ci-post.yml {job} legs must keep their names: {display}')
     if 'prebuilt-hosted-diagnostic.yml' in workflows:
         findings += prebuilt_hosted_diagnostic_findings(workflows['prebuilt-hosted-diagnostic.yml'])
+    if MAC_PARITY_WORKFLOW in workflows:
+        findings += mac_parity_workflow_findings(workflows[MAC_PARITY_WORKFLOW])
     if 'release.yml' in workflows:
         prebuilt = _jobs(workflows['release.yml']).get('prebuilt', '')
         if not _release_split_requested(_jobs(workflows['release.yml'])):
