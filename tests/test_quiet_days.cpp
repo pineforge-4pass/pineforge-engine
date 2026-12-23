@@ -115,6 +115,7 @@ struct Row {
     int days;
     bool window = false;   // a later bar of the day has to find its window kept
     bool on_file = false;  // days on file beside the hours: no Sunday, and a short Saturday
+    bool charted = false;  // an evening apart from the day: a chart's own bars date its days
 };
 
 const Row rows[] = {
@@ -131,7 +132,9 @@ const Row rows[] = {
     {"a clock that goes forward before a holiday", "America/New_York", "1800-1700:23456",
      {{20300311}, {20300308, "1800-1300"}}, midnight(2030, 3, 8), 5},
     {"both evenings beside a weekend", "Asia/Hong_Kong", "1500-0500,0845-1346",
-     {{20300114}, {20300118, "0845-1100"}}, midnight(2030, 1, 10), 10},
+     {{20300114}, {20300118, "0845-1100"}}, midnight(2030, 1, 10), 10, false, false, true},
+    {"an evening beside its day and no listed date", "Asia/Taipei", "1500-0500,0845-1345",
+     {}, midnight(2030, 1, 24), 12, false, false, true},
     {"an evening joined to a day", "Asia/Hong_Kong", "1900-0745U0830-1320",
      {{20300114}}, midnight(2030, 1, 10), 7},
     {"hours by weekdays", "UTC", "1830F-0315U1015-1430:3456|1830F3-0315F2U1015-1430:2",
@@ -245,9 +248,24 @@ bool same_answers(const Row& row) {
     return ok;
 }
 
+// The days as a chart's own bars date them, with a bar wherever the hours and the
+// lists allow one.
+NativeDayPartition charted_days(const Row& row, const std::vector<Bar>& bars) {
+    std::vector<Bar> chart;
+    for (const auto& bar : bars)
+        if (Scope::holds_chart_open(bar.timestamp, row.zone, row.hours)) chart.push_back(bar);
+    const auto count = static_cast<int>(chart.size());
+    const auto stamps = internal::two_leg_trading_day_stamps(row.zone, row.hours, chart.data(), count);
+    NativeDayPartition days;
+    if (build_native_day_partition(days, row.zone, row.hours, stamps, chart.data(), count))
+        days.last_bound = stamps.back();
+    else std::cerr << "NOT COMPARED " << row.name << ": expected bars that date their days, got none\n";
+    return days;
+}
+
 // The opening of a day, a week or a month comes with the time for which it
 // stands. There is a bar at every quarter of an hour, on the listed holidays too.
-bool same_openings(const Row& row) {
+bool same_openings(const Row& row, bool charted) {
     const auto hours = native_calendar::parse_session(row.hours, row.zone);
     if (!hours) return false;  // same_answers says it
     const auto symbol = symbol_of(row.zone, row.hours, row.dates);
@@ -261,6 +279,13 @@ bool same_openings(const Row& row) {
     Scope::find_early_openings(symbol, bars.data(), bars.size(), kept);
     auto searched = kept;
     searched.hours = nullptr;  // without them nothing is kept
+    NativeDayPartition days;
+    if (charted) {
+        const Scope scope(nullptr, &file, &symbol, &searched);
+        days = charted_days(row, bars);
+        if (days.empty()) return false;
+    }
+    const NativeDayPartitionScope in_force(charted ? &days : nullptr);
     bool ok = true;
     for (const auto unit : {CalendarPeriod::DAY, CalendarPeriod::WEEK, CalendarPeriod::MONTH}) {
         const char* const name = unit == CalendarPeriod::DAY ? "day" : unit == CalendarPeriod::WEEK ? "week" : "month";
@@ -282,9 +307,8 @@ bool same_openings(const Row& row) {
                                   << ": expected " << want << ", got " << open << '\n';
         }
         ok &= equal;
-        // Hours of several windows can ask for every bar.
-        const bool one_window = std::string(row.hours).find_first_of(",U|#") == std::string::npos;
-        if (!equal || !one_window || asked * 10 < 9 * 2 * bars.size()) continue;
+        // Hours of several entries ask for every bar.
+        if (!equal || hours->dated() || asked * 10 < 9 * 2 * bars.size()) continue;
         ok = false;
         std::cerr << "NOT COMPARED " << row.name << ", the opening of the " << name << ": expected a tenth of the "
                   << 2 * bars.size() << " bars from a kept answer, got " << 2 * bars.size() - asked << '\n';
@@ -299,7 +323,7 @@ const Row more_rows[] = {
     {"a day of 24 hours and a clock that goes forward", "America/New_York", "1700-1700:23456",
      {{20300315}}, midnight(2030, 3, 8), 8},
     {"an evening that ends before midnight", "Asia/Hong_Kong", "1700-2330,0915-1630",
-     {}, midnight(2030, 1, 30), 7},
+     {}, midnight(2030, 1, 30), 7, false, false, true},
     {"a break at noon", "Asia/Tokyo", "0900-1130,1230-1500", {{20300201}}, midnight(2030, 1, 29), 8},
 };
 
@@ -327,7 +351,7 @@ Day day_of(Stamp ms, const SymInfo& symbol) {
 }
 
 // The bars of a day share these answers, and none of them begins a period.
-bool same_days(const Row& row, bool every_bar_counts) {
+bool same_days(const Row& row, bool every_bar_counts, bool charted) {
     const auto hours = native_calendar::parse_session(row.hours, row.zone);
     if (!hours) {
         std::cerr << "NOT COMPARED " << row.name << ": expected hours that can be read, got '" << row.hours << "'\n";
@@ -347,6 +371,12 @@ bool same_days(const Row& row, bool every_bar_counts) {
     auto openings = keeper_of(*hours);
     Scope::find_early_openings(symbol, bars.data(), bars.size(), openings);
     const Scope scope(nullptr, &file, &symbol, &openings);
+    NativeDayPartition own;
+    if (charted) {
+        own = charted_days(row, bars);
+        if (own.empty()) return false;
+    }
+    const NativeDayPartitionScope in_force(charted ? &own : nullptr);
     const auto keeps_date = [&](Stamp ms) {
         const auto* day = Scope::kept_day(ms, symbol.timezone, symbol.session, true);
         return day && day->dated.holds(ms);
@@ -395,11 +425,10 @@ bool same_days(const Row& row, bool every_bar_counts) {
             }
         }
         ok &= equal;
-        // A chart's bars come forward. Several entries, and several windows over a
-        // night, ask for every bar.
-        const bool asks = hours->dated()
-            || (hours->windows().size() > 1 && native_calendar::extends_past_midnight(*hours));
-        if (!equal || (kept && dates) || asks || walk != Forward) continue;
+        // A chart's bars come forward. Several entries ask for every bar. Several windows
+        // over a night do so for the date, and for the day where bars outside them count.
+        const bool night = hours->windows().size() > 1 && native_calendar::extends_past_midnight(*hours);
+        if (!equal || hours->dated() || (night ? kept || every_bar_counts : kept && dates) || walk != Forward) continue;
         ok = false;
         std::cerr << "NOT COMPARED " << row.name << ": expected kept days and dates, got " << kept << " and " << dates << '\n';
     }
@@ -699,10 +728,17 @@ bool live_runs() {
 
 int main() {
     bool ok = true;
-    for (const auto& row : rows) ok = same_answers(row) && same_openings(row) && ok;
+    for (const auto& row : rows) {
+        ok = same_answers(row) && same_openings(row, false) && ok;
+        if (row.charted) ok = same_openings(row, true) && ok;
+    }
     for (const bool every_bar_counts : {false, true}) {
-        for (const auto& row : rows) ok = same_days(row, every_bar_counts) && ok;
-        for (const auto& row : more_rows) ok = same_days(row, every_bar_counts) && ok;
+        const auto compare = [&](const Row& row) {
+            ok = same_days(row, every_bar_counts, false) && ok;
+            if (row.charted) ok = same_days(row, every_bar_counts, true) && ok;
+        };
+        for (const auto& row : rows) compare(row);
+        for (const auto& row : more_rows) compare(row);
     }
     ok &= symbols_in_turn();
     ok &= changed_symbol();

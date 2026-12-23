@@ -13,10 +13,10 @@
 // A request on a finer feed asks the calendar at the edges of a stretch. The bars
 // between them join its bucket and ask nothing: one-minute bars need no more
 // questions than five-minute bars of the same hours, whether or not the symbol has
-// a list of trading days, and with lookahead as without it. That goes too for the
-// bars of a month that began before the data, which the request leaves out, and for
-// a request with lookahead that reads ahead in the chart's own bars. The dates and
-// prices are made up.
+// a list of trading days or trades in the evening before each of them, and with
+// lookahead as without it. That goes too for the bars of a month that began before
+// the data, which the request leaves out, and for a request with lookahead that reads
+// ahead in the chart's own bars. The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -25,6 +25,7 @@ using Scope = tz_util::ZoneRestoreScope;
 constexpr std::int64_t minute = 60'000, day_ms = 1440 * minute;
 constexpr std::int64_t monday = 1'898'812'800'000;  // 4 March 2030, 00:00 UTC
 constexpr int opens = 9 * 60, closes = 15 * 60;     // from Monday to Friday
+constexpr int dusk = 17 * 60, night = 25 * 60;      // on the trading day before, Friday's for a Monday
 constexpr int weeks = 2, friday = -3;               // the first day of the month, before the chart
 
 struct Asked {
@@ -37,9 +38,9 @@ enum class Reads { ended, whole, gapped };
 
 class Host final : public source::PineStrategyHost {
 public:
-    Host(const char* request, Reads reads) : request_(request), reads_(reads) {
+    Host(const char* request, Reads reads, bool evenings) : request_(request), reads_(reads) {
         set_syminfo_timezone("UTC");
-        set_syminfo_session("0900-1500:23456");
+        set_syminfo_session(evenings ? "1700-0100,0900-1500" : "0900-1500:23456");
     }
 
     std::vector<Asked> asked;  // so far, as each bar of the chart begins its calculation
@@ -71,21 +72,27 @@ void each_day(int first, int count, const Visit& visit) {
         if ((date + 7) % 7 < 5) visit(monday + date * day_ms);
 }
 
-std::vector<Bar> bars_of(int minutes, int first = 0) {
+std::vector<Bar> bars_of(int minutes, int first = 0, bool evenings = false) {
     std::vector<Bar> bars;
-    each_day(first, weeks, [&](std::int64_t midnight) {
-        for (int time = opens; time < closes; time += minutes)
+    const auto trade = [&](std::int64_t midnight, int from, int until) {
+        for (int time = from; time < until; time += minutes)
             bars.push_back({100, 100, 100, 100, 1, midnight + time * minute});
+    };
+    each_day(first, weeks, [&](std::int64_t midnight) {
+        const bool begins_week = (midnight - monday) % (7 * day_ms) == 0;
+        if (evenings) trade(midnight - (begins_week ? 3 : 1) * day_ms, dusk, night);
+        trade(midnight, opens, closes);
     });
     return bars;
 }
 
 struct Request {
     const char* timeframe;
-    int periods;  // in a week
-    bool listed;  // the symbol has a list of its days
+    int periods;    // in a week
+    bool listed;    // the symbol has a list of its days
     Reads reads;
-    bool own;     // the bars are the chart's own
+    bool own;       // the bars are the chart's own
+    bool evenings;  // each day has one before it
 };
 
 // What the hours from the first to the last bar of the chart ask, with bars of `minutes`
@@ -93,23 +100,27 @@ struct Request {
 std::optional<Asked> run(const Request& request, int minutes) {
     const int width = request.own ? minutes : 60;
     const auto name = std::to_string(width);
-    const auto chart = bars_of(width), finer = bars_of(minutes, friday);
+    // With evenings the chart itself begins on that Friday.
+    const auto chart = bars_of(width, 0, request.evenings);
+    const auto finer = bars_of(minutes, request.evenings ? 0 : friday, request.evenings);
     // The list goes on after the last bar: a week that ends it has no known end.
     SessionDates days;
     each_day(friday, weeks + 1, [&](std::int64_t midnight) {
         days.emplace_back(midnight + opens * minute, midnight + closes * minute);
     });
-    Host host(request.timeframe, request.reads);
+    Host host(request.timeframe, request.reads, request.evenings);
     const bool taken = (!request.listed || host.set_symbol_calendar(days))
         && (request.own
             || host.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), std::to_string(minutes)));
     if (taken) host.run(chart.data(), static_cast<int>(chart.size()), name, name);
     // A period that is read whole with its first bar is put together from the chart's bars.
     const int read = request.reads == Reads::ended ? minutes : width;
-    const double volume = request.periods ? weeks * 5 * (closes - opens) / read : 0;
+    const int traded = closes - opens + (request.evenings ? night - dusk : 0);
+    const double volume = request.periods ? weeks * 5 * traded / read : 0;
     if (!taken || host.last_run_status() != 0 || !host.last_error().empty() || host.asked.size() != chart.size()
         || host.periods != weeks * request.periods || host.volume != volume) {
-        std::cerr << "NOT COMPARED " << request.timeframe << " from bars of " << minutes << ": expected "
+        std::cerr << "NOT COMPARED " << request.timeframe << " from bars of " << minutes
+                  << (request.evenings ? " with evenings" : "") << ": expected "
                   << chart.size() << " bars, " << weeks * request.periods << " periods with a volume of "
                   << volume << " and no error, got " << host.asked.size() << " bars, " << host.periods
                   << " periods with " << host.volume << ", '" << host.last_error() << "'\n";
@@ -142,17 +153,22 @@ std::uint64_t asking_inputs(const char* chart, int minutes) {
 }  // namespace
 
 int main() {
-    constexpr struct { const char* timeframe; int periods; } requests[] = {
-        {"120", 15}, {"240", 10}, {"1440", 5}, {"D", 5}, {"W", 1}, {"M", 0}};
+    // The periods of a week without evenings and with them, where that is asked for.
+    constexpr struct { const char* timeframe; int plain, with_evenings; } requests[] = {
+        {"120", 15, 35}, {"240", 10, 20}, {"1440", 5, -1}, {"D", 5, 5}, {"W", 1, 1}, {"M", 0, -1}};
     constexpr struct { const char* name; Reads reads; bool own; } ways[] = {
         {"", Reads::ended, false}, {", with lookahead", Reads::whole, false},
         {", with lookahead and gaps", Reads::gapped, false},
         {", with lookahead in the chart's bars", Reads::whole, true}};
+    constexpr struct { const char* name; bool listed, evenings; } symbols[] = {
+        {"", true, false}, {", no list", false, false}, {", no list, with evenings", false, true}};
     bool ok = true;
-    for (const bool listed : {true, false}) {
+    for (const auto& [symbol, listed, evenings] : symbols) {
         for (const auto& [name, reads, own] : ways) {
-            for (const auto& [timeframe, periods] : requests) {
-                const Request request{timeframe, periods, listed, reads, own};
+            for (const auto& [timeframe, plain, with_evenings] : requests) {
+                const int periods = evenings ? with_evenings : plain;
+                if (periods < 0) continue;
+                const Request request{timeframe, periods, listed, reads, own, evenings};
                 const auto five = run(request, 5), one = run(request, 1);
                 if (!five || !one) {
                     ok = false;
@@ -161,8 +177,8 @@ int main() {
                 const bool same = one->texts <= five->texts && one->searches <= five->searches
                     && one->lookups <= five->lookups;
                 (same ? std::cout : std::cerr)
-                    << (same ? "" : "FAIL ") << timeframe << (listed ? "" : ", no list")
-                    << name << ": texts read, days searched and calendars looked up: "
+                    << (same ? "" : "FAIL ") << timeframe << symbol << name
+                    << ": texts read, days searched and calendars looked up: "
                     << five->texts << ", " << five->searches << ", " << five->lookups << " with bars of five minutes, "
                     << one->texts << ", " << one->searches << ", " << one->lookups << " with bars of one, expected no more\n";
                 ok = ok && same;

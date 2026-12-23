@@ -1914,6 +1914,11 @@ bool only_merges(const MergeRange& range, int64_t ms, std::optional<int64_t> nex
 int64_t cell_settled_until(int64_t ms, const std::string& tz, const std::string& session, int64_t bucket_ms,
                            const internal::FeedCell& cell, internal::FeedCalendar& kept);  // defined last
 
+// Until when the instants from `ms` on surely lie in its trading day, and in the week and the month
+// of that day: within one window of the hours, and within one day of a chart whose bars date its days.
+// `ms` where that is not known. A listed date in the way can end the time for `period` earlier.
+int64_t trading_day_until(int64_t ms, const std::string& tz, const std::string& session, CalendarPeriod period);
+
 AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
                                int ratio, int64_t target_seconds,
                                int64_t input_seconds,
@@ -2671,8 +2676,14 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, std::optional<int6
                 || internal::TradingPeriod::has_dates(anchor_tz_, anchor_session_) ? group->open
             : own >= 0 ? native_stamps_[static_cast<std::size_t>(own)]
             : session_period_open_ms(input_bar.timestamp, anchor_tz_, anchor_session_, CalendarPeriod::DAY);
+        // The inputs of one trading day are in the same group, and only its last ones can end it.
+        // Without a next input the chart bar above can reach the close from any of them.
+        FeedPeriod bounds;
+        if (calendar_.generation && end < *group->last_close && !security_trace_enabled())
+            bounds.shared_until = std::min(*group->last_close, trading_day_until(
+                input_bar.timestamp, anchor_tz_, anchor_session_, cal_period_));
         return feed_calendar_mode(input_bar, s, cal_period_, input_seconds_, next_input_ms,
-                                  calling_close_ms, {}, &interval, end);
+                                  calling_close_ms, bounds, &interval, end);
     }
     if (has_native_periods()) return nominal();
     const auto& target = same_target ? periods_->target : feed_timeframe(target_tf, periods_->target);
@@ -3179,11 +3190,14 @@ int64_t internal::period_open_until(int64_t ms, const std::string& tz, const std
                                     CalendarPeriod period, FeedCalendar& clock, int64_t& until) {
     const auto open = session_period_open_ms(ms, tz, session, period);
     until = ms;
+    if (period == CalendarPeriod::NONE) return open;
     // A day partition and several entries have no kept clock. A day that begins
     // on another evening, and a leg that trades for the next date, follow the
     // calendar's own windows.
-    if (period == CalendarPeriod::NONE || !feed_calendar(ms, tz, session, clock)
-        || (period == CalendarPeriod::DAY ? clock.masked : clock.split)) return open;
+    if (!feed_calendar(ms, tz, session, clock) || (period == CalendarPeriod::DAY ? clock.masked : clock.split)) {
+        until = trading_day_until(ms, tz, session, period);
+        return open;
+    }
     // What is left depends on the session day and on the lists.
     (void)FeedPeriod{&clock, false, &tz, &session}.first_day(ms, CalendarPeriod::DAY);
     for (const auto& span : clock.spans)
@@ -3236,13 +3250,30 @@ int64_t cell_settled_until(int64_t ms, const std::string& tz, const std::string&
     if (!has_trading_session(*hours)) return cell.until;
     const FeedPeriod period{feed_calendar(ms, tz, session, kept), false, &tz, &session,
                             internal::TradingCalendarScope::quiet_around(ms, tz, session)};
-    const auto* day = period.clock && period.quiet.holds(ms) ? period.day_span(ms) : nullptr;
-    if (!day) return ms;
-    const auto until = std::min({cell.until, day->end, period.quiet.until});
-    const auto close = hours->has_grid_marks()
+    if (!period.quiet.holds(ms)) return ms;
+    const auto* day = period.clock ? period.day_span(ms) : nullptr;
+    const auto day_end = day ? day->end : trading_day_until(ms, tz, session, CalendarPeriod::DAY);
+    const auto until = std::min({cell.until, day_end, period.quiet.until});
+    if (until <= ms) return ms;
+    const auto close = hours->has_grid_marks() || !day
         ? session_window_close_ms(ms, tz, session, bucket_ms, cell.completion, std::nullopt)
         : period.nominal_end(ms, CalendarPeriod::DAY);
     return ms < close ? std::min(until, close) : until;
+}
+
+int64_t trading_day_until(int64_t ms, const std::string& tz, const std::string& session, CalendarPeriod period) {
+    auto until = internal::TradingCalendarScope::settled_until(ms, tz, session, period);
+    if (const auto* days = matching_day_partition(tz, session)) {
+        const int k = native_day_partition_index(*days, ms);
+        if (k < 0) return ms;
+        const auto next = static_cast<std::size_t>(k) + 1;
+        until = std::min(until, next < days->stamps.size() ? days->stamps[next] : days->last_bound);
+    }
+    std::pair<int64_t, int64_t> window{ms, ms};
+    const auto* hours = native_calendar::kept_calendar(session, tz);
+    if (!hours || !native_calendar::in_session(*hours, ms, native_calendar::window_calendar_memo(*hours), &window))
+        return ms;
+    return std::min(until, window.second);
 }
 
 }  // namespace
