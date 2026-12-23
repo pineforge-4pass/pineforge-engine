@@ -151,7 +151,7 @@ struct Host final : source::PineStrategyHost {
                 if (request.other)
                     in_run.push_back({i, make_runtime_security_cursor(
                         other_symbol, request.timeframe, request.ahead, request.gaps, request.array)});
-                else if (!request.ahead || std::stoi(request.timeframe) > 60)
+                else if (!request.ahead || tf_to_seconds(request.timeframe) > tf_to_seconds(script_tf_))
                     in_run.push_back({i, make_runtime_security_cursor(
                         request.timeframe, request.ahead, request.gaps, request.array, request.heikinashi)});
             }
@@ -182,8 +182,9 @@ bool check(const std::string& way, const std::vector<Request>& requests,
            const std::function<bool(Host&)>& play) {
     Host host(requests);
     const bool played = play(host);
-    if (!played || !host.last_error().empty() || host.reads.size() != chart_bars) {
-        std::cerr << "NOT COMPARED " << way << ": expected " << chart_bars
+    const std::size_t bars = requests.front().reads.size();
+    if (!played || !host.last_error().empty() || host.reads.size() != bars) {
+        std::cerr << "NOT COMPARED " << way << ": expected " << bars
                   << " chart bars without error, got " << host.reads.size() << ", error='"
                   << host.last_error() << "'\n";
         return false;
@@ -542,67 +543,187 @@ bool last_rows_missing() {
     return ok;
 }
 
-// A day from 9:30 to 16:00 ends with a chart bar of half an hour. A live run from bars
-// calculates it only when the next day's first row comes. What it reads ends with its own
-// rows all the same, "whichever way the finer bars come in" (docs/pages/mtf.md).
-bool short_last_bar() {
-    // The first day has 26 rows. The ones behind them are the next day's.
-    const auto two_days = [](const std::vector<int>& missing, int bars) {
-        auto out = bars_without(missing, bars, 15, start + 570 * minute);
-        for (Bar& row : out)
-            if (row.timestamp >= start + 960 * minute) row.timestamp += (1440 - 390) * minute;
+// A second market: 9:30 to 16:00 from Monday to Friday. The bars within a day begin anew each
+// morning, and the short last one ends with the day (docs/pages/mtf.md). On Wednesday the
+// market closes at 13:00, as the run's list says. A minute is counted from Monday, 0:00.
+struct Period {
+    int opens, ends;
+};
+
+// The bar of a timeframe that holds a minute.
+Period period(const std::string& timeframe, int at) {
+    const int day = at - at % 1440, week = at - at % (7 * 1440);
+    const Period hours{day + 570, day + (day == 2 * 1440 ? 780 : 960)};
+    if (timeframe == "W") return {week, week + 4 * 1440 + 960};
+    if (timeframe == "D") return hours;
+    const int length = std::stoi(timeframe), opens = at - (at - hours.opens) % length;
+    return {opens, std::min(opens + length, hours.ends)};
+}
+
+enum class Way { history, bars, trades };
+
+const char* name_of(Way way) {
+    return way == Way::history ? "one feed of finer bars"
+        : way == Way::bars ? "a live run from bars" : "a live run from trades";
+}
+
+// The rows of one week there and of the Monday behind it.
+struct Week {
+    int width;               // of a row, in minutes
+    bool whole;              // without it Tuesday and Wednesday lack their last row
+    std::vector<int> opens;  // the minute at which each row opens
+
+    Week(int row_width, bool all_rows) : width(row_width), whole(all_rows) {
+        for (const int day : {0, 1, 2, 3, 4, 7}) {
+            const auto hours = period("D", day * 1440);
+            for (int at = hours.opens; at < hours.ends; at += width)
+                if (whole || at + width < hours.ends || (day != 1 && day != 2)) opens.push_back(at);
+        }
+    }
+
+    int size() const { return static_cast<int>(opens.size()); }
+
+    int rows_before(int at) const {
+        return static_cast<int>(std::lower_bound(opens.begin(), opens.end(), at) - opens.begin());
+    }
+
+    Period bar(const std::string& timeframe, int row) const {
+        return period(timeframe, opens[static_cast<std::size_t>(row)]);
+    }
+
+    // The rows of the bar that holds this one.
+    Span rows_with(const std::string& timeframe, int row) const {
+        const int opening = bar(timeframe, row).opens;
+        Span out{row, row};
+        while (out.first > 0 && bar(timeframe, out.first - 1).opens == opening) --out.first;
+        while (out.last + 1 < size() && bar(timeframe, out.last + 1).opens == opening) ++out.last;
         return out;
-    };
-    const auto play = [](Host& host, const std::vector<Bar>& bars, bool pushed, bool missing) {
+    }
+
+    // Requests with what each chart bar reads, by the rules of that page. With lookahead it is
+    // the bar that holds the chart bar's opening. A live run knows it up to the chart bar's end,
+    // or as far as the `known` rows went with which the run began. Without lookahead it is the
+    // last bar that is over by the chart bar's end. An array holds the chart bar's rows.
+    std::vector<Request> requests(const std::string& chart, const std::vector<std::string>& timeframes,
+                                  int known) const {
+        std::vector<Span> bars;
+        for (int row = 0; row < size(); row = bars.back().last + 1) bars.push_back(rows_with(chart, row));
+        std::vector<Request> out;
+        for (const auto& timeframe : timeframes)
+            for (const bool ahead : {false, true}) {
+                std::vector<Span> reads;
+                for (const Span& own : bars) {
+                    Span read = rows_with(timeframe, ahead ? own.first : own.last);
+                    if (ahead) read.last = std::min(read.last, std::max(known - 1, own.last));
+                    else if (bar(timeframe, read.first).ends > bar(chart, own.first).ends)
+                        read = read.first > 0 ? rows_with(timeframe, read.first - 1) : none;
+                    reads.push_back(read);
+                }
+                add(out, {timeframe, ahead, reads});
+            }
+        Request array{std::to_string(whole ? 15 : width), false, bars};
+        array.array = true;
+        array.element = whole ? 15 / width : 1;
+        out.push_back(array);
+        return out;
+    }
+
+    // Where a day lacks its last row, the caller says at the close that nothing more traded
+    // (docs/pages/streaming.md). With trades it says so every day.
+    bool play(Host& host, const std::string& chart, Way way, int known) const {
+        std::vector<Bar> fine;
+        for (const int at : opens) {
+            const double paid = price(count(fine));
+            fine.push_back({paid, paid + 1, paid - 1, paid, 1, start + at * minute});
+        }
+        const std::string input = std::to_string(width);
         host.set_syminfo_session("0930-1600");
-        if (pushed) return live_from_bars(host, bars, 2 * chart_rows, missing);
-        host.run(bars.data(), count(bars), "15", "60");
-        return true;
-    };
-    const auto named = [](bool pushed) {
-        return std::string(pushed ? "a live run from bars" : "one feed of finer bars")
-            + ", the day ends with a short chart bar";
+        if (!host.add_session_correction(19700107, "0930-1300")) return false;
+        if (way == Way::history) {
+            host.input = &fine;
+            host.run(fine.data(), size(), input, chart);
+            host.input = nullptr;
+            return true;
+        }
+        std::uint64_t number = 0;
+        bool taken = host.stream_begin(fine.data(), known, input, chart);
+        for (int i = known - 1; taken && i < size(); ++i) {
+            const Bar& row = fine[static_cast<std::size_t>(i)];
+            if (i >= known && way == Way::bars) taken = host.stream_push_bar(row);
+            if (i >= known && way == Way::trades) {
+                auto time = row.timestamp;
+                for (const double paid : {row.open, row.high, row.low, row.close}) {
+                    taken = taken && host.stream_push_tick({time, ++number, paid, row.volume / 4});
+                    time += minute;
+                }
+            }
+            const auto closes = start + bar("D", i).ends * minute;
+            if (taken && (i + 1 == size() || fine[static_cast<std::size_t>(i) + 1].timestamp > closes)
+                && (way == Way::trades || row.timestamp + width * minute < closes))
+                taken = host.stream_advance_time(closes);
+        }
+        return taken && host.stream_end(false);
+    }
+};
+
+// Charts of an hour, of four hours and of a day. The last row of a day ends none of their bars:
+// a live run from bars calculates the day's last one only when the next day's first row comes.
+// What it reads ends with its own rows all the same, "whichever way the finer bars come in".
+bool market_with_hours() {
+    const struct {
+        std::string timeframe;
+        std::vector<std::string> requests;
+    } charts[] = {
+        {"60", {"15", "30", "120", "D", "W"}},
+        {"240", {"15", "60", "D", "W"}},
+        {"D", {"15", "60", "W"}},
     };
     bool ok = true;
-    for (const bool whole : {true, false}) {
-        const auto fine = two_days(whole ? std::vector<int>{} : std::vector<int>{25}, 30);
-        const int last = whole ? 25 : 24;
-        const Span half{24, last}, day{0, last};
-        std::vector<Request> requests;
-        add(requests, {"15", false, {{3, 3}, {7, 7}, {11, 11}, {15, 15}, {19, 19}, {23, 23}, {last, last}, {29, 29}}});
-        add(requests, {"15", true, {{0, 0}, {4, 4}, {8, 8}, {12, 12}, {16, 16}, {20, 20}, {24, 24}, {26, 26}}});
-        add(requests, {"30", false, {{2, 3}, {6, 7}, {10, 11}, {14, 15}, {18, 19}, {22, 23}, half, {28, 29}}});
-        add(requests, {"30", true, {{0, 1}, {4, 5}, {8, 9}, {12, 13}, {16, 17}, {20, 21}, half, {26, 27}}});
-        // These end with the day.
-        add(requests, {"120", false, {none, {0, 7}, {0, 7}, {8, 15}, {8, 15}, {16, 23}, half, half}});
-        add(requests, {"D", false, {none, none, none, none, none, none, day, day}});
-        Request array{"15", false, {{0, 3}, {4, 7}, {8, 11}, {12, 15}, {16, 19}, {20, 23}, half, {26, 29}}};
-        array.array = true;
-        requests.push_back(array);
-        for (const bool pushed : {false, true})
-            ok &= check(named(pushed) + (whole ? "" : " that lacks its last row"), requests, [&](Host& host) {
-                if (!pushed) host.input = &fine;
-                return play(host, fine, pushed, !whole);
-            });
-    }
-    // Bought above 115.5 and sold above 125.5. The short bar reads 125, so the next hour
-    // sells, and the row behind it pays.
-    const auto fine = two_days({}, 34);
+    for (const int width : {15, 5})
+        for (const bool whole : {true, false}) {
+            const Week week(width, whole);
+            for (const auto& chart : charts) {
+                const auto compare = [&](Way way, int from) {
+                    const int known = week.rows_before(from);
+                    const auto name = std::string(name_of(way)) + ", rows of " + std::to_string(width)
+                        + " minutes from 9:30 to 16:00 on a chart of " + chart.timeframe
+                        + (way == Way::history ? "" : ", live from minute " + std::to_string(from))
+                        + (whole ? "" : ", two days lack their last row");
+                    return check(name, week.requests(chart.timeframe, chart.requests, known), [&](Host& host) {
+                        return week.play(host, chart.timeframe, way, known);
+                    });
+                };
+                ok &= compare(Way::history, 14 * 1440);
+                // The live run begins behind Monday, behind Tuesday and inside Wednesday's first bar.
+                for (const int from : {1440, 2 * 1440, 2 * 1440 + 600})
+                    for (const Way way : {Way::bars, Way::trades}) ok &= compare(way, from);
+            }
+        }
+    return ok;
+}
+
+// Bought when the request is above 115.5 and sold when it is above 125.5. Monday's short chart
+// bar reads 125, so the next hour sells, and the row behind it pays.
+bool trades_by_a_short_bar() {
+    Week week(15, true);
+    week.opens.resize(34);
+    const auto bought = start + week.opens[20] * minute, sold = start + week.opens[30] * minute;
     const std::vector<Request> quarter{{"15", false, {}}};
-    for (const bool pushed : {false, true}) {
+    bool ok = true;
+    for (const Way way : {Way::history, Way::bars, Way::trades}) {
         Host host(quarter);
         host.trades = true;
-        const bool played = play(host, fine, pushed, false) && host.last_error().empty();
+        const bool played = week.play(host, "60", way, 2 * chart_rows) && host.last_error().empty();
         const int trades = host.trade_count();
         const Trade trade = trades > 0 ? host.get_trade(0) : Trade{};
-        if (played && trades == 1 && trade.entry_time == fine[20].timestamp && trade.entry_price == price(20)
-            && trade.exit_time == fine[30].timestamp && trade.exit_price == price(30)) continue;
-        std::cerr << "FAIL " << named(pushed) << ": expected 1 trade, from minute "
-                  << (fine[20].timestamp - start) / minute << " for " << price(20) << " to minute "
-                  << (fine[30].timestamp - start) / minute << " for " << price(30) << ", got " << trades
-                  << ", the first from minute " << (trade.entry_time - start) / minute << " for "
-                  << trade.entry_price << " to minute " << (trade.exit_time - start) / minute << " for "
-                  << trade.exit_price << ", error='" << host.last_error() << "'\n";
+        if (played && trades == 1 && trade.entry_time == bought && trade.entry_price == price(20)
+            && trade.exit_time == sold && trade.exit_price == price(30)) continue;
+        std::cerr << "FAIL " << name_of(way) << ", the day ends with a short chart bar: expected 1 trade, "
+                  << "from minute " << week.opens[20] << " for " << price(20) << " to minute "
+                  << week.opens[30] << " for " << price(30) << ", got " << trades << ", the first from minute "
+                  << (trade.entry_time - start) / minute << " for " << trade.entry_price << " to minute "
+                  << (trade.exit_time - start) / minute << " for " << trade.exit_price << ", error='"
+                  << host.last_error() << "'\n";
         ok = false;
     }
     return ok;
@@ -683,7 +804,8 @@ int main() {
     ok &= own_timeframe_arrays(false);
     ok &= own_timeframe_arrays(true);
     ok &= last_rows_missing();
-    ok &= short_last_bar();
+    ok &= market_with_hours();
+    ok &= trades_by_a_short_bar();
     ok &= other_symbol_requests(false);
     ok &= other_symbol_requests(true);
     return ok ? 0 : 1;
