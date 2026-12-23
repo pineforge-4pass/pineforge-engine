@@ -296,8 +296,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
     // the implicit feed lives only for this preparation.
     bool pushed_chart_feed = false;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    if (aux_security_feed_enabled() && input_bars != nullptr && n_input > 0
-        && script_tf_seconds_ > 0) {
+    if (aux_security_feed_enabled() && input_bars != nullptr && n_input > 0) {
         const auto chart_key = internal::native_feed_period(script_tf_);
         if (chart_key && std::none_of(native_security_feeds_.begin(), native_security_feeds_.end(),
                 [&](const auto& feed) { return internal::native_feed_period(feed.tf) == chart_key; })) {

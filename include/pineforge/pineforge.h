@@ -1878,11 +1878,11 @@ PF_API int strategy_set_account_currency_fx_series(
  *  to @c script_tf, or its input is finer and #strategy_set_chart_bars holds
  *  them; the orders are then filled on the finer input. Chart OHLCV, broker
  *  fills, and @c bar_index never advance from @p bars, which advance only
- *  request.security evaluators.
- *  Every auxiliary bar inside the chart must map to exactly one chart bar,
- *  otherwise the run fails closed via #strategy_get_last_error. A chart bar
- *  without auxiliary bars counts whole. Arrays are copied. Pass
- *  @p n == 0 to clear the auxiliary feed.
+ *  request.security evaluators. @p input_tf divides the chart's timeframe, or
+ *  a day on a chart of months. Every auxiliary bar inside the chart must map
+ *  to exactly one chart bar, otherwise the run fails closed via
+ *  #strategy_get_last_error. A chart bar without auxiliary bars counts whole.
+ *  Arrays are copied. Pass @p n == 0 to clear the auxiliary feed.
  *
  *  @return 0 on success, -1 for a null strategy or invalid input. */
 PF_API int strategy_set_aux_security_feed(pf_strategy_t s,

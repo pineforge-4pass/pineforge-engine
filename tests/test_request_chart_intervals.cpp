@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,13 +27,18 @@ struct CloseReader final : source::PineStrategyHost {
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, requested, input_tf_, ahead, false, false);
+        if (!in_run) register_security_eval(0, requested, input_tf_, ahead, false, heikinashi);
     }
     void evaluate_security(int, const Bar& bar, bool complete) override {
         close = bar.close;
         if (complete && first_requested < 0) first_requested = bar.timestamp;
     }
     void on_source_bar(const Bar& bar) override {
+        if (in_run) {
+            const std::uint64_t at = opens.size();
+            if (!cursor) cursor.emplace(make_runtime_security_cursor(requested, ahead, false, false, heikinashi));
+            cursor->feed({bar, at, at + 1}, [&](const Bar& value, bool) { close = value.close; }, [] {});
+        }
         opens.push_back(bar.timestamp);
         reads.push_back(close);
         if (opens.size() == 1 && !security_eval_states_.empty())
@@ -40,7 +46,9 @@ struct CloseReader final : source::PineStrategyHost {
     }
 
     std::string requested;
-    bool ahead, native = false;
+    bool ahead, native = false, heikinashi = false;
+    bool in_run = false;  // made during the run, as by a script that works its timeframe out
+    std::optional<source::PineRuntimeSecurityCursor> cursor;
     double close = na<double>();
     std::int64_t first_requested = -1;
     std::vector<std::int64_t> opens;
@@ -303,7 +311,70 @@ bool ends_with_its_last_day() {
     const bool autumn = last_on_second_feed("1D of 25 hours", "1D", "America/New_York", "24x7",
         {{sunday - day, sunday}, {sunday, sunday + 25 * hour}, {sunday + 25 * hour, sunday + 49 * hour}},
         {0, 1}, 1);
-    return pair && week && autumn;
+    // February begins on day 32 and ends on Thursday, February 29, day 60.
+    const bool month = last_on_second_feed("1M", "1M", "UTC", "0800-1600:23456",
+                                           weekdays({1, 2, 31, 32, 33, 60, 61, 64}), {0, 3}, 5);
+    return pair && week && autumn && month;
+}
+
+// Hours beside a chart of months. February has none: a request shorter than a month keeps its
+// last value there, and a longer one takes the chart bar itself. Hours of May follow the chart.
+bool beside_months() {
+    constexpr std::int64_t opens[]{19'723, 19'754, 19'783, 19'814};  // January 1 to April 1, 2024
+    constexpr std::int64_t may = 19'844;
+    std::vector<Bar> chart, finer;
+    for (const auto open : opens) chart.push_back(candle(open * day, 50. + chart.size()));
+    for (auto t = opens[0] * day; t < (may + 3) * day; t += hour)
+        if (t < opens[1] * day || t >= opens[2] * day)
+            finer.push_back(candle(t, 100. + (t - opens[0] * day) / hour));
+    // The last hour before a day: 100 plus the hours since January 1, less one.
+    const auto before = [&](std::int64_t date) { return 99. + (date - opens[0]) * 24; };
+    const double january = before(opens[1]), march = before(opens[3]), april = before(may);
+    const double absent = na<double>();
+
+    struct Request {
+        const char* tf;
+        bool heikinashi, in_run;
+        std::vector<DailyRead> expected;
+    };
+    const std::vector<Request> requests{
+        {"60", false, false, {{0, january}, {1, january}, {2, march}, {3, april}}},
+        {"60", false, true, {{0, january}, {1, january}, {2, march}, {3, april}}},
+        {"1D", false, false, {{0, january}, {1, january}, {2, march}, {3, april}}},
+        {"3M", false, false, {{0, absent}, {1, absent}, {2, march}, {3, march}}},
+        // The chart's own bars, and not those that the hours would give.
+        {"1M", false, false, {{0, 50}, {1, 51}, {2, 52}, {3, 53}}},
+        {"1M", true, false, {{0, 50}, {2, 52}, {3, 53}}},
+    };
+    bool ok = true;
+    for (const auto& request : requests) {
+        CloseReader host(request.tf, false);
+        host.heikinashi = request.heikinashi;
+        host.in_run = request.in_run;
+        if (!auxiliary("months", host, finer)) return false;
+        host.run(chart.data(), static_cast<int>(chart.size()), "1M", "1M");
+        if (!aligned("months", host, chart)) return false;
+        for (const auto& [i, want] : request.expected) {
+            const double got = host.reads[i];
+            if (is_na(want) ? is_na(got) : got == want) continue;
+            std::fprintf(stderr, "FAIL months, \"%s\"%s%s: chart bar %zu expected %g, got %g\n", request.tf,
+                         request.heikinashi ? ", Heikin-Ashi" : "", request.in_run ? ", made during the run" : "",
+                         i, want, got);
+            ok = false;
+        }
+    }
+
+    // A month is no whole number of weeks.
+    const std::vector<Bar> weeks{candle(opens[0] * day, 1), candle((opens[0] + 7) * day, 2)};
+    CloseReader weekly("1W", false);
+    if (weekly.set_aux_security_feed(weeks.data(), static_cast<int>(weeks.size()), "1W"))
+        weekly.run(chart.data(), static_cast<int>(chart.size()), "1M", "1M");
+    if (weekly.last_error().find("must evenly divide") == std::string::npos) {
+        std::fprintf(stderr, "FAIL months: expected a refusal of weeks beside them, got '%s'\n",
+                     weekly.last_error().c_str());
+        ok = false;
+    }
+    return ok;
 }
 }  // namespace
 
@@ -321,6 +392,7 @@ int main() {
     const bool weeks = last_of_several("2W", "2W", 14, 2, "4W");
     const bool gathered = last_of_several("2D from hours", "2D", 2, 7, "1W", true);
     const bool second = ends_with_its_last_day();
+    const bool months = beside_months();
     return hours && slice && daily && fixed && late && hole && week && intraday
-        && days && weeks && gathered && second ? 0 : 1;
+        && days && weeks && gathered && second && months ? 0 : 1;
 }

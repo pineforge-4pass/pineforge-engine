@@ -98,10 +98,13 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
             "auxiliary request.security feed requires at least one native chart bar");
     }
 
-    const int chart_seconds = request_clock_seconds(chart_tf);
+    const CalendarPeriod chart_period = calendar_period_for(chart_tf);
+    // A month has no fixed length, but it is made of whole days.
+    const int64_t chart_seconds = chart_period == CalendarPeriod::MONTH
+        ? kSecPerDay : request_clock_seconds(chart_tf);
     const int aux_seconds = request_clock_seconds(aux_security_input_tf_);
     if (chart_seconds <= 0 || aux_seconds <= 0
-        || aux_seconds >= chart_seconds) {
+        || !finer_timeframe(aux_security_input_tf_, chart_tf)) {
         throw coded<std::runtime_error>(
             RunFailureCode::security_feed_refused, {{"reason", "aux_feed_not_finer"}},
             "auxiliary request.security feed input_tf must be fixed and strictly finer than the native chart timeframe");
@@ -129,7 +132,6 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
     };
     TimeframeAggregator chart_router(chart_tf, aux_security_input_tf_,
                                      syminfo_.timezone, syminfo_.session);
-    const CalendarPeriod chart_period = calendar_period_for(chart_tf);
     const bool calendar_chart = chart_period != CalendarPeriod::NONE;
     // Calendar chart timestamps are the ACTUAL exchange bar opens and define
     // the authoritative partition.  A native daily bar may begin at a shifted
@@ -321,10 +323,9 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
                 chart_series = requested_seconds == script_tf_seconds_
                     && calendar_period_for(state.tf) == CalendarPeriod::NONE;
                 // A historical projection needs the first chart input of its period
-                // even when that input has no finer bars. Calendar-only widths are -1.
+                // even when that input has no finer bars.
                 chart_bucket_input = (!site.lookahead_on || !site.historical_projections.empty())
-                    && (requested_seconds == -1 || requested_seconds > script_tf_seconds_
-                        || internal::joined_by_calendar(state.tf, script_tf_));
+                    && longer_timeframe(state.tf, script_tf_);
             }
         }
         if (!chart_series && !chart_bucket_input) {

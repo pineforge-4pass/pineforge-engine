@@ -38,7 +38,8 @@ timeframe. A request finer than every attached feed has no loaded bars
 These feeds are cut by the chart's own bars, so the run needs those bars: as its
 input, or, where its input is finer than the chart, through
 `strategy_set_chart_bars`. The orders are then filled on the finer input, while
-the requests read the feeds. Without the chart's bars the run is refused.
+the requests read the feeds. Without the chart's bars the run is refused. The first
+feed divides the chart's timeframe, or a day on a chart of months.
 
 For the upward path and the chart-aggregation rules, see also
 @ref timeframes.
