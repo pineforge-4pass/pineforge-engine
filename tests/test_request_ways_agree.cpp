@@ -493,25 +493,37 @@ bool last_rows_missing() {
         return live_from_bars(host, fine, 2 * (chart_rows - 1), true);
     });
 
-    // Here the chart's own bars are handed in, and the second hour has no row at all.
+    // Here the chart's own bars are handed in, and the second hour has no row at all. It is a
+    // chart bar with the bar magnifier on (strategy_set_chart_bars in pineforge.h).
     const auto hole = bars_without({3, 4, 5, 6, 7}, rows, 15, start), whole = bars_of(chart_rows, false);
     const std::vector<Request> half{{"30", false,
         {{2, 2}, {2, 2}, {10, 11}, {14, 15}, {18, 19}, {22, 23}, {26, 27}, {30, 31}}}};
     ok &= check("the chart's own bars and an hour without a row", half, [&](Host& host) {
         host.input = &hole;
         if (!host.set_chart_bars(whole.data(), count(whole))) return false;
-        host.run(hole.data(), count(hole), "15", "60");
+        host.run(hole.data(), count(hole), "15", "60", 1);
         return true;
     });
 
-    // From Sunday, 20:00. The missing row is the last one of the day and of the week.
+    // From Sunday, 20:00. The missing row is the last one of the day.
     const auto sunday = bars_without({15}, rows, 15, start + (7 * 1440 - 240) * minute);
-    std::vector<Request> periods;
-    for (const char* period : {"D", "W"})
-        add(periods, {period, false, {none, none, none, {0, 14}, {0, 14}, {0, 14}, {0, 14}, {0, 14}}});
-    ok &= check("one feed of finer bars, a week without its last row", periods, [&](Host& host) {
+    std::vector<Request> daily;
+    add(daily, {"D", false, {none, none, none, {0, 14}, {0, 14}, {0, 14}, {0, 14}, {0, 14}}});
+    ok &= check("one feed of finer bars, a day without its last row", daily, [&](Host& host) {
         host.input = &sunday;
         host.run(sunday.data(), count(sunday), "15", "60");
+        return true;
+    });
+
+    // Bars of 720 minutes from Monday on: a request has no value for a week that opened before
+    // the run's first day (security_range_start_ms in pineforge.h). The missing one is the last
+    // of Sunday and of the week.
+    const auto halves = bars_without({13}, 2 * static_cast<int>(chart_bars), 720, start);
+    std::vector<Request> weekly;
+    add(weekly, {"W", false, {none, none, none, none, none, none, {0, 12}, {0, 12}}});
+    ok &= check("days made of finer bars, a week without its last row", weekly, [&](Host& host) {
+        host.input = &halves;
+        host.run(halves.data(), count(halves), "720", "D");
         return true;
     });
 
