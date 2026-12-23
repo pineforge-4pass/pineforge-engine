@@ -8,7 +8,9 @@
 // over midnight, pause, end early on some days, and stand in zones that change
 // their clock, also in the middle of a night. The bars are of 1, 5, 15, 45, 60
 // and 240 minutes, a day, a week and a month, over inputs of the same length
-// and over one-minute inputs.
+// and over one-minute inputs. Hours with a night beside the day, and dates with
+// hours of their own among them, are asked for eight weeks: there a day, a week
+// and a month at both ends of every hour.
 //
 // How often a run asks its calendar follows from the days and their parts, not
 // from the bars: the numbers are worked out by hand, and twice the bars a day
@@ -87,16 +89,17 @@ struct Walk {
     std::uint64_t resolutions = 0;
 };
 
-// Every bar of the year, one after the other, with the stretch in hand: a new
-// one only where the last one doesn't hold the bar.
-Walk walk_year(const SessionCalendar& cal, const char* script_text, const char* input_text) {
+// Every bar of the year, or of a part of it, one after the other, with the
+// stretch in hand: a new one only where the last one doesn't hold the bar.
+Walk walk_year(const SessionCalendar& cal, const char* script_text, const char* input_text,
+               std::int64_t from = kFrom, std::int64_t to = kTo) {
     const Timeframe script = tf(script_text);
     const Timeframe input = tf(input_text);
     scenario = cal.timezone() + " '" + cal.literal() + "' " + script_text + " over " + input_text;
     Walk out;
     SessionDayMemo memo;
     std::optional<IntervalStretch> held;
-    for (std::int64_t ms = kFrom; ms < kTo;) {
+    for (std::int64_t ms = from; ms < to;) {
         if (!held || !held->holds(ms)) {
             held = interval_stretch(cal, script, input, ms, memo);
             ++out.stretches;
@@ -163,6 +166,75 @@ void every_bar_of_a_year() {
         for (const char* length : {"D", "W", "M"}) {
             CHECK(walk_year(cal, length, length).bars >= 12);
             CHECK(walk_year(cal, length, "1").bars >= 12);
+        }
+    }
+}
+
+// A night beside a day. It counts for the date it opens on or for the next one
+// that trades, also over a weekend, and some dates have hours of their own.
+const std::vector<Hours> kNights = {
+    {"0900-1500,2100-0230", "Asia/Tokyo", 4},
+    {"1500-0500,0845-1345", "Asia/Tokyo", 4},
+    {"2000-0400,0600-1700:234567", "America/New_York", 4},
+    {"1900-0745U0830-1315#20251110/2000-0745U0830-1315", "Asia/Tokyo", 6},
+    {"1800F-0300U1000-1400:3456|1800F3-0300F2U1000-1400:2", "UTC", 6},
+    // A day without its night, a night with a short day, a night alone.
+    {"1500-0500,0845-1345#20251106/0845-1200#20251107/1500-0500,0845-1200"
+     "#20251110/1500-0500,0845-1345#20251113/1500-0230#20251114/1500-0500,0845-1345",
+     "Asia/Tokyo", 4},
+};
+
+// Both ways at both ends of every hour, in the hours and outside them. A day, a
+// week or a month is one answer up to the end of the trading day.
+void every_hour(const SessionCalendar& cal, const char* script_text, const char* input_text,
+                std::int64_t from, std::int64_t to) {
+    const Timeframe script = tf(script_text);
+    const Timeframe input = tf(input_text);
+    scenario = cal.timezone() + " '" + cal.literal() + "' every hour, " + script_text + " over "
+        + input_text;
+    SessionDayMemo memo;
+    std::optional<IntervalStretch> held;
+    long long stretches = 0;
+    long long bars = 0;
+    std::int64_t last_open = 0;
+    for (std::int64_t hour = from; hour < to; hour += kHour) {
+        for (const std::int64_t ms : {hour - 1, hour}) {
+            if (!held || !held->holds(ms)) {
+                held = interval_stretch(cal, script, input, ms, memo);
+                ++stretches;
+            }
+            const auto one = interval_containing(cal, script, input, ms);
+            const bool alike = one && held && same(held->at(ms), *one);
+            CHECK(alike);
+            if (!alike) {
+                std::fprintf(stderr, "  at %lld\n", static_cast<long long>(ms));
+                return;
+            }
+            if (one->open_ms != last_open) ++bars;
+            last_open = one->open_ms;
+        }
+    }
+    // One for each trading day, those at the two ends and one where the clock changes.
+    CHECK(stretches <= (to - from) / kDay + 3);
+    CHECK(bars >= 3);
+}
+
+void nights_beside_a_day() {
+    // From Monday 2025-10-20 on. October and November end on a weekend, and the
+    // clock of New York goes back in the night of November 2.
+    constexpr std::int64_t from = kFrom + 292 * kDay;
+    constexpr std::int64_t to = from + 56 * kDay;
+    for (const Hours& hours : kNights) {
+        const SessionCalendar cal = calendar(hours.session, hours.zone);
+        for (const char* length : {"5", "45", "240"}) {
+            const Walk own = walk_year(cal, length, length, from, to);
+            CHECK(own.bars > 56);
+            CHECK(own.stretches <= 57LL * hours.a_day);
+            (void)walk_year(cal, length, "1", from, to);
+        }
+        for (const char* length : {"D", "W", "M"}) {
+            every_hour(cal, length, length, from, to);
+            every_hour(cal, length, "1", from, to);
         }
     }
 }
@@ -294,6 +366,7 @@ int main() {
     // As in a run, the zone stays set between the questions.
     const pineforge::tz_util::ZoneRestoreScope as_in_a_run;
     every_bar_of_a_year();
+    nights_beside_a_day();
     if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
     return failures == 0 ? 0 : 1;
 }
