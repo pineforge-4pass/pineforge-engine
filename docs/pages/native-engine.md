@@ -2162,8 +2162,8 @@ contains its input open (OHLC/volume are not split across a calendar
 boundary). Script calculation time is not earlier than the latest included
 contributor close. A trailing coarser script bucket is calculated at batch
 end when its final contributor reaches the calendar's last-traded close, or
-when the days that the run lists leave no trading in it behind that input. A
-selected window goes by the hours alone.
+when the days that the run lists leave no trading in it behind that input. Both
+hold in a selected window too.
 Input that stops inside the interval leaves its bucket unfinished.
 
 Session strings: empty or `"24x7"`; comma-separated `HHMM-HHMM` windows;

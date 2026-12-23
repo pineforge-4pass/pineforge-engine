@@ -74,6 +74,7 @@ struct Clock {
     nc::Timeframe script_tf;
     bool passthrough = false;
     bool tolerant = true;
+    const SymInfo* symbol = nullptr;         // its days off and short days, or null
     const SelectedPlanDays* days = nullptr;  // null without the market's own days
     // The bars of a chart that the trading dates count, and the first row of the
     // run: a bar that opens before it is no chart bar.
@@ -234,8 +235,7 @@ public:
     // the print at the close, or the market's own days leave no trading behind
     // it. Any other pending group is never sealed.
     void finish(const Clock& clock, std::int64_t at, nc::SessionDayMemo& memo) {
-        if (open_ && (nc::trading_ends_with(clock.calendar, script_, input_, at, memo)
-                      || ends_by_own_days(clock))) seal();
+        if (open_ && (trading_ends(clock, at, memo) || ends_by_own_days(clock))) seal();
     }
 
     std::uint64_t opened_before() const noexcept { return opened_before_; }
@@ -252,6 +252,13 @@ private:
     void seal() noexcept {
         if (counts_ && !before_) ++sealed_window_;
         open_ = false;
+    }
+
+    // The consumer's script_trading_ends.
+    bool trading_ends(const Clock& clock, std::int64_t at, nc::SessionDayMemo& memo) const {
+        return clock.symbol
+            ? nc::trading_ends_with(clock.calendar, *clock.symbol, script_, input_, at, memo)
+            : nc::trading_ends_with(clock.calendar, script_, input_, at, memo);
     }
 
     // A group before T is completed at T, whatever its hours are.
@@ -562,6 +569,7 @@ SelectedPrimaryPlan plan_primary(const Bar* rows, std::size_t count, const Selec
         return std::move(*refused);
     }
     clock.days = days;
+    if (days) clock.symbol = &days->symbol;
     try {
         return days ? plan_listed(rows, count, request, clock) : plan_rows(rows, count, request, clock);
     } catch (const std::bad_alloc&) {
@@ -588,7 +596,8 @@ namespace {
 
 // Share request and clock admission between the retained count and batch execution.
 SelectedRetainedCount count_retained(const Bar* rows, std::size_t count,
-                                     const SelectedRetainedRequest& request, bool unbounded_end) {
+                                     const SelectedRetainedRequest& request, bool unbounded_end,
+                                     const SymInfo* symbol) {
     using Status = SelectedPlanStatus;
 
     if (!nc::parse_timeframe(request.script_tf)) {
@@ -611,6 +620,7 @@ SelectedRetainedCount count_retained(const Bar* rows, std::size_t count,
     if (std::optional<SelectedPrimaryPlan> refused = admit_clock(request, clock)) {
         return retained_refusal(*refused);
     }
+    clock.symbol = symbol;
     try {
         return count_rows(rows, count, request, clock, unbounded_end);
     } catch (const std::bad_alloc&) {
@@ -624,12 +634,13 @@ SelectedRetainedCount count_retained(const Bar* rows, std::size_t count,
 
 SelectedRetainedCount count_selected_retained_primary(const Bar* rows, std::size_t count,
                                                       const SelectedRetainedRequest& request) {
-    return count_retained(rows, count, request, /*unbounded_end=*/false);
+    return count_retained(rows, count, request, /*unbounded_end=*/false, nullptr);
 }
 
 SelectedRetainedCount count_selected_batch(const Bar* rows, std::size_t count,
-                                            const SelectedRetainedRequest& request) {
-    return count_retained(rows, count, request, /*unbounded_end=*/true);
+                                            const SelectedRetainedRequest& request,
+                                            const SymInfo* symbol) {
+    return count_retained(rows, count, request, /*unbounded_end=*/true, symbol);
 }
 
 }  // inline namespace selected_window_plan_v1

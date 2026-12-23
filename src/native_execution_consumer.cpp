@@ -11359,10 +11359,10 @@ void NativeExecutionConsumer::seal_script(NativeStrategyHost& engine, NativeComp
 bool NativeExecutionConsumer::script_trading_ends(
         const native_calendar::NativeInterval& script, const native_calendar::NativeInterval& input,
         std::optional<std::int64_t> print) const {
-    // A range ends as its plan says, and the plan knows the hours alone.
-    if (selected_epoch_.admitted_selected || !downcast_host_)
+    const SymInfo* const symbol = listed_symbol();
+    if (!symbol)
         return native_calendar::trading_ends_with(calendar_, script, input, print, calendar_memo_);
-    return native_calendar::trading_ends_with(calendar_, downcast_host_->syminfo_, script, input, print,
+    return native_calendar::trading_ends_with(calendar_, *symbol, script, input, print,
                                               calendar_memo_);
 }
 

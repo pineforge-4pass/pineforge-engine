@@ -929,6 +929,15 @@ void fixture_listed_days_end_the_last_bar() {
     CHECK(window_bars(half_hours, request) == 0);
     symbol.session_corrections = {{20240104, "0930-1300"}};
     CHECK(window_bars(half_hours, request) == 1);
+
+    // Its minutes from 12:30 to 13:00. The row of 13:00 is a bar of its own: the
+    // print at the early close ends it, and the usual hours go on.
+    const auto minutes = span(half_hours.back().timestamp, kBase + 3 * kDay + 13 * kHour + kMin, kMin);
+    request = make_request(kBase + 3 * kDay, kBase + 4 * kDay, kBase, 0, "1", "30");
+    request.session = symbol.session;
+    CHECK(window_bars(minutes, request) == 2);
+    symbol.session_corrections.clear();
+    CHECK(window_bars(minutes, request) == 1);
 }
 
 // Bars of three days from kBase on, whatever the rows are.

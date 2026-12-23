@@ -10,6 +10,9 @@
 // The same page on series_end_ms: "The last bar is then the one that opens last
 // at or before that time, as the chart shows its opens, and it is whole".
 //
+// docs/pages/native-engine.md on a last bar that the market's hours or the days
+// that a run lists have ended: "Both hold in a selected window too".
+//
 // docs/pages/timeframes.md on rows that came without a timeframe: "When more of
 // these distances are as long as its bars than shorter, the bars are the chart's
 // own, and nothing is asked".
@@ -102,6 +105,8 @@ public:
         spec.point_value = spec.account_fx = 1;
         spec.price_tick = 0.01;
         spec.fee_kind = NativeFeeKind::CashPerExecution;
+        // A range compares the recorded points with its bars.
+        spec.report_policy = NativeReportPolicy::KernelRecorded;
         (void)configure_native(spec);
     }
 
@@ -150,8 +155,14 @@ std::string text(const std::vector<Stamp>& stamps) {
     return out;
 }
 
-bool run(const Case& c, bool every_tick) {
-    const auto name = std::string(c.name) + (every_tick ? ", at every tick" : "");
+// A range from the first chart bar on that ends right behind the last row.
+bool set_range(pf_strategy_t script, const Case& c) {
+    const pf_selected_window_config_v1 range{sizeof range, 1, c.opens.front(), c.rows.back() + 1};
+    return strategy_set_selected_window_v1(script, &range) == 0;
+}
+
+bool run(const Case& c, bool every_tick, bool in_range) {
+    const auto name = std::string(c.name) + (every_tick ? ", at every tick" : "") + (in_range ? ", over a range" : "");
     Script script(every_tick);
     script.set_syminfo_timezone("UTC");
     script.set_syminfo_session(c.hours);
@@ -159,6 +170,7 @@ bool run(const Case& c, bool every_tick) {
     const auto own = bars_at(c.own, 0);
     if (!own.empty()) ok &= script.set_chart_bars(own.data(), static_cast<int>(own.size()));
     if (c.end) script.set_syminfo_metadata("series_end_ms", static_cast<double>(c.end));
+    if (in_range) ok &= set_range(&script, c);
     const auto rows = bars_at(c.rows, c.high);
     if (ok) script.run(rows.data(), static_cast<int>(rows.size()), c.input_tf, c.chart_tf, c.magnified ? 1 : -1);
     if (!ok || script.last_run_status() != 0 || !script.last_error().empty()) {
@@ -180,14 +192,15 @@ bool run(const Case& c, bool every_tick) {
     return ok;
 }
 
-bool run_program(const Case& c) {
+bool run_program(const Case& c, bool in_range) {
     Program program(c);
+    const bool ok = !in_range || set_range(&program, c);
     const auto rows = bars_at(c.rows, c.high);
-    program.run(rows.data(), static_cast<int>(rows.size()), c.input_tf, c.chart_tf);
+    if (ok) program.run(rows.data(), static_cast<int>(rows.size()), c.input_tf, c.chart_tf);
     const auto got = text(program.opens), expected = text(c.opens);
-    if (program.last_run_status() == 0 && program.last_error().empty() && got == expected) return true;
-    std::printf("FAIL %s, by a C++ strategy: calculated bars %s, expected %s, and the error '%s'\n", c.name,
-                got.c_str(), expected.c_str(), program.last_error().c_str());
+    if (ok && program.last_run_status() == 0 && program.last_error().empty() && got == expected) return true;
+    std::printf("FAIL %s, by a C++ strategy%s: calculated bars %s, expected %s, and the error '%s'\n", c.name,
+                in_range ? ", over a range" : "", got.c_str(), expected.c_str(), program.last_error().c_str());
     return false;
 }
 
@@ -349,10 +362,15 @@ int main() {
     };
     int failures = 0;
     for (const auto& c : cases) {
-        failures += !run(c, false);
-        if (c.every_tick) failures += !run(c, true);
-        // A C++ strategy lists its days off and its short days too.
-        if (c.days.calendar.empty() && !(c.days.off.empty() && c.days.early.empty())) failures += !run_program(c);
+        const bool own_dates = !c.days.off.empty() || !c.days.early.empty();
+        // The days that a run was given end the last bar of a range as well.
+        for (const bool in_range : {false, true}) {
+            if (in_range && !own_dates && c.days.calendar.empty()) break;
+            failures += !run(c, false, in_range);
+            if (c.every_tick) failures += !run(c, true, in_range);
+            // A C++ strategy lists its days off and its short days too.
+            if (own_dates && c.days.calendar.empty()) failures += !run_program(c, in_range);
+        }
     }
     failures += !goes_on("an end set for a live run", true);
     failures += !goes_on("an end set for a run over a range", false);

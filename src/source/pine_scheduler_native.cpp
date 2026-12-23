@@ -250,7 +250,8 @@ int selected_executed_source_bars(const PineStrategyHost& host, const NativeRunS
         spec->slot_label_policy == NativeSlotLabelPolicy::FeedTolerant,
         spec->restart_periods_each_year,
     };
-    const auto counted = count_selected_batch(retained.data(), retained.size(), request);
+    const auto counted = count_selected_batch(retained.data(), retained.size(), request,
+                                              detail::run_consumer(host).listed_symbol());
     if (counted.status == SelectedPlanStatus::CalendarUnsupported)
         throw coded<std::invalid_argument>(RunFailureCode::window_calendar_unsupported,
             {{"timezone", request.engine_timezone},
