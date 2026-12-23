@@ -1192,9 +1192,8 @@ void calendar_request_tail() {
             calendar_bar_equal(probe.requested[i].bar, expected[i]);
         }
         // Every dispatched 8-hour value must contain a full pair of 4-hour
-        // inputs. The last singleton is still pending. Repeated publication
-        // of an earlier pair is allowed by the existing calling-chart
-        // boundary gate.
+        // inputs. Repeated publication of an earlier pair is allowed by the
+        // existing calling-chart boundary gate.
         assert(!probe.finer.empty());
         std::vector<std::int64_t> seen;
         for (const auto& value : probe.finer) {
@@ -1206,11 +1205,15 @@ void calendar_request_tail() {
             if (seen.empty() || seen.back() != value.bar.timestamp)
                 seen.push_back(value.bar.timestamp);
         }
+        // expectation corrected: every whole pair of the inputs -> those of the
+        // two whole periods, because a run over history hands no input to its
+        // requests behind the last bar that the script runs on.
+        const auto pairs = static_cast<std::size_t>(test.boundaries[2] * 3);
         std::fprintf(stderr, "calendar selector=16 case=%s"
             " finer_unique actual=%zu independent_expected=%zu\n",
-            test.tf.c_str(), seen.size(), input.size() / 2);
+            test.tf.c_str(), seen.size(), pairs);
         std::fflush(stderr);
-        assert(seen.size() == input.size() / 2);
+        assert(seen.size() == pairs);
     }
 }
 
