@@ -417,11 +417,10 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
     // that invariant here.
     int input_seconds = internal::tf_to_clock_seconds(input_tf);
     int script_seconds = script_tf_seconds_;
-    // The host supplied bars finer than the chart (the auxiliary slice, or an
-    // input finer than the script TF): the evaluators are fed those bars, not
-    // the chart's.
-    const bool intrabar_bars_supplied = input_seconds > 0
-        && (script_seconds == -1 || input_seconds < script_seconds);
+    // The evaluator takes either the auxiliary rows or the run's input.
+    // An empty request must also name the chart when a day holds minute
+    // bars of the same nominal length.
+    const bool intrabar_bars_supplied = !is_chart_timeframe(input_tf);
     for (auto& state : security_eval_states_) {
         PineSecurityEvalState& pine = pine_security_state(state.sec_id);
         pine.lower_tf_requested = false;
@@ -1264,6 +1263,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (pine.no_loaded_bars || pine.uses_native_intrabar_feed()) return;
     auto& request = request_inputs(state);
     request.site = &pine;
+    const bool chart_input = !scheduler_uses_aux_security_feed() && !native_aggregates_input_bars();
     // The previous contributor must see the next held chart opening,
     // including when an intervening row has no day.
     if (state.aggregator.calendar_period() == CalendarPeriod::DAY
@@ -1272,12 +1272,12 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
             return internal::TradingCalendarScope::holds_chart_open(at, syminfo_.timezone, syminfo_.session);
         };
         const bool counts = close_ms ? held(*close_ms - static_cast<int64_t>(script_tf_seconds_) * 1000)
-                                     : security_input_tf_ != script_tf_ || held(input_bar.timestamp);
+                                     : !chart_input || held(input_bar.timestamp);
         if (!counts) {
             request.periods.merges = {};
             return;
         }
-        if (security_input_tf_ == script_tf_ && !close_ms && next_ms && !held(*next_ms)) {
+        if (chart_input && !close_ms && next_ms && !held(*next_ms)) {
             const auto bars = scheduler_.retained_input();
             auto it = std::upper_bound(bars.begin(), bars.end(), *next_ms,
                 [](int64_t at, const Bar& row) { return at < row.timestamp; });
@@ -1466,7 +1466,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
 
     const std::string& feed_tf = security_input_tf_.empty() ? input_tf_ : security_input_tf_;
     // A request in days has returned above when the hours do not hold its chart bar.
-    const bool open_is_held = close_ms || security_input_tf_ == script_tf_;
+    const bool open_is_held = close_ms || chart_input;
     AggregatedBar ab = aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
         next_ms, close_ms, !pine.lookahead_on, symbol_calendar_, syminfo_.timezone, syminfo_.session,
         open_is_held, &request.periods);
@@ -1479,7 +1479,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         && (state.aggregator.target_seconds() != kSecPerDay || request.periods.target.holds(input_bar.timestamp)))
         request.periods.merges = ab.merges;
     if (!ab.sub_bar_count && state.aggregator.calendar_period() == CalendarPeriod::DAY) return;
-    if (ab.current_reached_end && feed_tf == script_tf_ && state.evaluator_input_tf == feed_tf) {
+    if (ab.current_reached_end && chart_input && state.evaluator_input_tf == feed_tf) {
         ab = state.aggregator.complete_boundary_input(ab);
     }
     if (read_ahead) {

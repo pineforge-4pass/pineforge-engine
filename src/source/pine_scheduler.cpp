@@ -306,9 +306,9 @@ std::int64_t PineStrategyHost::request_row_end(std::int64_t open) const {
     const auto width = std::max(0, internal::tf_to_clock_seconds(timeframe)) * std::int64_t{1000};
     if (open > std::numeric_limits<std::int64_t>::max() - width)
         return std::numeric_limits<std::int64_t>::min();
-    return std::max(open + width, finer_timeframe(timeframe, script_tf_)
-        ? timeframe_time_close(open, timeframe, "", "", timeframe, syminfo_.timezone, syminfo_.session)
-        : chart_bar_close_ms(open));
+    return std::max(open + width, is_chart_timeframe(timeframe)
+        ? chart_bar_close_ms(open)
+        : timeframe_time_close(open, timeframe, "", "", timeframe, syminfo_.timezone, syminfo_.session));
 }
 
 const Bar& PineStrategyHost::official_request_bar(const std::string& timeframe, const Bar& bar) const {
@@ -473,8 +473,7 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
     if (!longer_timeframe(cursor.timeframe, script_tf_)) return false;
     const bool reads_periods = reads_request_periods(cursor.timeframe, cursor.lookahead_on);
     if (!reads_periods && !cursor.lookahead_on && (cursor.gaps_on || cursor.heikinashi
-        || scheduler_.retains_stream() || historical_tail_enabled()
-        || (input_tf_ != script_tf_ && !scheduler_.retained_input_is_chart()))) return false;
+        || scheduler_.retains_stream() || historical_tail_enabled() || native_aggregates_input_bars())) return false;
     const auto chart_rows = request_chart();
     const auto& bars = chart_rows.rows;
 
@@ -516,8 +515,8 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
     }
 
     const HistoricalPeriods periods(cursor.aggregator, cursor.seconds_, cursor.period_, cursor.requested_,
-        symbol_calendar_, cursor.timezone, cursor.session, finer_timeframe(chart_rows.timeframe, script_tf_)
-            ? &NativeExecutionConsumer::bound(*this) : nullptr);
+        symbol_calendar_, cursor.timezone, cursor.session,
+        is_chart_timeframe(chart_rows.timeframe) ? nullptr : &NativeExecutionConsumer::bound(*this));
     // A chart bar reads the period that holds its opening row to the period's end.
     auto opening = chart_bar_at(bars, cursor.chart_open);
     if (bars.data() != input.data()) at = opening;
@@ -710,7 +709,7 @@ void PineStrategyHost::read_projected_periods(
     const auto requested = native_calendar::parse_timeframe(state.tf);
     const HistoricalPeriods periods(state.aggregator, internal::tf_to_clock_seconds(state.tf), period,
         requested, symbol_calendar_, syminfo_.timezone, syminfo_.session,
-        finer_timeframe(chart.timeframe, script_tf_) ? &NativeExecutionConsumer::bound(*this) : nullptr);
+        is_chart_timeframe(chart.timeframe) ? nullptr : &NativeExecutionConsumer::bound(*this));
     const PineScheduler::InputView confirmed(input.data(), held.confirmed);
     const bool forming_tail = confirmed.size() < input.size();
     if (start) {

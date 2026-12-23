@@ -4057,13 +4057,11 @@ void source::PineStrategyHost::apply_realtime_tail_horizon(const Bar* bars, int 
     if (!realtime_tail_ || realtime_tail_horizon_bars_ <= 0 || n <= 0 || bars == nullptr) return;
     const int horizon = realtime_tail_horizon_bars_;
     last_bar_index_ = horizon - 1;
-    // Equal calendar literals can have a calendar ratio even on passthrough.
-    const bool chart_bars = script_bar_geometry || input_tf_ == script_tf_;
-    if (chart_bars && horizon <= n) {
+    if (script_bar_geometry && horizon <= n) {
         last_bar_time_ = bars[horizon - 1].timestamp;
         return;
     }
-    const int anchor = chart_bars ? n : 1;
+    const int anchor = script_bar_geometry ? n : 1;
     const auto start = bars[anchor - 1].timestamp;
     const int missing = horizon - anchor;
     // Skip whole runs of equal steps only on an uninterrupted UTC grid.
@@ -4265,7 +4263,7 @@ void source::PineStrategyHost::install_trading_periods(
     feeds.days = days;
     feeds.chart = chart.rows.data();
     feeds.n_chart = static_cast<int>(chart.rows.size());
-    feeds.daily_chart = internal::tf_to_clock_seconds(chart.timeframe) == 86400;
+    feeds.daily_chart = internal::native_feed_period(chart.timeframe) == internal::daily_feed_period;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     feeds.aux = aux_security_bars_;
     feeds.n_aux = aux_security_bars_.size();
@@ -4394,7 +4392,7 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (aux_security_feed_enabled()) return false;
 #endif
-    if (input_tf_.empty() || input_tf_ != script_tf_ || security_input_tf_ != input_tf_)
+    if (input_tf_.empty() || native_aggregates_input_bars() || security_input_tf_ != input_tf_)
         return false;
     const auto view = native_state();
     if (view.spec == nullptr || view.spec->timeframe_undetected
@@ -4466,7 +4464,7 @@ bool source::PineStrategyHost::scheduler_feed_security_input(
             NativeDayPartitionScope nominal(nullptr);
             auto* run = detail::timeframe_change_state(*this);
             multi_day_detail::HeldDay day;
-            const bool daily = internal::tf_to_clock_seconds(input_tf_) == 86400;
+            const bool daily = internal::native_feed_period(input_tf_) == internal::daily_feed_period;
             if (run && run->live_reader.read(bar.timestamp, daily, calendar, syminfo_.timezone,
                                               syminfo_.session, day)
                 && run->live_days.add(calendar, day)) {
@@ -6139,8 +6137,9 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::cou
             const auto bars = calendar_input();
             feeds.chart = bars.data();
             feeds.n_chart = static_cast<int>(bars.size());
-            // Recorded on TradingView (clock reading).
-            feeds.daily_chart = (request ? request->seconds : internal::tf_to_clock_seconds(input_tf_)) == 86400;
+            // Only a daily row supplies its own trading date's opening.
+            feeds.daily_chart = internal::native_feed_period(foreign_context_ ? foreign_context_->tf : input_tf_)
+                == internal::daily_feed_period;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
             if (!request && aux_security_feed_enabled()) {
                 feeds.aux = aux_security_bars_;

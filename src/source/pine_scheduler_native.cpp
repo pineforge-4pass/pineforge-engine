@@ -274,10 +274,10 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     const bool static_eligible = !history_mode_ && !retained_.is_stream && !retained_.bar_magnifier
         && retained_.input_tf.empty() && retained_.script_tf.empty();
     const auto state = host.native_state();
-    const bool undetected = state.spec && state.spec->timeframe_undetected;
-    const int ratio = undetected || !state.spec ? 1
-        : tf_ratio(state.spec->input_tf, state.spec->script_tf);
-    const bool needs_aggregation = ratio > 1 || ratio == -1;
+    host.scheduler_name_timeframes();
+    // Use the pairing that drives the chart. A day can hold several bars in
+    // minutes even when the ratio of their nominal lengths is one.
+    const bool needs_aggregation = host.native_aggregates_input_bars();
     std::shared_ptr<TimeframeAggregator::PeriodSource> chart_periods;
     const auto chart_tf = state.spec
         ? native_calendar::parse_timeframe(state.spec->script_tf) : std::nullopt;
@@ -285,15 +285,21 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     const auto& own_chart = host.chart_bars_;
     std::int64_t first_ms = retained_.bars.empty() ? 0 : retained_.bars.front().timestamp;
     if (!own_chart.empty()) first_ms = std::min(first_ms, own_chart.timestamp(0));
-    if (needs_aggregation && chart_tf
-        && chart_tf->unit() == native_calendar::TimeframeUnit::Day
-        && chart_tf->count() >= 2 && !retained_.is_stream && !retained_.bars.empty()
-        && state.spec->input_tf != state.spec->script_tf) {
+    const auto needs_trading_dates = [&] {
+        if (!chart_tf || chart_tf->unit() != native_calendar::TimeframeUnit::Day) return false;
+        if (chart_tf->count() > 1) return true;
+        // A trade on a listed holiday opens the following trading day early.
+        // Its two sessions belong to one bar even on a chart of single days.
+        const auto* openings = host.early_openings();
+        return openings && !openings->holidays.empty();
+    };
+    if (needs_aggregation && !retained_.is_stream && !retained_.bars.empty() && needs_trading_dates()) {
         MultiDayFeeds feeds;
         feeds.days = chart_tf->count();
+        feeds.single_dates = feeds.days == 1;
         feeds.chart = retained_.bars.data();
         feeds.n_chart = static_cast<int>(retained_.bars.size());
-        feeds.daily_chart = internal::tf_to_clock_seconds(state.spec->input_tf) == 86400;
+        feeds.daily_chart = internal::native_feed_period(state.spec->input_tf) == internal::daily_feed_period;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
         if (host.aux_security_feed_enabled()) {
             feeds.aux = host.aux_security_bars_;
@@ -317,7 +323,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     // Rows behind the run's last chart bar only show that this bar is over.
     const auto taken = rows_until(host, retained_.bars,
         detail::last_chart_open(host.get_syminfo_metadata("series_end_ms"), retained_.is_stream || selected),
-        chart_periods.get(), needs_aggregation && state.spec->input_tf != state.spec->script_tf);
+        chart_periods.get(), needs_aggregation);
     const bool goes_on = taken < retained_.bars.size();
     if (goes_on) {
         detail::run_consumer(host).end_batch_after(taken);
@@ -357,18 +363,15 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     }
     std::optional<std::int64_t> last_ms;
     if (!retained_.is_stream && !retained_.bars.empty()) last_ms = retained_.bars.back().timestamp;
-    // A month has no number of seconds to divide, but its own bars are not gathered.
-    const bool own_bars = state.spec
-        && internal::same_timeframe(state.spec->input_tf, state.spec->script_tf);
-    host.diag_script_tf_ratio_ = own_bars ? 1 : ratio;
-    host.diag_needs_aggregation_ = needs_aggregation && !own_bars;
+    host.diag_script_tf_ratio_ = needs_aggregation ? tf_ratio(state.spec->input_tf, state.spec->script_tf) : 1;
+    host.diag_needs_aggregation_ = needs_aggregation;
     input_script_size_ = retained_.bars.size();
     expected_source_bars_ = static_cast<int>(input_script_size_);
     // Input delivery and consumed-prefix hashing retain their own completion
     // walks. Equal literals use native passthrough flags (complete=1,
     // boundary=0). Calendar chart population is counted separately below:
     // its final natural close need not appear in the request preview.
-    if (needs_aggregation && state.spec && state.spec->input_tf != state.spec->script_tf) {
+    if (needs_aggregation) {
         const ScriptBucketCursor::After after{&PineScheduler::retained_open_after, this};
         ScriptBucketCursor counting(*state.spec, chart_periods, first_ms, last_ms, after);
         expected_source_bars_ = 0;
@@ -425,7 +428,6 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     if (!calendar_chart)
         expected_source_bars_ += static_cast<int>(detail::run_consumer(host).chart_only_bars())
             + (own_tail ? 1 : 0);
-    host.scheduler_name_timeframes();
     if (const int last = host.last_chart_bars(); last > 0)
         chart_first_bar_ = std::max(0, expected_source_bars_ - last);
     // History adds calculations within these bars, never bars of its own.
