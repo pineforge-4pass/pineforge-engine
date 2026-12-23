@@ -348,6 +348,13 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
                                            "N-day chart partition could not be prepared");
         detail::run_consumer(host).set_script_period_source(
             chart_periods, retained_.bars.data(), retained_.bars.size(), first_ms);
+        // A run at every tick has a row for each day of the usual hours. Its chart bars are these.
+        if (history_mode_ && feeds.single_dates)
+            host.adapter_.history_coverage_.join([&](std::int64_t input_ms) {
+                auto open = input_ms, next = input_ms;
+                (void)chart_periods->period_bounds(input_ms, open, next);
+                return open;
+            });
     }
     pf_selected_window_config_v1 selected_window{};
     const bool selected = !retained_.is_stream && state.phase == NativeRunPhase::Batch

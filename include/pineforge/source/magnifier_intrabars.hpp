@@ -135,6 +135,9 @@ public:
 
     void push_back(const HistoryTickCoverage& row);
     void pop_back();
+    /// Joins neighbouring rows into one where `opening` gives their first inputs the same
+    /// chart bar, and names that bar's opening in it. For a script that has not run yet.
+    void join(const std::function<std::int64_t(std::int64_t)>& opening);
     /// One row to change in place. Opening another one stores it.
     HistoryTickCoverage& open(std::size_t index);
     /// Gives up the stored rows and keeps their number.

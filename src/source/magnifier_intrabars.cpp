@@ -609,6 +609,37 @@ void HistoryTickRows::pop_back() {
     if (state_->opened == count_) state_->opened.reset();
 }
 
+void HistoryTickRows::join(const std::function<std::int64_t(std::int64_t)>& opening) {
+    if (!count_) return;
+    const auto read = [&](std::size_t index) {
+        auto row = at(index);
+        row.chart_open_ms = opening(row.available_from_ms.value());
+        return row;
+    };
+    std::size_t kept = 0;
+    auto bar = read(0);
+    for (std::size_t i = 1; i < count_; ++i) {
+        auto row = read(i);
+        if (row.chart_open_ms != bar.chart_open_ms) {
+            state_->rows.set(kept++, state_->pack(bar));
+            bar = std::move(row);
+            continue;
+        }
+        bar.chart_end_ms = row.chart_end_ms;
+        bar.available_to_ms = row.available_to_ms;
+        // Without smaller bars the chart bar is walked on its own four prices.
+        if (!row.required_slots) continue;
+        bar.required_slots += row.required_slots;
+        bar.actual_slots += row.actual_slots;
+        bar.required_points += row.required_points;
+        bar.actual_points += row.actual_points;
+    }
+    state_->rows.set(kept++, state_->pack(bar));
+    state_->rows.shrink(kept);
+    state_->opened.reset();
+    count_ = kept;
+}
+
 HistoryTickCoverage& HistoryTickRows::open(std::size_t index) {
     if (!state_ || state_->opened != index) {
         auto next = at(index);
