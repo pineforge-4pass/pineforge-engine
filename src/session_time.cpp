@@ -2558,22 +2558,33 @@ static bool wall_clock_day_bar(int64_t bar_ms, const std::string& tz,
     return true;
 }
 
+// The session that the label of a daily bar stands for: the one that closes at the label,
+// else the one that holds it or opens next.
+struct LabelledSession {
+    int64_t inside;  // an instant of that session
+    bool closing;    // it closes at the label
+};
+static LabelledSession labelled_session(int64_t label, const std::string& tz, const std::string& session) {
+    static const std::string kDay = "1D";
+    // A listed day excludes its close. Read the last instant inside the
+    // session, unless the next session opens at the stamp itself.
+    const auto before = label == std::numeric_limits<int64_t>::min() ? label : label - 1;
+    const auto listed = internal::TradingCalendarScope::listed_close(before, kDay, tz, session);
+    const auto day_end = listed ? *listed : session_period_close_ms(before, tz, session, CalendarPeriod::DAY);
+    const bool closing = day_end == label
+        && session_period_open_ms(label, tz, session, CalendarPeriod::DAY) != label;
+    return {session_covered_instant_ms(closing ? before : label, tz, session), closing};
+}
+
 static int64_t chart_period_close_ms(int64_t bar_ms, const std::string& tz,
                                      const std::string& session, CalendarPeriod period) {
     static const std::string kDay = "1D", kWeek = "1W", kMonth = "1M";
-    // A listed day excludes its close. Read the last instant inside the
-    // session, unless the next session opens at the stamp itself.
-    const auto before = bar_ms == std::numeric_limits<int64_t>::min() ? bar_ms : bar_ms - 1;
-    const auto listed = internal::TradingCalendarScope::listed_close(before, kDay, tz, session);
-    const auto day_end = listed ? *listed : session_period_close_ms(before, tz, session, CalendarPeriod::DAY);
-    const bool closing = day_end == bar_ms
-        && session_period_open_ms(bar_ms, tz, session, CalendarPeriod::DAY) != bar_ms;
-    if (closing && period == CalendarPeriod::DAY) return day_end;
+    const auto [covered, closing] = labelled_session(bar_ms, tz, session);
+    if (closing && period == CalendarPeriod::DAY) return bar_ms;
     int64_t day_open = 0;
     int64_t day_close = 0;
     if (period == CalendarPeriod::DAY && wall_clock_day_bar(bar_ms, tz, session, day_open, day_close))
         return day_close;
-    const int64_t covered = session_covered_instant_ms(closing ? before : bar_ms, tz, session);
     const auto& unit = period == CalendarPeriod::DAY ? kDay : period == CalendarPeriod::WEEK ? kWeek : kMonth;
     if (const auto end = internal::TradingCalendarScope::listed_close(covered, unit, tz, session)) return *end;
     // A list that trades a Saturday or Sunday is read by the session's own
@@ -2803,7 +2814,10 @@ int64_t timeframe_time_close(int64_t bar_ms,
         // what a daily-or-higher chart reads: there that day's actual end.
         if (tf_is_daily_or_higher(chart_tf)) {
             if (cp >= CalendarPeriod::WEEK) {
-                if (const auto end = internal::TradingPeriod::dated_close(bar_ms, sym_tz, sym_session, cp))
+                // A stamp at midnight lies before the opening of its session. There the lists
+                // would still answer for the period of the day before.
+                const auto inside = labelled_session(bar_ms, sym_tz, sym_session).inside;
+                if (const auto end = internal::TradingPeriod::dated_close(inside, sym_tz, sym_session, cp))
                     return *end;
             }
             return chart_period_close_ms(bar_ms, sym_tz, sym_session, cp);
