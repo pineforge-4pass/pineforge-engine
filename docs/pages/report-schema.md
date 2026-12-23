@@ -448,13 +448,13 @@ strategy release for ordinary and selected runs. Cache counters require
 | `/diagnostics/cache_resident_bytes` | integer | Present only with the getter and a positive allocation bypass count, together with the bypass fields: current live command-cache control/slabs plus the ledger's fixed workspace, allocated private directory and entry pages, each counted once. Separate from arena claims and backing-file bytes. |
 | `/diagnostics/cache_bypass_reason` | string | Present only with a positive bypass count; exactly `"alloc_failed"`. |
 | `/diagnostics/allocation_bypass_count` | integer | Present only when greater than zero: the admitted run's total optional command-slab and ledger-directory/page allocation bypasses, including released command owners. Repeated reads of a sticky bypass do not add events. |
-| `/diagnostics/warnings` | array of objects | Present only when the getter returns a nonempty valid warning list. Each element has `code` (string) and `args` (object), in engine order. The first code is `request_timeframe_not_multiple`, with `input_tf` (feed timeframe string), `requested_tf` (requested timeframe string) and `sec_id` (integer site identity) in `args`. |
+| `/diagnostics/warnings` | array of objects | Present only when the getter returns a nonempty valid warning list. Each element has `code` (string) and `args` (object), in engine order. For `request_timeframe_not_multiple`, `args` holds `input_tf` (feed timeframe string), `requested_tf` (requested timeframe string) and `sec_id` (integer site identity). |
 | `/diagnostics/notes` | array of strings | Present only when there is something to say about the chart, in plain words. Today it has one sentence for a chart without a volume on any bar: volume is na there, and TradingView writes it only when the volume is shown on the chart. |
 
 The timeframe warning covers same-symbol `request.security` sites only;
 other-symbol sites have their own exact-timeframe rules. A site whose requested
 timeframe is empty at setup is not warned. The bare `run(bars, n)` overload
-configures no security surface, so there is nothing to warn about. Since 1.14.0,
+registers no requests, so it gives no timeframe warning. Since 1.14.0,
 the engine can use host-supplied bars for a higher fixed timeframe that is not
 a multiple of the chart timeframe. The warning still describes the requested
 timeframe's relationship to the evaluator's feed timeframe; providing native
@@ -485,6 +485,13 @@ the market trades on Sunday evening, write U in place of the comma:
 `1900-0745U0830-1320`. If the night before Monday trades on Friday evening, keep
 the comma and name the days: `1500-0500,0845-1346:23456`. A run reports this
 once, at its start; `args` holds `session` (string), the hours as written.
+
+`quantity_step_missing` appears once when a Pine strategy's default size after
+overrides is a percent of equity or a cash amount and the run has no quantity
+step. `args.default_qty_type` is `"percent_of_equity"` or `"cash"`. Without a
+step the engine cuts sizes down to six significant digits, so trade quantities
+can differ from a chart. Set `mincontract` in the container's `--syminfo` JSON
+file or set `qty_step` in C++ or C. Use `1` for whole units.
 
 An absent getter or an empty list leaves the report byte-identical to the earlier
 shape, with no `warnings` key. Unknown codes and their argument objects are

@@ -4120,14 +4120,25 @@ int multi_day_count(const std::string& tf) {
 }
 
 template <typename SecurityStates, typename Sites>
-void capture_security_timeframe_warnings(
+void capture_run_warnings(
         BacktestEngine& host, const std::string& symbol, const std::string& input_tf,
-        const SecurityStates& states, const Sites& pine_states, bool live, bool history_ticks) noexcept {
+        const SecurityStates& states, const Sites& pine_states, bool live, bool history_ticks,
+        QtyType default_qty_type) noexcept {
     try {
-        const auto input = native_calendar::parse_timeframe(input_tf);
-        if (!input) return;
         auto& consumer = NativeExecutionConsumer::bound(host);
-        // Both switches work on history only. Site -1 is below every request's.
+        // The run's grid includes a declared step of one. The book's fallback
+        // unit is not a declaration. Site -1 sorts before every request.
+        const auto* spec = consumer.state_spec();
+        if (spec && !spec->quantity_grid) {
+            if (default_qty_type == QtyType::PERCENT_OF_EQUITY)
+                consumer.record_run_warning(-1, "quantity_step_missing",
+                                            R"({"default_qty_type":"percent_of_equity"})");
+            else if (default_qty_type == QtyType::CASH)
+                consumer.record_run_warning(-1, "quantity_step_missing", R"({"default_qty_type":"cash"})");
+        }
+        const auto input = native_calendar::parse_timeframe(input_tf);
+        if (!input) return consumer.finish_run_warnings();
+        // Both switches work on history only.
         const auto declares = live ? ::pineforge::detail::strategy_module_symbol(
             host, "strategy_declares_bar_magnifier", PF_LINKED(strategy_declares_bar_magnifier)) : nullptr;
         if (declares && declares() == 1) consumer.record_run_warning(-1, "bar_magnifier_not_live", "{}");
@@ -4280,9 +4291,9 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     if (aux_security_feed_enabled()) security_input_tf_ = aux_security_input_tf_;
 #endif
     validate_security_timeframes(security_input_tf_);
-    capture_security_timeframe_warnings(*this, syminfo_.tickerid, security_input_tf_, security_eval_states_,
-                                        pine_security_states_, scheduler_.retains_stream(),
-                                        config_.calc_on_every_history_tick);
+    capture_run_warnings(*this, syminfo_.tickerid, security_input_tf_, security_eval_states_,
+                         pine_security_states_, scheduler_.retains_stream(),
+                         config_.calc_on_every_history_tick, static_cast<QtyType>(config_.default_qty_type));
     // An explicit request origin overrides the one set from the full feed.
     std::optional<int64_t> start;
     const double stated = get_syminfo_metadata("security_range_start_ms");

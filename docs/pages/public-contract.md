@@ -216,6 +216,14 @@ site in a run, so a run names the first such request. Generated
 `strategy_convert_identity_or_warn` also record this code when they cannot
 read a rate. Each such call site has its own warning identity below -1.
 
+`quantity_step_missing` appears once per historical or live run at site -1
+when the Pine strategy's default size after overrides is a percent of equity
+or a cash amount and the run has no quantity step. Its only argument,
+`default_qty_type`, is `"percent_of_equity"` or `"cash"`. An individual
+order's size does not affect this warning. Supply the instrument's step as
+`mincontract` in the container's `--syminfo` file or as `qty_step` with
+`set_syminfo_metadata` in C++ or #strategy_set_syminfo_metadata in C.
+
 The accessor returns
 `[]` before a run and after a later
 attempt refused before admission, while live-stream warnings remain readable.

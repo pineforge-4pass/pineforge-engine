@@ -84,6 +84,13 @@ preserves unknown warning codes and their arguments. Older libraries and
 runs without warnings keep the earlier report shape and bytes. These warnings
 do not enter sink records or fingerprints.
 
+`quantity_step_missing` appears once if the strategy defaults to a percent of
+equity or a cash amount after overrides and the run has no quantity step.
+`args.default_qty_type` is `"percent_of_equity"` or `"cash"`. Without a step,
+sizes keep six significant digits and can differ from the chart. Give the
+instrument's step in the `--syminfo` JSON file, for example `{"mincontract":0.001}`
+or `{"mincontract":1}` for whole units. An explicit `qty_step` takes precedence.
+
 The marker records the checked host profile and successful native admission.
 It is not independent OS jail proof or a fresh backend query at report time;
 off Linux admission accepts any attached arena. Neither arena sizes nor

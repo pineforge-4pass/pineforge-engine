@@ -490,6 +490,85 @@ void session_days_live() {
     require(host.stream_end(), "stream did not end");
 }
 
+constexpr const char* percent_warning =
+    R"([{"args":{"default_qty_type":"percent_of_equity"},"code":"quantity_step_missing"}])";
+constexpr const char* cash_warning =
+    R"([{"args":{"default_qty_type":"cash"},"code":"quantity_step_missing"}])";
+
+class SizingHost final : public source::PineStrategyHost {
+public:
+    explicit SizingHost(QtyType kind) {
+        source::PineStrategyConfig config;
+        config.default_qty_type = static_cast<int>(kind);
+        config.default_qty_value = kind == QtyType::CASH ? 1000 : 10;
+        configure_pine_strategy(config);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ % 4 == 0) strategy_entry("L", true);
+        if (bar_index_ % 4 == 2) strategy_close("L");
+    }
+};
+
+void quantity_step(QtyType kind, double step, const char* expected) {
+    SizingHost host(kind);
+    if (step > 0) host.set_syminfo_metadata("qty_step", step);
+    const auto bars = tape(24);
+    // The plain run registers no requests. Several trades share one declaration.
+    host.run(bars.data(), static_cast<int>(bars.size()));
+    require(host.last_run_status() == 0 && host.trade_count() > 1,
+            "expected several trades: " + host.last_error());
+    const auto observed = warnings(host);
+    require(observed.text == expected, "expected " + std::string(expected) + ", got " + observed.text);
+}
+
+void quantity_override(QtyType declared, QtyType effective, const char* expected) {
+    SizingHost host(declared);
+    source::StrategyOverrides settings;
+    settings.default_qty_type = static_cast<int>(effective);
+    settings.default_qty_value = 5;
+    const auto bars = tape(24);
+    host.run(bars.data(), static_cast<int>(bars.size()), "60", "60", {}, SymInfo{}, &settings);
+    require(host.last_run_status() == 0 && host.last_error().empty(),
+            "run with overrides failed: " + host.last_error());
+    const auto observed = warnings(host);
+    require(observed.text == expected, "expected " + std::string(expected) + ", got " + observed.text);
+}
+
+void quantity_step_live() {
+    SizingHost host(QtyType::CASH);
+    const auto bars = tape(9);
+    require(host.stream_begin(bars.data(), 8, "60", "60"),
+            "stream begin failed: " + host.last_error());
+    const auto first = warnings(host);
+    require(first.text == cash_warning, "stream start gave " + first.text);
+    require(host.stream_push_bar(bars.back()) && host.stream_is_realtime(),
+            "live bar was refused: " + host.last_error());
+    const auto next = warnings(host);
+    require(next.text == cash_warning, "a live bar later gave " + next.text);
+    require(host.stream_end(), "stream did not end");
+}
+
+void native_without_quantity_step() {
+    struct Host final : NativeStrategyHost {
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+    } host;
+    NativeRunSpec spec;
+    spec.identity = {"native sizing", 1};
+    spec.input_tf = spec.script_tf = "60";
+    spec.timezone = "UTC";
+    spec.session = "24x7";
+    spec.tickerid = "sample";
+    spec.initial_capital = 10000;
+    spec.point_value = spec.account_fx = 1;
+    spec.price_tick = 0.01;
+    require(host.configure_native(spec).status == NativeSetupStatus::Applied, "native setup refused");
+    const auto bars = tape(2);
+    host.run(bars.data(), static_cast<int>(bars.size()));
+    require(host.native_state().kind == NativeLifecycleKind::Completed, host.last_error());
+    expect_count(warnings(host), 0);
+}
+
 class UnboundQueryHost final : public BacktestEngine {
 public:
     UnboundQueryHost() : BacktestEngine(NativeConsumerBindTag{}) {
@@ -556,6 +635,17 @@ int main(int argc, char** argv) {
         {"refused_attempt", refused_attempt}, {"live_stream", live_stream},
         {"session_days", session_days}, {"session_days_each_run", session_days_each_run},
         {"session_days_live", session_days_live},
+        {"percent_without_step", [] { quantity_step(QtyType::PERCENT_OF_EQUITY, 0, percent_warning); }},
+        {"cash_without_step", [] { quantity_step(QtyType::CASH, 0, cash_warning); }},
+        {"fractional_step", [] { quantity_step(QtyType::PERCENT_OF_EQUITY, 0.001, "[]"); }},
+        {"whole_step", [] { quantity_step(QtyType::CASH, 1, "[]"); }},
+        {"fixed_without_step", [] { quantity_step(QtyType::FIXED, 0, "[]"); }},
+        {"override_to_percent", [] {
+            quantity_override(QtyType::FIXED, QtyType::PERCENT_OF_EQUITY, percent_warning);
+        }},
+        {"override_to_fixed", [] { quantity_override(QtyType::PERCENT_OF_EQUITY, QtyType::FIXED, "[]"); }},
+        {"quantity_step_live", quantity_step_live},
+        {"native_without_quantity_step", native_without_quantity_step},
         {"c_contract", c_contract},
     };
     int failures = 0;

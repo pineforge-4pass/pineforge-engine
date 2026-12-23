@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (2.0.0)
 
+- Added: a run warns once, `quantity_step_missing`, when the strategy sizes its orders in percent of equity or in cash and the run names no quantity step. Without one a size keeps six digits, and the trades can differ from a chart in the last digits.
 - Runs also write engine_trades_full.csv: the trade list with prices, quantities and money values at full precision.
 - Added: `scripts/run_strategy.py` takes a symbol's days off and short days from `inputs.json`, as `session_holidays` and `session_corrections` in `runtime_overrides`, in the forms of the `--syminfo` file. It ignored these names before. A list or a date that cannot be used stops the run.
 - Changed: a comparison without a recorded range begins at the first bar of the price file and runs once. When the strategy enters before the first trade of the list it is compared with, the runner says so. To begin later, declare `ohlcv_start_ms` in `inputs.json`; the runner's usage example shows this instead of `--disable-trading-before-window`.

@@ -455,3 +455,24 @@ def test_native_engine_reports_hours_that_name_no_days(tmp_path):
     assert status == 0, stdout.getvalue()
     assert json.loads(stdout.getvalue())["diagnostics"].get("warnings") == [
         {"args": {"session": hours}, "code": "session_days_not_named"}]
+
+
+@pytest.mark.parametrize("facts", [{}, {"mincontract": 1}], ids=["missing", "whole-unit"])
+def test_native_engine_reports_missing_quantity_step(tmp_path, facts):
+    # The strategy declares percent of equity even when the entry supplies its own units.
+    syminfo = tmp_path / "syminfo.json"
+    syminfo.write_text(json.dumps(facts), encoding="utf-8")
+    with contextlib.redirect_stdout(io.StringIO()) as stdout:
+        status = run_json.main([
+            "--so", os.environ["PINEFORGE_ENTRY_PERCENT_LIBRARY"],
+            "--ohlcv", str(csv_file(tmp_path, step=3_600_000)),
+            "--input-tf", "60", "--script-tf", "60", "--syminfo", str(syminfo),
+            "--inputs", json.dumps({"Quantity": "2"}),
+        ])
+    assert status == 0, stdout.getvalue()
+    diagnostics = json.loads(stdout.getvalue())["diagnostics"]
+    if "mincontract" in facts:
+        assert "warnings" not in diagnostics
+    else:
+        assert diagnostics.get("warnings") == [
+            {"args": {"default_qty_type": "percent_of_equity"}, "code": "quantity_step_missing"}]
