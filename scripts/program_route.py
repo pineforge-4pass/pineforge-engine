@@ -42,9 +42,10 @@ CARRIED = frozenset({
     "request_feed_before_ms", "native_security_feeds", "probe_requests", "magnifier_chart",
     "loop_timing",
 })
-# A keyword that sets nothing: it only names the file behind another keyword,
-# and that keyword is refused when it is in use.
-SETS_NOTHING = frozenset({"account_currency_fx_source_sha256"})
+# A keyword that sets nothing by itself: the file behind the exchange rates, and
+# the chart's bars that daily rates begin with. Those rates are refused when
+# they are in use.
+SETS_NOTHING = frozenset({"account_currency_fx_source_sha256", "chart_opens"})
 DISTRIBUTIONS = {"UNIFORM", "COSINE", "TRIANGLE", "ENDPOINTS", "FRONT_LOADED", "BACK_LOADED"}
 QUOTE_KEYS = ("report_terminal_quote_time_ms", "report_terminal_quote_close")
 # Symbol fact -> its key in the feed index.
