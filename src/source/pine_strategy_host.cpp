@@ -4484,10 +4484,20 @@ bool source::PineStrategyHost::scheduler_feed_security_input(
     // A live bar knows only the period so far, also of one that the warmup read to its end.
     if (historical_security_lookahead_projection_active_ && scheduler_.retains_stream() && !stream_warmup_mode_)
         clear_historical_security_lookahead_projections();
+    // Nearly every bar only joins the bucket of a request, or is only counted. The last
+    // whole step said how far that goes, and it stands as long as the calendar can't
+    // answer otherwise. One look at that serves all the requests, so what they have
+    // settled rests on one mark.
+    const auto rests_on = [&](const internal::CalendarMark& calendar) {
+        if (calendar.generation && calendar == slice_calendar_) return;
+        slice_calendar_ = calendar;
+        for (auto& request : request_inputs_) request.stepped = false;
+    };
+    bool looked = false;  // a request's expression can change what the calendar reads
     for (auto& state : security_eval_states_) {
-        const auto& pine = pine_security_state(state.sec_id);
-        if (begins_chart_bar) begin_request_chart_bar(state, bar.timestamp);
-        if (begins_chart_bar && (pine.calling_open_latches_first || pine.calling_close_completes_partial)) {
+        const auto* const pine = begins_chart_bar ? &pine_security_state(state.sec_id) : nullptr;
+        if (pine) begin_request_chart_bar(state, bar.timestamp);
+        if (pine && (pine->calling_open_latches_first || pine->calling_close_completes_partial)) {
             // The chart's own bar can be stamped before its session opens.
             chart_open_ms = detail::run_consumer(*this).chart_open_for(chart_open_ms);
             // A chart bar of several days is dated by the first of them that traded.
@@ -4497,8 +4507,25 @@ bool source::PineStrategyHost::scheduler_feed_security_input(
             // A live chart bar can take more rows after the script has read it.
             release_held_request_rows(state);
             begin_request_slice(state, state.aggregator.bucket_open_ms(bar.timestamp), chart_open_ms);
+            looked = false;
+        }
+        auto& request = request_inputs(state);
+        if (request.stepped && bar.timestamp < request.settled_until()) {
+            if (!std::exchange(looked, true)) {
+                const auto trading_days = scoped_trading_days();
+                const detail::RequestedDayPartitionScope chart_days(
+                    NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
+                    chart_dates_requests(trading_days, bar.timestamp));
+                rests_on(internal::TradingCalendarScope::mark(symbol_calendar_));
+            }
+            if (request.stepped
+                && feed_settled_input(state, request, bar, calling_bar_complete, next_input_ms)) continue;
         }
         feed_request_row(state, bar, calling_bar_complete, next_input_ms);
+        looked = false;
+        if (!request.stepped) continue;
+        rests_on(request.periods.mark);
+        request.stepped = true;
     }
     return false;
 }

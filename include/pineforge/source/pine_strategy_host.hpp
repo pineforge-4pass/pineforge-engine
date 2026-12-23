@@ -1888,17 +1888,20 @@ private:
     void pine_feed_security_eval_state(SecurityEvalState& state, const Bar& input_bar,
                                        bool calling_bar_complete, std::optional<int64_t> next_ms,
                                        std::optional<int64_t> close_ms = std::nullopt, bool input_runs = false);
+    // Whether a request steps by the days of the chart's own bars at `ms`.
+    bool chart_dates_requests(const internal::TradingCalendarScope& trading_days, int64_t ms) const;
     // What the calendar answered for the last inputs of a request, and what
     // holds for all the finer bars of one chart bar.
     struct RequestInputs {
-        // What a whole step has settled for the chart bar's later bars, up to `rest_until`:
-        // each asks for itself, is only counted, joins an array's rows, or does nothing.
+        // What a whole step has settled for the bars that follow, up to `rest_until`: each
+        // asks for itself, is only counted, joins an array's rows, or does nothing. For
+        // finer bars it ends with the chart bar in any case.
         enum class Rest { ask, count, collect, nothing };
 
         internal::KeptPeriods periods;
         PineSecurityEvalState* site = nullptr;
         bool served = false;   // the bars that come now are this request's
-        bool stepped = false;  // it took a whole step for this chart bar
+        bool stepped = false;  // the last whole step got as far as `periods`, and they still stand
         Rest rest = Rest::ask;
         std::int64_t rest_until = 0;
         std::optional<bool> reads_periods;  // reads_request_periods, one answer for the run
@@ -1906,6 +1909,12 @@ private:
         // and up to when that stands for later chart bars.
         int64_t opening = 0, opening_until = std::numeric_limits<int64_t>::min();
         int64_t chart_row_ms = std::numeric_limits<int64_t>::min();  // the chart bar's first row
+
+        // A bar from here on takes a whole step in any case.
+        int64_t settled_until() const {
+            if (rest != Rest::ask) return rest_until;
+            return site->lookahead_on ? std::numeric_limits<int64_t>::min() : periods.merges.until;
+        }
     };
     RequestInputs& request_inputs(const SecurityEvalState& state) {
         const auto at = static_cast<std::size_t>(&state - security_eval_states_.data());
@@ -1936,7 +1945,8 @@ private:
     void clear_gapped_request(const SecurityEvalState& state, const PineSecurityEvalState& pine) {
         if (pine.gaps_on && !pine.calling_close_completes_partial) clear_security(state.sec_id);
     }
-    // merge_request_input for a later bar of a chart bar, with all that an earlier one has settled.
+    // merge_request_input for a later bar of a chart bar, or for the chart's next one, with
+    // all that an earlier one has settled.
     bool feed_settled_input(SecurityEvalState& state, const RequestInputs& request, const Bar& bar,
                             bool calling_bar_complete, std::optional<int64_t> next) {
         switch (request.rest) {
@@ -2291,8 +2301,8 @@ protected:
     // One for each of security_eval_states_, empty when a run begins. Losing
     // them asks the calendar again.
     std::vector<RequestInputs> request_inputs_;
-    // What the calendar's answers rested on when the last chart bar took its
-    // finer bars.
+    // What the calendar's answers rested on when the last chart bar, or its
+    // finer bars, went to the requests.
     internal::CalendarMark slice_calendar_;
     // Lane XSYM-D: other symbols' data, installed before a run
     // (strategy_set_symbol_feed / _column / _facts, strategy_set_recorded_series)

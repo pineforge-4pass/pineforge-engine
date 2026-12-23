@@ -801,6 +801,8 @@ void PineStrategyHost::read_projected_periods(
 
 void PineStrategyHost::clear_historical_security_lookahead_projections() {
     historical_security_lookahead_projection_active_ = false;
+    // A request that only counts its inputs does so up to the end of such a period.
+    for (auto& request : request_inputs_) request.stepped = false;
     for (auto& entry : pine_security_states_) {
         entry.second.historical_projections = {};
         entry.second.historical_projection_cursor = 0;

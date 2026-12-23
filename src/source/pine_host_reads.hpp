@@ -356,6 +356,8 @@ extern thread_local bool force_static_delivery_setter_for_test;
 // Ordered site lookups made by security_lower_tf_sub_bar_index.
 extern thread_local std::uint64_t lower_tf_index_lookups_for_test;
 extern thread_local bool force_lower_tf_index_lookup_for_test;
+// Bars that a request took with a whole step.
+extern thread_local std::uint64_t request_steps_for_test;
 #endif
 
 // The chart's native day partition around one requested evaluation of the

@@ -382,10 +382,6 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             // most bars ask it nothing.
             if (feed_settled_input(state, request, aux_bar, calling_bar_complete, next)) continue;
             feed_request_row(state, aux_bar, calling_bar_complete, next, close);
-            // Array elements belong to the chart slice only. A row that is held back
-            // took no step, and the next one waits behind it.
-            request.stepped = !request.site->lower_tf_array_requested
-                && request.site->deferred_aux.empty() && request.periods.mark.generation != 0;
         }
     }
 

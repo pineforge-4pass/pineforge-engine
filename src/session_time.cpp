@@ -3325,6 +3325,8 @@ internal::CalendarMark internal::TradingCalendarScope::mark(const TradingSession
     const auto* clock = trading_calendar;
     const auto* symbol = clock ? clock->symbol_ : nullptr;
     const auto* openings = clock ? clock->openings_ : nullptr;
+    // Without an entry they answer as if nobody had looked for any.
+    if (openings && openings->holidays.empty() && openings->weekends.empty()) openings = nullptr;
     const auto* served = clock ? clock->daily_ : nullptr;
     const auto* chart = active_native_day_partition();
     return {tz_util::ZoneRestoreScope::calendar_generation(),

@@ -1,7 +1,8 @@
 // A request with lookahead holds the periods around the present bar: the
 // present one, the next one and the entry of a forming last bar. The number it
 // holds must not grow with the number of periods in the run, and every bar must
-// still read its own period, also when a finer feed cuts the chart's bars.
+// still read its own period, also when a finer feed cuts the chart's bars. After
+// the last bar that the script runs on none is held, and inputs can still come.
 
 #include <pineforge/bar.hpp>
 #include <pineforge/na.hpp>
@@ -29,6 +30,7 @@ int failures = 0;
 class LookaheadHost final : public source::PineStrategyHost {
 public:
     std::size_t most_held = 0;
+    std::size_t behind = 0;  // evaluations since the last bar of the script
     std::vector<double> reads;
 
     LookaheadHost() {
@@ -47,11 +49,13 @@ public:
 
     void evaluate_security(int, const Bar& bar, bool) override {
         count();
+        ++behind;
         visible_ = bar.close;
     }
 
     void on_source_bar(const Bar&) override {
         count();
+        behind = 0;
         reads.push_back(visible_);
     }
 
@@ -155,9 +159,30 @@ void run_beside_finer_feed(bool lent) {
                 kMostHeld);
 }
 
+// The chart's last bar has two of its four inputs, so the script doesn't run on
+// it, and the run has let go of the periods. The request still takes both inputs
+// one by one: with lookahead it shows a period that grows with each of them.
+void run_behind_last_bar() {
+    constexpr std::size_t kWhole = 99, kInputs = 4, kLeft = 2;
+    std::vector<Bar> bars;
+    for (std::size_t i = 0; i < kWhole * kInputs + kLeft; ++i) {
+        const double close = 100.0 + static_cast<double>(i);
+        bars.push_back(Bar{close - 0.5, close + 1.0, close - 1.0, close, 10.0,
+                           kStartMs + static_cast<std::int64_t>(i * 15) * kMinuteMs});
+    }
+    LookaheadHost host;
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "60");
+    const bool right = host.last_error().empty() && host.reads.size() == kWhole && host.behind == kLeft;
+    if (!right) ++failures;
+    std::printf("%s unfinished last bar: %zu bars of the script, expected %zu, then %zu evaluations, "
+                "expected %zu; %s\n", right ? "ok  " : "FAIL", host.reads.size(), kWhole, host.behind,
+                kLeft, host.last_error().c_str());
+}
+
 }  // namespace
 
 int main() {
+    run_behind_last_bar();
     for (const bool forming : {false, true}) {
         run(100, forming);
         run(5000, forming);

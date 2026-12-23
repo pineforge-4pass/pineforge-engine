@@ -651,6 +651,8 @@ void source::PineStrategyHost::feed_request_row(
         SecurityEvalState& state, const Bar& row, bool calling_bar_complete,
         std::optional<std::int64_t> next_ms, std::optional<std::int64_t> close_ms) {
     PineSecurityEvalState& pine = pine_security_state(state.sec_id);
+    // A row that is held back takes no step, and the next one waits behind it.
+    request_inputs(state).stepped = false;
     // The first trade only begins its input. A request with lookahead shows it
     // from now on, any other one takes the input once, when it is over.
     const bool input_runs = scheduler_.input_is_observed_ticks();
@@ -731,6 +733,8 @@ void source::PineStrategyHost::release_held_request_rows(SecurityEvalState& stat
             d.chart_caller != 0 ? d.chart_caller : request_active_chart_caller_);
         pine_feed_security_eval_state(state, d.bar, d.calling_bar_complete, d.next_input_ms, close);
     }
+    // The next row can be held back again, so it doesn't rest on the steps of these.
+    request_inputs(state).stepped = false;
 }
 
 int source::PineStrategyHost::chart_bars_asked_for(
@@ -1316,20 +1320,31 @@ std::size_t source::PineStrategyHost::publish_lower_tf_range(
     return consumed;
 }
 
+#ifndef NDEBUG
+thread_local std::uint64_t source::detail::request_steps_for_test = 0;
+#endif
+
+// The chart day partition holds while a request of the chart's own symbol is cut, fed and
+// completed only when the chart's own bars date it (no "D" feed) or the session is night
+// window first.
+bool source::PineStrategyHost::chart_dates_requests(
+        const internal::TradingCalendarScope& trading_days, int64_t ms) const {
+    return !foreign_context_ && (!trading_days.daily_feed()
+        || session_grid_policy::night_leg_first(chart_day_partition_.session, chart_day_partition_.tz, ms));
+}
+
 void source::PineStrategyHost::pine_feed_security_eval_state(
         SecurityEvalState& state, const Bar& input_bar,
         bool calling_bar_complete, std::optional<int64_t> next_ms,
         std::optional<int64_t> close_ms, bool input_runs) {
-    // The chart day partition holds while a request of the chart's own symbol is cut, fed and
-    // completed below only when the chart's own bars date it (no "D" feed) or the session is night
-    // window first. The trading dates for the request come from its own symbol.
+#ifndef NDEBUG
+    ++detail::request_steps_for_test;
+#endif
+    // The trading dates for the request come from its own symbol.
     const auto trading_days = scoped_trading_days(state.aggregator.calendar_period() == CalendarPeriod::DAY);
-    const bool bar_dated_days = foreign_context_ == nullptr && !trading_days.daily_feed();
     const detail::RequestedDayPartitionScope chart_days(
         NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
-        bar_dated_days || (foreign_context_ == nullptr
-                           && session_grid_policy::night_leg_first(chart_day_partition_.session,
-                               chart_day_partition_.tz, input_bar.timestamp)));
+        chart_dates_requests(trading_days, input_bar.timestamp));
     PineSecurityEvalState& pine = pine_security_state(state.sec_id);
     // No bar of the requested timeframe is loaded (no_loaded_bars): the
     // site is never evaluated, so it and its TA read na throughout. An
@@ -1340,8 +1355,11 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     using Rest = RequestInputs::Rest;
     auto& request = request_inputs(state);
     request.site = &pine;
+    request.stepped = false;
     request.rest = Rest::ask;
     request.rest_until = std::numeric_limits<int64_t>::max();
+    // Up to when the hours hold every bar of the chart, where the request asks that.
+    int64_t open_until = std::numeric_limits<int64_t>::max();
     const bool chart_input = !scheduler_uses_aux_security_feed()
         && !NativeExecutionConsumer::bound(*this).joins_input();
     // The previous contributor must see the next held chart opening,
@@ -1359,7 +1377,11 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
             if (close_ms) request.rest = Rest::nothing;
             return;
         }
-        if (chart_input && !close_ms && next_ms && !held(*next_ms)) {
+        const bool own_bars = chart_input && !close_ms;
+        if (own_bars)
+            open_until = internal::TradingCalendarScope::chart_open_until(
+                input_bar.timestamp, syminfo_.timezone, syminfo_.session);
+        if (own_bars && next_ms && !held(*next_ms)) {
             const auto bars = scheduler_.retained_input();
             auto it = std::upper_bound(bars.begin(), bars.end(), *next_ms,
                 [](int64_t at, const Bar& row) { return at < row.timestamp; });
@@ -1380,6 +1402,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // Most inputs only merge. The last whole step said how far that goes, and
     // it stands as long as the calendar can't answer otherwise.
     request.periods.under(internal::TradingCalendarScope::mark(symbol_calendar_));
+    request.stepped = request.periods.mark.generation != 0;
     if (merge_request_input(state, request, input_bar, calling_bar_complete, next_ms)) return;
     // Another step can still go on with the merge alone in place of its questions.
     const bool joins = joins_bucket(state, request, input_bar, next_ms);
@@ -1513,7 +1536,10 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         });
         state.feed_count += static_cast<std::int64_t>(rows);
         // The chart bar's first row has read them all.
-        if (state.feed_count) request.rest = Rest::nothing;
+        if (state.feed_count) {
+            request.rest = Rest::nothing;
+            request.rest_until = chart->next_period_open_ms;
+        }
         return;
     }
 
@@ -1559,10 +1585,10 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // The live bars of a run go on from those of its warmup, so the aggregator takes these too.
     if (read_ahead && !scheduler_.retains_stream()) {
         read_final();
-        // The chart bar's later inputs are only counted. In a forming period one can move the value.
+        // Up to the next period the later inputs are only counted.
         const auto& held = pine.historical_projections;
         if (!outside_request_data(input_bar.timestamp)) request.rest = Rest::count;
-        if (held.size() > 1 && !held.front().is_complete) request.rest_until = held[1].first_child_ms;
+        request.rest_until = held.size() > 1 ? std::min(open_until, held[1].first_child_ms) : open_until;
         return;
     }
 
@@ -1575,6 +1601,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         : aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
             next_ms, close_ms, !pine.lookahead_on, symbol_calendar_, syminfo_.timezone, syminfo_.session,
             open_is_held, &request.periods);
+    ab.merges.until = std::min(ab.merges.until, open_until);
     if (!pine.lookahead_on)
         NativeExecutionConsumer::bound(*this).note_late_end(*this, state.sec_id, state.tf, state.aggregator,
                                                             ab, input_bar.timestamp);

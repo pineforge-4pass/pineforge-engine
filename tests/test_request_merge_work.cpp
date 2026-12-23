@@ -1,6 +1,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "../src/native_execution_consumer.hpp"
+#include "../src/source/pine_host_reads.hpp"
 #include "../src/timezone.hpp"
 
 #include <cstdint>
@@ -15,8 +16,9 @@
 // questions than five-minute bars of the same hours, whether or not the symbol has
 // a list of trading days or trades in the evening before each of them, and with
 // lookahead as without it. That goes too for the bars of a month that began before
-// the data, which the request leaves out, and for a request with lookahead that reads
-// ahead in the chart's own bars. The dates and prices are made up.
+// the data, which the request leaves out, and for a request that reads the chart's
+// own bars, or reads ahead in them. The bars between the edges don't take the whole
+// step either. The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -29,7 +31,7 @@ constexpr int dusk = 17 * 60, night = 25 * 60;      // on the trading day before
 constexpr int weeks = 2, friday = -3;               // the first day of the month, before the chart
 
 struct Asked {
-    std::uint64_t texts = 0, searches = 0, lookups = 0;
+    std::uint64_t texts = 0, searches = 0, lookups = 0, steps = 0;
 };
 
 // When a request reads a period: once it has ended, or whole with its first bar,
@@ -59,7 +61,7 @@ private:
     }
     void on_source_bar(const Bar&) override {
         asked.push_back({Scope::timeframes_read_for_test, Scope::days_searched_for_test,
-                         Scope::calendar_lookups_for_test});
+                         Scope::calendar_lookups_for_test, source::detail::request_steps_for_test});
     }
 
     const char* const request_;
@@ -127,7 +129,8 @@ std::optional<Asked> run(const Request& request, int minutes) {
         return std::nullopt;
     }
     const auto &first = host.asked.front(), &last = host.asked.back();
-    return Asked{last.texts - first.texts, last.searches - first.searches, last.lookups - first.lookups};
+    return Asked{last.texts - first.texts, last.searches - first.searches, last.lookups - first.lookups,
+                 last.steps - first.steps};
 }
 
 std::optional<std::int64_t> next_open(const void* bars, std::size_t position) {
@@ -159,12 +162,15 @@ int main() {
     constexpr struct { const char* name; Reads reads; bool own; } ways[] = {
         {"", Reads::ended, false}, {", with lookahead", Reads::whole, false},
         {", with lookahead and gaps", Reads::gapped, false},
+        {", from the chart's bars", Reads::ended, true},
         {", with lookahead in the chart's bars", Reads::whole, true}};
     constexpr struct { const char* name; bool listed, evenings; } symbols[] = {
         {"", true, false}, {", no list", false, false}, {", no list, with evenings", false, true}};
     bool ok = true;
     for (const auto& [symbol, listed, evenings] : symbols) {
         for (const auto& [name, reads, own] : ways) {
+            // Without a list the kernel feeds such a request itself.
+            if (own && reads == Reads::ended && !listed) continue;
             for (const auto& [timeframe, plain, with_evenings] : requests) {
                 const int periods = evenings ? with_evenings : plain;
                 if (periods < 0) continue;
@@ -175,12 +181,13 @@ int main() {
                     continue;
                 }
                 const bool same = one->texts <= five->texts && one->searches <= five->searches
-                    && one->lookups <= five->lookups;
+                    && one->lookups <= five->lookups && one->steps <= five->steps;
                 (same ? std::cout : std::cerr)
                     << (same ? "" : "FAIL ") << timeframe << symbol << name
-                    << ": texts read, days searched and calendars looked up: "
-                    << five->texts << ", " << five->searches << ", " << five->lookups << " with bars of five minutes, "
-                    << one->texts << ", " << one->searches << ", " << one->lookups << " with bars of one, expected no more\n";
+                    << ": texts read, days searched, calendars looked up and whole steps: "
+                    << five->texts << ", " << five->searches << ", " << five->lookups << ", " << five->steps
+                    << " with bars of five minutes, " << one->texts << ", " << one->searches << ", " << one->lookups
+                    << ", " << one->steps << " with bars of one, expected no more\n";
                 ok = ok && same;
             }
         }

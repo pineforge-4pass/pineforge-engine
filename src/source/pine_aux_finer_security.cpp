@@ -178,8 +178,6 @@ void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_i
             if (!request.served) continue;
             if (feed_settled_input(state, request, bar, i + 1 == end, next)) continue;
             feed_request_row(state, bar, i + 1 == end, next, close);
-            // A row that is held back took no step, and the next one waits behind it.
-            request.stepped = request.site->deferred_aux.empty() && request.periods.mark.generation != 0;
         }
     }
 }
