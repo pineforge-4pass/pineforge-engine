@@ -47937,6 +47937,44 @@
   },
   {
    "file": "src/source/pine_scheduler_native.cpp",
+   "symbol": "joined_",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "namespace #1",
+    "class DaysByHours final : public TimeframeAggregator :: PeriodSource #1",
+    "public : DaysByHours ( const OwnedAllocator < DaysByHours > & allocation , const SymInfo & symbol , const native_calendar :: Timeframe & day , const internal :: EarlyOpenings * openings ) : allocation_ ( allocation ) , timezone_ ( symbol . timezone ) , session_ ( symbol . session ) , day_ ( day ) #1",
+    "for ( const auto & traded : openings -> holidays ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "joined_ . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_scheduler_native.cpp",
+   "symbol": "timezone_",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "namespace #1",
+    "class DaysByHours final : public TimeframeAggregator :: PeriodSource #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_scheduler_native.cpp",
+   "symbol": "joined_",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "namespace #1",
+    "class DaysByHours final : public TimeframeAggregator :: PeriodSource #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: pair < std :: int64_t , std :: int64_t > >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_scheduler_native.cpp",
    "symbol": "input_script_cursor",
    "scope": [
     "namespace pineforge :: source #1",

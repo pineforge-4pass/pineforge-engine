@@ -2262,7 +2262,10 @@ class RealTree(unittest.TestCase):
         # indicators with a length that can change, the texts of a ticker, the pairs of
         # currencies and the rows and days that a run still needs: U3014 to U3135 come, and
         # twenty-four entries go.
-        expected_open = 1999
+        # expectation corrected: 1999 -> 2001, because of the openings of traded days off that a
+        # daily chart made from shorter rows keeps, and of its time zone and hours: U3136 to
+        # U3137 come.
+        expected_open = 2001
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
