@@ -702,15 +702,15 @@ void PineScheduler::input(
     // end. A cursor boundary completes the predecessor, not this input's bar.
     const bool calling_bar_complete = context.completes_script_interval
         || (retained_input && input_script_cursor && flags.complete != 0U && flags.boundary == 0U);
-    // A clipped close can already have published its last child while
-    // the chart callback still waits for the next open to seal the bar.
-    // Behind the retained inputs only the run knows that a chart bar waits.
+    // Only the run knows whether the chart bar before this input still waits for its calculation.
+    // The input would wait for that, too. A period that opened before the chart's first bar is no
+    // bar and never calculates, so nothing may wait for it.
+    // The ends of the rows don't tell. A day that opens on Friday evening and ends on Monday can
+    // wait until the next evening's first row comes, and a request must not take that row before
+    // the day has calculated: with lookahead on it would show the wrong evening.
     const bool boundary = prior_input_script_open_ms_ != std::numeric_limits<std::int64_t>::min()
         && prior_input_script_open_ms_ != context.script_interval.open_ms
-        && (retained_input
-            ? (flags.boundary != 0U || awaiting_legacy_script_open_ms_ == prior_input_script_open_ms_)
-                && (!current_script_bar_valid_ || current_script_bar_.timestamp < prior_input_script_open_ms_)
-            : detail::run_consumer(host).script_waits(context.script_interval.open_ms));
+        && detail::run_consumer(host).script_waits(context.script_interval.open_ms);
     if (host.scheduler_feed_security_input(
             bar, context.script_interval.open_ms,
             prior_input_script_open_ms_ != context.script_interval.open_ms,
