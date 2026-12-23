@@ -107,11 +107,11 @@ void c6b_battery() {
     row("c6b_preset_percent_below", fmt1("{0,number,percent}", std::nextafter(0.125, 0.0)),
         "12%");
     // expectation corrected: 13% -> 12%, because str.format rounds a half to the even digit.
-    // Recorded on TradingView for a pattern (message_zeros below); here derived from it.
+    // Recorded on TradingView (2026-12-23), from a number of a running script.
     row("c6b_preset_percent_tie", fmt1("{0,number,percent}", 0.125), "12%");
     row("c6b_currency_below", fmt1("{0,number,currency}", std::nextafter(1.005, 0.0)), "$1.00");
     // expectation corrected: $1.01 -> $1.00, because the double 1.005 is 1.00499999999999989...
-    // The code generator's page on number text says that str.format rounds the exact value.
+    // Recorded on TradingView (2026-12-23), from a number of a running script.
     row("c6b_currency_tie", fmt1("{0,number,currency}", 1.005), "$1.00");
     row("c6b_currency_negative", fmt1("{0,number,currency}", -1234.567), "-$1,234.57");
     // expectation corrected: 1K, 1.01K, 1.01K -> 1.005K, because "volume" writes three places.
@@ -123,9 +123,8 @@ void c6b_battery() {
     row("c6b_volume_trillion", str_tostring(1e12, "volume"), "1T");
     row("c6b_format_grouped", fmt1("{0}", 1234.56789), "1,234.568");
     row("c6b_nan", str_tostring(nan, "#.##"), "NaN");
-    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    // Recorded on TradingView (2026-12-23), from numbers of a running script.
     row("c6b_positive_inf", str_tostring(inf, "#.##"), "NaN");
-    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
     row("c6b_negative_inf", str_tostring(-inf, "#.##"), "NaN");
     // O1: the negative division prints NaN in the default format.
     const double close = 37.0;
@@ -338,6 +337,19 @@ void volume_rows() {
     row("volume_next_unit_not_yet", str_tostring(999999.9, "volume"), "1000K");
     row("volume_no_unit_yet", str_tostring(999.9, "volume"), "1000");
     row("volume_negative_zero", str_tostring(-0.0004, "volume"), "0");
+}
+
+// An infinity is written like a missing number, but "mintick" writes it out and "volume" puts
+// the unit of the largest numbers behind the NaN. In str.format it has a sign of its own.
+// Every text here is recorded on TradingView (2026-12-23), from numbers of a running script.
+void infinite_rows() {
+    const double inf = std::numeric_limits<double>::infinity();
+    // expectation corrected: NaN -> Infinity, because TradingView writes an infinite price out.
+    row("mintick_infinite", str_tostring(inf, "mintick", 0.01), "Infinity");
+    row("mintick_infinite_negative", str_tostring(-inf, "mintick", 0.01), "-Infinity");
+    row("volume_infinite", str_tostring(-inf, "volume"), "NaNT");
+    row("percent_infinite", str_tostring(-inf, "percent"), "NaN%");
+    row("currency_infinite", fmt1("{0,number,currency}", -inf), "-$∞");
 }
 
 // A pattern is a text, the places for the digits and a text again, as Java's DecimalFormat
@@ -685,8 +697,6 @@ void mintick_rows() {
     row("mintick_nan", str_tostring(na<double>(), "mintick", 0.01), "NaN");
     // A scale coarser than the tick is no scale of this tick: the tick gives the places.
     row("mintick_coarser_scale", str_tostring(1.2344, "mintick", 0.001, 100), "1.234");
-    row("mintick_infinite", str_tostring(std::numeric_limits<double>::infinity(),
-                                         "mintick", 0.01), "NaN");
 }
 
 }  // namespace
@@ -699,6 +709,7 @@ int main(int argc, char** argv) {
     default_exponent_rows();
     percent_rows();
     volume_rows();
+    infinite_rows();
     pattern_rows();
     tape_rows();
     text_rows();

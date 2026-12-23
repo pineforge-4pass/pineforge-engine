@@ -115,7 +115,8 @@ void visit_str_split(std::string_view source, std::string_view separator,
 // scaling and rounding (half-up) done on those digits; the default rounds by
 // the exact value, an exact half to the even digit. A whole number has all its
 // digits below 2^58; from there to 2^63 its last digit or two are zeros. Any
-// non-finite value prints as "NaN" in every format. A zero has no sign.
+// non-finite value prints as "NaN", but an infinite one as "Infinity" on the
+// tick grid and as "NaNT" in "volume". A zero has no sign.
 // format_mode:
 //   ""         up to ten fraction digits, trailing zeros dropped
 //              (0.1234567890123 -> "0.123456789", 1234.5 -> "1234.5"), with

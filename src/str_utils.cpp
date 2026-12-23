@@ -624,11 +624,14 @@ static Output number_text(double value, const Text& mode, double mintick, double
     if (code == DiagnosticCode::percentage) {
         write_number(value, std::string_view("0.00"), false, out);
         out += '%'; // The sign stands behind a missing number too.
-    } else if (is_na(value)) {
+    } else if (std::isinf(value) && code == DiagnosticCode::price_grid && mintick > 0) {
+        out += value < 0 ? "-Infinity" : "Infinity";
+    } else if (is_na(value) && code != DiagnosticCode::scaled) {
         out += "NaN";
     } else if (code == DiagnosticCode::price_grid && mintick > 0) {
         write_tick(value, mintick, pricescale, out);
     } else if (code == DiagnosticCode::scaled) {
+        // An infinity gets the largest unit: NaNT.
         const double magnitude = std::fabs(value);
         double scale = 1;
         std::string_view unit;
