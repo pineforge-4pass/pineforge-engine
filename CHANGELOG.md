@@ -440,6 +440,7 @@ version number follows semantic versioning over the surfaces the
 
 ### Report
 
+- Added: the image's repository carries a page, `viewer/report.html`, that draws a run's `report.json` on your own computer, without a server: the equity curve and the list of trades.
 - Fixed: when equity keeps falling below zero, the maximum run-up percentage stays at its earlier value, or at 0% if equity never rose.
 - Changed: when one entry is closed in several parts, each part's share of the fee is rounded to 10 significant digits, and so are a trade's run-up and drawdown, which 1.16.0 didn't round. JSON and replay results add gains and losses separately. The last digits of totals can differ from 1.16.0.
 - Changed: a trade whose cost is negative keeps that sign in its return, run-up and drawdown percent, so its loss counts as run-up and its gain as drawdown. 1.16.0 gave 0 for all three.
@@ -571,7 +572,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: `run_strategy.py` stops with a reason when `trade_start_time_ms` is a fraction or `True`; 1.16.0 made a whole number of it.
 - Changed: data supplied for exactly the chart's own timeframe (`strategy_set_native_security_feed`) is now used when `request.security()` asks for that timeframe; a chart bar without such data gives `na` with gaps on, otherwise the last value. On a chart run from its own bars, 1.16.0 used the chart's prices.
 - Added: session text also knows `S` (a pause inside the session), `E` (a later close, which lengthens the last bar) and `#` (other hours from a date on, as in `0900-1100#20200101/0900-1130`); 1.16.0 refused them.
-- Changed: the range of a run (`strategy_set_selected_window_v1`) may start inside a bar, which then does not count, and charts of `1W` and `1M` can have a range; 1.16.0 refused both.
+- Changed: the range of a run (`strategy_set_selected_window_v1`) may start inside a bar, which then does not count, and charts of `1D`, `1W` and `1M` can have a range; 1.16.0 refused them all.
 - Added: a requested symbol's whole trading calendar can be set in one call: `strategy_set_symbol_facts` takes the field `session_calendar` with one `open_ms,close_ms` line per trading day.
 - Changed: `request.security_lower_tf` on a chart whose bars cannot be split, such as hourly data on a daily chart, names the symbol and the timeframe without data when finer bars are missing; 1.16.0 said `internal error`.
 
