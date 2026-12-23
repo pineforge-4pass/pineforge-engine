@@ -2379,13 +2379,33 @@ int64_t timeframe_time_close(int64_t bar_ms,
                                      IntradaySession::Argument);
 }
 
+// The end of a bar on a day that the run lists, as time_close shows it. Hours can go on for a
+// moment behind their close, as in 0845-1345E0845-1346, and the last bar of a day that closes
+// with them ends with that moment, as on any other day. The bar is over at the close all the same.
+static std::optional<int64_t> shown_listed_close(int64_t ms, const std::string& timeframe,
+                                                 const std::string& tz, const std::string& session) {
+    using Days = internal::TradingCalendarScope;
+    const auto close = Days::listed_close(ms, timeframe, tz, session);
+    if (!close || calendar_period_for(timeframe) != CalendarPeriod::NONE) return close;
+    const auto day = Days::corrected_day(ms, tz, session);
+    const auto* hours = session_at(day ? day->hours : session, tz, ms);
+    static const std::string kDay = "1D";
+    if (!hours || !hours->has_grid_marks() || close != Days::listed_close(ms, kDay, tz, session)) return close;
+    struct tm local {};
+    decompose_ms_local(*close, tz, local);
+    for (const auto& window : hours->windows())
+        if (window.end_minutes() == local.tm_hour * 60 + local.tm_min
+            && window.extended_end_minutes() > window.end_minutes())
+            return *close + (window.extended_end_minutes() - window.end_minutes()) * int64_t{60000};
+    return close;
+}
+
 namespace detail {
 
 int64_t symbol_session_time_close(int64_t bar_ms, const std::string& tf,
                                   const std::string& session, const std::string& tz,
                                   const std::string& chart_tf) {
-    if (const auto end = internal::TradingCalendarScope::listed_close(
-            bar_ms, call_timeframe(tf, chart_tf), tz, session)) return *end;
+    if (const auto end = shown_listed_close(bar_ms, call_timeframe(tf, chart_tf), tz, session)) return *end;
     return session_time_close_reading(bar_ms, tf, session, tz, chart_tf, std::string(),
                                      IntradaySession::Symbol);
 }
@@ -2803,8 +2823,7 @@ int64_t timeframe_time_close(int64_t bar_ms,
         return first_session_open_ms(close, cp, sym_tz, sym_session);
     }
     if (sess.empty())
-        if (const auto end = internal::TradingCalendarScope::listed_close(bar_ms, tf, sym_tz, sym_session))
-            return *end;
+        if (const auto end = shown_listed_close(bar_ms, tf, sym_tz, sym_session)) return *end;
     return compute_tf_close_ms(bar_ms, tf, tf_tz, sym_tz, sym_session);
 }
 
