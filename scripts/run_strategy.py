@@ -1517,6 +1517,7 @@ class LotGridError(ValueError):
 
 # Setting names of 1.x that an ``inputs.json`` may still give, each with its
 # name of today; None where every run does what the setting asked for.
+# Goes with 2.0.0: accept 1.x setting names in inputs.json
 OLD_SETTING_NAMES = {
     "security_chart_only_range": None,
     "chart_ema_na_warmup": None,
@@ -5211,7 +5212,7 @@ def _tv_early_entry(trades: list[dict] | _SinkRows, tv_first_entry_ms: int) -> s
             "inputs.json tells the runner where TradingView began")
 
 
-# What the judge of 1.x still needs. Goes out with the first cut after the switch.
+# Goes with 2.0.0: repeat the run from the start used by the 1.x judge
 def _run_from_old_start(run_engine, report, emit_window: tuple[int, int], report_start_ms: int,
                         tv_first_entry_ms: int, ohlcv_path: Path, name: str):
     """The second run of 1.x: a run that entered before the compared trades begin is
