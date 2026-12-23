@@ -128,6 +128,20 @@ struct Seat {
     }
     Seat(const Seat&) = delete;
     Seat& operator=(const Seat&) = delete;
+
+    // An exit shows another call only when it goes over to that one, even
+    // after its own call has left the book.
+    void check_labels() {
+        for (const auto& lot : desk.lots())
+            for (const auto& x : lot.exits) {
+                const std::pair now(x.cover, desk.placement(x).origin.bar);
+                const auto [it, fresh] = labels.try_emplace(x.number, now);
+                if (!fresh && it->second.first == now.first && it->second != now)
+                    throw std::runtime_error("FAIL an exit lost the label of its call");
+                it->second = now;
+            }
+    }
+    std::map<Ticket, std::pair<Ticket, std::int32_t>> labels;
 };
 
 struct Said {
@@ -165,6 +179,7 @@ class Game {
             } catch (const std::exception& e) {
                 text << "threw" << e.what();
             }
+            seats[i]->check_labels();
             text << "\nbook";
             seats[i]->desk.show(text);
             shown[i] = text.out.str();
@@ -350,7 +365,11 @@ public:
             } else if (what < 62) {
                 both("save", [](Seat& s, Text&) { s.saved = s.desk.snapshot(); });
             } else if (what < 63) {
-                both("restore", [](Seat& s, Text&) { if (s.saved) s.desk.restore(*s.saved); });
+                both("restore", [](Seat& s, Text&) {
+                    if (!s.saved) return;
+                    s.desk.restore(*s.saved);
+                    s.labels.clear(); // the numbers of the calls count on from the saved ones
+                });
             } else if (what < 80) {
                 const double at = price();
                 both("start", [&](Seat& s, Text&) { s.desk.start_calculation(at); });

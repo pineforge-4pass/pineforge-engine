@@ -176,7 +176,7 @@ public:
         std::uint64_t place = 0;
         const PineCancellationReceipt* cancellation = nullptr;
         std::uint64_t exit_number = 0; // Only an exit attached to a lot has a number.
-        const order_machine::storage::Slice<order_machine::Leg>* definition = nullptr;
+        const order_machine::storage::Held<order_machine::Leg>* definition = nullptr;
         std::uint64_t cover_number = 0;
         std::int32_t created_bar = -1;
         std::int32_t created_position_side = 0;

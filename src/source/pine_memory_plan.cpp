@@ -65,6 +65,13 @@ constexpr std::size_t kSessionChars = 64;
 // The longest name of a time zone.
 constexpr std::size_t kZoneChars = 32;
 
+// A list that orders share: one block for its counters and itself, one for its
+// rows, and two words that the allocator adds to each.
+template<class T>
+constexpr std::uint64_t shared_list(std::uint64_t rows) noexcept {
+    return plus(sizeof(std::vector<T>) + 6 * sizeof(void*), times(rows, sizeof(T)));
+}
+
 using Version = std::uint32_t (*)();
 using Receipt = int (*)(pf_strategy_t, char*, std::size_t, std::size_t*, char*, std::size_t);
 
@@ -299,6 +306,8 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
     }
     parts.cuts = plus(exits, 1);
     const auto lots = parts.lots, terms = plus(exits, parts.made_exits, 1);
+    const auto standing = plus(times(lots, exits), parts.made_exits);
+    const auto legs = shared_list<order_machine::Leg>(6);
     parts.position = plus(
         times(growing_slots(lots), sizeof(order_machine::Lot) + sizeof(order_machine::Account::Lot)
                                    + sizeof(OrderLink::Run::ListedLot)),
@@ -307,8 +316,12 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
         times(plus(lots, 1), times(exits, 2 * sizeof(order_machine::Exit))),
         times(growing_slots(parts.made_exits), sizeof(order_machine::Exit)),
         times(growing_slots(terms), sizeof(order_machine::Cover)),
+        // An exit has room for its prices and for two legs. More legs are a list,
+        // that of its terms or of older ones. One call at a time has both the
+        // old and the new list.
+        times(plus(standing, terms, 1), legs),
         // The id of a lot, and four texts with each exit and its terms.
-        times(label, plus(lots, times(4, plus(times(lots, exits), parts.made_exits, terms)))));
+        times(label, plus(lots, times(4, plus(standing, terms)))));
 }
 
 void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {

@@ -1376,7 +1376,7 @@ the threshold never refuses a receipt, snapshot, copy or restore.
   or requeuing keeps the original charge. Filling, replacing, refusing or
   retiring the ticket releases it.
 * `snapshot()` charges the snapshot object, copied order, cover, lot and
-  exit rows and their text including terminators. Its copied receipts
+  exit rows, their legs, prices and text including terminators. Its copied receipts
   count separately under `receipt_bytes`; the scratch ranges still use
   their original pools. Copies pay for their own payload, moves transfer
   it, and destruction releases it. Restoring adopts the saved budget and
@@ -2123,7 +2123,7 @@ profile it is the inherited arena, which counts as memory.
 | Closed trades of a FULL report | Trades: 112 bytes for a trade | Above 3.9 MB, or the [size that you set](#memory_trade_windows), a scratch file mapped into memory. A report sink avoids this array |
 | Command journal | Orders and fills | Scratch. Memory holds at most 2,048 events |
 | Waiting orders | Open orders: 248 bytes for an order, and its text | They stay in memory. `max_unfilled_orders` limits them |
-| Standing exits | Open orders: 248 bytes for an exit, 400 for each open lot that it covers, and their text | They stay in memory. `max_unfilled_orders` counts them too |
+| Standing exits | Open orders: 312 bytes for an exit, 784 for each open lot that it covers, and their text. A call with three prices or more takes 40 bytes besides, and 40 for each price | They stay in memory. `max_unfilled_orders` counts them too |
 | Open lots | Open lots: 400 bytes for a lot in all three books, and its text | They stay in memory. `pyramiding` limits the lots of `strategy.entry` |
 | Order names and their pairs | Different names, by [the formula](#memory_formula) | Scratch, or the slab. The admitted maxima bound them |
 | History of series and indicators | The bars back that the script asks for | Scratch. All of them share one cache |
@@ -2140,13 +2140,14 @@ libstdc++ with 32-byte strings, the structure sizes, **text apart**, are
 248 B per waiting `Order`, 136 B per order-machine `Lot`, 96 B per
 `Account::Lot` and 168 B per `PyramidEntry`. An open lot represented in
 all three books therefore uses 400 B, and in a script's run its row in the
-trade list takes 32 B more. Add 248 B per standing `Cover`
-and 400 B per lot `Exit` where applicable. `max_unfilled_orders` counts
-every standing exit instruction beside the waiting orders, so at its
-default of 100,000 the `Cover` entries take at most 25 MB; each open lot
-an instruction covers adds one `Exit`. These sizes exclude separate
-allocations for text, vector spare capacity, indexes and the contents of
-the scratch-backed slices. A partial fill can leave a smaller live lot;
+trade list takes 32 B more. Add 312 B per standing `Cover` and 784 B per
+lot `Exit`. `max_unfilled_orders` counts every standing exit instruction beside the
+waiting orders, so at its default of 100,000 the `Cover` entries take at most 32 MB;
+each open lot an instruction covers adds one `Exit`. Both have room for two legs of a
+call (40 B each), and an `Exit` for its two prices (168 B each). Three legs or more are a
+list in memory, 40 B more a list; an exit shares the list of its call. These sizes
+exclude text, vector spare capacity, indexes and the
+contents of the scratch-backed slices. A partial fill can leave a smaller live lot;
 the last cut removes it. Vector capacity can survive that removal.
 
 **With a report sink.** Closed-trade rows below the published base are released

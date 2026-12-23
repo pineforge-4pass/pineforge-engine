@@ -809,6 +809,70 @@ public:
     const_iterator end() const { return {this, size()}; }
 };
 
+// A few rows in memory that go with the last order holding them. One or two
+// stand in the order itself, more in a list that copies share. What a copy
+// shows stays when another is written over.
+template<class T>
+class Held {
+    std::array<T, 2> near_{};
+    std::size_t count_ = 0; // of near_, while there is no list
+    std::shared_ptr<std::vector<T>> list_;
+
+    std::vector<T>& own_list() {
+        if (list_.use_count() != 1) list_ = std::make_shared<std::vector<T>>(*list_);
+        return *list_;
+    }
+public:
+    // The rows of one order alone, to write over.
+    struct Own {
+        T* first;
+        T* last;
+        T* begin() const { return first; }
+        T* end() const { return last; }
+        T& operator[](std::size_t i) const { return first[i]; }
+    };
+    Held() = default;
+    Held(std::initializer_list<T> values) { assign(values.begin(), values.end()); }
+    Held(std::vector<T> values) {
+        if (values.size() > near_.size()) list_ = std::make_shared<std::vector<T>>(std::move(values));
+        else assign(values.data(), values.data() + values.size());
+    }
+    std::size_t size() const { return list_ ? list_->size() : count_; }
+    bool empty() const { return !size(); }
+    std::size_t listed() const { return list_ ? list_->size() : 0; } // rows outside the order
+    const T& at(std::size_t i) const {
+        if (i >= size()) throw std::out_of_range("order rows");
+        return begin()[i];
+    }
+    const T& operator[](std::size_t i) const { return at(i); }
+    const T& front() const { return at(0); }
+    const T& back() const { return at(size() - 1); }
+    const T* begin() const { return list_ ? list_->data() : near_.data(); }
+    const T* end() const { return begin() + size(); }
+    void push_back(const T& value) {
+        if (!list_ && count_ < near_.size()) {
+            near_[count_++] = value;
+            return;
+        }
+        if (!list_) list_ = std::make_shared<std::vector<T>>(begin(), end());
+        own_list().push_back(value);
+    }
+    void assign(const T* first, const T* last) {
+        const auto count = static_cast<std::size_t>(last - first);
+        if (count > near_.size()) {
+            list_ = std::make_shared<std::vector<T>>(first, last);
+            return;
+        }
+        std::copy(first, last, near_.begin());
+        count_ = count;
+        list_.reset();
+    }
+    Own edit() {
+        T* const first = list_ ? own_list().data() : near_.data();
+        return {first, first + size()};
+    }
+};
+
 } // namespace storage
 enum class Side { Buy, Sell };
 enum class Passage : std::uint8_t { Jump, Continuous };
@@ -1010,7 +1074,7 @@ struct Cover {
     Instruction terms;
     Scope scope;
     QuantityIntent wish;
-    storage::Slice<Leg> legs; // keep distances for lots that have yet to open
+    storage::Held<Leg> legs; // keep distances for lots that have yet to open
     // Waiting survives a flat position so a pending opening gets its exit.
     // Covering ends there or the next holding would inherit an old exit.
     bool waiting = false;
@@ -1071,8 +1135,8 @@ struct Exit {
     Instruction terms;
     Steps plan = 0; // before the sender's earlier claims
     Steps made = 0; // before the group acted
-    storage::Slice<Leg> legs; // absolute prices and distances from the opening
-    storage::Slice<Working> work; // limit then stop, or just a market order
+    storage::Held<Leg> legs; // absolute prices and distances from the opening
+    storage::Held<Working> work; // limit then stop, or just a market order
     TrailState trail;
     // Asleep preserves the plan without spending a projected close twice.
     // Working keeps its claim even when the book later shows fewer units.
@@ -2196,7 +2260,7 @@ private:
     // at the exit's own call or birth, whose price comes along, while the halt at the start is ahead.
     std::optional<double> next_best(const Lot& lot, const TrailState& trail, double print,
                                     std::optional<double> call = std::nullopt) const;
-    std::size_t resolve(const Lot& lot, const storage::Slice<Leg>& legs, const Market& market,
+    std::size_t resolve(const Lot& lot, const storage::Held<Leg>& legs, const Market& market,
                         double chart, PriceSteps grid, const Instruction& terms,
                         const Money* money, TrailState& trail, double& reached,
                         Steps wanted, Ticket& tail, std::optional<double> now,

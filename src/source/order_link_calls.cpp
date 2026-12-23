@@ -162,8 +162,8 @@ void OrderLink::Run::require_live_id(const std::string& id) const {
 std::size_t OrderLink::Run::check_live_id(const std::string& id, std::uint64_t limit) const {
     // A key can be queued, held on several lots or working on several legs.
     // Skip the set only when even the upper bound fits another ID.
-    auto possible = machine.orders().size() + machine.cover().size() + machine.lots().size();
-    for (const auto& lot : machine.lots()) possible += lot.exits.size();
+    const auto possible = machine.orders().size() + machine.cover().size() + machine.lots().size()
+                        + machine.exit_count();
     if (possible < limit) return 0;
 
     std::unordered_set<std::string_view> live;
