@@ -45,8 +45,8 @@ std::string history_tick_coverage_json(const std::vector<HistoryTickCoverage>&);
 /// `timezone`), as bars for IntrabarPath::lower_tf on the input's own grid.
 ///
 /// TradingView's intrabars are the symbol's regular bars at the table's
-/// timeframe. Fixed slots count from the session open and restart after a comma.
-/// `1800-1700` counts from 17:00 but trades from 18:00; `0930-1200A0900U1300-1600`
+/// timeframe. Fixed slots count from the session open and restart after a comma:
+/// `1700-1700` from 17:00, also where nothing trades before 18:00. `0930-1200A0900U1300-1600`
 /// counts from 09:00 but opens its first bar at 09:30. Slots are cut at
 /// the session close and owned by the chart bar that holds their LAST minute,
 /// so on a 15-minute chart a 2-minute intrabar across a boundary belongs to the later

@@ -304,9 +304,10 @@ int main() {
          morning(tuesday)},
         {"feed after a holiday", "3M", "0930-1600", mornings(tuesday, tuesday + 3), true, 20240101, 0,
          morning(tuesday)},
-        // These hours stamp the day of every bar an hour before it opens, also a short first one.
+        // A short first day begins where its hours begin, too.
+        // expectation corrected: 17:00 -> 18:00, because no day begins before its hours.
         {"short first day", "2W", "1800-1700", {on(2024, 1, 1) * day + 10 * hour}, false, 0, 20240101,
-         on(2023, 12, 31) * day + 17 * hour},
+         on(2023, 12, 31) * day + 18 * hour},
     };
     for (const auto& start : starts) ok &= check_start(start);
 

@@ -1,5 +1,4 @@
 #include <pineforge/source/pine_strategy_host.hpp>
-#include "../src/runtime_ambient.hpp"
 #include "../src/source/pine_host_reads.hpp"
 #include "../src/timezone.hpp"
 #include "kept_pages.hpp"
@@ -247,30 +246,6 @@ void calendars() {
         for (std::size_t i = 0; i < saved.size(); ++i) clocks[i].feed = saved[i];
         for (std::size_t i = mid; i < tape.size(); ++i) step(i);
     }
-}
-
-// 17:30 lies between the usual start of this session's day (17:00) and its
-// first trade (18:00). The declared start decides which day holds it, so a day
-// kept under one start must not answer under another.
-void day_start() {
-    const std::string zone = "America/New_York", hours = "1800-1700";
-    constexpr std::int64_t t = 1'748'986'200'000;  // Tuesday 2025-06-03 17:30
-    const Scope run;
-    DayLookup<Cap> days;
-    const auto ask = [&] {
-        const auto key = days.get(t, hours, zone);
-        const auto fresh = Cap::session_day_key(t, hours, zone);
-        if (key != fresh)
-            throw std::runtime_error("kept day " + std::to_string(key) + '/' + std::to_string(fresh));
-        if (!days.holds(t)) throw std::runtime_error("NOT COMPARED no day kept");
-        return key;
-    };
-    const auto usual = ask();
-    {
-        const ::pineforge::internal::DayRollScope declared(0.0);  // The day starts at the first trade.
-        if (ask() == usual) throw std::runtime_error("NOT COMPARED the declared start moves no day");
-    }
-    if (ask() != usual) throw std::runtime_error("the usual start did not return");
 }
 
 void continue_live() {
@@ -559,7 +534,6 @@ int main() {
     part("caller ids", ReportSinkEquityTestAccess::callers);
     part("memory window", ReportSinkEquityTestAccess::memory_window);
     part("calendars", calendars);
-    part("declared day start", day_start);
     part("live", continue_live);
     return failed != 0;
 }

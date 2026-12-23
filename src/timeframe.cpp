@@ -287,14 +287,9 @@ static int64_t calendar_clock_ms(int64_t ts, const std::string& tz, bool at_inst
     return calendar_sum(ts, static_cast<int64_t>(local.tm_gmtoff) * 1000);
 }
 
-/// Minutes the daily stamp leads the active schedule's first open, under the declared day roll.
-static int day_stamp_lead_minutes(const native_calendar::SessionCalendar* active) {
-    return active ? internal::declared_stamp_lead(session_grid_policy::day_stamp_lead(*active)) : 0;
-}
-
-/// Shift the supplied local clock so its day rolls at the stamp of the hours in force.
+/// Shift the supplied local clock so its day rolls at the opening of the hours in force.
 static int64_t session_relative_ms(int64_t local, const native_calendar::SessionCalendar* active) {
-    return calendar_sum(local, -int64_t{60000} * (active ? active->origin_minutes() - day_stamp_lead_minutes(active) : 0));
+    return calendar_sum(local, -int64_t{60000} * (active ? active->origin_minutes() : 0));
 }
 
 /// Read the UTC date's noon offset for the session-day ordinal and D/W/M keys.
@@ -436,8 +431,7 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
     std::optional<native_calendar::OpenedDay> entry;  // one of several
     if (schedule && schedule->dated()) entry = native_calendar::opened_day(*schedule, ms);
     const auto* cal = entry ? entry->hours : schedule;
-    const int lead = day_stamp_lead_minutes(cal);
-    const int stamp_minutes = cal ? cal->origin_minutes() - lead : 0;
+    const int stamp_minutes = cal ? cal->origin_minutes() : 0;
     const bool window_grid = cal && bucket_sec <= kSecPerDay && cal->has_grid_marks();
     // The grid measures elapsed time from the session-day open, also where the
     // zone changes its offset inside that session day.
@@ -456,7 +450,7 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
     const auto group = window_grid ? session_grid_policy::grid_at(*cal, static_cast<int>(into / 60000), bucket_ms)
                                    : session_grid_policy::Grid{};
     const int close_minute = window_grid ? group.close
-        : cal ? session_grid_policy::regular_end(*cal) + lead : 1440;
+        : cal ? session_grid_policy::regular_end(*cal) : 1440;
     const int64_t day_start = session_wall_minute_ms(stamp, tz);
     const auto at_minute = [&](int minute) { return session_wall_minute_ms(stamp + minute, tz); };
     int64_t grid_start = group.open != 0 ? at_minute(group.open) : day_start;
@@ -722,11 +716,10 @@ static int64_t session_day_open_real_ms(int64_t d, const std::string& tz,
     return session_wall_minute_ms(numbered_day(session, tz, d).opens, tz);
 }
 
-/// A quiet start to trading does not move the daily bar's stamp.
+/// The daily bar is stamped where the hours of its day open, also when trading starts later.
 static int64_t session_day_stamp_real_ms(int64_t d, const std::string& tz,
                                          const std::string& session) {
-    const auto day = numbered_day(session, tz, d);
-    return session_wall_minute_ms(day.opens - day_stamp_lead_minutes(day.hours), tz);
+    return session_day_open_real_ms(d, tz, session);
 }
 
 // ─── Native daily partition (chart-level; see timeframe.hpp) ──────────────────
@@ -2220,8 +2213,8 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         }
         return interval ? !in_interval(successor) : changes(input_bar.timestamp, successor);
     };
-    // Prefer an explicit target interval. Otherwise the aggregator compares
-    // the installed stamp groups or the requested nominal calendar period.
+    // Prefer an explicit target interval. Otherwise compare the installed stamp groups
+    // or the nominal periods of two inputs, the bar's first one and this one.
     const bool boundary = s.sub_bar_count > 0 && (interval
         ? !in_interval(s.observed_first_ms)
         : changes(s.current_bar.timestamp, input_bar.timestamp));
@@ -2992,7 +2985,7 @@ static int64_t civil_session_day(int64_t ms, int64_t d, const std::string& tz,
     // Several entries: the calendar resolved this day at the instant itself.
     const auto day = numbered_day(session, tz, d);
     if (day.closes) return d;
-    if (before(session_wall_minute_ms(day.opens - day_stamp_lead_minutes(day.hours), tz)))
+    if (before(session_wall_minute_ms(day.opens, tz)))
         return before(session_day_close_real_ms(d - 1, tz, session)) ? d - 1 : d;
     if (before(session_day_close_real_ms(d, tz, session))
         || before(session_day_stamp_real_ms(d + 1, tz, session))) return d;

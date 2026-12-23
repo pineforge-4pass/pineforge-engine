@@ -140,8 +140,8 @@ bool prior_candle_at_break() {
         void on_source_bar(const Bar&) override { reads.push_back(latest); }
     } host;
     host.set_syminfo_timezone("America/New_York");
-    host.set_syminfo_session("1800-1700");
-    constexpr std::int64_t stamp = 1704751200000; // Monday at the 17:00 break.
+    host.set_syminfo_session("1700-1700");
+    constexpr std::int64_t stamp = 1704751200000; // Monday at 17:00, an hour before the first trade.
     constexpr auto day = 1440 * minute;
     constexpr auto open = stamp + 60 * minute;
     const Bar chart[] = {{100, 112, 96, 108, 10, stamp},

@@ -615,7 +615,7 @@ static void test_chart_time_close_intraday_session_grid() {
 // (lane W12-ENG-TIME; W11-ENG-TIME-COLOR's reviewer): its time_close is its
 // own stamp, as the kernel reads a raw label (the calendar interval that
 // holds it), not the next session's close. A stamp that is also where a
-// session day opens (17:00 ET for a full day starting then, or
+// session day opens (17:00 ET on 1700-1700, or
 // 17:00 CT) opens that session, and one past the close, in the break, is the
 // next session's (test_chart_time_close_gap_stamps). TradingView stamps its
 // own bars at the open, so no tape reaches this.
@@ -637,15 +637,22 @@ static void test_chart_time_close_close_stamps() {
         {"1D", "1700-1600", "America/Chicago", 1741039200000LL, 1741039200000LL},
         // Controls: Mon 17:00 CT opens Tuesday's CME session.
         {"1D", "1700-1600", "America/Chicago", 1741042800000LL, 1741125600000LL},
-        // The day starts at 17:00 ET, under 1800-1700 an hour before the
-        // session opens: a 17:00 stamp opens the next session.
-        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
+        // expectation corrected: Tue 17:00 ET -> the stamp itself, because the
+        // day of 1800-1700 begins at 18:00, so the session that ends at 17:00
+        // holds the stamp.
+        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741039200000LL},
+        // The day of 1700-1700 starts at 17:00 ET: the stamp opens it.
         {"1D", "1700-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
         // 17:00 ET on an equity, past the close: the next session's.
         {"1D", "0930-1600", "America/New_York", 1741039200000LL, 1741122000000LL},
-        // The same for a week: a Friday 17:00 ET stamp opens the next week.
-        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
+        // The same for a week, stamped Friday 17:00 ET. expectation corrected
+        // for 1800-1700: the next Friday 17:00 -> the stamp itself.
+        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741384800000LL},
         {"1W", "1700-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
+        // Stamped at 18:00, where the hours 1800-1700 begin, a day and a week
+        // end as they always did: Tue 17:00 ET and Fri 17:00 ET.
+        {"1D", "1800-1700", "America/New_York", 1741042800000LL, 1741125600000LL},
+        {"1W", "1800-1700", "America/New_York", 1740956400000LL, 1741384800000LL},
     };
     ZeroPriceProbe p;
     int wrong = 0;

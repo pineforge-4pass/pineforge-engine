@@ -2351,7 +2351,7 @@ static bool symbol_clock_applies(const std::string& resolved_session,
 // The close of the symbol's D / W / M period that a daily-or-higher chart bar
 // stamped at `bar_ms` holds: TradingView closes it at the period's last
 // traded close, to the millisecond, whatever time of day the stamp reads --
-// OANDA:XAUUSD's 17:00 ET daily stamps, inside the 1800-1700 session's break,
+// daily stamps at 17:00 ET, an hour before the market's first trade,
 // close at the next 17:00 ET and its weeks on Friday 17:00 ET; NASDAQ:US_EQ_A's
 // days at 16:00 ET and its weeks on Friday 16:00 ET; BINANCE:BTCUSDT's at the
 // next 00:00 UTC (lab tv w11-tclose3-*, tests/fixtures/daily_break_close, and
@@ -2359,7 +2359,7 @@ static bool symbol_clock_applies(const std::string& resolved_session,
 // time_close (PineStrategyHost::chart_time_close) and time_close("D"/"W"/"M")
 // on such a chart read it alike. A stamp outside its session -- a daily bar a
 // feed stamps at midnight, before the open or after the close -- is the bar
-// of the session it opens, as the 17:00 ET break stamp is
+// of the session it opens
 // (session_covered_instant_ms), so it closes with that session, never before
 // its own time, and a stamp exactly at a close is the bar of the session that
 // closes there; a week or month dated on a weekend its session does not trade
@@ -2501,12 +2501,6 @@ static int64_t chart_period_close_ms(int64_t bar_ms, const std::string& tz,
     return close;
 }
 
-// How long before its opening the usual hours stamp the day that holds `ms`.
-static int64_t day_stamp_lead_ms(int64_t ms, const std::string& tz, const std::string& session) {
-    const auto* hours = session_at(session, tz, ms);
-    return hours ? internal::declared_stamp_lead(session_grid_policy::day_stamp_lead(*hours)) * int64_t{60000} : 0;
-}
-
 // One or several weeks or months open with the first session that takes place, and on
 // an intraday chart the ones before them close there. `scheduled` is that opening
 // by the hours or by the days on file. A list can move it: from a holiday to
@@ -2516,13 +2510,10 @@ static int64_t first_session_open_ms(int64_t scheduled, CalendarPeriod unit,
                                      const std::string& tz, const std::string& session) {
     using Days = internal::TradingCalendarScope;
     if (unit < CalendarPeriod::WEEK || !Days::lists_days(tz, session)) return scheduled;
-    // The stamp of a night session's day can lead the session and lie in the
-    // day before: ask at the session's own opening.
-    const int64_t opening = scheduled + day_stamp_lead_ms(scheduled, tz, session);
-    const auto day = Days::corrected_day(opening, tz, session);
-    if (day && day->bounds.open != opening && !internal::TradingPeriod::on_file(opening, tz, session))
+    const auto day = Days::corrected_day(scheduled, tz, session);
+    if (day && day->bounds.open != scheduled && !internal::TradingPeriod::on_file(scheduled, tz, session))
         return session_period_open_ms(day->bounds.open, tz, session, CalendarPeriod::DAY);
-    return Days::early_open(opening, tz, session, std::nullopt).value_or(scheduled);
+    return Days::early_open(scheduled, tz, session, std::nullopt).value_or(scheduled);
 }
 
 // The opening of the week or month that begins on the date `first`.
@@ -3356,8 +3347,7 @@ std::optional<SessionPeriod> internal::TradingCalendarScope::listed_bar(
     if (!tf || (tf->is_calendar() && tf->count() > 1)) return std::nullopt;
     if (tf->is_calendar() && tf->unit() != native_calendar::TimeframeUnit::Day)
         return row ? dated_period(*clock->days_, *row, ms, *tf, tz, session) : std::nullopt;
-    const auto day = filed ? SessionDates::value_type{filed->bounds.open - day_stamp_lead_ms(ms, tz, session),
-                                                      filed->bounds.close} : *row;
+    const auto day = filed ? SessionDates::value_type{filed->bounds.open, filed->bounds.close} : *row;
     if (ms < day.first || ms >= day.second) return std::nullopt;
     if (tf->is_calendar()) return SessionPeriod{day.first, day.second};
     return dated_period(SessionDates{}, day, ms, *tf, tz, filed ? filed->hours : session);

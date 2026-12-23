@@ -111,13 +111,13 @@ struct Hours final : Reader {
     }
 };
 
-// Measured on TradingView (2026-12-12): the first daily label sits in
-// the break. The first close includes 21 earlier hours and 23 new ones.
+// Measured on TradingView (2026-12-12): the first daily label sits an hour
+// before the first trade. The first close includes 21 earlier hours and 23 new ones.
 void hours_before_chart(bool long_history) {
     const std::string row = long_history ? "older requested history" : "hours before first label";
     Hours h;
     h.set_syminfo_timezone("Etc/GMT+4");
-    h.set_syminfo_session("1800-1700");
+    h.set_syminfo_session("1700-1700");
     const Time start = long_history ? april - 730 * day : april;
     if (long_history) h.set_syminfo_metadata("security_range_start_ms", start + 22 * hour);
     Bars chart, feed{candle(start - 2 * hour, 2000)};
@@ -131,7 +131,7 @@ void hours_before_chart(bool long_history) {
     expect(row, "hours at first close", first.count, 44 + (long_history ? 730 * 23 : 0));
     expect(row, "hours in the first array", first.elements, 23);
     expect(row, "previous hour at the first element", first.previous, april + 20 * hour);
-    expect("daily label in the break", "first daily open", first.label, chart.front().timestamp);
+    expect("daily label before the first trade", "first daily open", first.label, chart.front().timestamp);
     // Measured on TradingView (2026-12-12): both 200-hour averages
     // first appear on day eight, or at bar zero with a longer range.
     for (std::size_t i = 0; i < chart.size(); ++i) {
@@ -332,7 +332,7 @@ void months(bool daily, bool break_label) {
         + (break_label ? " break label" : " opening label");
     Periods h("M");
     if (break_label) h.set_syminfo_timezone("Etc/GMT+4");
-    h.set_syminfo_session(break_label ? "1800-1700:23456" : "2200-2100:23456");
+    h.set_syminfo_session(break_label ? "1700-1700:23456" : "2200-2100:23456");
     const bool omit_april = daily && break_label;
     const Time start = omit_april ? april : april - day;
     h.set_syminfo_metadata("security_range_start_ms", start + 22 * hour);

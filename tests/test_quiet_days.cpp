@@ -2,7 +2,6 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/timeframe.hpp>
 
-#include "../src/runtime_ambient.hpp"
 #include "../src/timezone.hpp"
 
 #include <cstddef>
@@ -354,39 +353,6 @@ bool changed_symbol() {
     return in_force("the usual hours again", evening, symbol, false) && ok;
 }
 
-// The day of these hours begins an hour before the opening, unless the host
-// says that it begins with the first trade. 17:30 lies in between.
-bool declared_day_start() {
-    const auto hours = native_calendar::parse_session("1800-1700", "America/New_York");
-    const auto symbol = symbol_of("America/New_York", "1800-1700", {});
-    const internal::TradingSessions none{};
-    const Stamp later = midnight(2025, 6, 3) + 21 * hour_ms + 30 * minute, earlier = later - hour_ms;
-    using Kept = std::pair<bool, bool>;  // one day by the kept answer, and by a fresh one
-    Kept usual, declared, again;
-    if (hours) {
-        const auto openings = keeper_of(*hours);
-        const Call call;
-        const Scope scope(nullptr, &none, &symbol, &openings);
-        const auto one_day = [&] {
-            return Kept{scope.within_one_day(earlier, later), !alone(symbol, none, [&] {
-                return pineforge::tf_change(earlier, later, "D", symbol.timezone, symbol.session);
-            })};
-        };
-        usual = one_day();
-        {
-            const internal::DayRollScope first_trade(0.0);
-            declared = one_day();
-        }
-        again = one_day();
-    }
-    if (usual == Kept{false, false} && declared == Kept{true, true} && again == usual) return true;
-    const bool compared = !usual.second && declared.second && !again.second;
-    std::cerr << (compared ? "FAIL" : "NOT COMPARED")
-              << " a declared start of the day: expected one day under it alone, got " << usual.first << declared.first
-              << again.first << " and in a fresh calendar " << usual.second << declared.second << again.second << '\n';
-    return false;
-}
-
 class Chart final : public source::PineStrategyHost {
 public:
     // Of each bar: its time, its trading date, and whether a day begins there.
@@ -581,7 +547,6 @@ int main() {
     bool ok = true;
     for (const auto& row : rows) ok = same_answers(row) && same_openings(row) && ok;
     ok &= changed_symbol();
-    ok &= declared_day_start();
     ok &= next_runs();
     ok &= another_symbol();
     ok &= live_runs();

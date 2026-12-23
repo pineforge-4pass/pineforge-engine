@@ -91,8 +91,8 @@ whole chart interval with no input between chart bars remains a gap.
 Each intrabar is the symbol's regular bar of that timeframe. Fixed intrabars count
 from the session open on a 24x7 UTC symbol (00:00), NSE (09:15) and NYSE (09:30).
 On `0930-1200A0900U1300-1600` they count from 09:00, with the first bar opening at 09:30. A comma starts a new count at its window's open.
-On `1800-1700` they count from 17:00: the first 4-hour cell holds the traded
-minutes from 18:00 through 20:59. Each intrabar is cut at the session close
+On `1700-1700` they count from 17:00, also where nothing trades before 18:00: the first
+4-hour cell then holds the minutes from 18:00 through 20:59. Each intrabar is cut at the session close
 and belongs to the chart bar that holds its
 **last traded instant**. On a 15-minute chart the 2-minute intrabar from 10:14 to 10:16
 belongs to the 10:15 bar, so a chart bar's path is its own open, the intrabars

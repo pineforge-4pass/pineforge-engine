@@ -140,7 +140,7 @@ bool shortened_week(const char* name, const char* type, bool lookahead) {
 
     DailyChart host(lookahead);
     host.set_syminfo_timezone("America/New_York");
-    host.set_syminfo_session("1800-1700");
+    host.set_syminfo_session("1700-1700");
     host.set_syminfo_type(type);
     host.set_syminfo_metadata("historical_security_lookahead_projection", 0);
     if (!read_days(name, host, days, quarters)) return false;

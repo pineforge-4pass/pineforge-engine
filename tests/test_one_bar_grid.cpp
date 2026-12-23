@@ -10,8 +10,7 @@
 // Two readers say where an intraday bar begins and ends. The native calendar does it for a chart's
 // bars and for orders, the timeframe reader for time(), time_close(), timeframe.change() and the
 // requested and declared series. On one calendar both must name the same bar, also on a day whose
-// clock goes forward or back. The hours 1800-1700 of New York are not among the rows: there the
-// timeframe reader still counts from 17:00 (day_stamp_lead_minutes).
+// clock goes forward or back.
 
 namespace {
 using namespace pineforge;
@@ -23,6 +22,7 @@ struct Hours { std::string text, zone; };
 const std::vector<Hours> calendars{
     {"24x7", "UTC"}, {"24x7", "America/New_York"}, {"24x7", "Europe/Berlin"}, {"24x7", "Asia/Tokyo"},
     {"0000-0000", "America/New_York"}, {"1700-1700", "America/New_York"}, {"1700-1600", "America/Chicago"},
+    {"1800-1700", "America/New_York"}, {"1800-1700:23456", "America/New_York"},
     {"0930-1600", "America/New_York"}, {"0800-2200", "Europe/Berlin"}, {"0000-2300", "UTC"},
     {"0900-1130,1230-1500", "Asia/Tokyo"}, {"0845-1345,1500-0500", "Asia/Taipei"},
     {"1500-0500,0845-1345", "Asia/Taipei"}, {"0915-1530", "Asia/Kolkata"},

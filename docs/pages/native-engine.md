@@ -2353,9 +2353,9 @@ TradingView-calibrated, and a host that supplies them inherits its rules:
   an intraday input aggregates into them: each stamp labels the bar holding
   the session instant it covers (the stamp inside a session, else the next
   session's open), unless an input bar the run holds of that bar comes
-  before it. OANDA stamps its XAUUSD daily bars at 17:00 ET, in the break of
-  the 1800-1700 session, so that bar is labelled 17:00 ET rather than the
-  session's 18:00 open, as TradingView dates it on a daily chart backtested
+  before it. With the hours 1800-1700 a daily bar stamped at 17:00 lies in the
+  break, so that bar is labelled 17:00 rather than the session's 18:00 open,
+  as TradingView dates it on a daily chart backtested
   with the bar magnifier. Only the label moves: the bar's span, closes and
   values stay the calendar's aggregate, a lookup by the label (the bar's
   open, its sub-bars, its session day) is the bar's own, a bar no stamp

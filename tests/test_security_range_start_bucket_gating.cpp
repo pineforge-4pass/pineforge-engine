@@ -684,9 +684,8 @@ static void test_single_feed_cfd_actual_open_is_not_partial() {
     const auto partial = completed(1);
     CHECK(!whole.empty() && !partial.empty(), "both feeds complete a day");
     if (!whole.empty() && !partial.empty()) {
-        // #1407: known deviation from a plain 1800-1700 session (day opens 18:00); kept for 2.0.0, removed in 2.0.1.
-        // expectation corrected: 22:00 -> 21:00 UTC, because the lead of #1407 stamps the day one hour early.
-        CHECK_EQ_MS(whole.front(), utc_ms(2025, 4, 1, 21), "keep the whole day stamped at 17:00 EDT");
+        // expectation corrected: 21:00 -> 22:00 UTC, because the day begins where its hours begin.
+        CHECK_EQ_MS(whole.front(), utc_ms(2025, 4, 1, 22), "keep the whole day stamped at 18:00 EDT");
         // Derived, not measured. expectation corrected: one fewer day ->
         // identical opens, because both feeds start on the opening date.
         CHECK(whole == partial, "missing the first quarter does not change day opens");

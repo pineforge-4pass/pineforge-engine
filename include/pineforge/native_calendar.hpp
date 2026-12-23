@@ -586,11 +586,11 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar, 
 // fields. Fixed buckets add elapsed UTC seconds/minutes from the session-day
 // origin and clip to the union of windows. Calendar periods use civil
 // session-day / week / month boundaries and every session window.
-// The A mark, and "1800-1700" alone or before a day mask, lead that origin.
+// The A mark leads that origin.
 // On "0930-1200A0900U1300-1600" the grid starts at 09:00, but the first bucket is
 // clipped to the 09:30 stamp. A comma starts a new grid at its window's open.
-// On "1800-1700" the grid and stamp both start at 17:00. The closed hour is then
-// part of the upcoming stamp day, while eligible trading still starts at 18:00.
+// On "1700-1700" the grid and stamp both start at 17:00, also where nothing trades
+// before 18:00. On "1800-1700" both start at 18:00.
 // The grid starts again with every session day, so fixed buckets end no later
 // than the next one's origin, and with a lead no later than its stamp.
 //

@@ -194,20 +194,4 @@ inline bool night_leg_first(std::string_view session, std::string_view timezone,
     return first_window(active).wraps() && has_restart(active);
 }
 
-// A given window list may have a day mask, but no additional window.
-inline bool has_windows(std::string_view session, std::string_view windows) {
-    return session.compare(0, windows.size(), windows) == 0 &&
-        (session.size() == windows.size() || session[windows.size()] == ':');
-}
-
-// Special case. A session whose only window is "1800-1700" starts its daily
-// bar stamp 60 minutes before the first trading open; every other session
-// starts at the open. It is here only to match the reference behaviour. The
-// general rule that replaces it takes the stamp lead from the session
-// calendar's own data, the same for every session, with no session named in
-// the code. To be removed after 2.0.0.
-inline int day_stamp_lead(const native_calendar::SessionCalendar& calendar) {
-    return has_windows(calendar.literal(), "1800-1700") ? 60 : 0;
-}
-
 }  // namespace pineforge::session_grid_policy

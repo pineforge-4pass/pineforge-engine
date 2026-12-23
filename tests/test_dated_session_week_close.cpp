@@ -255,12 +255,13 @@ bool opens_and_closes() {
         {first_late, "15", week_close, 4, on(7, 11)},
         {night_off, "15", week_open, 8, on(7, 17)},
         {night_off, "15", week_close, 4, on(7, 17)},
-        // With these hours the day of every bar is stamped an hour before it opens.
-        {late_night_off, "15", week_open, 8, on(7, 17)},
-        {late_night_off, "15", week_close, 4, on(7, 17)},
-        {late_night_short, "15", month_open, 2, on(1, 17)},
-        {late_night_short, "15", month_close, 0, on(1, 17)},
-        {late_night_short, "15", month_close, 31, on(31, 17)},
+        // expectation corrected in these rows and the two below: 17:00 -> 18:00, because the day
+        // begins where its hours begin.
+        {late_night_off, "15", week_open, 8, on(7, 18)},
+        {late_night_off, "15", week_close, 4, on(7, 18)},
+        {late_night_short, "15", month_open, 2, on(1, 18)},
+        {late_night_short, "15", month_close, 0, on(1, 18)},
+        {late_night_short, "15", month_close, 31, on(31, 18)},
         // The list also answers behind the end of a calendar and before the first daily bar.
         {legs_ended, "15", week_open, 8, on(7, 17)},
         {legs_ended, "15", week_close, 4, on(7, 17)},
@@ -276,8 +277,8 @@ bool opens_and_closes() {
         // Neither does a first day that only closes early, and a calendar that holds the day keeps
         // its answer.
         {first_short, "15", week_open, 8, monday},
-        {late_night_short, "15", week_open, 8, on(6, 17)},
-        {late_night_short, "15", week_close, 4, on(6, 17)},
+        {late_night_short, "15", week_open, 8, on(6, 18)},
+        {late_night_short, "15", week_close, 4, on(6, 18)},
         {first_held, "15", week_open, 8, monday},
         {first_held, "15", week_close, 4, monday},
         // A run without a list cannot know, so it keeps the scheduled day, as 1.16.0 does.
