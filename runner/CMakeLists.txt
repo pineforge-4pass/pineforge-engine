@@ -1539,6 +1539,12 @@ if(PINEFORGE_BUILD_BATCH_RUNNER AND PINEFORGE_BUILD_TESTS AND TARGET replay_rq_s
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_result_file.py
             window $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:replay_rq_strategy>
             $<TARGET_FILE:pineforge_window_plan>)
+    foreach(case day day_no_warmup week month night)
+        add_test(NAME test_batch_window_calendar_${case}
+            COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_window_calendar.py
+                ${case} $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:replay_rq_strategy>
+                $<TARGET_FILE:pineforge_window_plan>)
+    endforeach()
 endif()
 
 # A CSV of bars is read one time, by the runner and by both Python programs with a strategy library.
