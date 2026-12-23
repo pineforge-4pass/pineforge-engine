@@ -45,13 +45,26 @@ struct Probe final : source::PineStrategyHost {
         const auto delivery = current_request_delivery(sec_id);
         assert(delivery.caller_valid && delivery.actual_complete && !delivery.replay);
         ++deliveries;
+        callers.push_back(request_delivery_stack_.back().body_caller);
     }
 
-    void on_source_bar(const Bar&) override { ++bodies; }
+    // The table names for each slot the caller that it was delivered with.
+    void on_source_bar(const Bar&) override {
+        ++bodies;
+        std::size_t slots = 0;
+        request_caller_ids_.for_each([&](const auto& key, std::int64_t slot, std::uint64_t caller) {
+            if (key.kind != 5) return;
+            assert(slot == static_cast<std::int64_t>(slots) && slots < callers.size());
+            assert(caller == callers[slots]);
+            ++slots;
+        });
+        assert(slots == callers.size());
+    }
 
     const char* requested_tf;
     int deliveries = 0;
     int bodies = 0;
+    std::vector<std::uint64_t> callers;
 };
 
 struct Work {
@@ -195,14 +208,15 @@ void lower_tf_caller_work_controls() {
     // chart caller, the input caller and the first slot of the group.
     assert(fine.insertions > 0 && fine.insertions <= 3 * chart_bars);
 
-    // expectation corrected: twice the inserts -> one more per chart,
-    // because both lengths share one stretch of chart and input ids.
-    // Only the first slot of each new group needs an insertion.
+    // expectation corrected: one more insert per chart -> none more, because
+    // slots share a row as long as every chart bar takes as many of them and as
+    // many ids as the one before (the comment on RequestCallerIds). The chart
+    // and input ids share one stretch at both lengths.
     const Work longer = measure("1", 240, 2 * chart_bars);
-    if (longer.lookups != fine.lookups || longer.insertions != fine.insertions + chart_bars)
+    if (longer.lookups != fine.lookups || longer.insertions != fine.insertions)
         print_work("8 against 16 chart bars", fine, longer);
     assert(longer.lookups == fine.lookups);
-    assert(longer.insertions == fine.insertions + chart_bars);
+    assert(longer.insertions == fine.insertions);
 
     // Real input bars of the requested timeframe: one delivery per input bar,
     // and the same ceiling whether a chart bar holds 16 or 240 of them.

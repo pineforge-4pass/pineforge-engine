@@ -2435,9 +2435,33 @@ bool source::PineStrategyHost::RequestCallerIds::same_series(
 
 std::uint64_t source::PineStrategyHost::RequestCallerIds::caller_at(
         const RequestCallerKey& first, const Run& run, std::int64_t second) noexcept {
-    const std::uint64_t offset = static_cast<std::uint64_t>(second)
-        - static_cast<std::uint64_t>(first.second);
-    return run.caller + offset * run.stride;
+    const auto slots = static_cast<std::uint64_t>(second) - static_cast<std::uint64_t>(first.second);
+    if (!run.size()) return run.caller + slots;
+    const auto n = slots + run.place();
+    return run.caller + n / run.size() * run.step() + n % run.size() - run.place();
+}
+
+bool source::PineStrategyHost::RequestCallerIds::extend(
+        const RequestCallerKey& first, Run& run, std::int64_t second, std::uint64_t caller) noexcept {
+    if (run.last == std::numeric_limits<std::int64_t>::max() || second != run.last + 1) return false;
+    if (caller != caller_at(first, run, second)) {
+        const auto slots = static_cast<std::uint64_t>(second) - static_cast<std::uint64_t>(first.second);
+        auto step = run.step(), size = run.size(), place = run.place();
+        if (!size) {
+            // The first group ends here.
+            step = caller - run.caller;
+            size = slots;
+        } else if (slots + place == 2 * size && caller == caller_at(first, run, run.last) + 1) {
+            // The second group has more slots than the first, so the row began inside its first one.
+            ++step, ++size, ++place;
+        } else {
+            return false;
+        }
+        if (step > Run::most_step || size > Run::most_slots) return false;
+        run.set_groups(step, size, place);
+    }
+    run.last = second;
+    return true;
 }
 
 // The catalog's hint when its two rows are neighbours with `key` between them (at <= key < next),
@@ -2719,14 +2743,8 @@ bool source::PineStrategyHost::RequestCallerIds::append_static_next(
     }
     const RequestCallerKey& first = row->first;
     Run& run = row->second;
-    if (first.kind != kind || first.first != sec_id || first.third != phase
-        || first.occurrence != 0 || !first.text.empty() || slot - 1 != run.last
-        || (run.stride != 1 && first.second != run.last)
-        || caller != caller_at(first, run, run.last) + 1)
-        return false;
-    run.last = slot;
-    run.stride = 1;
-    return true;
+    return first.kind == kind && first.first == sec_id && first.third == phase
+        && first.occurrence == 0 && first.text.empty() && extend(first, run, slot, caller);
 }
 
 source::PineStrategyHost::RequestCallerIds::StaticTail
@@ -2749,9 +2767,12 @@ source::PineStrategyHost::RequestCallerIds::static_run_tail(
     auto& run = row->second;
     if (first.kind != 5 || first.first != site || first.third != phase ||
         first.occurrence != 0 || !first.text.empty() || run.last != slot ||
-        (run.stride != 1 && first.second != slot) || caller_at(first, run, slot) != caller)
+        caller_at(first, run, slot) != caller)
         return StaticTail{};
-    return {&run.last, &run.stride, generation_};
+    const auto slots = static_cast<std::uint64_t>(slot) - static_cast<std::uint64_t>(first.second);
+    const auto left = run.size() ? run.size() - 1 - (slots + run.place()) % run.size()
+                                 : std::numeric_limits<std::uint64_t>::max();
+    return {&run.last, left, generation_};
 }
 
 void source::PineStrategyHost::RequestCallerIds::emplace(
@@ -2849,16 +2870,9 @@ void source::PineStrategyHost::RequestCallerIds::emplace_other(
             }
         } else if (same_series(first, key)) {
             if (key.second <= run.last) return;
-            if (run.last != std::numeric_limits<std::int64_t>::max()
-                && key.second == run.last + 1) {
-                const std::uint64_t stride = first.second == run.last
-                    ? caller - run.caller : run.stride;
-                if (caller == caller_at(first, run, run.last) + stride) {
-                    run.last = key.second;
-                    run.stride = stride;
-                    remember(prior);
-                    return;
-                }
+            if (extend(first, run, key.second, caller)) {
+                remember(prior);
+                return;
             }
         } else if (first.kind == key.kind && first.first == key.first
                    && key.second <= run.last) {
@@ -2873,8 +2887,10 @@ void source::PineStrategyHost::RequestCallerIds::emplace_other(
                 else ++right.second;
             }
             if (split) {
-                const Run tail{caller_at(first, run, right.second), run.last, run.stride};
                 const std::int64_t left_last = right.second - 1;
+                Run tail = run;
+                right.second = first.second;
+                cut(right, tail, left_last);
                 // Allocate the tail before changing the old run. A failed
                 // insertion must retain every previously assigned identity.
                 // The tail is now the row after `key`.
@@ -6512,6 +6528,10 @@ std::int64_t source::PineStrategyHost::RequestCallerIds::last_before(
 void source::PineStrategyHost::RequestCallerIds::cut(
         RequestCallerKey& key, Run& run, std::int64_t last) noexcept {
     run.caller = caller_at(key, run, last + 1);
+    if (const auto size = run.size()) {
+        const auto slots = static_cast<std::uint64_t>(last) + 1 - static_cast<std::uint64_t>(key.second);
+        run.set_groups(run.step(), size, (slots + run.place()) % size);
+    }
     key.second = last + 1;
 }
 

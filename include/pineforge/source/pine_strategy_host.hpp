@@ -1269,8 +1269,9 @@ private:
             return first == past || visit(latest);
         }
     };
-    // Consecutive occurrences share their key's fixed fields and an ID
-    // stride. Keep those runs without discarding any logical dictionary row.
+    // Consecutive slots share a row with their key's fixed fields as long as
+    // every chart bar takes as many of them and as many IDs as the one before.
+    // Keep those runs without discarding any logical dictionary row.
     // Runs remain disjoint in RequestCallerKey order, including when a later
     // insertion with different fixed fields splits an existing run.
     class RequestCallerIds {
@@ -1299,17 +1300,18 @@ private:
         bool append_static_next(int sec_id, std::int64_t slot, std::int64_t phase, std::uint64_t caller) noexcept;
         // Bind the current site's last run once. A callback may clear this
         // catalog; validate the borrow's generation before reading it.
-        // Changing stride is part of extending, never part of binding.
+        // `left` slots of the run's present group can still follow.
         struct StaticTail {
             std::int64_t* last = nullptr;
-            std::uint64_t* stride = nullptr;
+            std::uint64_t left = 0;
             std::uint64_t generation = 0;
         };
         StaticTail static_run_tail(int site, std::int64_t slot, std::int64_t phase, std::uint64_t caller) noexcept;
-        bool extend_static_tail(const StaticTail& tail, std::int64_t slot) noexcept {
-            if (tail.generation != generation_ || !tail.last || slot <= 0 || *tail.last != slot - 1) return false;
+        bool extend_static_tail(StaticTail& tail, std::int64_t slot) noexcept {
+            if (tail.generation != generation_ || !tail.last || !tail.left
+                || slot <= 0 || *tail.last != slot - 1) return false;
             *tail.last = slot;
-            *tail.stride = 1;
+            --tail.left;
             return true;
         }
 
@@ -1388,9 +1390,8 @@ private:
         template <typename Visit>
         void walk_other(Visit&& emit, std::size_t skip) const {
             walk_rows([&](const RequestCallerKey& key, const Run& run) {
-                auto caller = run.caller;
-                for (auto second = key.second;; ++second, caller += run.stride) {
-                    emit(key, second, caller);
+                for (auto second = key.second;; ++second) {
+                    emit(key, second, caller_at(key, run, second));
                     if (second == run.last) return;
                 }
             }, skip);
@@ -1457,9 +1458,19 @@ private:
         struct Run {
             std::uint64_t caller = 0;
             // Input keys advance by index and caller together, with a
-            // timestamp stride. Other keys advance by slot with an ID stride.
+            // timestamp stride. Other keys advance by slot in groups, one for
+            // each chart bar. The IDs of a group follow each other, and a
+            // group begins `step` IDs after the one before it began.
             std::int64_t last = 0;
-            std::uint64_t stride = 0;
+            std::uint64_t stride = 0; // of other keys: step, size and place, from the low bits up
+
+            static constexpr std::uint64_t most_step = 0xffffffff, most_slots = 0xffff;
+            std::uint64_t step() const noexcept { return stride & most_step; }
+            std::uint64_t size() const noexcept { return stride >> 32 & most_slots; } // 0: the first group goes on
+            std::uint64_t place() const noexcept { return stride >> 48; } // of the row's first slot in its group
+            void set_groups(std::uint64_t step, std::uint64_t size, std::uint64_t place) noexcept {
+                stride = step | size << 32 | place << 48;
+            }
 
             std::int64_t input_time(const RequestCallerKey& first, std::int64_t index) const noexcept {
                 const auto n = static_cast<std::uint64_t>(index) - static_cast<std::uint64_t>(first.first);
@@ -1485,6 +1496,8 @@ private:
         Hint* bracket(const RequestCallerKey&) const noexcept;
         static bool same_series(const RequestCallerKey&, const RequestCallerKey&) noexcept;
         static std::uint64_t caller_at(const RequestCallerKey&, const Run&, std::int64_t second) noexcept;
+        // Takes the slot after the row's last one into the row, if its ID goes on in the same way.
+        static bool extend(const RequestCallerKey&, Run&, std::int64_t second, std::uint64_t caller) noexcept;
         struct Frozen;
         std::shared_ptr<Frozen> frozen_;
         std::size_t limit_ = CacheDefaults::NativeWindows{}.caller_window_runs;
