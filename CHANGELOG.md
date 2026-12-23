@@ -16,18 +16,18 @@ version number follows semantic versioning over the surfaces the
 - Changed: cancelling an order no longer reads every waiting order again. A run that keeps hundreds of orders waiting and changes some of them on every bar takes less time. Results are unchanged.
 - Fixed: where a session's hours end a day inside a chart bar, the plan of a date range counts that bar as the run does; it counted one chart bar more.
 - Changed: with many open lots, a price reaches only the lots for which it is a new high or low. Results are unchanged.
-- Changed: a script that holds thousands of open lots takes much less time. A fill no longer looks up every open lot, cancelling an order looks only at lots that have exits, and the open trades at the end of a run are written in one pass. Results are unchanged.
-- Changed: `strategy.exit` with a `from_entry` and `strategy.close` go straight to the open lots of that name, and an exit whose entry still waits goes straight to that entry. A script that opens many lots, each under a name of its own, and sends an exit for each on every bar takes much less time. Results are unchanged.
-- Changed: `strategy.entry` and `strategy.order` go straight to the waiting order that they correct. A script that keeps many orders waiting and sends all of them again on every bar takes much less time. Results are unchanged.
+- Changed: a script that holds thousands of open lots takes much less time. A fill no longer looks up every open lot. Results are unchanged.
+- Changed: `strategy.close` goes straight to the open lots of its name, and `strategy.exit` with a `from_entry` no longer reads every waiting order, also while its entry still waits. A script that opens many lots, each under a name of its own, and sends an exit for each on every bar takes much less time. Results are unchanged.
+- Changed: correcting a waiting order with `strategy.entry` or `strategy.order` no longer reads every waiting order, except in a cancel group. A script that keeps many orders waiting and sends all of them again on every bar takes much less time. Results are unchanged.
 - Changed: a bar on which nothing can trade asks the order book once and opens no round. Results are unchanged.
 - Changed: a price that reaches no waiting order no longer reads the order index. A run with orders that wait for a long time takes less time. Results are unchanged.
 - Changed: a run with finer bars makes their digest only when it records state hashes. Results are unchanged.
-- Changed: with the bar magnifier on, a run asks the calendar about its finer bars once for each stretch of trading hours. It asked about every bar, several times over. Results are unchanged.
+- Changed: with the bar magnifier on, a run that puts the magnifier's bars together from smaller ones asks the calendar once for each stretch of trading hours. It asked for every chart bar and every magnifier bar, several times over. Results are unchanged.
 - Changed: a request that reads the bars of the script's own chart, and a native program's declared series, ask the calendar at the edges of a period and no longer at every bar. Values are unchanged.
 - Changed: a request with lookahead finds the chart bars of its periods without asking the calendar about each one. Values are unchanged.
 - Changed: a chart whose bars are put together from smaller ones asks the calendar only where one of its bars can end. It asked at every smaller bar. Results are unchanged.
 - Changed: a script with many requests on finer bars keeps the numbers of those bars in few rows. Three such scripts take 11 to 19 percent less time than on 1.16.0. Values are unchanged.
-- Changed: a script that moves all its lines, boxes and labels on every bar, removed ones too, no longer looks for those from before the oldest one still there. One such script takes 0.87 of its time on 1.16.0. Drawings and values are unchanged.
+- Changed: when a script moves all its lines, boxes and labels on every bar, the engine no longer reads the records of removed ones that are older than all that still stand. 1.16.0 read each of them every time. One such script takes 0.87 of its time on 1.16.0. Drawings and values are unchanged.
 - Changed: a run asks its calendar once for a stretch of bars that follow each other without a break, not for every bar. Runs take less time. Results are unchanged.
 - Changed for native hosts: the decision context of a callback is read where the run keeps it. The reference is valid during the call only; take a copy to keep it.
 - Changed: in a native C++ run a fill or a cancel no longer reads every waiting order. A program that keeps thousands of orders waiting takes less time. Results are unchanged.
