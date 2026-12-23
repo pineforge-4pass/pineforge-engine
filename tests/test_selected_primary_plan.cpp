@@ -105,18 +105,18 @@ struct Expect {
     std::optional<std::int64_t> fed_first, fed_last, window_first, window_last;
     bool shortfall = false;
     bool horizon = false;
-    // The E or F at which no chart bar opens, with the openings around it.
+    // The bound at which no chart bar opens, its time and the openings around it.
     int bound = -1;
-    std::int64_t named = 0, opening_before = 0, opening_behind = 0;
+    std::int64_t value = 0, previous = 0, next = 0;
 };
 
 void expect_ok(const SelectedPrimaryPlan& p, const Expect& x) {
     CHECK(p.status == SelectedPlanStatus::Ok);
     CHECK(p.option.empty());
     CHECK(p.bound == x.bound);
-    CHECK(p.value_ms == x.named);
-    CHECK(p.previous_boundary_ms == x.opening_before);
-    CHECK(p.next_boundary_ms == x.opening_behind);
+    CHECK(p.value_ms == x.value);
+    CHECK(p.previous_boundary_ms == x.previous);
+    CHECK(p.next_boundary_ms == x.next);
     CHECK(p.supplied_input_bars == x.supplied_input);
     CHECK(p.supplied_script_bars == x.supplied_script);
     CHECK(p.available_script_bars == x.available);
@@ -796,7 +796,8 @@ void fixture_bounds_inside_a_period() {
     // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
     const auto hourly = plan_of(rows, request);
     CHECK(hourly.status == SelectedPlanStatus::Ok);
-    CHECK(hourly.option.empty() && hourly.bound == -1);
+    CHECK(hourly.option.empty() && hourly.bound == -1);  // T is never named
+    CHECK(hourly.value_ms == 0 && hourly.previous_boundary_ms == 0 && hourly.next_boundary_ms == 0);
     CHECK(hourly.supplied_input_bars == 360 && hourly.supplied_script_bars == 5);
     CHECK(hourly.available_script_bars == 3 && hourly.used_script_bars == 2);
     CHECK(hourly.trim_index == 60 && hourly.trimmed_script_bars == 1);
@@ -811,23 +812,23 @@ void fixture_bounds_inside_a_period() {
     // expectation corrected in the cases with such an E or F: BoundaryUnaligned -> Ok, because "a
     // chart bar belongs to the range in which it opens" (docs/pages/public-contract.md).
     // With E = 06:05 and with E = 05:30 the hour of 05:00 is the last one, and it is whole.
-    // expectation corrected: no bound -> bound 1 with the hours around it, because "with status Ok
-    // the plan names an E, or else an F, at which no chart bar opens"
+    // expectation corrected in the cases with such an E: bound -1 -> 1 with the hours around E,
+    // because "the plan names an E, or else an F, at which no chart bar opens"
     // (include/pineforge/selected_window_plan.hpp).
-    const auto ends_inside = [](std::int64_t end, std::int64_t opening) {
-        Expect x = expect_full_six_hours_n2();
-        x.bound = 1;
-        x.named = end;
-        x.opening_before = opening;
-        x.opening_behind = opening + kHour;
-        return x;
-    };
     request = full_six_hours_request(2);
     request.end_ms = kBase + 6 * kHour + 5 * kMin;
-    expect_ok(plan_of(rows, request), ends_inside(request.end_ms, kBase + 6 * kHour));
+    Expect cut = expect_full_six_hours_n2();
+    cut.bound = 1;
+    cut.value = request.end_ms;
+    cut.previous = kBase + 6 * kHour;
+    cut.next = kBase + 7 * kHour;
+    expect_ok(plan_of(rows, request), cut);
     const std::int64_t half_past = kBase + 5 * kHour + 30 * kMin;
     request.end_ms = half_past;
-    expect_ok(plan_of(rows, request), ends_inside(half_past, kBase + 5 * kHour));
+    cut.value = half_past;
+    cut.previous = kBase + 5 * kHour;
+    cut.next = kBase + 6 * kHour;
+    expect_ok(plan_of(rows, request), cut);
 
     // A row at 06:00 opens a later hour.
     std::vector<Bar> later = rows;
@@ -837,7 +838,7 @@ void fixture_bounds_inside_a_period() {
 
     // Rows that stop at 05:29 leave the last hour unfinished: 30 rows in the window and no bar.
     const std::vector<Bar> stopped = span(kBase, half_past, kMin);
-    Expect unfinished = ends_inside(half_past, kBase + 5 * kHour);
+    Expect unfinished = cut;
     unfinished.supplied_input = 330;
     unfinished.supplied_script = 5;
     unfinished.fed_input = 270;
@@ -867,6 +868,9 @@ void fixture_bounds_inside_a_period() {
     CHECK(late_feed.bound == 2 && late_feed.value_ms == request.fed_start_ms);
     CHECK(late_feed.previous_boundary_ms == kBase + kHour);
     CHECK(late_feed.next_boundary_ms == kBase + 2 * kHour);
+    // With E = 05:30 beside it the plan names E.
+    request.end_ms = half_past;
+    CHECK(plan_of(span(request.fed_start_ms, half_past, kMin), request).bound == 1);
 
     // 240m: 03:00 is on the hour grid but not on the 4-hour grid.
     request = make_request(kBase + 3 * kHour, kBase + 8 * kHour, kBase, 1, "1", "240");
@@ -958,6 +962,71 @@ void fixture_listed_days_end_the_last_bar() {
     CHECK(window_bars(minutes, request) == 2);
     symbol.session_corrections.clear();
     CHECK(window_bars(minutes, request) == 1);
+}
+
+// An end at which no bar of days, weeks or months opens. Hours from 09:30 to 16:00, Monday to
+// Friday, and T = F = the opening of Monday, 1 January. The openings need no rows.
+void fixture_openings_around_an_end() {
+    const auto january = [](int day) { return kBase + (day - 1) * kDay + 9 * kHour + 30 * kMin; };
+    pineforge::SymInfo symbol;
+    symbol.timezone = "UTC";
+    symbol.session = "0930-1600:23456";
+    const pineforge::SessionDates none{};
+    const auto plan = [&](const char* input, const char* chart, std::int64_t end,
+                          const std::vector<Bar>& rows) {
+        SelectedPlanRequest request = make_request(january(1), end, january(1), 0, input, chart);
+        request.session = symbol.session;
+        return pineforge::plan_selected_primary_with_days(rows.data(), rows.size(), request,
+                                                          {symbol, none, {}});
+    };
+    const auto expect_around = [&](const char* what, const char* input, const char* chart,
+                                   std::int64_t end, std::int64_t previous, std::int64_t next) {
+        scenario = what;
+        const auto named = plan(input, chart, end, {});
+        CHECK(named.status == SelectedPlanStatus::Ok);
+        CHECK(named.bound == 1 && named.value_ms == end);
+        CHECK(named.previous_boundary_ms == previous && named.next_boundary_ms == next);
+    };
+
+    // The 12th is a Friday. Its bar is the last one before the weekend, which has no hours.
+    const std::int64_t friday_evening = january(12) + 7 * kHour, sunday = january(14) + kHour;
+    expect_around("days, an end on a Friday evening", "60", "1D", friday_evening,
+                  january(12), january(15));
+    expect_around("days, an end on a Sunday", "60", "1D", sunday, january(12), january(15));
+    scenario = "days, a row shows trading on the Saturday";
+    const auto traded = plan("60", "1D", sunday, {row_at(january(13))});
+    CHECK(traded.status == SelectedPlanStatus::Ok && traded.bound == 1);
+    CHECK(traded.previous_boundary_ms == january(13) && traded.next_boundary_ms == january(15));
+    symbol.session_holidays = {20240115};
+    expect_around("days, the Monday behind the weekend is off", "60", "1D", friday_evening,
+                  january(12), january(16));
+
+    // Tuesday, the 9th, at 09:00.
+    const std::int64_t tuesday = january(9) - 30 * kMin;
+    symbol.session_holidays.clear();
+    expect_around("weeks", "1D", "1W", tuesday, january(8), january(15));
+    symbol.session_holidays = {20240108};
+    expect_around("a week whose Monday is off", "1D", "1W", tuesday, january(1), january(9));
+    expect_around("the chart's own week whose Monday is off", "1W", "1W", tuesday,
+                  january(1), january(9));
+    scenario = "an end where that week opens";
+    const auto opening = plan("1D", "1W", january(9), {});
+    CHECK(opening.status == SelectedPlanStatus::Ok && opening.bound == -1);
+    CHECK(opening.value_ms == 0);
+    CHECK(opening.previous_boundary_ms == 0 && opening.next_boundary_ms == 0);
+    // Monday, the 8th, at 10:00. It opens at 11:00.
+    symbol.session_holidays.clear();
+    symbol.session_corrections = {{20240108, "1100-1600"}};
+    expect_around("a week whose Monday opens late", "1D", "1W", january(8) + 30 * kMin,
+                  january(1), january(8) + 90 * kMin);
+
+    // 1 January at 12:00. 1 December is a Friday and 1 February a Thursday.
+    symbol.session_corrections.clear();
+    const std::int64_t noon = january(1) + 150 * kMin;
+    expect_around("months", "1D", "1M", noon, january(1), january(1) + 31 * kDay);
+    symbol.session_holidays = {20240101};
+    expect_around("a month whose first day is off", "1D", "1M", noon,
+                  january(1) - 31 * kDay, january(2));
 }
 
 // Two weeks from Monday, 1 January, a row a day. Monday, the 8th, has none.
@@ -1096,6 +1165,7 @@ int main() {
     fixture_bounded_hourly_start();
     fixture_bounds_inside_a_period();
     fixture_row_refusals();
+    fixture_openings_around_an_end();
     fixture_listed_days_end_the_last_bar();
     fixture_first_day_opens_the_bar();
     fixture_bars_counted_from_the_rows();

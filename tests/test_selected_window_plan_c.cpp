@@ -571,6 +571,8 @@ void fixture_planner_refusals() {
         CHECK(run.rc == 0 && run.c.status == 0);
         expect_maps(run.c, run.plan);
         CHECK(run.c.bound == -1 && option_is(run.c, ""));
+        CHECK(run.c.value_ms == 0);
+        CHECK(run.c.previous_boundary_ms == 0 && run.c.next_boundary_ms == 0);
         CHECK(run.c.trim_index == 60 && run.c.fed_input_bars == 240);
         CHECK(run.c.window_first_data_ms == kBase + 4 * kHour);
         CHECK(run.c.fed_script_bars == 4 && run.c.window_script_bars == 2);
@@ -582,6 +584,9 @@ void fixture_planner_refusals() {
         CHECK(cut.rc == 0 && cut.c.status == 0);
         expect_maps(cut.c, cut.plan);
         CHECK(cut.c.fed_input_bars == 240 && cut.c.window_script_bars == 2);
+        CHECK(cut.c.bound == 1 && cut.c.value_ms == request.end_ms);
+        CHECK(cut.c.previous_boundary_ms == kBase + 5 * kHour);
+        CHECK(cut.c.next_boundary_ms == kBase + 6 * kHour);
     }
 
     scenario = "FeedRangeInvalid (word 4)";
@@ -698,6 +703,47 @@ pf_selected_plan_result_v1 plan_with(const pf_selected_plan_days_v1& days,
     CHECK(plan_with_days_fn(&request, &days, feed.c.data(), feed.c.size(), &out) == 0);
     CHECK(out.status == 0);
     return out;
+}
+
+// An end at which no chart bar opens is planned and named with the openings around it. A program
+// that wants these alone asks without rows.
+void fixture_openings_around_an_end() {
+    // 3 January at 01:00: bars of four hours open at 00:00 and at 04:00. T = F = 1 ms before E.
+    scenario = "the openings of four hours, asked without rows";
+    const std::int64_t third = kBase + 2 * kDay;
+    pf_selected_plan_request_v1 request =
+        make_request(third + kHour - 1, third + kHour, third + kHour - 1, 0, "60", "240");
+    const auto expect_around = [&](const pf_selected_plan_result_v1& c, std::int64_t previous,
+                                   std::int64_t next) {
+        CHECK(c.status == 0 && c.bound == 1 && c.value_ms == request.end_ms);
+        CHECK(c.previous_boundary_ms == previous && c.next_boundary_ms == next);
+    };
+    const Run run = run_raw(request, nullptr, nullptr, 0);
+    CHECK(run.rc == 0);
+    expect_maps(run.c, run.plan);
+    expect_around(run.c, third, third + 4 * kHour);
+    expect_around(plan_with(no_days(), request, Feed{}), third, third + 4 * kHour);
+
+    // 1 January 2025. 2024 counts its weeks from 1 January, so two of them open on 30 December,
+    // and 2025 begins anew with its first Monday, the 6th.
+    scenario = "the openings of two weeks around New Year";
+    const std::int64_t new_year = kBase + 366 * kDay;
+    request = make_request(new_year - kDay, new_year, new_year - kDay, 0, "1D", "2W");
+    expect_around(run_raw(request, nullptr, nullptr, 0).c, new_year - 2 * kDay, new_year + 5 * kDay);
+
+    // 11 January at 00:00. With 1 and 15 January off, three trading days open on the 2nd, 5th,
+    // 10th, 16th and 19th. Without rows the scheduled dates count, and the run's rows agree.
+    scenario = "the openings of three trading days";
+    const std::int32_t off[] = {20240101, 20240115};
+    pf_selected_plan_days_v1 days = no_days();
+    days.holidays = off;
+    days.holiday_count = 2;
+    const std::int64_t second = kBase + kDay + kOpening;
+    request = make_request(second, kBase + 10 * kDay, second, 0, "1D", "3D");
+    request.session = kHours;
+    for (const Feed& rows : {Feed{}, days_at(kOpening, {1, 2, 3, 4, 7, 8, 9})})
+        expect_around(plan_with(days, request, rows), kBase + 9 * kDay + kOpening,
+                      kBase + 15 * kDay + kOpening);
 }
 
 void fixture_listed_days() {
@@ -847,6 +893,7 @@ int main() {
     fixture_nullable_transport();
     fixture_planner_refusals();
     fixture_descriptor_refusals();
+    fixture_openings_around_an_end();
     fixture_listed_days();
     fixture_bars_of_several_days();
     fixture_days_refusals();

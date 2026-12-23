@@ -193,20 +193,22 @@ std::optional<nc::NativeInterval> start_period_at(const Clock& clock, nc::Sessio
                                    clock.tolerant && clock.passthrough, start_ms, memo);
 }
 
-// Whether the market lists the day of `ms` as off, and no row shows trading on it.
-bool on_day_off(const Clock& clock, std::int64_t ms) {
+// Whether `bar`, which shows the time `opens`, is without trading: the market lists that
+// day as off, or its hours leave the day out. A row on the day shows trading.
+bool without_trading(const Clock& clock, const nc::NativeInterval& bar, std::int64_t opens,
+                     bool has_row) {
     using Days = internal::TradingCalendarScope;
-    if (!clock.days) return false;
     const auto& tz = clock.calendar.timezone();
     const auto& session = clock.calendar.literal();
-    const auto day = Days::corrected_day(ms, tz, session);
+    const auto day = clock.days ? Days::corrected_day(opens, tz, session) : std::nullopt;
     // A day that only opens late is no day off.
-    return day && day->carried && Days::day_off(ms, tz, session);
+    if (day) return day->carried && Days::day_off(opens, tz, session);
+    return !has_row && bar.last_traded_close_ms <= bar.eligible_open_ms;
 }
 
 // The chart openings before and behind `at`, by the plan's own clock. A bar opens at
-// the time that it shows, and none of days, weeks or months opens on a day off. Nothing
-// where a bar opens at `at` itself, and where the openings are not known.
+// the time that it shows, and none of days, weeks or months opens on a day without
+// trading. Nothing where a bar opens at `at` itself, and where the openings are not known.
 std::optional<std::pair<std::int64_t, std::int64_t>> openings_around(
         const Clock& clock, nc::SessionDayMemo& memo, const Bar* rows, std::size_t count,
         std::int64_t at) {
@@ -244,15 +246,20 @@ std::optional<std::pair<std::int64_t, std::int64_t>> openings_around(
             ? nc::first_day_open(clock.calendar, clock.symbol, bar, first)
             : bar_label(clock, bar, first);
     };
+    const auto no_bar = [&](const nc::NativeInterval& bar) {
+        const Bar* const row = first_row(bar.open_ms);
+        return without_trading(clock, bar, opens(bar),
+                               row != rows + count && row->timestamp < bar.next_period_open_ms);
+    };
     auto before = held;
-    while (opens(*before) > at || on_day_off(clock, opens(*before))) {
+    while (opens(*before) > at || no_bar(*before)) {
         const auto earlier = period_at(before->open_ms - 1);
         if (!earlier || earlier->open_ms >= before->open_ms) return std::nullopt;
         before = earlier;
     }
     if (opens(*before) == at) return std::nullopt;
     auto behind = held;
-    while (opens(*behind) < at || on_day_off(clock, opens(*behind))) {
+    while (opens(*behind) < at || no_bar(*behind)) {
         const auto later = period_at(behind->next_period_open_ms);
         if (!later || later->open_ms <= behind->open_ms) return std::nullopt;
         behind = later;
