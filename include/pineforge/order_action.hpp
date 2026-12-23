@@ -27,6 +27,7 @@ struct TradeWork {
     std::uint64_t lookups = 0, indexed = 0; // tickets a cancel looked up, orders put on their tick
     std::uint64_t lot_looks = 0; // a lot counted at a price
     std::uint64_t marks = 0, rounds = 0; // prices put on their tick, rounds opened
+    std::uint64_t rechecked = 0; // repeated calls that asked each lot whether its exit stands
     std::uint64_t asked = 0; // lots, calls, ended calls and the orders of a name gone over
     std::uint64_t listed = 0; // rows of the host's list of open lots gone over
     inline static thread_local TradeWork* active = nullptr;

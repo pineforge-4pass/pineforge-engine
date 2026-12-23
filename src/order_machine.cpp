@@ -2623,6 +2623,21 @@ bool Machine::as_called(const Lot& lot, const Exit& called, const Cover& cover, 
     return true;
 }
 
+// The same for every lot that the call means. Without one, it still waits.
+bool Machine::as_called(const Cover& cover, Steps room, const std::function<bool(const Lot&)>& used_up) const {
+    bool waiting = true, same = true;
+    each_lot(cover.scope, [&](std::size_t, const Lot& lot) {
+        waiting = false;
+        // A call reaches the first exit of its key on each lot.
+        const auto x = std::find_if(lot.exits.begin(), lot.exits.end(), [&](const Exit& exit) {
+            return exit.cover == cover.number || exit.terms.key == cover.terms.key;
+        });
+        if (x == lot.exits.end()) return same = used_up(lot);
+        return same = x->cover == cover.number && as_called(lot, *x, cover, room);
+    });
+    return same && waiting == cover.waiting && (!waiting || has_exit_target(cover.scope));
+}
+
 std::optional<Outcome> Machine::repeated(Ticket ticket, const Cover& next,
                                          const std::function<bool(const Lot&)>& used_up) {
     const auto standing = find_call(next.scope, [ticket](const Cover& c) { return c.number == ticket; });
@@ -2639,29 +2654,27 @@ std::optional<Outcome> Machine::repeated(Ticket ticket, const Cover& next,
     }
     if (at_market(cover->legs)) return {};
     const Steps room = reducible(cover->terms);
-    bool waiting = true, same = true;
-    auto& covered = place_storage_;
-    covered.clear();
-    each_lot(cover->scope, [&](std::size_t place, const Lot& lot) {
-        waiting = false;
-        // A call reaches the first exit of its key on each lot.
-        const auto x = std::find_if(lot.exits.begin(), lot.exits.end(), [&](const Exit& exit) {
-            return exit.cover == ticket || exit.terms.key == next.terms.key;
-        });
-        if (x == lot.exits.end()) return same = used_up(lot);
-        covered.push_back(place);
-        return same = x->cover == ticket && as_called(lot, *x, *cover, room);
-    });
-    if (!same || waiting != cover->waiting || (waiting && !has_exit_target(cover->scope))) return {};
+    if (known_.revision != book_revision_ || known_.room != room) known_ = {book_revision_, room, state_.tail};
+    const bool known = ticket > known_.last;
+    assert(!known || as_called(*cover, room, used_up));
+    if (!known) {
+        count_work(&order_action::TradeWork::rechecked);
+        if (!as_called(*cover, room, used_up)) return {};
+    }
     // The table of names has this one since the call was first taken. The
     // question whether the table grows comes with every call.
     if (!cover->scope.id.empty()) state_.seen_at.lookup(state_);
     cover->number = ++state_.tail;
-    for (const auto place : covered)
-        for (auto& x : state_.lots[place].exits)
-            if (x.cover == ticket) x.cover = cover->number;
+    bool covers = false;
+    each_lot(cover->scope, [&](std::size_t place, const Lot&) {
+        for (auto& x : state_.lots[place].exits) {
+            if (x.cover != ticket) continue;
+            x.cover = cover->number;
+            covers = true;
+        }
+    });
     reserved(ticket, cover->number);
-    return Outcome{covered.empty() ? What::Nothing : What::Kept, cover->terms.key, 0, 0, Why::None, state_.here};
+    return Outcome{covers ? What::Kept : What::Nothing, cover->terms.key, 0, 0, Why::None, state_.here};
 }
 
 void Machine::keep_cut(Ticket cover, const QuantityIntent& wish, Steps left) {

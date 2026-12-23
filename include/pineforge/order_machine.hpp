@@ -2086,7 +2086,6 @@ protected:
         lots_by_name_ = {};
         calls_by_name_ = {};
         orders_by_name_ = {};
-        place_storage_ = {};
         match_.reset();
         output_.reset();
     }
@@ -2237,7 +2236,6 @@ private:
             if (!goes_on(place)) return;
         }
     }
-    std::vector<std::size_t> place_storage_;
     template<class Predicate>
     bool erase_exits(Lot& lot, Predicate drop);
     template<class Predicate>
@@ -2281,6 +2279,13 @@ private:
     } standing_;
     std::uint64_t order_revision_ = 0;
     std::uint64_t book_revision_ = 0;
+    // Repeated calls change only numbers. So a call with a number above `last` has
+    // found its exits standing on this very book, with this room for a reduction.
+    struct Known {
+        std::uint64_t revision = 0;
+        Steps room = 0;
+        Ticket last = 0;
+    } known_;
     void changed_prices() noexcept {
         standing_ = {};
         ++book_revision_;
@@ -2344,6 +2349,7 @@ private:
     static bool member(Address target, const Order& old, const Order& next);
     Outcome reserve_cover(Cover next, Ticket ticket, const Targets& targets);
     bool as_called(const Lot& lot, const Exit& called, const Cover& cover, Steps room) const;
+    bool as_called(const Cover& cover, Steps room, const std::function<bool(const Lot&)>& used_up) const;
     bool act(const Group& group, const Turn* filled, Round* round,
              Withdrawals* withdrawals = nullptr, const Affected& affected = {});
     struct RankedLot { std::size_t index, split = 0, base = 0; };
