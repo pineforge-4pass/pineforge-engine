@@ -103,6 +103,8 @@ struct MultiDayFeeds {
     /// year before this instant's.
     std::optional<std::int64_t> scheduled_from;
     const multi_day_detail::LiveDays* live = nullptr;  ///< Extra dates since the warmup.
+    /// The days of a chart of single days. Nothing is counted then.
+    std::shared_ptr<TimeframeAggregator::PeriodSource> by_hours;
 };
 
 /// The weekdays between the first and the last day with bars that a plan counts by the hours,

@@ -23,6 +23,7 @@
 #include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace pineforge::source {
 
@@ -254,6 +255,73 @@ bool joins_days(const PineStrategyHost& host, PineScheduler::InputView rows, std
     return false;
 }
 
+// The days of a chart of single days, by the hours. Trading on a listed day off counts for
+// the next date that trades: that day opens with it, and no other day changes.
+class DaysByHours final : public TimeframeAggregator::PeriodSource {
+public:
+    // `openings` names the dates that open so, with the time of each. The run's lists of
+    // days have to be in force.
+    DaysByHours(const OwnedAllocator<DaysByHours>& allocation, const SymInfo& symbol,
+                const native_calendar::Timeframe& day, const internal::EarlyOpenings* openings)
+        : allocation_(allocation), timezone_(symbol.timezone), session_(symbol.session), day_(day) {
+        if (!openings) return;
+        for (const auto& traded : openings->holidays) {
+            const auto filed = internal::TradingCalendarScope::corrected_day(traded.second, timezone_, session_);
+            const auto date = filed ? day_at(filed->filed_at) : std::nullopt;
+            if (date && traded.second < date->open_ms)
+                joined_.emplace_back(traded.second, date->next_period_open_ms);
+        }
+    }
+    bool stamp_at(std::int64_t ms, std::int64_t& stamp, bool& last) override {
+        std::int64_t next = 0;
+        last = false;
+        return period_bounds(ms, stamp, next);
+    }
+    bool period_bounds(std::int64_t ms, std::int64_t& open, std::int64_t& next) override {
+        const auto later = std::upper_bound(joined_.begin(), joined_.end(), ms,
+            [](std::int64_t at, const auto& day) { return at < day.first; });
+        if (later != joined_.begin() && ms < later[-1].second) {
+            open = later[-1].first;
+            next = later[-1].second;
+            return true;
+        }
+        const auto day = day_at(ms);
+        if (!day) return false;
+        auto until = day->next_period_open_ms;
+        if (later != joined_.end()) until = std::min(until, later->first);
+        open = day->open_ms;
+        // The hours can file closed time under the day behind it. The day before goes on there.
+        if (open > ms) {
+            until = std::min(until, open);
+            if (!period_bounds(ms - 24 * 60 * 60 * 1000, open, next)) return false;
+        }
+        next = until;
+        return true;
+    }
+    // The days go on for ever: none of them is the last.
+    std::int64_t last_stamp() const override { return joined_.empty() ? 0 : joined_.back().first; }
+    std::size_t stamps_held() const override { return joined_.size(); }
+    void observe_owned_storage(OwnedStorage& out) const override {
+        if (!out.visit(*this)) return;
+        allocation_.observe_owned_storage(out);
+        if (!allocation_.contains(this, sizeof(*this)))
+            out.incomplete(OwnedStorageUnsupported::allocator);
+        observe_owned_members(out, timezone_, session_, day_.literal(), joined_);
+    }
+
+private:
+    std::optional<native_calendar::NativeInterval> day_at(std::int64_t ms) const {
+        const auto* hours = native_calendar::kept_calendar(session_, timezone_);
+        return hours ? native_calendar::interval_containing(
+                           *hours, day_, ms, native_calendar::window_calendar_memo(*hours))
+                     : std::nullopt;
+    }
+    OwnedAllocator<DaysByHours> allocation_;
+    std::string timezone_, session_;
+    native_calendar::Timeframe day_;
+    std::vector<std::pair<std::int64_t, std::int64_t>> joined_;  // each opening, and the next day's
+};
+
 // Count source callbacks over the supplied batch, including complete pre-roll
 // periods but excluding every contribution to the period cut by the start.
 // The reporting end does not bound the source tail.
@@ -329,7 +397,11 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     if (needs_aggregation && !retained_.is_stream && !retained_.bars.empty() && needs_trading_dates()) {
         MultiDayFeeds feeds;
         feeds.days = chart_tf->count();
-        feeds.single_dates = feeds.days == 1;
+        if (feeds.days == 1) {
+            const auto trading_days = host.scoped_trading_days();
+            feeds.by_hours = multi_day_detail::make_owned<DaysByHours>(
+                host.syminfo_, *chart_tf, host.early_openings());
+        }
         feeds.chart = retained_.bars.data();
         feeds.n_chart = static_cast<int>(retained_.bars.size());
         feeds.daily_chart = internal::native_feed_period(state.spec->input_tf) == internal::daily_feed_period;
@@ -349,7 +421,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
         detail::run_consumer(host).set_script_period_source(
             chart_periods, retained_.bars.data(), retained_.bars.size(), first_ms);
         // A run at every tick has a row for each day of the usual hours. Its chart bars are these.
-        if (history_mode_ && feeds.single_dates)
+        if (history_mode_ && feeds.by_hours)
             host.adapter_.history_coverage_.join([&](std::int64_t input_ms) {
                 auto open = input_ms, next = input_ms;
                 (void)chart_periods->period_bounds(input_ms, open, next);

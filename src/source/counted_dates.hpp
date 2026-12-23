@@ -73,10 +73,13 @@ public:
     }
 
 private:
+    // Trading on a listed day off is on file with the next date that trades. What comes
+    // before that trading still belongs to the day before.
     int64_t filed_open(int64_t ms) const {
-        const SymInfo& symbol = market_.symbol();
-        const auto day = Days::corrected_day(ms, symbol.timezone, symbol.session);
-        return day && day->carried ? day->filed_at : ms;
+        const auto &tz = market_.symbol().timezone, &session = market_.symbol().session;
+        const auto day = Days::corrected_day(ms, tz, session);
+        if (!day || !day->carried) return ms;
+        return Days::early_open(ms, tz, session, day).value_or(day->bounds.open) <= ms ? day->filed_at : ms;
     }
     // The dates were counted with the bars up to `last_bar_`. A live run goes on after
     // them, and trading on a listed day off can open a later period before its hours do.

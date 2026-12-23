@@ -4234,7 +4234,7 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::cou
     }
     const auto trading_days = scoped_trading_days();
     WeekdaysWithoutBars without;
-    auto fallback = make_multi_day_period_source(feeds, {}, &without);
+    auto fallback = feeds.by_hours ? feeds.by_hours : make_multi_day_period_source(feeds, {}, &without);
     // A list of all trading days counts by itself, and so do the days of another symbol.
     if (without.count && feeds.days > 1 && symbol_calendar_.empty() && !foreign_context_
         && !scheduler_.retains_stream()) warn_of_counted_weekdays(*this, timeframe, without);
