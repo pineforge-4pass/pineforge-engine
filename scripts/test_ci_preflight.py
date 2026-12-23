@@ -6082,9 +6082,10 @@ class PreflightFailures(unittest.TestCase):
         # expectation corrected: 171/66 -> 179/74, two memory cases of the batch outputs and six rows of the tick list.
         # expectation corrected: 179/74 -> 180/75, the batch of a thousand orders.
         # expectation corrected: 180/75 -> 199/94, twenty live rows of the runner join and a row that is gone leaves.
-        self.assertEqual(inventory, [('199', '105', '94')])
-        self.assertIn('The timing list contains 105 names, and 94 additional names', text)
-        self.assertIn('making 199 distinct pinned slow names.', text)
+        # expectation corrected: 199/94 -> 202/97, three more rows of the runner count a restart's work.
+        self.assertEqual(inventory, [('202', '105', '97')])
+        self.assertIn('The timing list contains 105 names, and 97 additional names', text)
+        self.assertIn('making 202 distinct pinned slow names.', text)
         self.assertIn('`PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli`', text)
 
     def test_documented_slow_rows_refuse_same_size_wrong_slice(self):

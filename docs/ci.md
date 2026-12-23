@@ -332,8 +332,8 @@ registry-name or exclusion-name fields; the default exclusion still adds
 selected discovery and strict `ctest-exclusion` checks.
 
 **Slow-label bound, 2026-11-08:** `PINNED_SLOW_TEST_ROWS` in
-`scripts/ci_verify.py` pins all 199 source-labelled names: 105 from the
-`PINEFORGE_PR_SLOW_TESTS` loop and 94 direct CMake `LABELS` names. The workflow check in
+`scripts/ci_verify.py` pins all 202 source-labelled names: 105 from the
+`PINEFORGE_PR_SLOW_TESTS` loop and 97 direct CMake `LABELS` names. The workflow check in
 `scripts/ci_preflight.py` reads the labels of all CMake files and names a slow test that is missing here. Release runs the script checks shared by Debug and sanitizers. Direct CTest selectors remain available in each build; the report, resident map and command-after covers remain outside the slow set.
 Every name listed by `ctest -N -L slow` must belong to that set; conditional
 registration may omit names. An unpinned name fails `ctest-exclusion` on
@@ -1548,9 +1548,9 @@ fewer of the 105 than Release does. `live-sanitizers`, `live-tsan` and the
 parity subset keep their existing selections.
 
 **The slow-label inventory also includes rows with direct labels:**
-The timing list contains 105 names, and 94 additional names are pinned for
+The timing list contains 105 names, and 97 additional names are pinned for
 direct `LABELS` names in `tests/CMakeLists.txt`,
-`runner/CMakeLists.txt` and `tests/lanes.d/*.cmake`, making 199 distinct pinned slow names.
+`runner/CMakeLists.txt` and `tests/lanes.d/*.cmake`, making 202 distinct pinned slow names.
 `PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli` and bounds the discovered exclusion by those names,
 independent of the registered count; each profile may register a subset.
 

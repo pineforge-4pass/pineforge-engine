@@ -955,7 +955,7 @@ PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
 ))
 
-# Static slow-label policy: 105 timing rows + 94 other names = 199.
+# Static slow-label policy: 105 timing rows + 97 other names = 202.
 # Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
@@ -1064,9 +1064,11 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_batch_process_memory_orders_1000',
     # expectation corrected: 180 -> 199, because the arena corpus row is gone
     # and runner/CMakeLists.txt labels these 20 live rows across build options.
+    # expectation corrected: 199 -> 202, because three more rows count a restart's work.
     'test_native_live_checkpoint_measurement',
     'delivery_pending_tail_work', 'ledger_observability_status',
     'report_default_delta_work', 'restart_ratio_work',
+    'restart_ledger_work', 'restart_report_work', 'restart_digest_work',
     'ledger_observability_status_concurrent_write', 'native_live_ledger_behavior_e2e',
     *(f'native_live_memory_{case}_{host}' for host in ('native', 'pine')
       for case in ('first_report', 'limit')),
