@@ -1723,6 +1723,34 @@ void market_from_closing_read() {
     s.finish();
 }
 
+// Recorded on TradingView: a strategy.close with immediately = true in a calculation on a live
+// print trades at that print. Derived from it: strategy.close_all does the same.
+void immediate_close_at_read(bool all) {
+    struct Script final : EveryTick {
+        bool all;
+        void on_source_bar(const Bar& bar) override {
+            EveryTick::on_source_bar(bar);
+            if (calls.size() == 2) strategy_entry("held", true, none, none, 1);
+            if (calls.size() != 3) return;
+            if (all) strategy_close_all("", true);
+            else strategy_close("held", "", none, none, true);
+        }
+    } s;
+    s.all = all;
+    s.begin();
+    s.trade(2, 100);
+    expect_count("fills at the open", 1, s.actions());
+    const auto stamp = s.trade(2, 103);
+    s.read(103, stamp);
+    expect(s.calls.size() == 3 && s.calls.back().position == 1, "the calculation lost the lot");
+    if (s.actions() != 2) throw std::runtime_error("the close didn't trade at its own print");
+    s.action(1, 2, stamp, false, true,
+             all ? "Close position order" : "Close entry(s) order strategy.close_0", 103);
+    s.read(105, s.trade(2, 105));
+    expect(s.calls.back().position == 0 && s.actions() == 2, "the close traded twice");
+    s.finish();
+}
+
 void reached_at_placement() {
     EveryTick s([](Strategy& host, int i) {
         if (i != 2) return;
@@ -3214,6 +3242,8 @@ int main() {
     run("historical close after entry", historical_close_after_entry);
     run("margin at read", margin_at_read);
     run("market from closing read", market_from_closing_read);
+    run("immediate close at its print", [] { immediate_close_at_read(false); });
+    run("immediate close of all at its print", [] { immediate_close_at_read(true); });
     run("reached at placement", reached_at_placement);
     run("reply at last print", reply_at_last_print);
     run("stationary calculation", stationary_calculation);

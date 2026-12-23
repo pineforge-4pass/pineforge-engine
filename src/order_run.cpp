@@ -136,11 +136,11 @@ void Run::prices(Quote previous, Quote current) {
     }
 }
 
-void Run::take_waiting(double price) {
+void Run::take_waiting(double price, bool closes) {
     // A call already made at the preceding look has its units. It
     // trades at this print without moving the start of the next leg.
     const double from = std::exchange(machine_.state_.here, price);
-    deliver(machine_.margin_call(price));
+    deliver(closes ? machine_.immediate() : machine_.margin_call(price));
     machine_.state_.here = from;
 }
 
@@ -163,8 +163,8 @@ void Run::calculate(double price) {
     rest();
     host_.calculate(price, false);
     kept_.traded = false;
-    // Only the waiting call trades after a live read (rule 21f).
-    take_waiting(price);
+    // Behind a live read the waiting call and each immediate close trade at its price.
+    take_waiting(price, true);
     kept_.called = false;
     host_.leaving(NativePathPhase::None);
 }

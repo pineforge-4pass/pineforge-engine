@@ -83,10 +83,10 @@ public:
     // Each calculation walks only the newly exposed prices.
     struct Quote { double price, high, low; };
     void prices(Quote previous, Quote current);
-    void take_waiting(double price); // before the walk supplies the account look
+    void take_waiting(double price, bool closes = false); // before the walk supplies the account look
     void account_print(double price);
     void rest(); // consume the first leg even when the host does not calculate
-    void calculate(double price);
+    void calculate(double price); // at a live print; the round of a closing calculation follows
     void closing_print(double price, std::optional<double> mark = {}); // the mark of a quiet close
 
     // A calculation at an intermediate print needs the ordinary walk.
