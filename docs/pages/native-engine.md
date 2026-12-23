@@ -1014,7 +1014,7 @@ host-sized close of the book. A trailing offset of a tick or more is never
 anchored: `exit()` starts that leg's running best at the activation
 (`Trail::best_seed`), the anchored child cannot carry the seed, so
 `anchorable_relative_exit` refuses the definition and the fill point submits
-the seeded leg. On the reference tapes of that shape the engine books
+the seeded leg. On recordings of that shape the engine books
 TradingView's bar and price for every trade, where the adopted unseeded child
 had exited late. Because the child is host-sized and
 book-scoped, that holds for every quantity the source resolves at the match
@@ -1699,8 +1699,8 @@ the same four, fills and fill recalculations included, and a C host reads
 the first three from `pf_native_decision_v1`'s session bytes
 (`native_c_api.h:1436`). The kernel resolves each session day once through
 `native_calendar::session_day_at` (`native_calendar.hpp:563`), which a host
-may call too. the private test `test_native_session_day_facts` replays the
-TradingView session tapes through a bare host. It is a presentation snapshot,
+may call too. The private test `test_native_session_day_facts` holds them against
+recordings of TradingView's flags. The context is a presentation snapshot,
 read by const reference while the callback runs: writing to a copy cannot move
 the floor, the matching time or the after-calculation coordinate, and the
 session-day facts fold into no digest. `on_native_input` receives
@@ -2375,12 +2375,12 @@ TradingView-calibrated, and a host that supplies them inherits its rules:
   open, its sub-bars, its session day) is the bar's own, a bar no stamp
   covers keeps the calendar's label, a label never passes an input bar the
   run holds, and a stamp at the calendar's own open changes nothing.
-  Pinned by `tests/test_native_day_labels.cpp` and, on TradingView's tapes,
+  Pinned by `tests/test_native_day_labels.cpp` and, on TradingView's recordings,
   `tests/test_daily_magnifier_tapes.cpp`.
 
 Declare no `authoritative_bars` and the buckets are a plain aggregation of the
-run's own input, with no calibration to inherit. That is the whole policy
-knob, and it is a ruling of record (ADR-0001, "TradingView-calibrated kernel
+run's own input, with no calibration to inherit. That is the whole choice, and
+ADR-0001 records it ("TradingView-calibrated kernel
 mechanisms", the authoritative-feed partition row): the rules above follow
 from "the supplied
 bars are the venue's own bars of that timeframe", so the kernel gates them on
@@ -2861,7 +2861,7 @@ Recorded request series -- TradingView's own per-chart-bar values of
 `request.earnings`, `dividends`, `splits` and `financial`, installed by
 `strategy_set_recorded_series` -- are the adapter's alone:
 `recorded_series_value(key)` reads the value recorded for the chart bar's open
-time, na where the tape has no row (on every bar for a tape installed without
+time, na where the series has no row (on every bar for a series installed without
 rows), and a key nobody installed fails the read closed. `stream_begin` refuses
 a source host holding a symbol feed or a recorded series ("request.security
 symbol feeds and recorded request series support historical runs only"), and
@@ -3429,7 +3429,7 @@ The money band's *affordable price*, `sig10(sig10(equity) / notional per
 unit of price)` compared against the sizing price at placement, at the terms
 boundary and in the paired-reversal and carried-money checks: that is not a
 conversion of money into units but TradingView's ten-significant-digit
-whole-drop price (the famr / famr3 tapes of two tests that live in the private
+whole-drop price (recorded on TradingView, in two tests that live in the private
 fixtures), and on a decimal tie the kernel's
 conversion and plain binary64 both refuse the lot the rule admits
 (`tests/test_adapter_fill_qty_probe.cpp`, section 2; design row SZ10a).
@@ -3541,7 +3541,8 @@ Pine/generated hosts derive from `pineforge::source::PineStrategyHost`, which
 derives from `NativeStrategyHost`; handwritten native hosts also derive from
 `NativeStrategyHost`. The source adapter/scheduler hash domain is
 `kSourceAdapterDomain` `pine_adapter.hpp:64`
-(`"pineforge-source-adapter/v5"`), while the public C ABI remains version 4.
+(`"pineforge-source-adapter/v5"`). The public C ABI has a version of its own,
+`PF_ABI_VERSION` 10.
 
 The ownership switch is complete: the compatibility loop and the source
 pending-order type are gone, and source commands lower into native requests.
@@ -3789,9 +3790,9 @@ hands the runtime a callback table and gets the same kernel back.
 virtual to the table. No new virtual, no epoch bump, and nothing about the
 established C ABI moves: the compiled-strategy runtime symbols and their
 counts are untouched, and `scripts/check_c_abi_runtime.py` pins the new set as
-a second, disjoint inventory (history: 70ddaa3). No epoch bump or reordering occurs: the borrowed
+a second, disjoint inventory. No epoch bump or reordering occurs: the borrowed
 symbol-feed setter is an additive compiled-strategy runtime symbol, and
-`scripts/check_c_abi_runtime.py` pins it alongside the established inventory (history: 0d8b203).
+`scripts/check_c_abi_runtime.py` pins it alongside the established inventory.
 
 ```c
 #include <pineforge/pineforge.h>
@@ -4165,7 +4166,7 @@ below, with its reason, the C route where there is one, and the row that fails
 when the gap closes or the capability goes. This C surface ships in
 v1.0.0 (v0.13.1, the last 0.x release, has no `native_c_api.h`), and 1.0
 makes no C/C++ parity claim beyond the declared fields and calls, and none
-for these rows. Three gaps are planned for 1.1.0: the execution preview, the
+for these rows. Three gaps are known and still open: the execution preview, the
 applied event's origin and label, and `ReplaceOptions`. The rest are
 not scheduled. The checker rows are three kinds: a `[--]` row
 of the header's **COVERAGE** block (one line per public member of
@@ -4212,9 +4213,9 @@ with `on_execution_terms`, declare a feed with
 `strategy_native_declare_auxiliary_feed_v1`, and query order sizing through
 `strategy_native_sized_units_v1`. The kernel owns settlement admission.
 
-**The same strategy through both surfaces (the kernel/adapter differential study).**
+**The same strategy through both surfaces.**
 `tests/test_native_acid_composite.cpp` drives one Pine-free strategy through
-every feature of the G1 acid test — a fee-reserved `Sized` entry, anchored
+many features in one run — a fee-reserved `Sized` entry, anchored
 bracket legs on a price grid, a `keep_binding` re-issue, a trail in ticks, a
 maintenance-only margin model and its liquidation seen through the open lots,
 an FX step, a risk limit and its refusal, calc-on-fills, an hourly and an
@@ -4227,7 +4228,7 @@ ledger fact is identical, per-bar broker-state hash rows included, within one
 driving mode (a batch and a stream record the same trades, fills, equity
 curve, series deliveries and check points, and different hash rows, as the
 driving-mode rules above say). What the C port cannot read is named family by
-family: the remaining 1.1.0 gaps — a non-mutating execution preview
+family: the three open gaps — a non-mutating execution preview
 (`inspect_current_execution`), the applied event's origin and label, and a C
 `ReplaceOptions` word (`keep_handle` / `keep_binding` / `retain_trigger_state`)
 — plus `closes_session_day_open_ended`
@@ -4311,7 +4312,7 @@ These are contract, not pending work.
   `max_abs_units`, `max_open_lots`, `initial_margin_fraction`,
   `report_open_position_at_end`, `open_bar_view`, `auxiliary_feed`,
   `quantity_tolerance`) and one is an adapter-hook
-  (`subscriptions`) — each with a ruling and an executed consumer, with the
+  (`subscriptions`) — each with its reason and a program that uses it, with the
   measurement that decided it: `docs/adr/0001-kernel-adapter-boundary.md`
   ("Kernel capabilities the Pine adapter does not declare") and
   `docs/design/native-feature-parity.md` §3.6 / §3.7.
@@ -4438,15 +4439,15 @@ namespace such as `timeframe.`, `input.`, `str.`, `math.`, `matrix.` or
 file suffix — `ta.ema` is a call, `ta.hpp` is this project's header, and a
 sanitizer build writes every source path into rodata as a real literal)
 requires every match to be listed in the first column of the ADR's residual
-tables — a name by its name, a text by its exact words, so a ruled name never
+tables — a name by its name, a text by its exact words, so a listed name never
 covers a text that contains it — and every listed match to still be in the
 archive, the installed headers or a kernel source literal. A row that says
 "no archive symbol" is held to it, and the two counts the key line prints
-(the rulings the vocabulary reads) have floors in `scripts/ci_verify.py`
+(the rows the vocabulary reads) have floors in `scripts/ci_verify.py`
 (`ADR_RULED_IDENTIFIERS_MIN`, `ADR_RULED_TEXTS_MIN`). The `kernel` profile runs it as the
 `kernel-residuals` stage right after the build; every profile runs it as the
 CTest row `test_kernel_residuals` (with the checker's own must-fail
-self-tests). What remains is listed with its ruling in
+self-tests). What remains is listed with its reason in
 `docs/adr/0001-kernel-adapter-boundary.md` ("Residual TradingView-named
 surface"); the short version:
 

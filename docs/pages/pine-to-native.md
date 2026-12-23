@@ -26,7 +26,7 @@ rows come from the repository's own Pine v6 inventory,
 declaration parameters are the named arguments of the `strategy()` call, which
 that inventory collapses into a single row.
 
-| group | offered | covered | of which native | of which ruled *none* |
+| group | offered | covered | of which native | of which *none* |
 | --- | ---: | ---: | ---: | ---: |
 | `strategy()` declaration parameters | 19 | 19 | 15 | 4 |
 | `strategy()` and the sizing constants | 7 | 7 | 6 | 1 |
@@ -38,7 +38,7 @@ that inventory collapses into a single row.
 | `request.*` and `barmerge.*` | 15 | 15 | 6 | 9 |
 | **total** | **131** | **131** | **116** | **15** |
 
-`offered == covered`: a *ruled none* row is covered, not missing. It says the
+`offered == covered`: a *none* row is covered, not missing. It says the
 kernel has no counterpart, names the reason, and names where the behaviour
 lives instead — in the Pine adapter, in codegen, or in the host's own code.
 
@@ -96,9 +96,9 @@ Each map below has five columns.
 | Runs in | a host under `examples/native/` that exercises it, or the test that pins it |
 | Notes | the behaviour difference a Pine author would otherwise guess wrong |
 
-A `none` in the C++ column is a **ruling**, never a gap: it names why the
+A `none` in the C++ column is a **decision**, never a gap: it names why the
 kernel does not have the concept and where the behaviour lives. The two
-normative ruling tables are ADR-0001's "Kernel capabilities the Pine adapter
+tables of these decisions are ADR-0001's "Kernel capabilities the Pine adapter
 does not declare" and the design record's §3.6
 (`docs/design/native-feature-parity.md`); both are held against the tree by
 `scripts/check_native_feature_rulings.py`.
@@ -191,7 +191,7 @@ source-only features state why a native counterpart does not exist.
 | SZ8 | Mapped by the migration table above. |
 | SZ9 | Mapped by the migration table above. |
 | SZ10 | No separate native counterpart: Pine money rounding is an adapter policy over the native sizing basis. |
-| SZ10a | No separate native counterpart: the money band's affordable price is TradingView's ten-significant-digit whole-drop price, adapter policy measured on the famr / famr3 tapes; every money-to-units conversion the adapter makes is the kernel's `native_sized_units`. |
+| SZ10a | No separate native counterpart: the money band's affordable price is TradingView's ten-significant-digit whole-drop price, adapter policy recorded on TradingView; every money-to-units conversion the adapter makes is the kernel's `native_sized_units`. |
 | SZ11 | No separate native counterpart: Pine quantity floors are adapter policy; native `quantity_grid` is the generic knob. With a declared quantity step, a positive finite `strategy.close(qty = ...)` quantity is floored to that step; a quantity that floors to zero or exceeds the entry id's position closes that whole position. Positive explicit `strategy.exit(qty = ...)` quantities also floor to that step; a quantity below one step is ignored unless `qty_percent` is below 100, so with the default `qty_percent = 100` the exit covers the whole position, as TradingView does; with `qty_percent` below 100 such a quantity is kept as given. Measured on a 0.00001 step with pyramiding 1, the default close rule and one entry id; `close_entries_rule = "ANY"`, pyramided entry ids, whole-unit steps, lots that are not a power of ten and a sub-step exit quantity with `qty_percent` below 100 are not measured. |
 | SZ12 | No separate native counterpart: Pine reservation ledger details stay in the adapter over native scope claims. |
 | MG1 | Mapped by the migration table above. |
@@ -324,7 +324,7 @@ when a rejection's `RequestRejectReason` native_order.hpp:1036 matters.
 | `stop=` | `Stop` native_order.hpp:256 | `PF_NATIVE_TRIGGER_STOP` native_c_api.h:409 | `native_price_grid_strategy.cpp` | Stop-limit is `StopLimit` native_order.hpp:262. |
 | `trail_points` | `FromOwnerFill{+ticks, true}` native_order.hpp:325 | `anchor = PF_NATIVE_ANCHOR_FROM_OWNER_FILL`, `anchor_offset = ticks`, `anchor_offset_in_ticks = 1` native_c_api.h:2042 | `native_bracket_strategy.cpp` | Pine points are the arm distance from the entry, in ticks. The adapter lowers that anchor distance separately from the ride offset; it is not `TrailTicks`. |
 | `trail_offset` | `TrailTicks` native_order.hpp:268 (resolved into `Trail::offset` native_order.hpp:298) | `p1 = ticks`, set `trail_offset_in_ticks` to 1 at native_c_api.h:2040 | `native_trail_risk_strategy.cpp` | Pine offset is the ride distance behind the running best, also expressed in ticks. An offset below one tick gives no distance. A print that rounds onto the stop fills it in that round, even at the start. |
-| `trail_price` | `Trail::arm_price` native_order.hpp:299 | `trail_has_arm_price` native_c_api.h:2041 | `native_trail_risk_strategy.cpp` | The absolute level the trail arms at. Read the live projection with `trail_state` native_host.hpp:999 (C: `strategy_native_trail_state_v1` native_c_api.h:2968). The kernel compares `arm_price` with the **raw** path. TradingView tests the activation on the **tick-quantized** bar, with or without an offset and the placement close included (the trailing activation measurement and the tick-threshold fill measurement's tapes), so the Pine adapter arms at the activation's half-tick threshold — a placement close whose tick reaches the activation arms there — and books from a running best that starts at the activation; a one-shot (`trail_offset` 0) books the tick its resting threshold stands for, rounded away from the position. Since the explicit trailing best seed that running best is the **kernel's** own: the trailing leg names the activation — or the favourable one of the activation and the placement print when that print armed it — in the generic `Trail::best_seed` native_order.hpp:301, so the ride no longer starts half a tick short of the activation. |
+| `trail_price` | `Trail::arm_price` native_order.hpp:299 | `trail_has_arm_price` native_c_api.h:2041 | `native_trail_risk_strategy.cpp` | The absolute level the trail arms at. Read the live projection with `trail_state` native_host.hpp:999 (C: `strategy_native_trail_state_v1` native_c_api.h:2968). The kernel compares `arm_price` with the **raw** path. TradingView tests the activation on the **tick-quantized** bar, with or without an offset and the placement close included (recorded), so the Pine adapter arms at the activation's half-tick threshold — a placement close whose tick reaches the activation arms there — and books from a running best that starts at the activation; a one-shot (`trail_offset` 0) books the tick its resting threshold stands for, rounded away from the position. A native trail does the same when it names the activation in `Trail::best_seed` native_order.hpp:301. |
 
 `limit=` and `stop=` are listed once here rather than once per command,
 because a native trigger is a property of the `Request` native_order.hpp:573
@@ -406,7 +406,7 @@ block is the `PF_NATIVE_SPEC_EXT_RISK` native_c_api.h:732 tail.
 | Pine | C++ | C | Runs in | Notes |
 | --- | --- | --- | --- | --- |
 | `strategy.risk.allow_entry_in()` | `allowed_open_directions` native_run_spec.hpp:591 | `allowed_open_directions` pineforge.h:514 | `native_risk_limits_strategy.cpp` | Refuses at the fill, with `OpeningDirection` native_execution_consumer.cpp:5524-5532. The Pine adapter checks the setting only at an entry's call and leaves this limit at `Both`. |
-| `strategy.risk.max_position_size()` | `max_abs_units` native_run_spec.hpp:587 | `max_abs_units` pineforge.h:515 | `tests/test_native_run_spec.cpp` | Tests the *resulting* book. On the reference platform an entry gets at most what the limit leaves, its own waiting units counted, and above the limit an entry call sells the excess — ruled **adapter-policy** in ADR-0001's `max_abs_units` row, with a measurement (the adapter ends at 3 where the kernel cap ends at 2). |
+| `strategy.risk.max_position_size()` | `max_abs_units` native_run_spec.hpp:587 | `max_abs_units` pineforge.h:515 | `tests/test_native_run_spec.cpp` | Tests the *resulting* book. On TradingView an entry gets at most what the limit leaves, its own waiting units counted, and above the limit an entry call sells the excess. The Pine adapter keeps that rule for a script (ADR-0001, `max_abs_units`: a script ends at 3 where the kernel's cap ends at 2). |
 | `strategy.risk.max_drawdown()` | `NativeRiskLimits::max_drawdown` native_run_spec.hpp:229 | `risk_max_drawdown` native_c_api.h:2228 | `native_risk_limits_strategy.cpp` | `NativeLossLimit` native_run_spec.hpp:176 is account currency, or a percent of the running peak when `percent` native_run_spec.hpp:178 is set. Blocks openings to the end of the run. |
 | `strategy.risk.max_intraday_loss()` | `NativeRiskLimits::max_intraday_loss` native_run_spec.hpp:230 | `risk_max_intraday_loss` native_c_api.h:2231 | `native_risk_limits_strategy.cpp` | Percent is of the day's opening equity. Blocks to the end of its own day. |
 | `strategy.risk.max_cons_loss_days()` | `NativeRiskLimits::max_consecutive_loss_days` native_run_spec.hpp:231 | `risk_max_consecutive_loss_days` native_c_api.h:2233 | `native_risk_limits_strategy.cpp` | Counts *days* that close with less equity than the day before, open lots included; the adapter's streak also counts days, settled by each day's net result. `NativeRiskDay` native_run_spec.hpp:187 chooses the session day or the civil date in the spec timezone. |
@@ -663,20 +663,20 @@ classifies its own rows by order family instead. Which leg closed a row is its
 
 | Pine | C++ | C | Runs in | Notes |
 | --- | --- | --- | --- | --- |
-| `request.security()` | `NativeTimeframeSubscription` native_run_spec.hpp:414 in `subscriptions` native_run_spec.hpp:624, or `declare_timeframe_subscriptions` native_host.hpp:1055 inside `on_native_run_begin` native_host.hpp:824 | `strategy_native_declare_subscriptions_v1` native_c_api.h:2874 | `native_htf_strategy.cpp` | A subscription is a series instance: several may share one timeframe. Completed buckets arrive at `on_native_timeframe_bar` native_host.hpp:837 and the latest is pulled with `native_series_bar` native_host.hpp:1038. `authoritative_bars` native_run_spec.hpp:416 replace a completed bucket's OHLCV. The row's two delivery words are typed in C: `pf_native_lookahead_e` native_c_api.h:797 and `pf_native_gaps_e` native_c_api.h:808. The Pine adapter runs its own plain sites through these same subscriptions, ruled **adapter-hook** in ADR-0001's `subscriptions` row. Another symbol's bars are an instrument feed: `NativeInstrumentFeed` native_run_spec.hpp:503 in `instrument_feeds` native_run_spec.hpp:634, read by a series whose source is `InstrumentFeed` native_run_spec.hpp:411 (C++ only in 1.0: @ref native_engine, "Instrument feeds: another symbol's bars"). |
+| `request.security()` | `NativeTimeframeSubscription` native_run_spec.hpp:414 in `subscriptions` native_run_spec.hpp:624, or `declare_timeframe_subscriptions` native_host.hpp:1055 inside `on_native_run_begin` native_host.hpp:824 | `strategy_native_declare_subscriptions_v1` native_c_api.h:2874 | `native_htf_strategy.cpp` | A subscription is a series instance: several may share one timeframe. Completed buckets arrive at `on_native_timeframe_bar` native_host.hpp:837 and the latest is pulled with `native_series_bar` native_host.hpp:1038. `authoritative_bars` native_run_spec.hpp:416 replace a completed bucket's OHLCV. The row's two delivery words are typed in C: `pf_native_lookahead_e` native_c_api.h:797 and `pf_native_gaps_e` native_c_api.h:808. The Pine adapter runs a script's plain requests through these same subscriptions (ADR-0001, `subscriptions`). Another symbol's bars are an instrument feed: `NativeInstrumentFeed` native_run_spec.hpp:503 in `instrument_feeds` native_run_spec.hpp:634, read by a series whose source is `InstrumentFeed` native_run_spec.hpp:411 (C++ only: @ref native_engine, "Instrument feeds: another symbol's bars"). |
 | `request.security_lower_tf()` | `NativeAuxiliaryFeed` native_run_spec.hpp:447 with `NativeSeriesSource::AuxiliaryFeed` native_run_spec.hpp:410 | `strategy_native_append_auxiliary_bars_v1` native_c_api.h:3132 | `native_auxiliary_feed_strategy.cpp` | Not the same shape: Pine returns an intrabar *array* per bar, the kernel gives you a finer *series* routed by time. A host that wants the raw sub-bars puts them in `IntrabarPath` native_run_spec.hpp:301 and reads `on_native_sub_bar` native_host.hpp:877 instead. |
 | `barmerge.gaps_off` | `NativeTimeframeSubscription::gaps` native_run_spec.hpp:418 set false | `pf_native_subscription_v1::gaps` = `PF_NATIVE_GAPS_HOLD` native_c_api.h:809 | `native_htf_strategy.cpp` | The delivered bucket stands until the next delivery replaces it. |
 | `barmerge.gaps_on` | `NativeTimeframeSubscription::gaps` native_run_spec.hpp:418 set true | `pf_native_subscription_v1::gaps` = `PF_NATIVE_GAPS_CLEAR` native_c_api.h:811 | `native_htf_strategy.cpp` | The series is cleared on every input bar it delivers nothing on, so the pull answers empty — the native spelling of `na`. |
 | `barmerge.lookahead_off` | `NativeTimeframeSubscription::lookahead` native_run_spec.hpp:417 set false | `pf_native_subscription_v1::lookahead` = `PF_NATIVE_LOOKAHEAD_AT_COMPLETION` native_c_api.h:798 | `native_htf_strategy.cpp` | The default and the honest one: a bucket is delivered when it completes. |
 | `barmerge.lookahead_on` | `NativeTimeframeSubscription::lookahead` native_run_spec.hpp:417 set true | `pf_native_subscription_v1::lookahead` = `PF_NATIVE_LOOKAHEAD_AT_FIRST_INPUT` native_c_api.h:800 | `tests/test_native_htf_subscriptions.cpp` | Delivers a bucket's final values on the input that held its first bar. It is lookahead: use it to reproduce a chart, never to trade. |
 | `request.currency_rate()` | none — no FX data feed | `strategy_configure_native_fx_curve_v1` pineforge.h:564 | `native_fx_roll_strategy.cpp` / `tests/test_native_fx_curve.cpp` | The kernel converts with the curve you stage; it fetches nothing. For a Pine script the host hands in the rates of each pair (`strategy_set_currency_rate_series`). |
-| `request.dividends()` | none — no fundamentals feed | — | — | For a Pine script, pineforge-codegen 1.0.0 (0.10.4 rejects the call at transpile) reads TradingView's recorded answers by request key from the source host (`strategy_set_recorded_series` pineforge.h:2017), reads `na` when the value reaches only plots and alerts, and otherwise stops the run where the value is read if nothing is recorded. A native host fetches and models it itself. |
+| `request.dividends()` | none — no fundamentals feed | — | — | A Pine script reads the recorded answers that the run hands in by request key (`strategy_set_recorded_series` pineforge.h:2017). Without them a value that only reaches plots and alerts is `na`, and the run stops where any other is read. A native host fetches and models it itself. |
 | `request.earnings()` | none — no fundamentals feed | — | — | Same. |
 | `request.financial()` | none — no fundamentals feed | — | — | Same. |
 | `request.splits()` | none — no corporate-actions feed | — | — | Same. |
-| `request.economic()` | none — no macro data feed | — | — | Rejected at transpile for a Pine script; a native host fetches and models it itself. |
-| `request.footprint()` | none — no footprint data | — | — | Rejected at transpile by v0.10.4. pineforge-codegen 1.0.0 reads `na` when the value reaches only plots and alerts, and reads a footprint's `delta()` from another symbol's installed feed when a `request.security` of that symbol has the footprint as its whole expression; otherwise the run stops where the value is read. A native host models it itself. |
-| `request.quandl()` | none — deprecated upstream | — | — | Rejected at transpile for a Pine script. |
+| `request.economic()` | none — no macro data feed | — | — | A Pine script has no way to hand the data in: a value that only reaches plots and alerts is `na`, and the run stops where any other is read. A native host fetches and models it itself. |
+| `request.footprint()` | none — no footprint data | — | — | The same for a Pine script, but the `delta()` of a footprint that is the whole expression of another symbol's `request.security` reads a column of that symbol's bars. A native host models it itself. |
+| `request.quandl()` | none — deprecated upstream | — | — | As `request.economic()`. |
 | `request.seed()` | none — TradingView infrastructure | — | — | Same. |
 
 Indicators and history need no translation at all: `pineforge::ta` ta.hpp:194 is
@@ -906,7 +906,7 @@ Not every C++ capability has a C spelling. These include
 `prepare_native_begin` (a C host supplies each begin argument itself),
 `mark_native_report_point` (the C spec does not name `KernelRecordedAtHostMarks`),
 `native_aggregates_input_bars` (a C host names both timeframes in its own spec),
-`inspect_current_execution` native_host.hpp:1006 (scheduled for 1.1.0:
+`inspect_current_execution` native_host.hpp:1006 (not in C yet:
 `strategy_native_execute_current_v1` applies the command and is no preview), the
 two market-only conveniences `submit_market` / `replace_market`, and
 `native_closed_rows_amended` (a C host cannot write the rows it would name).
@@ -1083,7 +1083,7 @@ void on_native_bar(const pineforge::Bar& bar,
 The six blocks are the port, not a sketch of it. The CTest row
 `test_pine_to_native_worked` copies them out of this page by script
 (`tests/extract_pine_to_native_worked.py`), compiles them against
-`PineForge::kernel` with only a class skeleton, a `main` and a bar tape around
+`PineForge::kernel` with only a class skeleton, a `main` and a set of bars around
 them (`tests/test_pine_to_native_worked.cpp`), and runs them on sixteen
 15-minute bars whose first hourly close is 100. `configure_native` answers
 `Applied` and no request is refused. The first close above the hourly close,
@@ -1094,7 +1094,7 @@ as `CancelReason::OwnerGone`, because the lots they close are gone; the row's
 commission is 0.1 % of both notionals, about 5.2475. The row computes every one of those numbers
 from the Pine block at the top of this section, so a block that stops
 configuring, or stops charging what the Pine declares, fails it. Two further
-tapes drive the same extracted host: one arms the trail at
+sets drive the same extracted host: one arms the trail at
 `101 + 30 × 0.25 = 108.5` and closes at its best minus eight ticks; the other
 closes the stop at `101 - 20 × 0.25 = 96`.
 
