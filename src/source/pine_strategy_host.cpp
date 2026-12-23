@@ -5540,6 +5540,8 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     const CalendarPeriod tf_period = calendar_period_for(requested_tf);
     const int tf_seconds = internal::tf_to_clock_seconds(requested_tf);
     const auto calendar_open_of = [&](std::int64_t ms) -> std::int64_t {
+        if (tf_period == CalendarPeriod::MONTH && session.empty())
+            return pine_time(ms, tf, session, tz, clock_tf, sym_tz, sym_session);
         return timeframe_time(ms, tf, session, tz, clock_tf, sym_tz, sym_session);
     };
     const auto tf_close_of = [&](std::int64_t open_ms) -> std::int64_t {
@@ -6248,11 +6250,39 @@ std::int64_t source::PineStrategyHost::pine_time(
         return pine_time(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
     }
     // It reads the arguments' errors, and na outside their hours.
-    const auto own = pineforge::pine_time(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
-    const auto& asked = tf.empty() ? chart_tf : tf;
+    const auto& chart = clock_frame(chart_tf);
+    const auto own = pineforge::pine_time(bar_ms, tf, session, tz, chart, sym_tz, sym_session);
+    const auto& asked = tf.empty() ? chart : clock_frame(tf);
     if (is_na(own) || sym_tz != syminfo_.timezone || sym_session != syminfo_.session) return own;
     if (!shows_text_period(bar_ms, asked, session, tz)) return na<std::int64_t>();
-    return counted_time(bar_ms, asked, session, tz, chart_tf, 0, false).value_or(own);
+    if (session.empty() && tf_is_monthly(asked) && tf_multiplier(asked) == 1) {
+        const auto& hours = calendar_hours();
+        if (!hours || hours->dated() || hours->declared_days() || hours->all_day()
+            || internal::TradingPeriod::around(bar_ms, sym_tz, sym_session, CalendarPeriod::MONTH, 1))
+            return own;
+
+        // Use the same month as timeframe.change. A session before the
+        // first scheduled one can trade even when the hours name no days.
+        const auto first = internal::session_period_key(bar_ms, sym_tz, sym_session, CalendarPeriod::MONTH);
+        const auto mask = hours->trading_days();
+        if (!mask || multi_day_detail::includes_date(mask, first)) return own;
+        const auto nominal = session_period_open_ms(bar_ms, sym_tz, sym_session, CalendarPeriod::MONTH);
+        const auto bars = calendar_input();
+        const auto seen = std::lower_bound(bars.begin(), bars.end(), nominal,
+            [](const Bar& bar, std::int64_t t) { return bar.timestamp < t; });
+        const auto held = seen != bars.end() && seen->timestamp <= bar_ms
+            ? internal::session_period_key(seen->timestamp, sym_tz, sym_session, CalendarPeriod::DAY) : first - 1;
+        // A stream retains its warmup and the extra dates it has seen since.
+        const auto* run = !foreign_context_ && scheduler_.retains_stream() ? detail::held_host_run(*this) : nullptr;
+        for (auto date = first; !multi_day_detail::includes_date(mask, date); ++date) {
+            if (date == held)
+                return session_period_open_ms(seen->timestamp, sym_tz, sym_session, CalendarPeriod::DAY);
+            std::int64_t open;
+            if (run && run->live_days.find(date, open) && open <= bar_ms) return open;
+        }
+        return own;
+    }
+    return counted_time(bar_ms, asked, session, tz, chart, 0, false).value_or(own);
 }
 
 std::int64_t source::PineStrategyHost::pine_time_close(

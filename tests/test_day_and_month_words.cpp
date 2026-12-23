@@ -221,10 +221,80 @@ bool close_stamps() {
     ok &= close_at(scheduled, "usual end", true, bars, "30", "1D", early, at(1, 8, 16));
     return ok;
 }
+
+class MonthReader final : public source::PineStrategyHost {
+public:
+    struct Opening {
+        Stamp stamp, month, week;
+        bool new_month, new_week;
+    };
+    std::vector<Opening> rows;
+
+    void on_source_bar(const Bar& bar) override {
+        const auto before = rows.empty() ? na<Stamp>() : rows.back().stamp;
+        const auto &zone = syminfo_.timezone, &hours = syminfo_.session;
+        const auto t = bar.timestamp;
+        rows.push_back({t, pine_time(t, "M", "", "", session_timeframe(), zone, hours),
+                        pine_time(t, "W", "", "", session_timeframe(), zone, hours),
+                        tf_change(before, t, "M", zone, hours), tf_change(before, t, "W", zone, hours)});
+    }
+};
+
+bool june(int first, bool live) {
+    // Friday 31 May, then June begins on Saturday. The next week starts
+    // on Monday 3 June, whether or not the weekend traded.
+    std::vector<Bar> bars;
+    for (const auto open : {at(5, 31, 9, 30), at(6, 1, 9, 30), at(6, 2, 9, 30),
+                            at(6, 3, 9, 30), at(6, 4, 9, 30)}) {
+        if (open >= at(6, 1, 9, 30) && open < at(6, first, 9, 30)) continue;
+        for (int k = 0; k < 13; ++k) bars.push_back(bar_at(open + k * 30 * minute));
+    }
+    MonthReader host;
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("0930-1600");
+    bool ready = true;
+    if (live) {
+        // Only Friday is known at the start.
+        ready = host.stream_begin(bars.data(), 13, "30", "30");
+        for (std::size_t i = 13; ready && i < bars.size(); ++i) ready = host.stream_push_bar(bars[i]);
+        if (ready) ready = host.stream_end(false);
+    } else {
+        host.run(bars.data(), static_cast<int>(bars.size()), "30", "30");
+    }
+    const auto say = [&](const char* what) -> std::ostream& {
+        return std::cerr << what << " [first session on June " << first << (live ? ", live" : "") << "] ";
+    };
+    if (!ready || host.last_run_status() || !host.last_error().empty() || host.rows.size() != bars.size()) {
+        say("NOT COMPARED") << "expected " << bars.size() << " bars without error, got " << host.rows.size()
+                            << " and '" << host.last_error() << "'\n";
+        return false;
+    }
+    for (std::size_t i = 0; i < bars.size(); ++i) {
+        const auto& row = host.rows[i];
+        const auto stamp = bars[i].timestamp;
+        if (row.stamp != stamp) {
+            say("NOT COMPARED") << "expected bar at " << stamp << ", got " << row.stamp << '\n';
+            return false;
+        }
+        const auto month = stamp < at(6, first, 9, 30) ? at(5, 1, 9, 30) : at(6, first, 9, 30);
+        const auto week = stamp < at(6, 3, 9, 30) ? at(5, 27, 9, 30) : at(6, 3, 9, 30);
+        const bool new_month = i && month != host.rows[i - 1].month;
+        const bool new_week = i && week != host.rows[i - 1].week;
+        if (row.month == month && row.week == week && row.new_month == new_month && row.new_week == new_week)
+            continue;
+        say("FAIL") << "at " << stamp << ": expected month/week and changes " << month << '/' << week
+                    << " and " << new_month << '/' << new_week << ", got " << row.month << '/' << row.week
+                    << " and " << row.new_month << '/' << row.new_week << '\n';
+        return false;
+    }
+    return true;
+}
 }  // namespace
 
 int main() {
     bool ok = days_in_minutes();
     ok &= close_stamps();
+    for (int first : {1, 2, 3}) ok &= june(first, false);
+    ok &= june(1, true);
     return ok ? 0 : 1;
 }
