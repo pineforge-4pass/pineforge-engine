@@ -399,7 +399,7 @@ Two places may have the same exit id. On an open lot, change the first matching 
 At each look remove spent ids before dividing the lot.
 
 A plan asks for the whole lot, a share or a quantity. A quantity applies separately to each lot.
-Count a share from the lot's original units. Cut it to whole steps, with a minimum of one step.
+Count a share from the lot's original units. Cut it to whole steps, with a minimum of one step. The percent counts by the digits it is written with: 0.3 percent of 1,000 steps is 3. A share that ends a millionth of a step or less below a whole step has that step.
 For an exit, take the magnitude of `qty` before comparing it with a step.
 Below a step, a given quantity counts as missing. Use the share if given, otherwise the whole lot. When no quantity counts, a share of 0 or less, or above 100, stops the script with `RE10025`; beside one that counts it isn't looked at.
 Each claim is the smaller of the plan and what earlier plans leave, both with their sign. So a lot of -2 goes whole at its first claim, also when the exit asks for half of it or for one unit, and a second exit finds nothing left.

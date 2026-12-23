@@ -289,7 +289,7 @@ void finite_request_after_cuts() {
 
 class AlmostAll final : public source::L4dPineHost {
 public:
-    AlmostAll() {
+    AlmostAll(double percent, double units) : percent_(percent), units_(units) {
         configure_pine_strategy(fixed_config(100'000.0, 1.0, 2));
         set_syminfo_metadata("qty_step", 1.0);
     }
@@ -297,19 +297,36 @@ public:
         if (pine_bar_index() == 0) strategy_entry("seed", true, missing, missing, 10);
         if (pine_bar_index() != 1) return;
         strategy_entry("add", true, missing, missing, 2);
-        const double percent = 100 - std::ldexp(1.0, -31);
-        strategy_exit("X", "", 120, missing, missing, missing, missing, percent);
+        strategy_exit("X", "", 120, missing, missing, missing, missing, percent_);
         const auto before = pending_rows(this);
         strategy_exit("X", "", 120, missing);
         const auto after = pending_rows(this);
-        const auto* part = find(before, "X");
+        const auto* share = find(before, "X");
         const auto* whole = find(after, "X");
-        // Rule 10: just under ten steps gives nine. The new whole-lot plan takes all ten.
-        CHECK(part && part->qty == 9 && part->quantity_intent_kind == 3
-              && part->quantity_intent_numerator == percent && part->requested_partial
+        // The new whole-lot plan takes all ten.
+        CHECK(share && share->qty == units_ && share->quantity_intent_kind == 3
+              && share->quantity_intent_numerator == percent_ && share->requested_partial == (units_ < 10)
               && whole && whole->qty == 10 && whole->quantity_intent_kind == 1);
     }
+private:
+    double percent_, units_;
 };
+
+void almost_the_whole_lot() {
+    const Bar bars[] = {point(100, 60'000), point(100, 120'000)};
+    const struct { double percent, units; } rows[] = {
+        {99.9, 9}, // 9.99 steps
+        // 9.99999999995 steps. A share ends at a whole step if it lies a millionth of a step or
+        // less under it. expectation corrected: 9 -> 10, because shares are counted like that now
+        // (docs/order-machine.md, "Count a share from the lot's original units").
+        {100 - std::ldexp(1.0, -31), 10},
+    };
+    for (const auto& row : rows) {
+        AlmostAll almost(row.percent, row.units);
+        almost.run(bars, 2, "1", "1");
+        CHECK(almost.last_error().empty() && almost.pending_order_count() == 2);
+    }
+}
 } // namespace
 
 int main() {
@@ -350,8 +367,6 @@ int main() {
     const auto reset = pending_rows(&reduced);
     CHECK(reduced.last_error().empty() && reset.size() == 1 && find(reset, "E"));
     finite_request_after_cuts();
-    AlmostAll almost;
-    almost.run(bars, 2, "1", "1");
-    CHECK(almost.last_error().empty() && almost.pending_order_count() == 2);
+    almost_the_whole_lot();
     return failures == 0 ? 0 : 1;
 }

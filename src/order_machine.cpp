@@ -1087,9 +1087,9 @@ Steps OrderSize::clipped(std::optional<Steps> room) const {
 std::optional<Steps> Machine::amount(const QuantityIntent& wish, Steps basis) const {
     if (wish.kind() == QuantityIntent::Kind::Units) return cut(wish.units()).steps;
     if (wish.kind() == QuantityIntent::Kind::All) return basis;
-    const auto share = static_cast<long double>(basis) * wish.numerator() / wish.denominator();
-    const auto count = std::max(1.L, std::floor(share));
-    return counted(count);
+    auto steps = order_action::share_steps(basis, wish.numerator(), wish.denominator());
+    if (steps) steps = std::max<Steps>(1, *steps);
+    return steps;
 }
 
 Steps Machine::held() const { return holdings_.net; }
