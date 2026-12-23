@@ -6,7 +6,8 @@
 
 The canonical install path. Supported platforms: Linux x86_64 and arm64.
 On Windows or a Mac, run [the ready image](https://github.com/pineforge-4pass/pineforge-release#on-windows-and-on-a-mac)
-with Docker instead.
+with Docker instead; a Mac with Apple silicon can also run a strategy without
+Docker (@ref mac_without_docker).
 
 ```bash
 git clone https://github.com/pineforge-4pass/pineforge-engine.git
@@ -53,16 +54,18 @@ ${prefix}/
 
 ## Prebuilt tarballs
 
-A release attaches the library prebuilt to its GitHub release. From 1.8.0,
-only Linux x86_64 and arm64 archives are published.
-The prebuilt archives need glibc 2.35 or newer (for example Ubuntu 22.04 or Debian 12 and later).
-Releases up to 1.7.0 also carry a macOS archive. For release `X.Y.Z`
-they are `pineforge-vX.Y.Z-linux-x86_64.tar.gz` and
-`pineforge-vX.Y.Z-linux-aarch64.tar.gz`,
-each with a `.sha256`. A tarball unpacks to one directory,
-`pineforge-vX.Y.Z-<platform>/`, laid out as the install above (both archives,
-`include/pineforge/`, `lib/cmake/PineForge/`), with `LICENSE`, `NOTICE` and
-`VERSION` beside them:
+A release attaches the library prebuilt to its GitHub release: for release
+`X.Y.Z`, `pineforge-vX.Y.Z-linux-x86_64.tar.gz` and
+`pineforge-vX.Y.Z-linux-aarch64.tar.gz`, each with a `.sha256`.
+The Linux archives need glibc 2.35 or newer (for example Ubuntu 22.04 or Debian 12 and later).
+From 2.0.0 a release also attaches `pineforge-vX.Y.Z-macos-arm64.tar.gz` for Macs
+with Apple silicon on macOS 26 or newer (@ref mac_without_docker). If its build
+failed, the release says so and has no file for Macs. Releases 1.8.0 to 1.16.0
+have none; releases up to 1.7.0 carry a macOS archive.
+
+A tarball unpacks to one directory, `pineforge-vX.Y.Z-<platform>/`, laid out as
+the install above (every archive, `include/pineforge/`, `lib/cmake/PineForge/`),
+with `LICENSE`, `NOTICE` and `VERSION` beside them:
 
 ```bash
 V=2.0.0   # the release you want
@@ -75,8 +78,8 @@ tar -xzf pineforge-v$V-linux-x86_64.tar.gz
 A CMake consumer finds it with
 `-DCMAKE_PREFIX_PATH=$PWD/pineforge-v$V-linux-x86_64` (@ref integration_cmake).
 The package config asks for Eigen 3.3 or later (`find_dependency(Eigen3 3.3)`):
-install it on Linux (`libeigen3-dev` on Debian and Ubuntu); for releases up to
-1.7.0, the macOS tarball carries Eigen 3.4.0's headers and CMake package, which
+install it on Linux (`libeigen3-dev` on Debian and Ubuntu). The macOS archives,
+from 2.0.0 and up to 1.7.0, carry Eigen 3.4.0's headers and CMake package, which
 the same prefix finds.
 
 ## Docker

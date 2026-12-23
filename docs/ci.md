@@ -1781,7 +1781,7 @@ The native matrix is exactly `1..4` with `--ctest-shard I/4`; live sanitizers ar
 | `release.yml` | Dispatch from `main`; the toolchain caller additionally checks its ref | `release`, `prebuilt-x86`, `upload`, `upload-macos` and `notify-hub`: hosted `ubuntu-24.04`; `prebuilt-arm`: hosted `ubuntu-22.04-arm`; `prebuilt-macos`: hosted `macos-26` |
 | `prebuilt-hosted-diagnostic.yml` | Same-repository PRs to `main` | `observe`: hosted `ubuntu-24.04`, read-only host observations |
 | `macos.yml` | Same-repository PRs to `main` that change the build files, `include`, `src` or `tutorial` | `build`: hosted `macos-26`; builds the library, links the tutorial's strategies and runs them |
-| `macos-parity.yml` | Same-repository PRs that change the workflow file, and dispatch | `play`: `matrix.runner`, hosted `macos-26` and `ubuntu-24.04`, four parts each; `compare`: `ubuntu-24.04` |
+| `macos-parity.yml` | Same-repository PRs that change the workflow file, the Mac guide or the Mac archive script, and dispatch | `play`: `matrix.runner`, hosted `macos-26` and `ubuntu-24.04`, four parts each; `compare`: `ubuntu-24.04`; `guide`: hosted `macos-26` |
 | `promote-baseline.yml` | Push to `main`, dispatch from `main` | `promote-guard` and `promote`: `ubuntu-24.04` |
 | `release-ruleset-probe.yml` | Dispatch from `main` | `authz` and `probe`: `ubuntu-24.04` |
 
@@ -1793,9 +1793,9 @@ the exact hosted image of each pinned job or the exact native profile runner mat
 Fork PRs on hosted runners run without our secrets, so the VM-only fork-refusal hook is not needed.
 Pinned verification jobs carry no deployment secrets, effective id-token permissions or environment and declare no job container or services; pull_request workflows cannot name `gke-*` or `gkp-*` routing. All current workflow jobs use hosted images and need no runner-group entry. The exact legacy isolated and hosted-matrix release forms remain admitted for rollback; restoring a protected route also requires its live group membership and committed mirror entry.
 Retired GCP main/post labels and paid larger-runner labels remain refused.
-The contract admits `macos-26` for three jobs only, none with a credential: `build` of `macos.yml`, `play` of `macos-parity.yml` and `prebuilt-macos` of `release.yml`. `build` of `macos.yml` links the tutorial's strategies with every object of the library loaded, because Apple's linker refuses names that a Linux link leaves open. It runs no test suite.
+The contract admits `macos-26` for four jobs only, none with a credential: `build` of `macos.yml`, `play` and `guide` of `macos-parity.yml`, and `prebuilt-macos` of `release.yml`. `build` of `macos.yml` links the tutorial's strategies with every object of the library loaded, because Apple's linker refuses names that a Linux link leaves open. It runs no test suite.
 
-`play` of `macos-parity.yml` answers whether a Mac gives the same trades as Linux. On `macos-26` and on `ubuntu-24.04` it turns every strategy of the validation corpus into C++ with a fixed commit of the converter, builds and runs it (`scripts/macos_parity.py`), and `compare` then compares the two trade lists of each byte for byte. It ends red when one list differs. It is the one workflow that both a pull request and a manual dispatch start: it only reads the repository and holds no secret.
+`play` of `macos-parity.yml` answers whether a Mac gives the same trades as Linux. On `macos-26` and on `ubuntu-24.04` it turns every strategy of the validation corpus into C++ with a fixed commit of the converter, builds and runs it (`scripts/macos_parity.py`), and `compare` then compares the two trade lists of each byte for byte. It ends red when one list differs. `guide` builds the release's Mac archive and the converter's package from the same sources and runs every block of [the Mac guide](pages/mac-without-docker.md) as a reader would. It is the one workflow that both a pull request and a manual dispatch start: it only reads the repository and holds no secret.
 
 The four post build checks are `build (ubuntu-24.04, Release)`,
 `build (ubuntu-24.04, Debug)`, `build (ubuntu-24.04-arm, Release)` and

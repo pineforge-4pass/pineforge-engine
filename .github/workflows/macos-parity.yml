@@ -3,11 +3,14 @@ name: macOS parity
 # Do the public strategies give the same trades on a Mac as on Linux? Every
 # strategy of corpus/validation is turned into C++ with the converter, built and
 # run on both systems, and the two trade lists of each are compared byte for
-# byte (scripts/macos_parity.py). These jobs hold no secret.
+# byte (scripts/macos_parity.py). A last job runs every block of the page on
+# running a strategy on a Mac without Docker. These jobs hold no secret.
 on:
   pull_request:
     paths:
       - '.github/workflows/macos-parity.yml'
+      - 'docs/pages/mac-without-docker.md'
+      - 'scripts/build_prebuilt_macos.sh'
   workflow_dispatch:
 
 permissions:
@@ -109,3 +112,71 @@ jobs:
           name: comparison
           path: parity-report/
           if-no-files-found: warn
+
+  guide:
+    name: the Mac guide
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.fork == false) }}
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the engine
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Check out the converter
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: pineforge-4pass/pineforge-codegen-oss
+          ref: 2384dcb6e12e711aea377df94a55523973c17648
+          path: codegen
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      # The page downloads a release and a package that are not published yet:
+      # build both here, under the version the page names.
+      - name: Build the release's Mac archive and the converter's package
+        run: |
+          set -euo pipefail
+          version="$(grep -m1 '^V=' docs/pages/mac-without-docker.md | cut -d= -f2)"
+          echo "PAGE_VERSION=${version}" >> "${GITHUB_ENV}"
+          printf '%s\n' "${version}" > VERSION
+          printf '%s\n' "${version}" > codegen/VERSION
+          bash scripts/build_prebuilt_macos.sh "v${version}" "${version}" "${RUNNER_TEMP}/releases/v${version}"
+          python3 -m pip wheel --no-deps --wheel-dir "${RUNNER_TEMP}/wheels" ./codegen
+
+      - name: Run every block of the page as a reader would
+        run: |
+          set -euo pipefail
+          awk '/^```bash$/ { inside = 1; next } /^```$/ { inside = 0 } inside' \
+            docs/pages/mac-without-docker.md > "${RUNNER_TEMP}/page.sh"
+          mkdir "${RUNNER_TEMP}/reader"
+          # The page's downloads come from the build above and from this checkout.
+          # shellcheck disable=SC2317
+          curl() {
+            local args=() arg
+            for arg in "$@"; do
+              case "${arg}" in
+                https://github.com/pineforge-4pass/pineforge-engine/releases/download/*)
+                  arg="file://${RUNNER_TEMP}/releases/${arg#*/releases/download/}" ;;
+                https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v"${PAGE_VERSION}"/*)
+                  arg="file://${GITHUB_WORKSPACE}/${arg#*/pineforge-engine/v"${PAGE_VERSION}"/}" ;;
+              esac
+              args+=("${arg}")
+            done
+            command curl "${args[@]}"
+          }
+          export PIP_NO_INDEX=1 PIP_FIND_LINKS="${RUNNER_TEMP}/wheels"
+          export HOME="${RUNNER_TEMP}/reader"
+          cd "${HOME}"
+          set +u -x
+          # shellcheck source=/dev/null
+          source "${RUNNER_TEMP}/page.sh"
+          set +x
+          python3 -c 'import json; assert json.load(open("report.json"))["trades"], "the report has no trade"'
