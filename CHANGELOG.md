@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (2.0.0)
 
+- Added: releases attach an archive for Macs with Apple silicon again (macOS 26 or newer), and [a page](docs/pages/mac-without-docker.md) runs a Pine script on such a Mac without Docker.
 - Runs also write engine_trades_full.csv: the trade list with prices, quantities and money values at full precision.
 - Changed: the work a run does for each new trade no longer grows with the number of trades before it. Results are unchanged.
 - Changed: cancelling an order no longer reads every waiting order again. A run that keeps hundreds of orders waiting and changes some of them on every bar takes less time. Results are unchanged.
